@@ -1,0 +1,22 @@
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# secrets and local state
+.env
+.env.*
+*.key
+*.secret
+keys.json
+.demo/
+
+# contracts
+target/
+contracts/**/target/
+contracts/**/test_snapshots/
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,35 @@
+{
+  "name": "motion-carried",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Treasury operations for Stellar teams.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/midasbal/Motion-Carried.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "test": "tsc -b && node --test \"packages/*/dist/**/*.test.js\"",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "live:transfers": "tsc -b && node scripts/dist/live/transfers.js",
+    "live:mixed": "tsc -b && node scripts/dist/live/mixed-signers.js",
+    "live:batch": "tsc -b && node scripts/dist/live/batch.js",
+    "contracts:test": "cd contracts && cargo test",
+    "fmt:contracts": "cd contracts && cargo fmt --check",
+    "contracts:build": "cd contracts && stellar contract build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "22.20.8",
+    "typescript": "7.0.2"
+  }
+}

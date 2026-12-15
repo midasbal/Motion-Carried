@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/indexer" },
+    { "path": "packages/pool" },
+    { "path": "packages/cli" },
+    { "path": "scripts" }
+  ]
+}
