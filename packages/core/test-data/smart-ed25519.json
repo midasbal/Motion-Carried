@@ -1,0 +1,30 @@
+{
+  "note": "Recorded on testnet 2026-12-11: SAC transfer of 10 XLM from an account with three Ed25519 signers (tx dc76c6d2...508f). Public data only.",
+  "account": "CANE2KKRBAG3B7GDOXKTZ7NQLQWFQWXRTKS7FRXGZ63Z6GNXI2XKEP63",
+  "wasmHash": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1",
+  "verifier": "CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4",
+  "call": {
+    "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "function": "transfer",
+    "args": [
+      "AAAAEgAAAAEaTSlRCA2w/MN11Tz9sFwsWFrxmqXyxubPt58Zt0auog==",
+      "AAAAEgAAAAAAAAAA02ynUF/FV2NkasrCk+ztWEQz5JDRADkj6X9iGV9mgSk=",
+      "AAAACgAAAAAAAAAAAAAAAAX14QA="
+    ]
+  },
+  "ruleIds": [0],
+  "expiryLedger": 6200224,
+  "accountEntry": "AAAAAgAAAAEaTSlRCA2w/MN11Tz9sFwsWFrxmqXyxubPt58Zt0auoi2tgvVruBXdAF6boAAAAAEAAAAAAAAAAdeSi3LCcDzP6vfrn/TvTVBKVai5efybRQ6iyEK00c5hAAAACHRyYW5zZmVyAAAAAwAAABIAAAABGk0pUQgNsPzDddU8/bBcLFha8Zql8sbmz7efGbdGrqIAAAASAAAAAAAAAADTbKdQX8VXY2RqysKT7O1YRDPkkNEAOSPpf2IZX2aBKQAAAAoAAAAAAAAAAAAAAAAF9eEAAAAAAA==",
+  "payload": "f710d1b8de705fe5942903125dcb93a9068861f5ef7c2dba17bf1e8c93d6ed8b",
+  "digest": "55cb7cf71898a3f997c36dcaf8558c4c15ab82f2245de21ec3fee4657c174a30",
+  "signatures": [
+    {
+      "publicKey": "6c7c83ac07223463c048c613fe342d63ae0fdb0ab6386975f23b5133946bfa33",
+      "signature": "82d0726b818d605fb6ab9b11f03857b0876c90d8910e684c95f0bb4d5c9791ba5d73d6e3fee1dadb50a76bb5a91e1862e75962a678a8682451c455de6a53ce04"
+    },
+    {
+      "publicKey": "93ba01863ba920047064aeda1d032765b6981ec76cba28b3904627586c9ca2a0",
+      "signature": "1d5ee41a30e1f6efbde0b473497be3f828adc2c7fcb558c7ed8ad1a0f6b557ea2d492cfec918a44faa5fcd791929801edaca32e502eb492bb2d1d395aba4da02"
+    }
+  ]
+}

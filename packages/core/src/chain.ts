@@ -1,0 +1,109 @@
+import {
+  Account,
+  Address,
+  Contract,
+  type Keypair,
+  Operation,
+  type rpc,
+  TransactionBuilder,
+  type xdr,
+} from "@stellar/stellar-sdk";
+import type { NetworkConfig } from "./network.js";
+import { assertSigningAllowed } from "./network.js";
+
+/** A source account that can be cloned, so building a transaction never advances a shared sequence number. */
+export async function freshAccount(server: rpc.Server, publicKey: string): Promise<Account> {
+  const a = await server.getAccount(publicKey);
+  return new Account(a.accountId(), a.sequenceNumber());
+}
+
+/** Wasm hash (hex) of a deployed contract instance, read from the ledger. */
+export async function fetchContractWasmHash(
+  server: rpc.Server,
+  contractId: string,
+): Promise<string> {
+  const res = await server.getLedgerEntries(new Contract(contractId).getFootprint());
+  const entry = res.entries[0];
+  if (!entry) throw new Error(`Contract ${contractId} was not found on the network`);
+  const data = entry.val.type === "contractData" ? entry.val.contractData : undefined;
+  const exec = data?.val.type === "scvContractInstance" ? data.val.instance.executable : undefined;
+  if (exec?.type !== "contractExecutableWasm") {
+    throw new Error(`Contract ${contractId} is not a wasm contract`);
+  }
+  return Buffer.from(exec.wasmHash.value).toString("hex");
+}
+
+export interface TxOutcome {
+  readonly hash: string;
+  readonly ledger: number;
+  readonly status: "SUCCESS" | "FAILED";
+  readonly returnValue?: xdr.ScVal;
+  readonly raw: rpc.Api.GetSuccessfulTransactionResponse | rpc.Api.GetFailedTransactionResponse;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Poll until the transaction is final. Throws if it never shows up, which usually means it was dropped. */
+export async function waitForTransaction(
+  server: rpc.Server,
+  hash: string,
+  attempts = 40,
+): Promise<TxOutcome> {
+  for (let i = 0; i < attempts; i++) {
+    const r = await server.getTransaction(hash);
+    if (r.status === "SUCCESS") {
+      return { hash, ledger: r.ledger, status: "SUCCESS", returnValue: r.returnValue, raw: r };
+    }
+    if (r.status === "FAILED") return { hash, ledger: r.ledger, status: "FAILED", raw: r };
+    await sleep(1500);
+  }
+  throw new Error(
+    `Transaction ${hash} was not found after ${attempts} attempts. It may have been dropped.`,
+  );
+}
+
+export interface InvokeParams {
+  readonly contract: string;
+  readonly function: string;
+  readonly args: readonly xdr.ScVal[];
+}
+
+/**
+ * Invoke a contract with the source account as the only authorizer (for example a
+ * funder moving its own tokens, or deploying). Uses a recording simulation, then
+ * submits with the resources and entries that simulation returned; this is safe
+ * only because the source account's own signature authorizes everything.
+ */
+export async function invokeAsSource(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: Keypair,
+  params: InvokeParams,
+): Promise<TxOutcome> {
+  assertSigningAllowed(network);
+  const account = await freshAccount(server, source.publicKey());
+  const built = new TransactionBuilder(account, {
+    fee: "1000000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: params.contract,
+        function: params.function,
+        args: [...params.args],
+      }),
+    )
+    .setTimeout(120)
+    .build();
+  const prepared = await server.prepareTransaction(built);
+  prepared.sign(source);
+  const sent = await server.sendTransaction(prepared);
+  if (sent.status === "ERROR")
+    throw new Error(`Submission refused: ${sent.errorResult?.toXDR("base64") ?? "unknown error"}`);
+  return waitForTransaction(server, sent.hash);
+}
+
+export function addressOf(value: xdr.ScVal): string {
+  if (value.type !== "scvAddress") throw new Error("Expected an address value");
+  return Address.fromScAddress(value.address).toString();
+}

@@ -1,0 +1,125 @@
+import { randomBytes } from "node:crypto";
+import { Address, authorizeEntry, type Keypair, xdr } from "@stellar/stellar-sdk";
+import { bytes, scStruct, vec } from "../scval.js";
+import { signaturePayload } from "./digest.js";
+
+/**
+ * Delegated signers of an OpenZeppelin 0.8.0 account authorize through a nested
+ * entry of their own: the account calls `require_auth_for_args((preimage,))` for
+ * the delegate, so the transaction carries one extra authorization entry per
+ * delegate, whose invocation is `ACCOUNT.__check_auth(preimage)`. Simulation does
+ * not return these entries, so they are built here. This is the legacy delegation
+ * flow, not the CAP-71 with-delegates credential.
+ */
+
+/** A random positive 63 bit nonce, unique per entry. */
+export function randomNonce(): bigint {
+  const raw = BigInt(`0x${randomBytes(8).toString("hex")}`);
+  return BigInt.asUintN(63, raw);
+}
+
+export interface NestedEntryParams {
+  readonly delegate: string;
+  readonly account: string;
+  /** The AuthDigestPreimage value from the proposal. */
+  readonly preimage: xdr.ScVal;
+  readonly expiryLedger: number;
+  readonly nonce?: bigint;
+}
+
+/** An unsigned nested entry: address-bound credentials for the delegate, root call `__check_auth(preimage)`. */
+export function buildNestedEntry(p: NestedEntryParams): xdr.SorobanAuthorizationEntry {
+  const credentials = xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+    new xdr.SorobanAddressCredentials({
+      address: new Address(p.delegate).toScAddress(),
+      nonce: xdr.Int64.fromString((p.nonce ?? randomNonce()).toString()),
+      signatureExpirationLedger: p.expiryLedger,
+      signature: xdr.ScVal.scvVoid(),
+    }),
+  );
+  const rootInvocation = new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(p.account).toScAddress(),
+        functionName: "__check_auth",
+        args: [p.preimage],
+      }),
+    ),
+    subInvocations: [],
+  });
+  return new xdr.SorobanAuthorizationEntry({ credentials, rootInvocation });
+}
+
+/** What a delegate must check before signing: the entry is exactly `ACCOUNT.__check_auth(preimage)` for it. */
+export function nestedEntryMatches(
+  entry: xdr.SorobanAuthorizationEntry,
+  expected: { delegate: string; account: string; preimage: xdr.ScVal; expiryLedger: number },
+): boolean {
+  if (entry.credentials.type !== "sorobanCredentialsAddressV2") return false;
+  const cred = entry.credentials.addressV2;
+  if (Address.fromScAddress(cred.address).toString() !== expected.delegate) return false;
+  if (cred.signatureExpirationLedger !== expected.expiryLedger) return false;
+  const root = entry.rootInvocation;
+  if (root.subInvocations.length !== 0) return false;
+  if (root.function.type !== "sorobanAuthorizedFunctionTypeContractFn") return false;
+  const fn = root.function.contractFn;
+  return (
+    Address.fromScAddress(fn.contractAddress).toString() === expected.account &&
+    Buffer.from(fn.functionName.bytes).toString() === "__check_auth" &&
+    fn.args.length === 1 &&
+    Buffer.from((fn.args[0] as xdr.ScVal).toXDR()).equals(Buffer.from(expected.preimage.toXDR()))
+  );
+}
+
+/** A delegate that is a plain G key signs its entry the standard way. */
+export function signNestedWithKeypair(
+  entry: xdr.SorobanAuthorizationEntry,
+  keypair: Keypair,
+  expiryLedger: number,
+  networkPassphrase: string,
+): Promise<xdr.SorobanAuthorizationEntry> {
+  return authorizeEntry(entry, keypair, expiryLedger, networkPassphrase);
+}
+
+export interface ClassicKeySignature {
+  readonly publicKey: Uint8Array;
+  readonly signature: Uint8Array;
+}
+
+/**
+ * Signature value of a G account that is itself a multisig: a vector of
+ * `{public_key, signature}` maps sorted by public key bytes. The classic
+ * thresholds and weights of that account decide whether it is enough.
+ */
+export function classicSignatureVector(sigs: readonly ClassicKeySignature[]): xdr.ScVal {
+  const sorted = [...sigs].sort((a, b) =>
+    Buffer.compare(Buffer.from(a.publicKey), Buffer.from(b.publicKey)),
+  );
+  return vec(
+    sorted.map((s) => scStruct({ public_key: bytes(s.publicKey), signature: bytes(s.signature) })),
+  );
+}
+
+/** Sign a nested entry as a classic multisig account, with several of its keys. */
+export function signNestedAsClassicAccount(
+  entry: xdr.SorobanAuthorizationEntry,
+  classicAccount: string,
+  keypairs: readonly Keypair[],
+  expiryLedger: number,
+  networkPassphrase: string,
+): Promise<xdr.SorobanAuthorizationEntry> {
+  const payload = signaturePayload(entry, expiryLedger, networkPassphrase);
+  const value = classicSignatureVector(
+    keypairs.map((k) => ({
+      publicKey: k.rawPublicKey(),
+      signature: new Uint8Array(k.sign(Buffer.from(payload))),
+    })),
+  );
+  return authorizeEntry(
+    entry,
+    async () => ({ signatureScVal: value, address: classicAccount }),
+    expiryLedger,
+    networkPassphrase,
+    classicAccount,
+  );
+}

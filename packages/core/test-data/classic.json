@@ -1,0 +1,29 @@
+{
+  "note": "Recorded on testnet 2026-12-12: classic 2-of-3 account (signers weight 1, thresholds 2), two competing proposals at one sequence. Signatures are base64 over the hash of the first proposal. Public data only.",
+  "passphrase": "Test SDF Network ; September 2015",
+  "proposals": [
+    {
+      "xdr": "AAAAAgAAAACb3tKrmbBdMshX6okuSWYsS/m3CEb88SoUhkHbDQnTCgAAA+gAXp1SAAAAAwAAAAEAAAAAAAAAAAAAAABrHIKlAAAAAAAAAAEAAAAAAAAAAQAAAADTbKdQX8VXY2RqysKT7O1YRDPkkNEAOSPpf2IZX2aBKQAAAAAAAAAABfXhAAAAAAAAAAAA",
+      "seq": "26631623323680771"
+    },
+    {
+      "xdr": "AAAAAgAAAACb3tKrmbBdMshX6okuSWYsS/m3CEb88SoUhkHbDQnTCgAAA+gAXp1SAAAAAwAAAAEAAAAAAAAAAAAAAABrHIKlAAAAAAAAAAEAAAAAAAAAAQAAAADTbKdQX8VXY2RqysKT7O1YRDPkkNEAOSPpf2IZX2aBKQAAAAAAAAAAC+vCAAAAAAAAAAAA",
+      "seq": "26631623323680771"
+    }
+  ],
+  "signatures": {
+    "classic-1-CS1": {
+      "publicKey": "GDKPR4HACJSPS3PJFQLSUVXEGL4PCABXI7IKPFPZ2JTP45KFNYIBLN3C",
+      "signature": "smZ72BA4g8z/3i02Wp/dYNqmJPHK5mtc5h/+g2CeN9LYKuWvqcDqtBcDz40oLxMxdidFLsQjLn5NRGVWqedFBQ=="
+    },
+    "classic-1-CS3": {
+      "publicKey": "GDPWRHNNMGPDX4QS5C5NGZLQT7P226LYGPU643GS2S42K3HIKHQJ6MSP",
+      "signature": "rwKQax+xAODcAdip3zqrOO+NrLcAPahZ6Ph1GTySKDaN0C3FOymWzb615aw5gwhoxNFAZate8e3dGKcGeQ+9BA=="
+    }
+  },
+  "signerKeys": [
+    "GDKPR4HACJSPS3PJFQLSUVXEGL4PCABXI7IKPFPZ2JTP45KFNYIBLN3C",
+    "GA7XQEZ66WCDVMOCCLBGPQXBKSUG34KF6B6K2ZAKKHOSHGGMJHZX7TPQ",
+    "GDPWRHNNMGPDX4QS5C5NGZLQT7P226LYGPU643GS2S42K3HIKHQJ6MSP"
+  ]
+}

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { test } from "node:test";
+import {
+  decodeWebAuthnSignature,
+  derToRawP256,
+  encodeWebAuthnSignature,
+  normalizeLowS,
+  verifyWebAuthnAssertion,
+  webAuthnKeyData,
+} from "./webauthn.js";
+
+const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+
+/** A software authenticator: a throwaway P-256 key, used as a test tool only. */
+function makeAssertion(
+  digest: Uint8Array,
+  opts: { flags?: number; rpId?: string; origin?: string; challenge?: string } = {},
+) {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const pub = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(jwk.x as string, "base64url"),
+    Buffer.from(jwk.y as string, "base64url"),
+  ]);
+  const clientDataJson = Buffer.from(
+    JSON.stringify({
+      type: "webauthn.get",
+      challenge: opts.challenge ?? Buffer.from(digest).toString("base64url"),
+      origin: opts.origin ?? "https://example.test",
+    }),
+  );
+  const authenticatorData = Buffer.concat([
+    createHash("sha256")
+      .update(opts.rpId ?? "example.test")
+      .digest(),
+    Buffer.from([opts.flags ?? 0x05]),
+    Buffer.from([0, 0, 0, 1]),
+  ]);
+  const signature = sign(
+    "sha256",
+    Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJson).digest()]),
+    { key: privateKey, dsaEncoding: "ieee-p1363" },
+  );
+  return {
+    pub,
+    assertion: { signature: new Uint8Array(signature), authenticatorData, clientDataJson },
+  };
+}
+
+/** A fixed 32 byte value standing in for a digest. */
+const digest = new Uint8Array(createHash("sha256").update("motion carried test digest").digest());
+
+test("an assertion encodes, decodes and verifies", () => {
+  const { pub, assertion } = makeAssertion(digest);
+  const encoded = encodeWebAuthnSignature(assertion);
+  const back = decodeWebAuthnSignature(encoded);
+  assert.deepEqual(Buffer.from(back.authenticatorData), Buffer.from(assertion.authenticatorData));
+  assert.deepEqual(Buffer.from(back.clientDataJson), Buffer.from(assertion.clientDataJson));
+  assert.deepEqual(
+    verifyWebAuthnAssertion({
+      publicKey65: pub,
+      digest,
+      assertion: back,
+      expectedRpId: "example.test",
+      expectedOrigin: "https://example.test",
+    }),
+    { valid: true },
+  );
+});
+
+test("a wrong challenge, relying party, origin or missing flag is refused", () => {
+  const ok = makeAssertion(digest);
+  const check = (a: ReturnType<typeof makeAssertion>, extra = {}) =>
+    verifyWebAuthnAssertion({ publicKey65: a.pub, digest, assertion: a.assertion, ...extra });
+  assert.match(check(makeAssertion(digest, { challenge: "AAAA" })).reason ?? "", /challenge/);
+  assert.match(check(ok, { expectedRpId: "other.test" }).reason ?? "", /relying party/);
+  assert.match(check(ok, { expectedOrigin: "https://other.test" }).reason ?? "", /origin/);
+  assert.match(check(makeAssertion(digest, { flags: 0x04 })).reason ?? "", /presence/);
+  assert.match(check(makeAssertion(digest, { flags: 0x01 })).reason ?? "", /verification/);
+  const tampered = { ...ok, assertion: { ...ok.assertion, signature: new Uint8Array(64).fill(1) } };
+  assert.equal(check(tampered).valid, false);
+});
+
+test("a high S value is folded to the low half", () => {
+  const r = new Uint8Array(32).fill(1);
+  const high = N - 5n;
+  const raw = new Uint8Array(64);
+  raw.set(r, 0);
+  raw.set(Buffer.from(high.toString(16).padStart(64, "0"), "hex"), 32);
+  const low = normalizeLowS(raw);
+  assert.equal(BigInt(`0x${Buffer.from(low.slice(32)).toString("hex")}`), 5n);
+  assert.deepEqual(normalizeLowS(low), low);
+  assert.throws(() => normalizeLowS(new Uint8Array(63)), /64 bytes/);
+});
+
+test("a DER signature converts to r || s", () => {
+  const der = Buffer.from("3006020101020102", "hex");
+  const raw = derToRawP256(der);
+  assert.equal(raw.length, 64);
+  assert.equal(raw[31], 1);
+  assert.equal(raw[63], 2);
+  const padded = Buffer.from("300702020080020101", "hex");
+  assert.equal(derToRawP256(padded)[31], 0x80);
+  assert.throws(() => derToRawP256(Buffer.from("3000", "hex")), /integer|length|DER/);
+});
+
+test("passkey key data is the public key followed by the credential id", () => {
+  const pub = new Uint8Array(65);
+  pub[0] = 4;
+  const kd = webAuthnKeyData(pub, Uint8Array.of(9, 9));
+  assert.equal(kd.length, 67);
+  assert.throws(() => webAuthnKeyData(new Uint8Array(64), Uint8Array.of(1)), /65 bytes/);
+});
