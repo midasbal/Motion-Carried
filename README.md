@@ -23,6 +23,9 @@ npm run live:transfers # 2-of-3 payments: Ed25519 signers, delegated G signers, 
 npm run live:mixed     # one rule with both Ed25519 and delegated signers
 npm run live:safe      # safe treasury template: no Default rule, bypass attempts refused, headroom and recipient checks
 npm run live:batch     # batch payout contract measured through a real smart account
+npm run live:wallet    # a wallet-signed nested entry plus an Ed25519 approval
+npm run live:proposals # one proposal model: chunked payout, removed and re-added signers, spending limit rechecked
+npm run live:proposals-classic # the same model on a classic multisig account
 ```
 
 The web app (Vite and React) is in `packages/web`:

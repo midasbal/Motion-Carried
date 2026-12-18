@@ -1,0 +1,228 @@
+import {
+  type ApprovalData,
+  addApprovalSession,
+  addClassicSigner,
+  applyRevalidation,
+  type ClassicProposal,
+  classicPaymentOperations,
+  createClassicProposal,
+  createHorizon,
+  executeNextClassicChunk,
+  inspectProposal,
+  loadClassicAccount,
+  nextChunk,
+  openProposal,
+  type Proposal,
+  readClassicState,
+  removeClassicSigner,
+  revalidateProposal,
+  signClassic,
+  verifyProposal,
+} from "@motion-carried/core";
+import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { explorer, finish, funded, network, step, submitClassic } from "./support.js";
+
+/**
+ * The same proposal model on a classic multisig account: payments in chunks on consecutive
+ * sequence numbers, a proposal that dies when the sequence moves, and a signer who is removed
+ * and added back while a proposal waits.
+ */
+const horizon = createHorizon(network);
+const now = (): number => Math.floor(Date.now() / 1000);
+const treasury = await funded();
+const [keyB, keyC] = [Keypair.random(), Keypair.random()] as [Keypair, Keypair];
+const payees = [await funded(), await funded()];
+const account = treasury.publicKey();
+
+const sequence = async (): Promise<string> => (await loadClassicAccount(horizon, account)).sequence;
+
+async function approve(p: Proposal, k: Keypair): Promise<Proposal> {
+  const approvals: ApprovalData[] = p.chunks.map((c) => ({
+    scheme: "classic",
+    signature: signClassic(c.signable as ClassicProposal, k),
+  }));
+  return addApprovalSession(p, { signer: k.publicKey(), approvals }, { now: now() });
+}
+
+async function refresh(
+  p: Proposal,
+): Promise<{ p: Proposal; rv: ReturnType<typeof revalidateProposal> }> {
+  const rv = revalidateProposal(p, await readClassicState(horizon, account, now()));
+  return { p: applyRevalidation(p, rv, now()), rv };
+}
+
+async function runAll(p: Proposal): Promise<Proposal> {
+  let q = p;
+  while (nextChunk(q)) {
+    q = await executeNextClassicChunk(q, { horizon, network }, { onUpdate: (x) => (q = x) });
+  }
+  return q;
+}
+
+const payment = (to: string, amount: string) => classicPaymentOperations([{ to, amount }]);
+
+await step(
+  "make the treasury a 2 of 3 classic multisig (its own key and two more, weight 1 each)",
+  async () => {
+    const info = await loadClassicAccount(horizon, account);
+    const tx = new TransactionBuilder(new Account(account, info.sequence), {
+      fee: "1000",
+      networkPassphrase: network.passphrase,
+    })
+      .addOperation(addClassicSigner(keyB.publicKey(), 1))
+      .addOperation(addClassicSigner(keyC.publicKey(), 1))
+      .addOperation(
+        Operation.setOptions({
+          masterWeight: 1,
+          lowThreshold: 1,
+          medThreshold: 2,
+          highThreshold: 2,
+        }),
+      )
+      .setTimeout(120)
+      .build();
+    tx.sign(treasury);
+    return explorer((await submitClassic(horizon, tx)).hash);
+  },
+);
+
+let p!: Proposal;
+await step(
+  "one proposal, two chunks on consecutive sequence numbers, approved in one session each",
+  async () => {
+    const seq = await sequence();
+    p = openProposal(
+      createClassicProposal({
+        account,
+        creator: account,
+        accountSequence: seq,
+        groups: [
+          payment(payees[0]?.publicKey() ?? "", "1.5"),
+          payment(payees[1]?.publicKey() ?? "", "2"),
+        ],
+        networkPassphrase: network.passphrase,
+        network: "testnet",
+        now: now(),
+        label: "two payments",
+      }),
+      now(),
+    );
+    verifyProposal(p);
+    p = await approve(p, treasury);
+    const { p: one, rv } = await refresh(p);
+    if (rv.ready) throw new Error("weight 1 of 2 must not be ready");
+    p = await approve(one, keyC);
+    const view = inspectProposal(p, await readClassicState(horizon, account, now()));
+    const { p: ready } = await refresh(p);
+    p = ready;
+    if (p.status !== "ready") throw new Error(`status ${p.status}`);
+    return `status ${p.status}; ${view.chunks[0]?.decode.lines[0]?.text} then ${view.chunks[1]?.decode.lines[0]?.text}; ${view.chunks[0]?.decode.warnings.length} warnings`;
+  },
+);
+
+await step("the chunks run in order, each once, and the proposal ends executed", async () => {
+  p = await runAll(p);
+  if (p.status !== "executed") throw new Error(`status ${p.status}`);
+  return `${p.chunks.map((c) => explorer(c.txHash ?? "")).join(" and ")}; history ${p.history.map((h) => h.to).join(" > ")}`;
+});
+
+await step(
+  "two proposals at the same sequence exclude each other: after one runs the other is invalidated",
+  async () => {
+    const seq = await sequence();
+    const make = async (to: string, label: string): Promise<Proposal> => {
+      let q = openProposal(
+        createClassicProposal({
+          account,
+          creator: account,
+          accountSequence: seq,
+          groups: [payment(to, "1")],
+          networkPassphrase: network.passphrase,
+          network: "testnet",
+          now: now(),
+          label,
+        }),
+        now(),
+      );
+      q = await approve(q, treasury);
+      q = await approve(q, keyC);
+      return (await refresh(q)).p;
+    };
+    const first = await make(payees[0]?.publicKey() ?? "", "first");
+    let second = await make(payees[1]?.publicKey() ?? "", "second");
+    const done = await runAll(first);
+    if (done.status !== "executed") throw new Error(`first is ${done.status}`);
+    const { p: after, rv } = await refresh(second);
+    second = after;
+    if (second.status !== "invalidated" || !rv.invalid)
+      throw new Error(`second is ${second.status}`);
+    return `${rv.chunks[0]?.findings[0]?.message} (status ${second.status})`;
+  },
+);
+
+await step(
+  "a signer removed and added back by two governance proposals: the waiting proposal notices both",
+  async () => {
+    const seq = BigInt(await sequence());
+    const group = (ops: ReturnType<typeof payment>) => [ops];
+    const make = (
+      accountSequence: string,
+      ops: ReturnType<typeof payment>,
+      label: string,
+    ): Proposal =>
+      openProposal(
+        createClassicProposal({
+          account,
+          creator: account,
+          accountSequence,
+          groups: group(ops),
+          networkPassphrase: network.passphrase,
+          network: "testnet",
+          now: now(),
+          label,
+        }),
+        now(),
+      );
+    const remove = make(seq.toString(), [removeClassicSigner(keyB.publicKey())], "remove keyB");
+    const add = make(
+      (seq + 1n).toString(),
+      [addClassicSigner(keyB.publicKey(), 1)],
+      "add keyB back",
+    );
+    let waiting = make(
+      (seq + 2n).toString(),
+      payment(payees[0]?.publicKey() ?? "", "3"),
+      "payment after the changes",
+    );
+    waiting = await approve(waiting, keyB);
+    const decodeText = inspectProposal(remove, await readClassicState(horizon, account, now()))
+      .chunks[0]?.decode.lines.map((l) => l.text)
+      .join(" | ");
+    let r = await approve(await approve(remove, treasury), keyC);
+    r = (await refresh(r)).p;
+    r = await runAll(r);
+    if (r.status !== "executed") throw new Error(`removal ended ${r.status}`);
+    const afterRemoval = await refresh(waiting);
+    waiting = afterRemoval.p;
+    const gone = afterRemoval.rv.chunks[0]?.approvals.find((x) => x.signer === keyB.publicKey());
+    if (!gone || gone.counts || gone.code !== "signer-removed")
+      throw new Error(`keyB still counts: ${JSON.stringify(gone)}`);
+    let a = await approve(await approve(add, treasury), keyC);
+    a = (await refresh(a)).p;
+    a = await runAll(a);
+    if (a.status !== "executed") throw new Error(`re-adding ended ${a.status}`);
+    const back = await refresh(waiting);
+    waiting = back.p;
+    const again = back.rv.chunks[0]?.approvals.find((x) => x.signer === keyB.publicKey());
+    if (!again?.counts || !again.revived)
+      throw new Error(`keyB not revived: ${JSON.stringify(again)}`);
+    if (!back.rv.findings.some((f) => f.code === "approval-revived"))
+      throw new Error("the proposal does not state the revival");
+    waiting = await approve(waiting, treasury);
+    waiting = (await refresh(waiting)).p;
+    waiting = await runAll(waiting);
+    if (waiting.status !== "executed") throw new Error(`payment ended ${waiting.status}`);
+    return `decode of the removal: ${decodeText}; keyB stopped counting (${gone.message}) then counted again (${again.message}); payment ${explorer(waiting.chunks[0]?.txHash ?? "")}`;
+  },
+);
+finish("classic proposals");
