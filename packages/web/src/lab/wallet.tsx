@@ -196,7 +196,8 @@ export default function WalletLab() {
           <>
             <Decode
               proposal={proposal}
-              extra="Varial will not show this. It shows only the call __check_auth on the treasury with one struct argument. Compare the fingerprint and the amount here with what you intend before you approve in Varial."
+              wallet="varial"
+              extra="Varial will not show the payment. It shows only the call __check_auth on the treasury with one struct argument (account, context_rule_ids, signature_payload). Before you approve, check that the signature_payload on its screen is the value in the box above."
             />
             <button type="button" id="btn-sign" disabled={busy} onClick={signAndSubmit}>
               Ask Varial to sign and submit

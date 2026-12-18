@@ -75,7 +75,16 @@ export function Log({ entries, busy }: { entries: readonly LogEntry[]; busy: boo
   );
 }
 
-export function Decode({ proposal, extra }: { proposal: SmartProposal; extra?: string }) {
+export function Decode({
+  proposal,
+  extra,
+  wallet,
+}: {
+  proposal: SmartProposal;
+  extra?: string;
+  /** Which signing screen the signer will look at, to show the value that screen displays. */
+  wallet?: "varial" | "passkey";
+}) {
   let decoded: DecodedProposal;
   try {
     decoded = describeProposal(proposal);
@@ -109,8 +118,23 @@ export function Decode({ proposal, extra }: { proposal: SmartProposal; extra?: s
           </div>
         ))}
       <div className="note">
-        Account {proposal.account}. Rule ids {proposal.ruleIds.join(", ")}. Expires at ledger{" "}
-        {proposal.expiryLedger}. Digest fingerprint:{" "}
+        Account {proposal.account}. Rule ids {proposal.ruleIds.join(", ")}. {decoded.expiry.text}
+      </div>
+      {decoded.walletChecks
+        .filter((w) => w.wallet === wallet)
+        .map((w) => (
+          <div key={w.wallet} className="card" id="wallet-check">
+            <strong>Check on {w.title}</strong>
+            <div>{w.shows}</div>
+            {w.fields.map((f) => (
+              <div key={f.name} className="note">
+                {f.name}: <code>{f.value}</code>
+              </div>
+            ))}
+          </div>
+        ))}
+      <div className="note">
+        Our digest fingerprint (the value a key file or passkey signs, a separate check):{" "}
         <code>{digestFingerprint(proposal.digest)}</code>
         {extra ? <div>{extra}</div> : null}
       </div>

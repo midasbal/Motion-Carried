@@ -341,7 +341,7 @@ export default function PasskeyLab() {
         <button type="button" id="btn-draft" disabled={busy || !account} onClick={draft}>
           Draft transfer
         </button>
-        {proposal && <Decode proposal={proposal} />}
+        {proposal && <Decode proposal={proposal} wallet="passkey" />}
         <button
           type="button"
           id="btn-execute"
