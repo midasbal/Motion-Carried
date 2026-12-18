@@ -43,15 +43,36 @@ export function networkByPassphrase(passphrase: string): NetworkConfig {
 }
 
 /**
- * Signing and submitting are allowed on testnet only. Mainnet is read-only in
- * this product, and this is the single place that rule is enforced.
+ * Signing and submitting are allowed on the test network only, decided by the
+ * network passphrase and never by the label, so a config that is named "testnet"
+ * but points at another network is still refused. Mainnet is read-only in this
+ * product. Every function that signs or submits calls this at the call itself;
+ * the check is repeated at each of them on purpose, so that no single caller can
+ * route around it.
  */
 export function assertSigningAllowed(network: NetworkConfig): void {
-  if (network.name !== "testnet") {
+  assertSigningPassphrase(network.passphrase, network.name);
+}
+
+/** The same rule for code that only holds a passphrase, such as the entry signers. */
+export function assertSigningPassphrase(passphrase: string, label = "this network"): void {
+  if (passphrase === Networks.PUBLIC) {
     throw new Error(
-      `Signing and submitting are disabled on ${network.name}. This product only reads from mainnet.`,
+      `Signing and submitting are disabled on ${label}. This product only reads from mainnet.`,
     );
   }
+  if (passphrase !== Networks.TESTNET) {
+    throw new Error(
+      `Signing and submitting are disabled on "${label}": its network passphrase is not the test network's. This product signs on the test network only.`,
+    );
+  }
+}
+
+/** Resolve a network by name and refuse it unless signing is allowed there. Signing helpers use this on the proposal's own network. */
+export function signingNetwork(name: string): NetworkConfig {
+  const network = networkByName(name);
+  assertSigningAllowed(network);
+  return network;
 }
 
 export function createRpc(network: NetworkConfig): rpc.Server {

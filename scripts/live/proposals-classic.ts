@@ -54,7 +54,15 @@ async function refresh(
 async function runAll(p: Proposal): Promise<Proposal> {
   let q = p;
   while (nextChunk(q)) {
-    q = await executeNextClassicChunk(q, { horizon, network }, { onUpdate: (x) => (q = x) });
+    q = await executeNextClassicChunk(
+      q,
+      { horizon, network },
+      {
+        onUpdate: (x) => {
+          q = x;
+        },
+      },
+    );
   }
   return q;
 }

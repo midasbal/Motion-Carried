@@ -91,17 +91,19 @@ export async function verifyPoolProposal(
   };
 }
 
-/** The chunk records and the status must not contradict each other. */
+/**
+ * The chunk records and the status must not contradict each other. A pool holds only chunks that are
+ * pending, executed (with the transaction and ledger) or consumed (the authorization was used on chain
+ * and no transaction is verified yet); a sent or failed chunk lives only with the executor.
+ */
 function checkChunkStates(p: Proposal): void {
-  let seenUnexecuted = false;
   for (const c of p.chunks) {
     if (c.state === "executed") {
-      if (seenUnexecuted) tampered("a chunk is marked executed while an earlier one is not");
       if (!c.txHash || !Number.isSafeInteger(c.ledger)) {
         tampered("an executed chunk lacks its transaction or ledger");
       }
-    } else {
-      seenUnexecuted = true;
+    } else if (c.state !== "pending" && c.state !== "consumed") {
+      tampered(`a chunk is marked ${c.state}, which a pool never holds`);
     }
   }
   const executed = p.chunks.filter((c) => c.state === "executed").length;
@@ -110,7 +112,7 @@ function checkChunkStates(p: Proposal): void {
   if (p.status === "partially-executed" && executed === 0) {
     tampered("it is called partially executed but nothing was paid");
   }
-  if (["draft", "collecting", "ready", "refused"].includes(p.status) && executed > 0) {
+  if (["draft", "collecting", "ready"].includes(p.status) && executed > 0) {
     tampered(`it is called ${p.status} but a chunk is marked executed`);
   }
 }

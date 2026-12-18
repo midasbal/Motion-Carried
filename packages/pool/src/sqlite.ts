@@ -11,9 +11,11 @@ import {
   isOpenStatus,
   type ListPage,
   type ListQuery,
+  type OpenCursor,
   type PoolStore,
   StoreConflict,
   type StoredProposal,
+  txColumn,
 } from "./store.js";
 
 interface Row {
@@ -62,6 +64,15 @@ export class SqliteStore implements PoolStore {
       create index if not exists proposals_by_treasury on proposals (network, treasury, created_at desc, id desc);
       create index if not exists proposals_open on proposals (open, updated_at);
     `);
+    const columns = new Set(
+      (this.db.prepare("pragma table_info(proposals)").all() as { name: string }[]).map(
+        (c) => c.name,
+      ),
+    );
+    if (!columns.has("txs"))
+      this.db.exec("alter table proposals add column txs text not null default ''");
+    if (!columns.has("approvals"))
+      this.db.exec("alter table proposals add column approvals integer not null default 0");
   }
 
   private stmt(sql: string): StatementSync {
@@ -91,7 +102,7 @@ export class SqliteStore implements PoolStore {
     if (expectedVersion === null) {
       try {
         this.stmt(
-          "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+          "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
         ).run(
           p.id,
           p.network,
@@ -103,6 +114,8 @@ export class SqliteStore implements PoolStore {
           entry.updatedAt,
           body,
           proof,
+          txColumn(p),
+          p.approvals.length,
         );
       } catch (e) {
         if (/UNIQUE|constraint/i.test(String(e))) throw new StoreConflict();
@@ -111,8 +124,18 @@ export class SqliteStore implements PoolStore {
       return 1;
     }
     const res = this.stmt(
-      "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ? where id = ? and version = ?",
-    ).run(p.status, open, entry.updatedAt, body, proof, p.id, expectedVersion);
+      "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ?, txs = ?, approvals = max(approvals, ?) where id = ? and version = ?",
+    ).run(
+      p.status,
+      open,
+      entry.updatedAt,
+      body,
+      proof,
+      txColumn(p),
+      p.approvals.length,
+      p.id,
+      expectedVersion,
+    );
     if (Number(res.changes) !== 1) throw new StoreConflict();
     return expectedVersion + 1;
   }
@@ -144,10 +167,25 @@ export class SqliteStore implements PoolStore {
     return Number(r.n);
   }
 
-  async listOpen(limit: number): Promise<readonly StoredProposal[]> {
+  async listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]> {
+    const rows = (after
+      ? this.stmt(
+          "select proposal, proof, version, updated_at from proposals where open = 1 and (updated_at > ? or (updated_at = ? and id > ?)) order by updated_at asc, id asc limit ?",
+        ).all(after.updatedAt, after.updatedAt, after.id, limit)
+      : this.stmt(
+          "select proposal, proof, version, updated_at from proposals where open = 1 order by updated_at asc, id asc limit ?",
+        ).all(limit)) as unknown as Row[];
+    return rows.map(toStored);
+  }
+
+  async findByTx(
+    network: NetworkName,
+    hash: string,
+    limit: number,
+  ): Promise<readonly StoredProposal[]> {
     const rows = this.stmt(
-      "select proposal, proof, version, updated_at from proposals where open = 1 order by updated_at asc limit ?",
-    ).all(limit) as unknown as Row[];
+      "select proposal, proof, version, updated_at from proposals where network = ? and instr(txs, ?) > 0 order by created_at desc, id desc limit ?",
+    ).all(network, ` ${hash} `, limit) as unknown as Row[];
     return rows.map(toStored);
   }
 
@@ -158,8 +196,10 @@ export class SqliteStore implements PoolStore {
     return { proposals: Number(r.n), open: Number(r.o) };
   }
 
-  async deleteFinishedBefore(time: number): Promise<number> {
-    const res = this.stmt("delete from proposals where open = 0 and updated_at < ?").run(time);
+  async pruneUnapproved(time: number): Promise<number> {
+    const res = this.stmt(
+      "delete from proposals where open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ?",
+    ).run(time);
     return Number(res.changes);
   }
 

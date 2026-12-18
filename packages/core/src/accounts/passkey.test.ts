@@ -299,7 +299,8 @@ test("real Chromium answers register, fold to low S and verify", async () => {
       expectedOrigin: g.origin,
     });
     assert.deepEqual(check, { valid: true });
-    // The same answer with its original (possibly high S) signature also verifies under Web Crypto.
+    // The original signature is accepted only when it is already low S; a high S one is refused
+    // because the chain verifier refuses it, even though Web Crypto would verify it.
     const asIs = await verifyWebAuthnAssertion({
       publicKey65: reg.publicKey65,
       digest,
@@ -309,6 +310,8 @@ test("real Chromium answers register, fold to low S and verify", async () => {
         clientDataJson: b(g.clientDataJSON),
       },
     });
-    assert.equal(asIs.valid, true);
+    const wasLow = Buffer.from(raw).equals(Buffer.from(low));
+    assert.equal(asIs.valid, wasLow);
+    if (!wasLow) assert.match(asIs.reason ?? "", /high S/);
   }
 });

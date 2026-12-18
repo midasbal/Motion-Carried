@@ -1,19 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, hash, Keypair, xdr } from "@stellar/stellar-sdk";
+import { Address, authorizeEntry, hash, Keypair, xdr } from "@stellar/stellar-sdk";
 import { fromBase64 } from "../bytes.js";
+import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { loadFixture, proposalFromFixture } from "../fixtures.js";
+import { TESTNET } from "../network.js";
+import { bytes, scStruct, vec } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
   type Approval,
   assembleAuthEntries,
   type DelegatedApproval,
   signDelegated,
+  signDelegatedAsClassic,
   signDelegatedWithWallet,
   signEd25519,
   verifyApproval,
 } from "./approvals.js";
-import { addressCredentials, summarizeContexts } from "./proposal.js";
+import { signaturePayload } from "./digest.js";
+import { buildNestedEntry } from "./nested.js";
+import {
+  addressCredentials,
+  type SmartProposal,
+  summarizeContexts,
+  verifySmartProposal,
+} from "./proposal.js";
 
 const VERIFIER = TESTNET_CONTRACTS.ed25519Verifier;
 
@@ -140,5 +151,131 @@ test("a wallet signs the nested entry preimage and its answer is checked before 
       signature: new Uint8Array(64).fill(3),
     })),
     /does not verify/,
+  );
+});
+
+// ---------------------------------------------------------------- classic multisig delegate
+
+const classicInfo = (id: string, keys: Keypair[], medium: number): ClassicAccountInfo => ({
+  id,
+  signers: keys.map((k) => ({ key: k.publicKey(), weight: 1, type: "ed25519_public_key" })),
+  thresholds: { low: 1, medium, high: medium },
+});
+
+/** A nested entry for a classic delegate whose signature vector is whatever the test hands in. */
+async function entryWithVector(
+  p: SmartProposal,
+  delegate: string,
+  items: { publicKey: Uint8Array; signature: Uint8Array }[] | ((payload: Uint8Array) => ScItems),
+): Promise<DelegatedApproval> {
+  const v = verifySmartProposal(p);
+  const entry = buildNestedEntry({
+    delegate,
+    account: p.account,
+    preimage: v.preimage,
+    expiryLedger: p.expiryLedger,
+  });
+  const payload = signaturePayload(entry, p.expiryLedger, TESTNET.passphrase);
+  const list = typeof items === "function" ? items(payload) : items;
+  const signed = await authorizeEntry(
+    entry,
+    async () => ({
+      signatureScVal: vec(
+        list.map((s) =>
+          scStruct({ public_key: bytes(s.publicKey), signature: bytes(s.signature) }),
+        ),
+      ),
+      address: delegate,
+    }),
+    p.expiryLedger,
+    TESTNET.passphrase,
+    delegate,
+  );
+  return { kind: "delegated", address: delegate, entry: signed.toXDR("base64") };
+}
+type ScItems = { publicKey: Uint8Array; signature: Uint8Array }[];
+
+test("a classic multisig delegate verifies every signature and its weights when the account is given", async () => {
+  const { proposal } = proposalFromFixture("smart-delegated.json");
+  const classic = Keypair.random().publicKey();
+  const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
+  const two = await signDelegatedAsClassic(proposal, classic, [
+    keys[0] as Keypair,
+    keys[2] as Keypair,
+  ]);
+  const one = await signDelegatedAsClassic(proposal, classic, [keys[0] as Keypair]);
+  const info = classicInfo(classic, keys, 2);
+  assert.deepEqual(await verifyApproval(proposal, two), { valid: true });
+  assert.deepEqual(await verifyApproval(proposal, two, { classicAccount: info }), { valid: true });
+  // One key of a multisig is not a plain G key, and with the account known it is below the threshold.
+  assert.deepEqual(await verifyApproval(proposal, one), { valid: true });
+  const short = await verifyApproval(proposal, one, { classicAccount: info });
+  assert.equal(short.valid, false);
+  assert.match(short.reason ?? "", /below the medium threshold/);
+  const stranger = classicInfo(classic, [keys[0] as Keypair, Keypair.random()], 1);
+  assert.match(
+    (await verifyApproval(proposal, two, { classicAccount: stranger })).reason ?? "",
+    /not a signer/,
+  );
+  assert.match(
+    (
+      await verifyApproval(proposal, two, {
+        classicAccount: { ...info, id: Keypair.random().publicKey() },
+      })
+    ).reason ?? "",
+    /another account/,
+  );
+});
+
+test("a classic delegate vector with a bad, duplicate, unsorted, empty or malformed signature is refused", async () => {
+  const { proposal } = proposalFromFixture("smart-delegated.json");
+  const classic = Keypair.random().publicKey();
+  const [a, b] = [Keypair.random(), Keypair.random()].sort((x, y) =>
+    Buffer.compare(x.rawPublicKey(), y.rawPublicKey()),
+  ) as [Keypair, Keypair];
+  const sign = (k: Keypair, payload: Uint8Array) => ({
+    publicKey: k.rawPublicKey(),
+    signature: k.sign(Buffer.from(payload)),
+  });
+  const reason = async (items: (payload: Uint8Array) => ScItems) =>
+    (await verifyApproval(proposal, await entryWithVector(proposal, classic, items))).reason ?? "";
+  assert.deepEqual(
+    await verifyApproval(
+      proposal,
+      await entryWithVector(proposal, classic, (x) => [sign(a, x), sign(b, x)]),
+    ),
+    { valid: true },
+  );
+  assert.match(await reason(() => []), /carries no signature/);
+  assert.match(await reason((x) => [sign(a, x), sign(a, x)]), /twice/);
+  assert.match(await reason((x) => [sign(b, x), sign(a, x)]), /ascending/);
+  assert.match(
+    await reason((x) => [
+      sign(a, x),
+      { publicKey: b.rawPublicKey(), signature: a.sign(Buffer.from(x)) },
+    ]),
+    /does not verify/,
+  );
+  assert.match(
+    await reason((x) => [{ publicKey: new Uint8Array(31), signature: sign(a, x).signature }]),
+    /wrong size/,
+  );
+});
+
+test("signing is refused for a mainnet proposal in every signing helper", async () => {
+  const { proposal } = proposalFromFixture("smart-delegated.json");
+  const onMainnet = { ...proposal, network: "mainnet" as const };
+  const key = Keypair.random();
+  assert.throws(() => signEd25519(onMainnet, key, VERIFIER), /only reads from mainnet/);
+  await assert.rejects(signDelegated(onMainnet, key), /only reads from mainnet/);
+  await assert.rejects(
+    signDelegatedAsClassic(onMainnet, key.publicKey(), [key]),
+    /only reads from mainnet/,
+  );
+  await assert.rejects(
+    signDelegatedWithWallet(onMainnet, key.publicKey(), async () => {
+      throw new Error("the wallet must not be asked");
+    }),
+    /only reads from mainnet/,
   );
 });

@@ -147,7 +147,10 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
   },
 
   async execute(a) {
-    const client = new PoolClient({ baseUrl: a.pool as string });
+    const client = new PoolClient({
+      baseUrl: a.pool as string,
+      chain: { network, readers: { rpc: server, horizon } },
+    });
     const id = a.id as string;
     let p = (await client.fetch(id)).proposal;
     const sent = new Set<string>();
@@ -157,13 +160,19 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     const note = (q: Proposal): void => {
       for (const c of q.chunks) {
         const tx = c.txHash;
-        if (!tx || (c.state !== "submitted" && c.state !== "executed")) continue;
+        // Only a chunk this executor has itself seen succeed is worth a hint; the pool checks the chain anyway.
+        if (!tx || c.state !== "executed") continue;
         const k = `${c.index}:${c.state}`;
         if (sent.has(k)) continue;
         sent.add(k);
         queue = queue.then(async () => {
           try {
-            const r = await client.recordExecution(id, c.index, tx);
+            let r = await client.recordExecution(id, c.index, tx);
+            // The pool's own chain read can lag behind ours by a moment: ask again a few times.
+            for (let again = 0; again < 4 && r.state === "pending"; again++) {
+              await new Promise((res) => setTimeout(res, 3000));
+              r = await client.recordExecution(id, c.index, tx);
+            }
             recorded.push(`chunk ${c.index + 1} ${c.state}: pool says ${r.state}`);
           } catch (e) {
             recordErrors.push(

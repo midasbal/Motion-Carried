@@ -93,3 +93,25 @@ test("chunks keep order and sizes, and calls carry one context per payment", () 
   assert.equal(t.function, "transfer");
   assert.equal(t.args.length, 3);
 });
+
+test("transfer and batch calls refuse amounts that are not positive or do not fit an i128", () => {
+  const line = (amount: bigint) => ({ to: g(7), amount });
+  assert.doesNotThrow(() => transferCall(TOKEN, ACCOUNT, line(1n)));
+  assert.doesNotThrow(() => transferCall(TOKEN, ACCOUNT, line((1n << 127n) - 1n)));
+  for (const bad of [0n, -5n, 1n << 127n]) {
+    assert.throws(() => transferCall(TOKEN, ACCOUNT, line(bad)), /amount/);
+    assert.throws(
+      () => batchTransferCall(BATCH, TOKEN, ACCOUNT, [line(1n), line(bad)]),
+      /payment 2/,
+    );
+  }
+  assert.throws(() => batchTransferCall(BATCH, TOKEN, ACCOUNT, []), /at least one/);
+});
+
+test("a recipient entered twice is noted, not refused", () => {
+  const out = checkRecipients(ctx, [pay(g(7)), pay(g(8)), pay(g(7))]);
+  assert.deepEqual(out.refusals, []);
+  assert.equal(out.notes.length, 1);
+  assert.match(out.notes[0]?.message ?? "", /Payment 3 goes to the same address as payment 1/);
+  assert.equal(checkRecipients(ctx, [pay(g(7), 1n << 127n)]).refusals.length, 1);
+});

@@ -14,7 +14,15 @@ export class RateLimiter {
     const t = this.now();
     const w = this.windows.get(key);
     if (!w || t - w.start >= this.windowSeconds) {
-      if (this.windows.size >= this.maxKeys) this.sweep();
+      if (this.windows.size >= this.maxKeys) {
+        this.sweep();
+        // Still full of live windows: forget the oldest one, so the map never grows past its cap.
+        if (this.windows.size >= this.maxKeys) {
+          const oldest = this.windows.keys().next();
+          if (!oldest.done) this.windows.delete(oldest.value);
+        }
+      }
+      this.windows.delete(key);
       this.windows.set(key, { start: t, count: 1 });
       return { ok: true };
     }

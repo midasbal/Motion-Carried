@@ -42,6 +42,10 @@ export class FixedChain implements PoolChain {
   smart: SmartState;
   classic: ClassicState;
   readonly outcomes = new Map<string, ChunkConfirmation>();
+  /** Digests of smart chunks whose authorization has been used on chain. */
+  readonly used = new Set<string>();
+  /** Hashes the pool was asked to look up, in order. */
+  readonly lookups: string[] = [];
   failReads = false;
 
   constructor(smart: SmartState, classic: ClassicState) {
@@ -61,7 +65,14 @@ export class FixedChain implements PoolChain {
   }
 
   async confirm(_chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation> {
+    this.lookups.push(txHash);
+    if (this.failReads) throw new Error("network down");
     return this.outcomes.get(txHash) ?? { state: "pending" };
+  }
+
+  async nonceUsed(chunk: ChunkRecord): Promise<boolean> {
+    if (this.failReads) throw new Error("network down");
+    return this.used.has((chunk.signable as { digest?: string }).digest ?? "");
   }
 }
 

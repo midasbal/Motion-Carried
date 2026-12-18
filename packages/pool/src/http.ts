@@ -2,7 +2,20 @@ import { createServer, type Server } from "node:http";
 import { POOL_LIMITS } from "@motion-carried/core";
 import type { Pool } from "./handlers.js";
 
-/** Mount the pool on Node's built-in http server. */
+const bad = (res: import("node:http").ServerResponse, status: number, text: string): void => {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.writeHead(status, { "content-type": "application/json", connection: "close" });
+  res.end(JSON.stringify({ error: { code: "bad_request", message: text } }));
+};
+
+/**
+ * Mount the pool on Node's built-in http server. Whatever a client sends, one bad request ends
+ * with an answer for that request and the server keeps serving. The URL is built from the request
+ * path alone: the Host header is never used, so a malformed one cannot break anything.
+ */
 export function listen(
   pool: Pool,
   opts: { readonly port: number; readonly host?: string },
@@ -12,23 +25,47 @@ export function listen(
     let size = 0;
     let tooLarge = false;
     req.on("data", (c: Buffer) => {
+      if (tooLarge) return;
       size += c.length;
-      if (size > POOL_LIMITS.bodyBytes) tooLarge = true;
-      else chunks.push(c);
+      if (size > POOL_LIMITS.bodyBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        // Stop reading at once and close the connection: the rest of the body is never buffered.
+        res.writeHead(413, { "content-type": "application/json", connection: "close" });
+        res.end(
+          JSON.stringify({
+            error: {
+              code: "too_large",
+              message: `A request may be at most ${POOL_LIMITS.bodyBytes} bytes.`,
+            },
+          }),
+          () => req.destroy(),
+        );
+        return;
+      }
+      chunks.push(c);
     });
     req.on("error", () => res.destroy());
     req.on("end", () => {
-      const host = req.headers.host ?? "localhost";
-      const init: RequestInit = {
-        method: req.method ?? "GET",
-        headers: Object.fromEntries(
-          Object.entries(req.headers).flatMap(([k, v]) => (typeof v === "string" ? [[k, v]] : [])),
-        ),
-      };
-      if (req.method === "POST")
-        init.body = tooLarge ? "x".repeat(POOL_LIMITS.bodyBytes + 1) : Buffer.concat(chunks);
+      if (tooLarge) return;
+      let request: Request;
+      try {
+        const init: RequestInit = {
+          method: req.method ?? "GET",
+          headers: Object.fromEntries(
+            Object.entries(req.headers).flatMap(([k, v]) =>
+              typeof v === "string" ? [[k, v]] : [],
+            ),
+          ),
+        };
+        if (req.method === "POST") init.body = Buffer.concat(chunks);
+        request = new Request(new URL(req.url ?? "/", "http://pool.invalid"), init);
+      } catch {
+        bad(res, 400, "That request cannot be read.");
+        return;
+      }
       pool
-        .handle(new Request(`http://${host}${req.url ?? "/"}`, init), {
+        .handle(request, {
           ...(req.socket.remoteAddress ? { ip: req.socket.remoteAddress } : {}),
         })
         .then(async (r) => {
@@ -37,10 +74,13 @@ export function listen(
           res.end(text);
         })
         .catch(() => {
-          res.writeHead(500);
-          res.end();
+          bad(res, 500, "The pool failed on its side.");
         });
     });
+  });
+  server.on("clientError", (_e, socket) => {
+    if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n");
+    else socket.destroy();
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);

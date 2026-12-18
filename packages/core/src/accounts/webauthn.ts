@@ -148,6 +148,14 @@ export async function verifyWebAuthnAssertion(params: {
   readonly expectedOrigin?: string;
 }): Promise<WebAuthnCheck> {
   const { assertion } = params;
+  if (assertion.signature.length !== 64) return refuse("The signature is not 64 bytes (r || s)");
+  const sigS = toBig(assertion.signature.slice(32));
+  if (sigS === 0n || sigS >= P256_N) return refuse("The signature S value is out of range");
+  if (sigS > P256_HALF_N) {
+    return refuse(
+      "The signature has a high S value, which the chain verifier refuses. Fold it to the low form first",
+    );
+  }
   if (assertion.clientDataJson.length > CLIENT_DATA_MAX_BYTES) {
     return refuse(
       `The client data is longer than the ${CLIENT_DATA_MAX_BYTES} bytes the verifier accepts`,

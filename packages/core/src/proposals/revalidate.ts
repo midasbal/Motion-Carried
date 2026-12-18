@@ -1,4 +1,5 @@
-import { approvalSigner } from "../accounts/approvals.js";
+import { xdr } from "@stellar/stellar-sdk";
+import { type Approval, approvalSigner } from "../accounts/approvals.js";
 import {
   checkPayoutFits,
   formatUnits,
@@ -6,12 +7,14 @@ import {
   type UnitFormat,
 } from "../accounts/headroom.js";
 import {
+  addressCredentials,
   type ContextSummary,
   type SmartProposal,
   verifySmartProposal,
 } from "../accounts/proposal.js";
 import { approvalsRequired, hasLimit, type RuleView, type Scope } from "../accounts/rules.js";
 import { signerId } from "../accounts/signers.js";
+import { fromBase64 } from "../bytes.js";
 import {
   type ClassicProposal,
   parseClassicProposal,
@@ -66,6 +69,7 @@ export type ApprovalCode =
   | "not-in-all-rules"
   | "weight-zero"
   | "bad-signature"
+  | "approval-expired"
   | "chunk-executed";
 
 export interface ApprovalStanding {
@@ -129,6 +133,13 @@ const find = (
   message: string,
 ): RevalidationFinding => ({ severity, code, permanent, message });
 
+/** Ledger at which a delegated approval's own signed entry stops being valid, or undefined for other kinds. */
+function delegatedExpiry(a: Approval): number | undefined {
+  if (a.kind !== "delegated") return undefined;
+  const cred = addressCredentials(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry)));
+  return cred?.signatureExpirationLedger;
+}
+
 function scopeCovers(scope: Scope, ctx: ContextSummary): boolean {
   if (scope.kind === "default") return true;
   if (scope.kind === "call") return scope.contract === ctx.contract;
@@ -182,7 +193,9 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
       continue;
     }
     usedRules.push(rule);
-    if (rule.validUntil !== null && state.ledger > rule.validUntil) {
+    // The transaction lands in a later ledger than the one just read, so a rule that ends at the
+    // current ledger is already too late.
+    if (rule.validUntil !== null && state.ledger >= rule.validUntil) {
       findings.push(
         find(
           "block",
@@ -211,6 +224,20 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
   p.approvals.forEach((rec, record) => {
     if (rec.chunk !== chunk.index || rec.data.scheme !== "smart") return;
     const id = signerId(approvalSigner(rec.data.approval));
+    const lapsedAt = delegatedExpiry(rec.data.approval);
+    if (lapsedAt !== undefined && state.ledger >= lapsedAt) {
+      const gone: ApprovalStanding = {
+        record,
+        chunk: chunk.index,
+        signer: rec.signer,
+        counts: false,
+        code: "approval-expired",
+        revived: false,
+        message: `Does not count: this delegate's signed entry stopped being valid at ledger ${lapsedAt}; the network is at ${state.ledger}. The signer has to approve again.`,
+      };
+      standings.push(gone);
+      return;
+    }
     const inRules = usedRules.map((r) => r.signers.some((x) => signerId(x) === id));
     const inAll = usedRules.length > 0 && inRules.every(Boolean);
     const inSome = inRules.some(Boolean);
@@ -268,9 +295,23 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
       label: `rule ${r.id} "${r.name}"`,
       required,
       counted,
-      met: required === null ? counted >= 1 : counted >= required,
+      // Unknown means this code cannot tell how many approvals the policy wants (weighted or
+      // unrecognized): it is never shown as met, whatever is counted.
+      met: required !== null && counted >= required,
     };
   });
+  for (const r of rules) {
+    if (r.required === null) {
+      findings.push(
+        find(
+          "block",
+          "unknown-requirement",
+          false,
+          `How many approvals ${r.label} needs cannot be worked out here (its policy is weighted or not recognized), so this chunk is not shown as ready.`,
+        ),
+      );
+    }
+  }
   return { chunk, findings, rules, approvals: standings, usable };
 }
 

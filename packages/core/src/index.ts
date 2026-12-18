@@ -6,6 +6,7 @@ export * from "./accounts/execute.js";
 export * from "./accounts/headroom.js";
 export * from "./accounts/linter.js";
 export * from "./accounts/nested.js";
+export * from "./accounts/nonce.js";
 export * from "./accounts/passkey.js";
 export * from "./accounts/payout.js";
 export * from "./accounts/proposal.js";

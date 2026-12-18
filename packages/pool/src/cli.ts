@@ -9,8 +9,16 @@ import type { PoolStore } from "./store.js";
 /**
  * Start a pool. With no configuration it serves testnet on 127.0.0.1:8787 and keeps its data in
  * ./.motion-carried/pool.sqlite. Variables: DATABASE_URL (Postgres), POOL_DB (SQLite file),
- * POOL_NETWORK, PORT or POOL_PORT, POOL_HOST, POOL_TRUST_PROXY=1.
+ * POOL_NETWORK, PORT or POOL_PORT, POOL_HOST, POOL_TRUSTED_HOPS (how many reverse proxies stand in
+ * front of the pool; 1 on Railway, 0 or unset when it is reached directly).
  */
+process.on("uncaughtException", (e) => {
+  console.error("uncaught exception, still serving:", e instanceof Error ? e.message : String(e));
+});
+process.on("unhandledRejection", (e) => {
+  console.error("unhandled rejection, still serving:", e instanceof Error ? e.message : String(e));
+});
+
 async function main(): Promise<void> {
   const env = process.env;
   const network = networkByName(env.POOL_NETWORK ?? "testnet");
@@ -20,7 +28,7 @@ async function main(): Promise<void> {
   const pool = createPool({
     store,
     chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
-    trustProxy: env.POOL_TRUST_PROXY === "1",
+    trustedProxyHops: Number(env.POOL_TRUSTED_HOPS ?? 0) || 0,
   });
   const hosted = env.PORT !== undefined;
   const { url, server } = await listen(pool, {

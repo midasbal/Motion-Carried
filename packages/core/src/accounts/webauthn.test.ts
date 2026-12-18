@@ -45,7 +45,12 @@ function makeAssertion(
   );
   return {
     pub,
-    assertion: { signature: new Uint8Array(signature), authenticatorData, clientDataJson },
+    // The chain verifier takes the low S form only, so the test authenticator folds its signature.
+    assertion: {
+      signature: normalizeLowS(new Uint8Array(signature)),
+      authenticatorData,
+      clientDataJson,
+    },
   };
 }
 
@@ -116,4 +121,17 @@ test("passkey key data is the public key followed by the credential id", () => {
   const kd = webAuthnKeyData(pub, Uint8Array.of(9, 9));
   assert.equal(kd.length, 67);
   assert.throws(() => webAuthnKeyData(new Uint8Array(64), Uint8Array.of(1)), /65 bytes/);
+});
+
+test("a valid assertion with a high S value is refused at verification", async () => {
+  const { pub, assertion } = makeAssertion(digest);
+  const check = (signature: Uint8Array) =>
+    verifyWebAuthnAssertion({ publicKey65: pub, digest, assertion: { ...assertion, signature } });
+  assert.equal((await check(assertion.signature)).valid, true);
+  const s = BigInt(`0x${Buffer.from(assertion.signature.slice(32)).toString("hex")}`);
+  const high = new Uint8Array(assertion.signature);
+  high.set(Buffer.from((N - s).toString(16).padStart(64, "0"), "hex"), 32);
+  const refused = await check(high);
+  assert.equal(refused.valid, false);
+  assert.match(refused.reason ?? "", /high S/);
 });

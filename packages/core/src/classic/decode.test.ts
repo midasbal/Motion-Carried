@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Keypair, Operation, StrKey } from "@stellar/stellar-sdk";
+import { Asset, Claimant, Keypair, Memo, Operation, StrKey } from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
 import { describeClassic } from "./decode.js";
 import {
@@ -17,8 +17,9 @@ const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
 const PAYEE = StrKey.encodeEd25519PublicKey(raw(9));
 const NOW = 1_800_000_000;
 
-const propose = (ops: ReturnType<typeof classicPaymentOperations>, seq = "10") =>
+const propose = (ops: ReturnType<typeof classicPaymentOperations>, seq = "10", memo?: Memo) =>
   buildClassicProposal({
+    ...(memo ? { memo } : {}),
     account: treasury.publicKey(),
     accountSequence: seq,
     operations: ops,
@@ -56,8 +57,9 @@ test("a batch of 100 payments gets a total and one line per payee", () => {
   const lines = Array.from({ length: 100 }, (_, i) => ({ to: PAYEE, amount: `${i + 1}` }));
   const d = describeClassic(propose(classicPaymentOperations(lines)));
   assert.match(d.lines[0]?.text ?? "", /^Batch payout: 100 payments, 5050 XLM in total\./);
-  assert.equal(d.lines.length, 101);
+  assert.equal(d.lines.length, 102, "100 payees, the header and the memo line");
   assert.match(d.lines[100]?.text ?? "", /^100\. 100 XLM to /);
+  assert.equal(d.lines[101]?.text, "No memo");
   assert.throws(() => classicPaymentOperations([{ to: PAYEE, amount: "0" }]), /positive amount/);
   assert.throws(() => classicPaymentOperations([{ to: "nope", amount: "1" }]), /G or M address/);
   const issued = classicPaymentOperations([{ to: PAYEE, amount: "3" }], {
@@ -139,4 +141,115 @@ test("expiry and sequence read correctly when time has passed or the account mov
     describeClassic(p, { now: NOW, account: account(keys, 2, 2, "5") }).sequence.text,
     /earlier proposals must run first/,
   );
+});
+
+test("the structured lines carry the full recipient and asset issuer", () => {
+  const issuer = StrKey.encodeEd25519PublicKey(raw(3));
+  const issued = classicPaymentOperations([{ to: PAYEE, amount: "3" }], { code: "USDC", issuer });
+  const d = describeClassic(propose(issued));
+  const values = d.lines[0]?.values ?? [];
+  assert.equal(values.find((v) => v.role === "payee")?.full, PAYEE);
+  assert.equal(values.find((v) => v.role === "asset-issuer")?.full, issuer);
+  const add = describeClassic(propose([addClassicSigner(keys[0]?.publicKey() ?? "", 1)]));
+  assert.ok(
+    (add.lines[0]?.text ?? "").includes(keys[0]?.publicKey() ?? ""),
+    "the whole signer key",
+  );
+});
+
+test("the memo is always shown, and an operation with another source is flagged in a batch too", () => {
+  const pay = classicPaymentOperations([{ to: PAYEE, amount: "1" }]);
+  assert.equal(describeClassic(propose(pay)).memo.text, "No memo");
+  const withMemo = describeClassic(propose(pay, "10", Memo.text("invoice 7")));
+  assert.equal(withMemo.memo.text, 'Memo (text): "invoice 7"');
+  assert.equal(withMemo.lines.at(-1)?.text, 'Memo (text): "invoice 7"');
+  assert.match(describeClassic(propose(pay, "10", Memo.id("42"))).memo.text, /Memo \(id\): 42/);
+  const other = Keypair.random().publicKey();
+  const batch = [
+    Operation.payment({ destination: PAYEE, asset: Asset.native(), amount: "1" }),
+    Operation.payment({ destination: PAYEE, asset: Asset.native(), amount: "2", source: other }),
+  ];
+  const d = describeClassic(propose(batch));
+  assert.match(d.lines[0]?.text ?? "", /^Batch payout/);
+  const w = d.warnings.find((x) => x.code === "operation-other-source");
+  assert.ok((w?.message ?? "").includes(other));
+});
+
+test("dangerous and unknown operations are critical warnings", () => {
+  const offer = describeClassic(
+    propose([
+      Operation.manageSellOffer({
+        selling: Asset.native(),
+        buying: new Asset("USDC", StrKey.encodeEd25519PublicKey(raw(3))),
+        amount: "10",
+        price: "1",
+      }),
+    ]),
+  );
+  assert.equal(
+    offer.warnings.find((w) => w.code === "classic-dangerous-operation")?.severity,
+    "critical",
+  );
+  assert.equal(offer.hasPower, true);
+  const claim = describeClassic(
+    propose([
+      Operation.createClaimableBalance({
+        asset: Asset.native(),
+        amount: "5",
+        claimants: [new Claimant(PAYEE)],
+      }),
+    ]),
+  );
+  assert.equal(
+    claim.warnings.find((w) => w.code === "classic-dangerous-operation")?.severity,
+    "critical",
+  );
+  const odd = describeClassic(propose([Operation.inflation()]));
+  assert.equal(odd.warnings[0]?.severity, "critical");
+  const path = describeClassic(
+    propose([
+      Operation.pathPaymentStrictSend({
+        sendAsset: Asset.native(),
+        sendAmount: "1",
+        destination: PAYEE,
+        destAsset: new Asset("USDC", StrKey.encodeEd25519PublicKey(raw(3))),
+        destMin: "1",
+      }),
+    ]),
+  );
+  assert.equal(path.warnings.find((w) => w.code === "classic-path-payment")?.severity, "critical");
+});
+
+test("a sequence bump warns, and a bump to zero says it consumes the sequence number", () => {
+  const big = describeClassic(propose([Operation.bumpSequence({ bumpTo: "5000000" })]));
+  assert.match(
+    big.warnings.find((w) => w.code === "classic-bump-sequence")?.message ?? "",
+    /invalidates every pending proposal of this account/,
+  );
+  const zero = describeClassic(propose([Operation.bumpSequence({ bumpTo: "0" })]));
+  assert.match(
+    zero.lines[0]?.text ?? "",
+    /Consumes this sequence number: every other pending transaction at this or an earlier sequence stops working/,
+  );
+  assert.equal(zero.warnings.length, 0);
+});
+
+test("the lockout check counts only signers that can sign a transaction", () => {
+  const hash = "ab".repeat(32);
+  const info = {
+    id: treasury.publicKey(),
+    sequence: "10",
+    signers: [
+      { key: keys[0]?.publicKey() ?? "", weight: 1, type: "ed25519_public_key" },
+      { key: hash, weight: 5, type: "sha256_hash" },
+    ],
+    thresholds: { low: 1, medium: 2, high: 2 },
+  };
+  const d = describeClassic(propose([setClassicThresholds({ low: 1 })]), { account: info });
+  assert.equal(
+    d.warnings.find((w) => w.code === "classic-locks-payments")?.severity,
+    "critical",
+    "weight 6 in total but only 1 can sign",
+  );
+  assert.match(d.requirement.text, /out of 1 available/);
 });

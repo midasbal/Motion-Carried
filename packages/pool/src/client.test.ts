@@ -307,3 +307,59 @@ test("a bundle that was edited, truncated or is not a bundle is refused, and a s
   const started = exportBundle(await one.client.fetch(proposal.id), T0);
   await assert.rejects(() => importBundle(two.client, started), /already started to execute/);
 });
+
+test("the client refuses a pool that goes back to an older version, and a payment the chain does not show", async () => {
+  const world = makeWorld();
+  const pool = createPool({
+    store: new SqliteStore(":memory:"),
+    chain: world.chain,
+    now: () => T0,
+  });
+  const { proposal, draft } = world.smartDraft();
+  const [a, b, c] = world.keys;
+  assert.ok(a && b && c);
+  const plain = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool) });
+  await plain.create(draft, world.proof(proposal, a));
+  const second = await plain.postApprovals(proposal.id, world.smartSession(proposal, b));
+
+  // A relay that replays version 1 after the client has seen version 2.
+  const stale = await pool.handle(new Request(`http://pool.test/v1/proposals/${proposal.id}`));
+  const fresh = (await stale.json()) as Loose;
+  const replay = new PoolClient({
+    baseUrl: "http://pool.test",
+    fetch: async (input, init) => {
+      const r = await pool.handle(new Request(String(input), init as RequestInit));
+      const j = (await r.json()) as Loose;
+      if (String(input).endsWith(`/${proposal.id}`) && init?.method !== "POST") j.version = 1;
+      return new Response(JSON.stringify(j), { status: r.status });
+    },
+  });
+  await replay.postApprovals(proposal.id, world.smartSession(proposal, c));
+  await assert.rejects(() => replay.fetch(proposal.id), /went backwards/);
+  assert.ok(second.version >= 2 && fresh.version >= 2);
+
+  // A pool that calls a chunk paid while the chain says otherwise.
+  const lying = new PoolClient({
+    baseUrl: "http://pool.test",
+    chain: {
+      network: world.chain.network,
+      readers: {
+        rpc: {
+          getTransaction: async () => ({ status: "FAILED", envelopeXdr: undefined }),
+        } as never,
+      },
+    },
+    fetch: async (input, init) => {
+      const r = await pool.handle(new Request(String(input), init as RequestInit));
+      const j = (await r.json()) as Loose;
+      if (j.proposal) {
+        j.proposal.chunks[0].state = "executed";
+        j.proposal.chunks[0].txHash = "ab".repeat(32);
+        j.proposal.chunks[0].ledger = 5;
+        j.proposal.status = "executed";
+      }
+      return new Response(JSON.stringify(j), { status: r.status });
+    },
+  });
+  await assert.rejects(() => lying.fetch(proposal.id), PoolTampered);
+});

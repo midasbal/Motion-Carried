@@ -13,8 +13,11 @@ import { fromHex, toBase64, toHex } from "../bytes.js";
 
 /** Protocol limit on operations in one classic transaction. */
 export const MAX_CLASSIC_OPERATIONS = 100;
-/** Default lifetime of a classic proposal: 7 days. */
-export const DEFAULT_CLASSIC_LIFETIME_SECONDS = 7 * 24 * 3600;
+/**
+ * Default lifetime of a classic proposal: 72 hours. Anyone who holds the signed pieces can submit them
+ * until this time, and the time bound cannot be shortened afterwards, so it is kept short by default.
+ */
+export const DEFAULT_CLASSIC_LIFETIME_SECONDS = 72 * 3600;
 
 export interface ClassicProposalParams {
   /** The multisig account (G address). It is the source of the transaction. */
@@ -77,7 +80,16 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
   };
 }
 
-export function parseClassicProposal(p: ClassicProposal): Transaction {
+/**
+ * Read a classic proposal and check that every stated field is what the transaction says: hash,
+ * source, sequence number and both time bounds. The state of a proposal is decided from these
+ * fields, so a field that disagrees with the signed transaction is refused. Pass the network
+ * the proposal is meant for to also refuse a transaction built for another one.
+ */
+export function parseClassicProposal(p: ClassicProposal, expectedPassphrase?: string): Transaction {
+  if (expectedPassphrase !== undefined && p.networkPassphrase !== expectedPassphrase) {
+    throw new Error("This transaction is for another network than the proposal");
+  }
   const tx = TransactionBuilder.fromXDR(p.txXdr, p.networkPassphrase);
   if (!(tx instanceof Transaction)) throw new Error("A fee-bump envelope cannot be a proposal");
   if (toHex(tx.hash()) !== p.txHash) {
@@ -85,6 +97,17 @@ export function parseClassicProposal(p: ClassicProposal): Transaction {
   }
   if (tx.source !== p.account)
     throw new Error("The transaction source is not the proposal account");
+  if (tx.sequence !== p.sequence) {
+    throw new Error("The stated sequence number is not the one in the transaction");
+  }
+  const bounds = tx.timeBounds;
+  if (!bounds) throw new Error("The transaction has no time bounds");
+  if (Number(bounds.minTime) !== p.minTime) {
+    throw new Error("The stated start time is not the one in the transaction");
+  }
+  if (Number(bounds.maxTime) !== p.maxTime) {
+    throw new Error("The stated expiry time is not the one in the transaction");
+  }
   return tx;
 }
 

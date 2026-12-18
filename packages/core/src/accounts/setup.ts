@@ -52,41 +52,104 @@ export class LockoutRefused extends Error {
   }
 }
 
+/**
+ * Raised when setup stops after the account was deployed. The account exists and
+ * may hold a bootstrap rule, so everything a person needs to find it again is here:
+ * the address, the steps that completed, and the error that stopped the setup
+ * (a `LockoutRefused`, a failed transaction, a linter refusal) as `cause`.
+ */
+export class SetupFailed extends Error {
+  readonly account: string;
+  readonly steps: readonly SetupStep[];
+  /** True once the bootstrap rule was removed; false means rule 0 is still in place. */
+  readonly bootstrapRemoved: boolean;
+  constructor(
+    account: string,
+    steps: readonly SetupStep[],
+    bootstrapRemoved: boolean,
+    cause: unknown,
+  ) {
+    const raw = cause instanceof Error ? cause.message : String(cause);
+    const why = /[.!?]$/.test(raw) ? raw : `${raw}.`;
+    super(
+      `Setup of ${account} stopped: ${why} The account is deployed${
+        bootstrapRemoved ? "" : " and its bootstrap rule 0 is still in place"
+      }.`,
+      { cause },
+    );
+    this.name = "SetupFailed";
+    this.account = account;
+    this.steps = steps;
+    this.bootstrapRemoved = bootstrapRemoved;
+  }
+}
+
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
 
-/** Differences between the rules found on chain and the rules the template intends. Empty means they match. */
+/** Addresses compare case-insensitively on their text, hashes and key data as lowercase hex. */
+const norm = (text: string): string => text.trim().toUpperCase();
+
+/** Why one rule found on chain differs from the rule a template intends; empty when they are the same. */
+function ruleProblems(rule: RuleView, spec: RuleSpec, directory: PolicyDirectory): string[] {
+  const problems: string[] = [];
+  if (rule.validUntil !== null) problems.push(`rule "${spec.name}" has an expiry`);
+  if (!sameSet(rule.signers.map(signerId), spec.signers.map(signerId))) {
+    problems.push(`rule "${spec.name}" has a different signer set`);
+  }
+  if (rule.policies.length !== spec.policies.length) {
+    problems.push(
+      `rule "${spec.name}" has ${rule.policies.length} policies, expected ${spec.policies.length}`,
+    );
+    return problems;
+  }
+  const remaining = [...rule.policies];
+  for (const p of spec.policies) {
+    const at = remaining.findIndex((q) =>
+      p.kind === "threshold"
+        ? norm(q.address) === norm(directory.threshold) && q.threshold === p.threshold
+        : norm(q.address) === norm(directory.spendingLimit) &&
+          q.limit === p.limit &&
+          q.periodLedgers === p.periodLedgers,
+    );
+    if (at < 0) problems.push(`rule "${spec.name}" does not carry the intended ${p.kind} policy`);
+    else remaining.splice(at, 1);
+  }
+  return problems;
+}
+
+/**
+ * Differences between the rules found on chain and the rules the template intends.
+ * Empty means they match. A rule matches a spec only when name, scope, signers and
+ * policies all agree, and one rule on chain satisfies at most one spec, so a rule
+ * with the right name but another scope or another limit never counts as found.
+ */
 export function diffRules(
   found: readonly RuleView[],
   intended: readonly RuleSpec[],
   directory: PolicyDirectory,
 ): string[] {
   const problems: string[] = [];
+  const used = new Set<number>();
   for (const spec of intended) {
-    const rule = found.find((r) => r.name === spec.name && sameScope(r.scope, spec.scope));
-    if (!rule) {
+    const candidates = found.filter(
+      (r) => !used.has(r.id) && r.name === spec.name && sameScope(r.scope, spec.scope),
+    );
+    const exact = candidates.find((r) => ruleProblems(r, spec, directory).length === 0);
+    if (exact) {
+      used.add(exact.id);
+      continue;
+    }
+    const first = candidates[0];
+    if (first) {
+      problems.push(...ruleProblems(first, spec, directory));
+    } else if (
+      found.some((r) => r.name === spec.name) &&
+      !found.some((r) => r.name === spec.name && sameScope(r.scope, spec.scope))
+    ) {
+      problems.push(`rule "${spec.name}" exists but with another scope`);
+    } else {
       problems.push(`rule "${spec.name}" was not found`);
-      continue;
-    }
-    if (rule.validUntil !== null) problems.push(`rule "${spec.name}" has an expiry`);
-    if (!sameSet(rule.signers.map(signerId), spec.signers.map(signerId))) {
-      problems.push(`rule "${spec.name}" has a different signer set`);
-    }
-    if (rule.policies.length !== spec.policies.length) {
-      problems.push(
-        `rule "${spec.name}" has ${rule.policies.length} policies, expected ${spec.policies.length}`,
-      );
-      continue;
-    }
-    for (const p of spec.policies) {
-      const match = rule.policies.find((q) =>
-        p.kind === "threshold"
-          ? q.address === directory.threshold && q.threshold === p.threshold
-          : q.address === directory.spendingLimit &&
-            q.limit === p.limit &&
-            q.periodLedgers === p.periodLedgers,
-      );
-      if (!match) problems.push(`rule "${spec.name}" does not carry the intended ${p.kind} policy`);
     }
   }
   return problems;
@@ -198,83 +261,91 @@ export async function setupSafeTreasury(
     return out;
   };
 
-  const intended = templateRules(params.template, account);
-  const ruleIds = new Map<string, number>();
-  for (const spec of intended) {
-    const out = await call(
-      "add_context_rule",
-      [
-        scopeScVal(spec.scope),
-        xdrString(spec.name),
-        voidVal(),
-        vec(spec.signers.map(signerScVal)),
-        policiesMap(policyInstalls(spec, directory)),
-      ],
-      0,
-      `add rule ${spec.name}`,
+  let bootstrapRemoved = false;
+  try {
+    const intended = templateRules(params.template, account);
+    const ruleIds = new Map<string, number>();
+    for (const spec of intended) {
+      const out = await call(
+        "add_context_rule",
+        [
+          scopeScVal(spec.scope),
+          xdrString(spec.name),
+          voidVal(),
+          vec(spec.signers.map(signerScVal)),
+          policiesMap(policyInstalls(spec, directory)),
+        ],
+        0,
+        `add rule ${spec.name}`,
+      );
+      const id = out.returnValue
+        ? Number((scValToNative(out.returnValue) as { id: number }).id)
+        : -1;
+      if (id < 0) throw new Error(`The account did not return an id for rule ${spec.name}`);
+      ruleIds.set(spec.name, id);
+      note({ step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
+    }
+
+    const read = (): Promise<RuleView[]> =>
+      readAccountRules(server, network, directory, account, payer);
+    const afterAdd = await read();
+    const problems = diffRules(afterAdd, intended, directory);
+    if (problems.length > 0) {
+      throw new Error(
+        `The rules on chain do not match the template; rule 0 was kept: ${problems.join("; ")}`,
+      );
+    }
+    note({
+      step: "read back and compare every rule with the template",
+      detail: `${afterAdd.length} rules match`,
+    });
+
+    const governance = intended.find((s) => s.role === "governance") as RuleSpec;
+    const governanceId = ruleIds.get(governance.name) as number;
+    const proof = await call(
+      "update_context_rule_name",
+      [u32(governanceId), xdrString(governance.name)],
+      governanceId,
+      "prove the governance rule",
     );
-    const id = out.returnValue ? Number((scValToNative(out.returnValue) as { id: number }).id) : -1;
-    if (id < 0) throw new Error(`The account did not return an id for rule ${spec.name}`);
-    ruleIds.set(spec.name, id);
-    note({ step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
+    note({ step: "governance rule authorizes a real call", txHash: proof.hash });
+
+    const ledger = (await server.getLatestLedger()).sequence;
+    assertSafeToRemoveBootstrap(
+      afterAdd,
+      account,
+      { bootstrap: 0, governance: governanceId },
+      true,
+      ledger,
+    );
+    const removed = await call(
+      "remove_context_rule",
+      [u32(0)],
+      governanceId,
+      "remove the bootstrap rule",
+    );
+    bootstrapRemoved = true;
+    note({ step: "remove bootstrap rule 0 under the governance rule", txHash: removed.hash });
+
+    const finalRules = await read();
+    const findings = lintRules(finalRules, {
+      account,
+      batchContracts: params.template.batchContract ? [params.template.batchContract] : [],
+    });
+    const bad = errorsOf(findings);
+    if (bad.length > 0)
+      throw new Error(
+        `The finished treasury fails the linter: ${bad.map((f) => f.message).join("; ")}`,
+      );
+    if (finalRules.some((r) => r.scope.kind === "default"))
+      throw new Error("A Default rule is still present");
+    const finalProblems = diffRules(finalRules, intended, directory);
+    if (finalProblems.length > 0)
+      throw new Error(`The final rules differ from the template: ${finalProblems.join("; ")}`);
+    note({ step: "final read back: no Default rule, template rules intact, linter clean" });
+
+    return { account, rules: finalRules, findings: [...warnings, ...findings], steps };
+  } catch (e) {
+    throw new SetupFailed(account, steps, bootstrapRemoved, e);
   }
-
-  const read = (): Promise<RuleView[]> =>
-    readAccountRules(server, network, directory, account, payer);
-  const afterAdd = await read();
-  const problems = diffRules(afterAdd, intended, directory);
-  if (problems.length > 0) {
-    throw new Error(
-      `The rules on chain do not match the template; rule 0 was kept: ${problems.join("; ")}`,
-    );
-  }
-  note({
-    step: "read back and compare every rule with the template",
-    detail: `${afterAdd.length} rules match`,
-  });
-
-  const governance = intended.find((s) => s.role === "governance") as RuleSpec;
-  const governanceId = ruleIds.get(governance.name) as number;
-  const proof = await call(
-    "update_context_rule_name",
-    [u32(governanceId), xdrString(governance.name)],
-    governanceId,
-    "prove the governance rule",
-  );
-  note({ step: "governance rule authorizes a real call", txHash: proof.hash });
-
-  const ledger = (await server.getLatestLedger()).sequence;
-  assertSafeToRemoveBootstrap(
-    afterAdd,
-    account,
-    { bootstrap: 0, governance: governanceId },
-    true,
-    ledger,
-  );
-  const removed = await call(
-    "remove_context_rule",
-    [u32(0)],
-    governanceId,
-    "remove the bootstrap rule",
-  );
-  note({ step: "remove bootstrap rule 0 under the governance rule", txHash: removed.hash });
-
-  const finalRules = await read();
-  const findings = lintRules(finalRules, {
-    account,
-    batchContracts: params.template.batchContract ? [params.template.batchContract] : [],
-  });
-  const bad = errorsOf(findings);
-  if (bad.length > 0)
-    throw new Error(
-      `The finished treasury fails the linter: ${bad.map((f) => f.message).join("; ")}`,
-    );
-  if (finalRules.some((r) => r.scope.kind === "default"))
-    throw new Error("A Default rule is still present");
-  const finalProblems = diffRules(finalRules, intended, directory);
-  if (finalProblems.length > 0)
-    throw new Error(`The final rules differ from the template: ${finalProblems.join("; ")}`);
-  note({ step: "final read back: no Default rule, template rules intact, linter clean" });
-
-  return { account, rules: finalRules, findings: [...warnings, ...findings], steps };
 }

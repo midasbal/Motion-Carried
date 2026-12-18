@@ -12,6 +12,10 @@ export const MAX_RULE_NAME_BYTES = 20;
 export const MAX_SIGNERS_PER_RULE = 15;
 export const MAX_POLICIES_PER_RULE = 5;
 
+/** What the spending limit policy accepts: a positive limit that fits an i128, and a period of 1 to u32 max ledgers. */
+export const MAX_SPENDING_LIMIT = (1n << 127n) - 1n;
+export const MAX_PERIOD_LEDGERS = 4_294_967_295;
+
 export type Severity = "error" | "warning" | "info";
 
 export interface Finding {
@@ -100,6 +104,36 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
           );
         }
       }
+      if (p.kind === "spending-limit") {
+        if (p.limit !== undefined && p.limit <= 0n) {
+          add(
+            "limit-not-positive",
+            "error",
+            [r.id],
+            `Rule ${label} has a spending limit of ${p.limit}, which is not positive. The limit policy refuses to install it.`,
+          );
+        } else if (p.limit !== undefined && p.limit > MAX_SPENDING_LIMIT) {
+          add(
+            "limit-too-large",
+            "error",
+            [r.id],
+            `Rule ${label} has a spending limit larger than a token amount can be, which the limit policy refuses.`,
+          );
+        }
+        if (
+          p.periodLedgers !== undefined &&
+          (!Number.isInteger(p.periodLedgers) ||
+            p.periodLedgers < 1 ||
+            p.periodLedgers > MAX_PERIOD_LEDGERS)
+        ) {
+          add(
+            "period-invalid",
+            "error",
+            [r.id],
+            `Rule ${label} has a spending period of ${p.periodLedgers} ledgers; the period must be a whole number from 1 to ${MAX_PERIOD_LEDGERS}.`,
+          );
+        }
+      }
       if (p.kind === "spending-limit" && r.scope.kind !== "call") {
         add(
           "limit-not-call-contract",
@@ -148,9 +182,41 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
     }
   }
 
+  // Rule names identify rules to people and to the template check, so they must be unique.
+  const byName = new Map<string, RuleView[]>();
+  for (const r of rules) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+  for (const [name, group] of byName) {
+    if (group.length > 1) {
+      add(
+        "duplicate-rule-name",
+        "error",
+        group.map((r) => r.id),
+        `${group.length} rules are named "${name}". Rule names must be unique, or nobody can tell them apart.`,
+      );
+    }
+  }
+
   // The bypass: a signer picks the rule for each call, so any rule that can authorize
   // a token transfer without the limit makes the limit optional.
   const limited = active.filter((r) => r.scope.kind === "call" && hasLimit(r));
+  // Two limited rules for one token do not add up to one limit: signers pick the rule per call,
+  // so each rule is its own allowance and the effective limit is their sum.
+  const limitedByToken = new Map<string, RuleView[]>();
+  for (const r of limited) {
+    if (r.scope.kind !== "call") continue;
+    const key = r.scope.contract.toUpperCase();
+    limitedByToken.set(key, [...(limitedByToken.get(key) ?? []), r]);
+  }
+  for (const group of limitedByToken.values()) {
+    if (group.length > 1 && group[0]?.scope.kind === "call") {
+      add(
+        "limit-split-across-rules",
+        "error",
+        group.map((r) => r.id),
+        `${group.length} rules limit the same token (${group.map((r) => ruleLabel(r)).join(", ")}). Signers choose the rule for each call, so the real limit is the sum of their limits, not any one of them. Keep one limited rule per token.`,
+      );
+    }
+  }
   for (const l of limited) {
     if (l.scope.kind !== "call") continue;
     const token = l.scope.contract;

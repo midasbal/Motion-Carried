@@ -1,5 +1,6 @@
 import { hash } from "@stellar/stellar-sdk";
 import { concatBytes, equalBytes, fromUtf8, randomBytes, toHex, utf8 } from "../bytes.js";
+import { signingNetwork } from "../network.js";
 import type { WebAuthnApproval } from "./approvals.js";
 import { type SmartProposal, verifySmartProposal } from "./proposal.js";
 import {
@@ -250,6 +251,7 @@ export function assertionRequest(
   proposal: SmartProposal,
   params: { readonly rpId: string; readonly only?: readonly PasskeyCredential[] },
 ): AssertionRequest {
+  signingNetwork(proposal.network);
   const { digest } = verifySmartProposal(proposal);
   return {
     challenge: digest,
@@ -290,6 +292,7 @@ export async function approvalFromAssertion(
   response: AssertionResponse,
   expect: { readonly rpId: string; readonly origin: string },
 ): Promise<WebAuthnApproval> {
+  signingNetwork(proposal.network);
   const known = signers.find((s) => equalBytes(s.credentialId, response.credentialId));
   if (!known) {
     throw new Error(

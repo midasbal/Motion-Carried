@@ -1,9 +1,21 @@
-import type { Asset, Transaction } from "@stellar/stellar-sdk";
+import {
+  Address,
+  type Asset,
+  type LiquidityPoolAsset,
+  type Transaction,
+} from "@stellar/stellar-sdk";
 import type { DecodedLine, DecodedWarning, WalletCheck } from "../accounts/decode.js";
-import { shortWalletValue } from "../accounts/decode.js";
-import { describeRecipient } from "../accounts/payout.js";
+import { shortWalletValue, show } from "../accounts/decode.js";
 import { digestFingerprint } from "../accounts/proposal.js";
 import { toHex } from "../bytes.js";
+import {
+  approxTime,
+  type DecodedValue,
+  fullValue,
+  recipient,
+  recipientText,
+  short,
+} from "../format.js";
 import { type ClassicProposal, parseClassicProposal } from "./proposal.js";
 import {
   type ClassicAccountInfo,
@@ -36,12 +48,12 @@ export interface DecodedClassic {
     readonly secondsLeft?: number;
   };
   readonly sequence: { readonly value: string; readonly text: string };
+  /** The memo of the transaction. `text` is the memo as shown, or "No memo". */
+  readonly memo: { readonly type: string; readonly text: string };
   /** Our fingerprint of the transaction hash, for comparing devices. */
   readonly fingerprint: string;
   readonly walletChecks: readonly WalletCheck[];
 }
-
-const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 const assetName = (a: Asset): string =>
   a.isNative() ? "XLM" : `${a.getCode()} issued by ${short(a.getIssuer() ?? "")}`;
@@ -60,25 +72,6 @@ function fromStroops(n: bigint): string {
 
 /** An amount as the SDK prints it (seven places) without the trailing zeros. */
 const amt = (text: string): string => fromStroops(toStroops(text));
-
-function recipient(to: string): string {
-  try {
-    const r = describeRecipient(to);
-    const kind = r.kind === "contract" || r.kind === "muxed-contract" ? "contract " : "";
-    return r.muxId === undefined
-      ? `${kind}${short(r.base)}`
-      : `${kind}${short(r.base)} (muxed id ${r.muxId}, the id only labels the payment)`;
-  } catch {
-    return to;
-  }
-}
-
-const approxTime = (seconds: number): string => {
-  if (seconds < 90) return "about a minute";
-  if (seconds < 5400) return `about ${Math.round(seconds / 60)} minutes`;
-  if (seconds < 172800) return `about ${(seconds / 3600).toFixed(1)} hours`;
-  return `about ${(seconds / 86400).toFixed(1)} days`;
-};
 
 /** Time-bound expiry as a date and, when the clock is known, a wait. */
 export function describeClassicExpiry(
@@ -155,48 +148,118 @@ function simulateOptions(ops: readonly Op[], account: ClassicAccountInfo): Sim {
   return sim;
 }
 
+/** Only a plain Ed25519 key can sign an ordinary approval; hash, pre-auth and payload signers cannot. */
+const canSign = (s: { type: string }): boolean => s.type === "ed25519_public_key";
+
+const signingWeight = (signers: readonly { type: string; weight: number }[]): number =>
+  signers.filter(canSign).reduce((n, s) => n + s.weight, 0);
+
 function lockoutWarnings(sim: Sim): DecodedWarning[] {
-  const total = sim.signers.reduce((n, s) => n + s.weight, 0);
+  const total = signingWeight(sim.signers);
   const out: DecodedWarning[] = [];
   if (total < sim.thresholds.medium) {
     out.push({
       severity: "critical",
       code: "classic-locks-payments",
-      message: `After this change the signers add up to weight ${total} but payments need ${sim.thresholds.medium}. Nobody could ever sign a payment from this account again.`,
+      message: `After this change the signers that can sign add up to weight ${total} but payments need ${sim.thresholds.medium}. Nobody could ever sign a payment from this account again.`,
     });
   } else if (total < sim.thresholds.high) {
     out.push({
       severity: "critical",
       code: "classic-locks-governance",
-      message: `After this change the signers add up to weight ${total} but changing signers needs ${sim.thresholds.high}. The signer list could never be changed again.`,
+      message: `After this change the signers that can sign add up to weight ${total} but changing signers needs ${sim.thresholds.high}. The signer list could never be changed again.`,
     });
   }
   return out;
 }
 
+type Pieces = { lines: DecodedLine[]; warnings: DecodedWarning[] };
+
+const issuerValues = (...assets: readonly Asset[]): DecodedValue[] =>
+  assets.flatMap((a) =>
+    a.isNative() ? [] : [fullValue("asset-issuer", a.getIssuer() ?? "", a.getCode())],
+  );
+
+/** A trustline asset, which may be a liquidity pool share instead of an issued asset. */
+const lineName = (l: Asset | LiquidityPoolAsset): string =>
+  "isNative" in l ? assetName(l as Asset) : "a liquidity pool share";
+
+const lineValues = (l: Asset | LiquidityPoolAsset): DecodedValue[] =>
+  "isNative" in l ? issuerValues(l as Asset) : [];
+
+/** Operations that can move or lock funds in ways this product does not describe in full. */
+const DANGEROUS: Readonly<Record<string, string>> = {
+  invokeHostFunction:
+    "A smart contract call made as the treasury account. Depending on the contract it can move any asset the account holds.",
+  createClaimableBalance:
+    "Moves funds out of the account into a claimable balance that its claimants can take.",
+  manageSellOffer: "Offers to sell an asset the account holds on the exchange.",
+  manageBuyOffer: "Offers to buy an asset on the exchange, spending what the account holds.",
+  createPassiveSellOffer: "Offers to sell an asset the account holds on the exchange.",
+  liquidityPoolDeposit: "Moves funds from the account into a liquidity pool.",
+  liquidityPoolWithdraw: "Changes what the account holds in a liquidity pool.",
+  clawback: "Takes back an asset from another account.",
+  allowTrust: "Changes what another account may hold of an asset this account issues.",
+  setTrustLineFlags: "Changes what another account may do with an asset this account issues.",
+};
+
+/** Every field of an operation as text, for operations this product does not read in detail. */
+function plainOperation(op: Op): string {
+  const seen = new WeakSet<object>();
+  const text = JSON.stringify(
+    op,
+    function (this: Record<string, unknown>, key: string, value: unknown) {
+      const raw = this[key];
+      if (typeof raw === "bigint") return raw.toString();
+      if (raw instanceof Uint8Array) return toHex(raw);
+      if (raw && typeof raw === "object" && "toXDR" in raw && typeof raw.toXDR === "function") {
+        try {
+          return String((raw as { toXDR(f: string): unknown }).toXDR("base64"));
+        } catch {
+          return "(unreadable)";
+        }
+      }
+      if (value && typeof value === "object") {
+        if (seen.has(value)) return "(repeated)";
+        seen.add(value);
+      }
+      return value;
+    },
+  );
+  return text ?? op.type;
+}
+
+function hostFunctionText(op: Op): string {
+  try {
+    if (op.type !== "invokeHostFunction") return "";
+    const f = op.func;
+    if (f.type === "hostFunctionTypeInvokeContract") {
+      const c = f.invokeContract;
+      const args = c.args.map(show).join(", ") || "no arguments";
+      return `Call ${c.functionName.toString()} on ${Address.fromScAddress(c.contractAddress).toString()} with ${args}.`;
+    }
+    return `Host function of type ${f.type}.`;
+  } catch {
+    return "An unreadable host function.";
+  }
+}
+
 function describeOperation(
   op: Op,
   txSource: string,
-  into: { lines: DecodedLine[]; warnings: DecodedWarning[] },
+  into: Pieces,
   account: (ClassicAccountInfo & { sequence?: string }) | undefined,
-  depth: number,
 ): boolean {
-  const push = (kind: DecodedLine["kind"], text: string): void => {
-    into.lines.push({ depth, kind, text });
+  const push = (kind: DecodedLine["kind"], text: string, values: readonly DecodedValue[] = []) => {
+    into.lines.push({ depth: 0, kind, text, ...(values.length > 0 ? { values } : {}) });
   };
   let power = false;
-  if (op.source && op.source !== txSource) {
-    into.warnings.push({
-      severity: "warning",
-      code: "operation-other-source",
-      message: `An operation acts on behalf of ${op.source}, not on the treasury. It needs that account's own signatures.`,
-    });
-  }
   switch (op.type) {
     case "payment":
       push(
         "payout",
-        `Send ${amt(op.amount)} ${assetName(op.asset)} to ${recipient(op.destination)}.`,
+        `Send ${amt(op.amount)} ${assetName(op.asset)} to ${recipientText(op.destination)}.`,
+        [recipient(op.destination), ...issuerValues(op.asset)],
       );
       if (op.destination === txSource) {
         into.warnings.push({
@@ -210,20 +273,23 @@ function describeOperation(
       push(
         "payout",
         `Create the account ${short(op.destination)} and fund it with ${amt(op.startingBalance)} XLM.`,
+        [fullValue("account", op.destination)],
       );
       break;
     case "changeTrust":
       push(
         "governance",
         op.limit === "0.0000000" || op.limit === "0"
-          ? `Remove the trustline for ${assetName(op.line as Asset)}.`
-          : `Trust ${assetName(op.line as Asset)}${op.limit ? ` up to ${amt(op.limit)}` : ""}.`,
+          ? `Remove the trustline for ${lineName(op.line)}.`
+          : `Trust ${lineName(op.line)}${op.limit ? ` up to ${amt(op.limit)}` : ""}.`,
+        lineValues(op.line),
       );
       break;
     case "accountMerge":
       push(
         "power",
         `POWER CALL: merge this account into ${short(op.destination)}, moving its whole XLM balance and deleting it.`,
+        [recipient(op.destination)],
       );
       into.warnings.push({
         severity: "critical",
@@ -233,30 +299,60 @@ function describeOperation(
       power = true;
       break;
     case "bumpSequence":
-      push(
-        "governance",
-        `Move the account's sequence number to ${op.bumpTo}. Every other pending proposal at an earlier sequence stops working.`,
-      );
+      if (op.bumpTo === "0") {
+        push(
+          "governance",
+          "Consumes this sequence number: every other pending transaction at this or an earlier sequence stops working.",
+        );
+      } else {
+        push(
+          "governance",
+          `Move the account's sequence number to ${op.bumpTo}. Every other pending proposal at an earlier sequence stops working.`,
+        );
+        into.warnings.push({
+          severity: "warning",
+          code: "classic-bump-sequence",
+          message: `Bumping the sequence number to ${op.bumpTo} invalidates every pending proposal of this account at or below that number${account?.sequence === undefined ? "" : ` (the account is at ${account.sequence} now)`}.`,
+        });
+      }
       break;
-    case "manageData":
-      push("other", `Set the data entry "${op.name}" on the account.`);
+    case "manageData": {
+      const value = op.value;
+      if (value === undefined) {
+        push("other", `Remove the data entry "${op.name}" from the account.`);
+      } else {
+        let shown = toHex(value);
+        try {
+          shown = `"${new TextDecoder("utf-8", { fatal: true }).decode(value)}"`;
+        } catch {
+          shown = `0x${shown}`;
+        }
+        push("other", `Set the data entry "${op.name}" on the account to ${shown}.`);
+      }
       break;
+    }
     case "setOptions": {
       let any = false;
       if (op.signer) {
         any = true;
         const { key, type } = signerKey(op.signer);
         const old = account?.signers.find((s) => s.key === key);
-        const label = type === "ed25519_public_key" ? short(key) : `${type} ${short(key)}`;
+        const label = type === "ed25519_public_key" ? key : `${type} ${key}`;
+        const values = [fullValue("signer", key, type)];
         if (op.signer.weight === 0) {
-          push("governance", `Remove signer ${label}${old ? ` (weight ${old.weight})` : ""}.`);
+          push(
+            "governance",
+            `Remove signer ${label}${old ? ` (weight ${old.weight})` : ""}.`,
+            values,
+          );
         } else if (old) {
           push(
             "governance",
             `Change the weight of signer ${label} from ${old.weight} to ${op.signer.weight}.`,
+            values,
           );
         } else {
-          push("governance", `Add signer ${label} with weight ${op.signer.weight}.`);
+          push("governance", `Add signer ${label} with weight ${op.signer.weight}.`, values);
         }
       }
       if (op.masterWeight !== undefined) {
@@ -285,7 +381,9 @@ function describeOperation(
       }
       if (op.inflationDest !== undefined) {
         any = true;
-        push("other", `Set the inflation destination to ${short(op.inflationDest)}.`);
+        push("other", `Set the inflation destination to ${short(op.inflationDest)}.`, [
+          fullValue("account", op.inflationDest),
+        ]);
       }
       if (!any) push("other", "An account options operation that changes nothing.");
       power = op.signer !== undefined || op.masterWeight !== undefined || t.length > 0;
@@ -294,27 +392,55 @@ function describeOperation(
     case "pathPaymentStrictSend":
     case "pathPaymentStrictReceive":
       into.warnings.push({
-        severity: "warning",
+        severity: "critical",
         code: "classic-path-payment",
         message:
-          "A path payment converts one asset into another at market rates. Read the amounts and limits carefully.",
+          "A path payment converts one asset into another at market rates. Read the amounts, the assets and their issuers, and the limits carefully.",
       });
       push(
         "payout",
         op.type === "pathPaymentStrictSend"
-          ? `Send exactly ${amt(op.sendAmount)} ${assetName(op.sendAsset)} and deliver at least ${amt(op.destMin)} ${assetName(op.destAsset)} to ${recipient(op.destination)}.`
-          : `Deliver exactly ${amt(op.destAmount)} ${assetName(op.destAsset)} to ${recipient(op.destination)}, spending at most ${amt(op.sendMax)} ${assetName(op.sendAsset)}.`,
+          ? `Send exactly ${amt(op.sendAmount)} ${assetName(op.sendAsset)} and deliver at least ${amt(op.destMin)} ${assetName(op.destAsset)} to ${recipientText(op.destination)}.`
+          : `Deliver exactly ${amt(op.destAmount)} ${assetName(op.destAsset)} to ${recipientText(op.destination)}, spending at most ${amt(op.sendMax)} ${assetName(op.sendAsset)}.`,
+        [recipient(op.destination), ...issuerValues(op.sendAsset, op.destAsset)],
       );
       break;
-    default:
+    default: {
+      const reason = DANGEROUS[op.type];
+      const detail = op.type === "invokeHostFunction" ? hostFunctionText(op) : plainOperation(op);
       into.warnings.push({
-        severity: "warning",
-        code: "unrecognized-operation",
-        message: `The operation ${op.type} is not one this product knows how to read. Read it in the transaction before approving.`,
+        severity: "critical",
+        code: reason ? "classic-dangerous-operation" : "unrecognized-operation",
+        message: reason
+          ? `The operation ${op.type} is not described in full by this product. ${reason} Read it in the transaction before approving: ${detail}`
+          : `The operation ${op.type} is not one this product knows how to read. Read it in the transaction before approving: ${detail}`,
       });
-      push("other", `Operation ${op.type}.`);
+      push("other", `Operation ${op.type}. ${detail}`);
+      power = true;
+    }
   }
   return power;
+}
+
+function memoLine(tx: Transaction): { type: string; text: string } {
+  const m = tx.memo;
+  if (m.type === "none") return { type: "none", text: "No memo" };
+  const v = m.value;
+  if (m.type === "text") {
+    if (typeof v === "string") return { type: "text", text: `Memo (text): "${v}"` };
+    if (v instanceof Uint8Array) {
+      try {
+        return {
+          type: "text",
+          text: `Memo (text): "${new TextDecoder("utf-8", { fatal: true }).decode(v)}"`,
+        };
+      } catch {
+        return { type: "text", text: `Memo (text, not valid UTF-8): 0x${toHex(v)}` };
+      }
+    }
+  }
+  if (v instanceof Uint8Array) return { type: m.type, text: `Memo (${m.type}): 0x${toHex(v)}` };
+  return { type: m.type, text: `Memo (${m.type}): ${String(v)}` };
 }
 
 /** Describe a classic proposal from its transaction, never from text supplied with it. */
@@ -323,9 +449,20 @@ export function describeClassic(
   ctx: ClassicDecodeContext = {},
 ): DecodedClassic {
   const tx: Transaction = parseClassicProposal(proposal);
-  const into = { lines: [] as DecodedLine[], warnings: [] as DecodedWarning[] };
+  const into: Pieces = { lines: [], warnings: [] };
   const ops = tx.operations;
 
+  ops.forEach((op, i) => {
+    if (op.source && op.source !== proposal.account) {
+      into.warnings.push({
+        severity: "warning",
+        code: "operation-other-source",
+        message: `Operation ${i + 1} (${op.type}) acts on behalf of ${op.source}, not on the treasury. It needs that account's own signatures.`,
+      });
+    }
+  });
+
+  let hasPower = false;
   const payments = ops.filter((o) => o.type === "payment");
   if (ops.length > 1 && payments.length === ops.length) {
     const totals = new Map<string, bigint>();
@@ -345,7 +482,8 @@ export function describeClassic(
       into.lines.push({
         depth: 1,
         kind: "payout",
-        text: `${i + 1}. ${amt(op.amount)} ${assetName(op.asset)} to ${recipient(op.destination)}`,
+        text: `${i + 1}. ${amt(op.amount)} ${assetName(op.asset)} to ${recipientText(op.destination)}`,
+        values: [recipient(op.destination), ...issuerValues(op.asset)],
       });
       if (op.destination === proposal.account) {
         into.warnings.push({
@@ -367,29 +505,23 @@ export function describeClassic(
       });
     }
   } else {
-    for (const op of ops) describeOperation(op, proposal.account, into, ctx.account, 0);
-  }
-  let hasPower = ops.some((o) => o.type === "accountMerge");
-  if (ops.some((o) => o.type === "setOptions")) {
-    hasPower = ops.some(
-      (o) =>
-        o.type === "accountMerge" ||
-        (o.type === "setOptions" &&
-          (o.signer !== undefined ||
-            o.masterWeight !== undefined ||
-            o.lowThreshold !== undefined ||
-            o.medThreshold !== undefined ||
-            o.highThreshold !== undefined)),
-    );
+    for (const op of ops) {
+      if (describeOperation(op, proposal.account, into, ctx.account)) hasPower = true;
+    }
   }
 
   if (ctx.account && ops.some((o) => o.type === "setOptions")) {
     const sim = simulateOptions(ops, ctx.account);
     const total = sim.signers.reduce((n, s) => n + s.weight, 0);
+    const signing = signingWeight(sim.signers);
     into.lines.push({
       depth: 0,
       kind: "governance",
-      text: `After this change: ${sim.signers.length} signers, total weight ${total}, thresholds low ${sim.thresholds.low}, medium ${sim.thresholds.medium}, high ${sim.thresholds.high}.`,
+      text: `After this change: ${sim.signers.length} signers, total weight ${total}${
+        signing === total
+          ? ""
+          : ` (weight ${signing} can sign; hash, pre-authorized and payload signers cannot approve a transaction)`
+      }, thresholds low ${sim.thresholds.low}, medium ${sim.thresholds.medium}, high ${sim.thresholds.high}.`,
     });
     into.warnings.push(...lockoutWarnings(sim));
     if (
@@ -405,9 +537,12 @@ export function describeClassic(
     }
   }
 
+  const memo = memoLine(tx);
+  into.lines.push({ depth: 0, kind: "other", text: memo.text });
+
   const category = transactionCategory(tx);
   const required = ctx.account ? ctx.account.thresholds[category] : null;
-  const totalWeight = ctx.account?.signers.reduce((n, s) => n + s.weight, 0);
+  const totalWeight = ctx.account ? signingWeight(ctx.account.signers) : undefined;
   const requirement = {
     category,
     required,
@@ -435,6 +570,7 @@ export function describeClassic(
     requirement,
     expiry: describeClassicExpiry(proposal.maxTime, ctx.now),
     sequence,
+    memo,
     fingerprint,
     walletChecks: [
       {

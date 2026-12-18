@@ -87,6 +87,7 @@ export function checkRecipients(
   const refusals: string[] = [];
   const notes: RecipientNote[] = [];
   const recipients: RecipientInfo[] = [];
+  const firstSeen = new Map<string, number>();
   if (lines.length === 0) refusals.push("The payout has no recipients.");
   lines.forEach((line, i) => {
     const n = i + 1;
@@ -100,6 +101,17 @@ export function checkRecipients(
     recipients.push(info);
     if (line.amount <= 0n) {
       refusals.push(`Payment ${n} to ${short(info.input)} has an amount that is not positive.`);
+    } else if (line.amount > MAX_AMOUNT) {
+      refusals.push(`Payment ${n} to ${short(info.input)} is larger than a token amount can be.`);
+    }
+    const earlier = firstSeen.get(info.input);
+    if (earlier === undefined) firstSeen.set(info.input, n);
+    else {
+      notes.push({
+        index: i,
+        severity: "warning",
+        message: `Payment ${n} goes to the same address as payment ${earlier} (${short(info.input)}). Check that it is not entered twice by mistake.`,
+      });
     }
     if (ctx.batchContracts.includes(info.base)) {
       refusals.push(
@@ -153,8 +165,20 @@ export function splitIntoChunks<T>(items: readonly T[], size: number): T[][] {
 export const payoutTotal = (lines: readonly PayoutLine[]): bigint =>
   lines.reduce((sum, l) => sum + l.amount, 0n);
 
+/** Largest amount a token transfer can carry: the top of an i128. */
+export const MAX_AMOUNT = (1n << 127n) - 1n;
+
+/** Throws a plain error unless the amount is a positive whole number that fits an i128. */
+function assertAmount(amount: bigint, what: string): void {
+  if (typeof amount !== "bigint" || amount <= 0n) {
+    throw new Error(`${what} must be a positive amount in base units`);
+  }
+  if (amount > MAX_AMOUNT) throw new Error(`${what} is larger than a token amount can be`);
+}
+
 /** One token transfer from the treasury. */
 export function transferCall(token: string, from: string, line: PayoutLine): SmartCall {
+  assertAmount(line.amount, "The transfer amount");
   return {
     contract: token,
     function: "transfer",
@@ -169,6 +193,10 @@ export function batchTransferCall(
   from: string,
   lines: readonly PayoutLine[],
 ): SmartCall {
+  if (lines.length === 0) throw new Error("A batch needs at least one payment");
+  lines.forEach((l, i) => {
+    assertAmount(l.amount, `The amount of payment ${i + 1}`);
+  });
   return {
     contract: batch,
     function: "batch_transfer",

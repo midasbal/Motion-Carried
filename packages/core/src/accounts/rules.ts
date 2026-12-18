@@ -1,6 +1,14 @@
-import { Address, type rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Operation,
+  type rpc,
+  scValToNative,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { fromHex, toHex } from "../bytes.js";
-import { readContract } from "../chain.js";
+import { freshAccount, readContract } from "../chain.js";
+import { contractCodeOf, contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkConfig } from "../network.js";
 import { address, sym, u32, vec } from "../scval.js";
 import { type SignerRef, signerId } from "./signers.js";
@@ -72,7 +80,20 @@ export function scopeScVal(scope: Scope): xdr.ScVal {
   }
 }
 
-const sameScope = (a: Scope, b: Scope): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** Scopes compare on their meaning: addresses on their uppercase text, hashes as lowercase hex. */
+const sameScope = (a: Scope, b: Scope): boolean => {
+  const addr = (t: string): string => t.trim().toUpperCase();
+  switch (a.kind) {
+    case "default":
+      return b.kind === "default";
+    case "call":
+      return b.kind === "call" && addr(a.contract) === addr(b.contract);
+    case "create":
+      return b.kind === "create" && a.wasmHash.toLowerCase() === b.wasmHash.toLowerCase();
+    case "create-ref":
+      return b.kind === "create-ref" && addr(a.owner) === addr(b.owner) && a.tag === b.tag;
+  }
+};
 
 export { sameScope };
 
@@ -189,6 +210,46 @@ async function withPolicyParams(
   return { ...rule, policies };
 }
 
+/** The account's `ContextRuleNotFound` error code. */
+const CONTEXT_RULE_NOT_FOUND = 3000;
+
+/**
+ * One rule as the account stores it, or undefined when the id has no rule (ids of
+ * removed rules are never reused). Only the contract's own error code 3000 counts as
+ * "no such rule", read from the diagnostic events of the simulation; any other
+ * failure is raised.
+ */
+async function readRuleValue(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  account: string,
+  id: number,
+): Promise<xdr.ScVal | undefined> {
+  const tx = new TransactionBuilder(await freshAccount(server, source), {
+    fee: "1000000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: account,
+        function: "get_context_rule",
+        args: [u32(id)],
+      }),
+    )
+    .setTimeout(60)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if ("error" in sim) {
+    const text = contractErrorFromEvents(sim.events) ?? sim.error;
+    if (contractCodeOf(text) === CONTEXT_RULE_NOT_FOUND) return undefined;
+    const why = explainError(text);
+    throw new Error(`get_context_rule could not be read: ${why.message} (${why.name})`);
+  }
+  if (!sim.result) throw new Error("get_context_rule returned nothing");
+  return sim.result.retval;
+}
+
 /**
  * Every rule of an account, with the parameters of the policies this product knows.
  * Rule ids are never reused, so removed rules leave gaps; the scan stops once it has
@@ -210,13 +271,8 @@ export async function readAccountRules(
   const rules: RuleView[] = [];
   const scanLimit = count + 256;
   for (let id = 0; rules.length < count && id < scanLimit; id++) {
-    let value: xdr.ScVal;
-    try {
-      value = await readContract(server, network, source, account, "get_context_rule", [u32(id)]);
-    } catch (e) {
-      if (/ContextRuleNotFound|#3000/.test(String(e))) continue;
-      throw e;
-    }
+    const value = await readRuleValue(server, network, source, account, id);
+    if (value === undefined) continue;
     rules.push(
       await withPolicyParams(server, network, source, account, decodeContextRule(value, directory)),
     );

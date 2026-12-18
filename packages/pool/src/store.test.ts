@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openProposal, type Proposal } from "@motion-carried/core";
+import postgres from "postgres";
 import { makeWorld, T0, type World } from "./fixtures.js";
 import { PostgresStore } from "./postgres.js";
 import { SqliteStore } from "./sqlite.js";
@@ -106,9 +107,55 @@ export async function storeContract(make: () => Promise<PoolStore>): Promise<voi
     const open = await store.listOpen(3);
     assert.equal(open.length, 3);
     assert.ok(open.every((s) => s.proposal.status === "collecting"));
-    assert.equal(await store.deleteFinishedBefore(T0 + 100), 0, "not older than the cutoff");
-    assert.equal(await store.deleteFinishedBefore(T0 + 101), 1);
-    assert.equal((await store.stats()).proposals, 5);
+    // The sweep pages through every open row, oldest update first, whatever the page size.
+    const seen: string[] = [];
+    let after: { updatedAt: number; id: string } | undefined;
+    for (;;) {
+      const page = await store.listOpen(2, after);
+      if (page.length === 0) break;
+      seen.push(...page.map((s) => s.proposal.id));
+      const last = page[page.length - 1];
+      if (!last) break;
+      after = { updatedAt: last.updatedAt, id: last.proposal.id };
+    }
+    assert.equal(seen.length, 5);
+    assert.equal(new Set(seen).size, 5, "no row twice, none skipped");
+
+    // Retention: only an expired or cancelled proposal that never got an approval is pruned.
+    const lonely = entry(world, T0 + 200, "expired");
+    const approved = entry(world, T0 + 210, "expired");
+    const kept = {
+      ...approved,
+      proposal: { ...approved.proposal, approvals: [{ chunk: 0, signer: "x" }] as never },
+    };
+    await store.put(lonely, null);
+    await store.put(kept, null);
+    assert.equal(await store.pruneUnapproved(T0 + 100), 0, "not older than the cutoff");
+    assert.equal(await store.pruneUnapproved(Number.MAX_SAFE_INTEGER), 1);
+    assert.equal(await store.get(lonely.proposal.id), undefined);
+    assert.ok(await store.get(kept.proposal.id), "an approved proposal is kept");
+    assert.ok(await store.get(done.proposal.id), "an executed proposal is kept");
+    assert.equal((await store.stats()).proposals, 7);
+
+    // Lookup by transaction hash, for sent and for classic chunks.
+    const base = entry(world, T0 + 300);
+    const chunk0 = base.proposal.chunks[0];
+    if (!chunk0) throw new Error("no chunk");
+    const withTx = {
+      ...base,
+      proposal: {
+        ...base.proposal,
+        chunks: [{ ...chunk0, state: "submitted" as const, txHash: "ab".repeat(32) }],
+      },
+    };
+    await store.put(withTx, null);
+    const found = await store.findByTx("testnet", "ab".repeat(32), 5);
+    assert.deepEqual(
+      found.map((s) => s.proposal.id),
+      [withTx.proposal.id],
+    );
+    assert.equal((await store.findByTx("mainnet", "ab".repeat(32), 5)).length, 0);
+    assert.equal((await store.findByTx("testnet", "cd".repeat(32), 5)).length, 0);
   } finally {
     await store.close();
   }
@@ -143,15 +190,8 @@ test("postgres store meets the contract (runs only with POOL_TEST_DATABASE_URL s
   skip: url ? false : "no database configured",
 }, async () => {
   if (!url) return;
-  const clean = new PostgresStore(url);
-  await clean.get("00".repeat(32));
-  await clean.deleteFinishedBefore(Number.MAX_SAFE_INTEGER);
-  for (const s of await clean.listOpen(10_000))
-    await clean.put(
-      { proposal: { ...s.proposal, status: "executed" }, proof: s.proof, updatedAt: 0 },
-      s.version,
-    );
-  await clean.deleteFinishedBefore(Number.MAX_SAFE_INTEGER);
-  await clean.close();
+  const throwaway = postgres(url, { max: 1, onnotice: () => {} });
+  await throwaway`drop table if exists proposals`;
+  await throwaway.end({ timeout: 5 });
   await storeContract(async () => new PostgresStore(url));
 });

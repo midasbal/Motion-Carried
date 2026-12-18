@@ -5,7 +5,7 @@ type Json =
   null | boolean | number | string | readonly Json[] | { readonly [k: string]: Json | undefined };
 
 /**
- * Canonical JSON: object keys in code point order, no whitespace, integers only,
+ * Canonical JSON: object keys sorted by UTF-16 code unit (the order of RFC 8785), no whitespace, integers only,
  * undefined fields left out. Two clients holding the same data produce the same text,
  * which is what makes an id computed from it agree everywhere.
  */

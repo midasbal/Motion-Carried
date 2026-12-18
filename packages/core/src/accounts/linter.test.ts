@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import { type Finding, lintRules } from "./linter.js";
 import type { PolicyView, RuleView } from "./rules.js";
-import { assertSafeToRemoveBootstrap, diffRules, LockoutRefused } from "./setup.js";
+import { assertSafeToRemoveBootstrap, diffRules, LockoutRefused, SetupFailed } from "./setup.js";
 import { delegatedSigner, type SignerRef } from "./signers.js";
 import {
   checkTemplate,
@@ -247,4 +247,133 @@ test("governance that needs every signer is noted, and 4 signers get 3 and 4 by 
     ctx,
   );
   assert.ok(codes(two, "warning").includes("governance-equal-to-payout"));
+});
+
+test("two limited rules for one token and repeated rule names are errors", () => {
+  const second = rule(4, "payout XLM 2", { kind: "call", contract: TOKEN }, [
+    threshold(2),
+    limit(),
+  ]);
+  const split = lintRules([gov, payout, second], ctx).find(
+    (x) => x.code === "limit-split-across-rules",
+  );
+  assert.equal(split?.severity, "error");
+  assert.deepEqual(split?.ruleIds, [2, 4]);
+  assert.match(split?.message ?? "", /sum/);
+  // A different token with its own limit is fine.
+  const other = rule(4, "payout USD", { kind: "call", contract: contract(5) }, [
+    threshold(2),
+    limit(),
+  ]);
+  assert.ok(!codes(lintRules([gov, payout, other], ctx)).includes("limit-split-across-rules"));
+  const twin = rule(4, "payout XLM", { kind: "call", contract: contract(5) }, [
+    threshold(2),
+    limit(),
+  ]);
+  const dup = lintRules([gov, payout, twin], ctx).find((x) => x.code === "duplicate-rule-name");
+  assert.equal(dup?.severity, "error");
+  assert.deepEqual(dup?.ruleIds, [2, 4]);
+});
+
+test("a limit that is not positive or too large, and a period out of range, are errors before any deployment", () => {
+  const withLimit = (limitValue: bigint, periodLedgers: number) =>
+    rule(2, "payout XLM", { kind: "call", contract: TOKEN }, [
+      threshold(2),
+      { ...limit(), limit: limitValue, periodLedgers },
+    ]);
+  const lint = (r: RuleView) => codes(lintRules([gov, r], ctx), "error");
+  assert.deepEqual(lint(withLimit(100n, 17_280)), []);
+  assert.ok(lint(withLimit(0n, 17_280)).includes("limit-not-positive"));
+  assert.ok(lint(withLimit(-1n, 17_280)).includes("limit-not-positive"));
+  assert.ok(lint(withLimit(1n << 127n, 17_280)).includes("limit-too-large"));
+  assert.ok(lint(withLimit(100n, 0)).includes("period-invalid"));
+  assert.ok(lint(withLimit(100n, 4_294_967_296)).includes("period-invalid"));
+  const tokens = (limitValue: bigint, periodLedgers: number) => ({
+    signers: team,
+    tokens: [{ contract: TOKEN, label: "XLM", limit: limitValue, periodLedgers }],
+  });
+  assert.throws(() => checkTemplate(tokens(0n, 17_280)), /not positive/);
+  assert.throws(() => checkTemplate(tokens(5n, 0)), /period/);
+});
+
+test("a template with a repeated token, rule name or signer is refused", () => {
+  const base = { signers: team, tokens: [{ contract: TOKEN, label: "XLM", limit: 100n }] };
+  assert.throws(
+    () =>
+      checkTemplate({
+        ...base,
+        tokens: [...base.tokens, { contract: TOKEN, label: "USD", limit: 1n }],
+      }),
+    /listed twice/,
+  );
+  assert.throws(
+    () =>
+      checkTemplate({
+        ...base,
+        tokens: [...base.tokens, { contract: contract(5), label: "XLM", limit: 1n }],
+      }),
+    /named "payout XLM"/,
+  );
+  assert.throws(
+    () => checkTemplate({ ...base, signers: [...team, team[0] as SignerRef] }),
+    /twice/,
+  );
+});
+
+test("a rule is found only when name, scope, signers and policies all match", () => {
+  const params = {
+    signers: team,
+    tokens: [{ contract: TOKEN, label: "XLM", limit: 100n }],
+    batchContract: BATCH,
+  };
+  const specs = templateRules(params, ACCOUNT);
+  const found = specs.map((s, i) => specView(s, i + 1, TESTNET_POLICIES));
+  const named = (r: RuleView, patch: Partial<RuleView>) =>
+    found.map((x) => (x === r ? { ...x, ...patch } : x));
+  const pay = found.find((r) => r.name === "payout XLM") as RuleView;
+  // Same name, another scope.
+  const moved = diffRules(
+    named(pay, { scope: { kind: "call", contract: contract(9) } }),
+    specs,
+    TESTNET_POLICIES,
+  );
+  assert.match(moved.join(), /another scope/);
+  // Same name and scope, other signers.
+  const fewer = diffRules(named(pay, { signers: team.slice(0, 2) }), specs, TESTNET_POLICIES);
+  assert.match(fewer.join(), /different signer set/);
+  // Same name and scope, another limit.
+  const cheaper = diffRules(
+    named(pay, { policies: [threshold(3), { ...limit(), limit: 5n }] }),
+    specs,
+    TESTNET_POLICIES,
+  );
+  assert.match(cheaper.join(), /does not carry the intended/);
+  // One rule on chain cannot satisfy two specs.
+  const twice = diffRules(
+    [pay],
+    [specs[1] as (typeof specs)[number], specs[1] as (typeof specs)[number]],
+    TESTNET_POLICIES,
+  );
+  assert.match(twice.join(), /was not found/);
+  // Lowercase addresses and hashes still match.
+  const lower = named(pay, { scope: { kind: "call", contract: TOKEN.toLowerCase() } });
+  assert.deepEqual(diffRules(lower, specs, TESTNET_POLICIES), []);
+});
+
+test("a setup that stops after deployment names the account and keeps the cause", () => {
+  const cause = new LockoutRefused("the governance rule has not yet authorized a real call");
+  const failed = new SetupFailed(ACCOUNT, [{ step: "deploy" }], false, cause);
+  assert.equal(failed.account, ACCOUNT);
+  assert.equal(failed.cause, cause);
+  assert.equal(failed.bootstrapRemoved, false);
+  assert.equal(failed.steps.length, 1);
+  assert.match(failed.message, new RegExp(ACCOUNT));
+  assert.match(failed.message, /bootstrap rule 0 is still in place/);
+  const late = new SetupFailed(
+    ACCOUNT,
+    [],
+    true,
+    new Error("The finished treasury fails the linter."),
+  );
+  assert.doesNotMatch(late.message, /still in place/);
 });

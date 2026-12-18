@@ -107,6 +107,37 @@ export class ExecutionRefused extends Error {
   }
 }
 
+/**
+ * An entry the transaction needs has been archived (its rent ran out). The network will not run
+ * the call until the entry is restored. Restoring is a separate, paid operation; this error names
+ * what needs it and the price the simulation gave, so a person can decide.
+ */
+export class RestoreNeeded extends ExecutionRefused {
+  /** Contracts and code the transaction needs that are archived, in plain words. */
+  readonly entries: readonly string[];
+  /** Resource fee of the restore operation, in stroops, as simulated. */
+  readonly restoreFee: string;
+  constructor(entries: readonly string[], restoreFee: string) {
+    super(
+      `Part of what this call needs has been archived and must be restored first: ${entries.join(", ")}. Restoring costs about ${restoreFee} stroops.`,
+      `restore needed: ${entries.join(", ")}`,
+    );
+    this.name = "RestoreNeeded";
+    this.entries = entries;
+    this.restoreFee = restoreFee;
+  }
+}
+
+function describeArchived(keys: readonly xdr.LedgerKey[]): string[] {
+  return keys.map((k) => {
+    if (k.type === "contractCode") return `contract code ${toHex(k.contractCode.hash.value)}`;
+    if (k.type === "contractData") {
+      return `data of contract ${Address.fromScAddress(k.contractData.contract).toString()}`;
+    }
+    return `a ${k.type} entry`;
+  });
+}
+
 const withMargin = (fee: bigint): bigint =>
   (fee * BigInt(100 + RESOURCE_FEE_MARGIN_PERCENT) + 99n) / 100n;
 
@@ -164,6 +195,13 @@ export async function prepareExecution(
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
     throw new ExecutionRefused(why.message, sim.error);
   }
+  if ("restorePreamble" in sim && sim.restorePreamble?.transactionData) {
+    const footprint = sim.restorePreamble.transactionData.build().resources.footprint;
+    throw new RestoreNeeded(
+      describeArchived([...footprint.readOnly, ...footprint.readWrite]),
+      sim.restorePreamble.minResourceFee,
+    );
+  }
   const eventBytes = contractEventBytes(sim.events);
   if (eventBytes > EVENT_BYTES_LIMIT) {
     throw new ExecutionRefused(
@@ -194,28 +232,62 @@ export async function prepareExecution(
   });
 }
 
-/** Sign with the fee payer and submit. One retry if the sequence number was stale. */
+/** The network did not accept the transaction, so nothing was sent and sending again is safe. */
+export class SubmissionRefused extends Error {
+  constructor(detail: string) {
+    super(`Submission refused: ${detail}`);
+    this.name = "SubmissionRefused";
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const TRY_AGAIN_ATTEMPTS = 4;
+
+/**
+ * Sign with the fee payer and submit. The prepared transaction is never changed: every attempt signs
+ * a fresh copy. One retry on a stale sequence number, and a few on "try again later" (the network
+ * did not take the transaction, so it is safe to send it again). If the network takes it but no
+ * result shows up in time, throws TransactionUnknown: look the hash up before sending anything again.
+ */
 export async function submitExecution(
   server: rpc.Server,
   ready: ReadyToSubmit,
   payer: Keypair,
   /** Called with the transaction hash after signing and before sending, so it can be recorded first. */
-  beforeSend?: (hash: string) => void,
+  beforeSend?: (hash: string) => void | Promise<void>,
+  timing: { retryDelayMs?: number; pollAttempts?: number; pollIntervalMs?: number } = {},
 ): Promise<TxOutcome> {
   if (!isReadyToSubmit(ready)) throw new Error("Only a prepared execution can be submitted");
   assertSigningAllowed(ready.network);
-  let tx = ready.transaction;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  if (payer.publicKey() !== ready.transaction.source) {
+    throw new Error("The key that pays is not the account this transaction was prepared for");
+  }
+  const copy = (t: Transaction): Transaction =>
+    TransactionBuilder.fromXDR(t.toXDR(), ready.network.passphrase) as Transaction;
+  let tx = copy(ready.transaction);
+  let staleRetried = false;
+  for (let tries = 0; tries < TRY_AGAIN_ATTEMPTS + 1; tries++) {
     tx.sign(payer);
-    beforeSend?.(toHex(tx.hash()));
+    await beforeSend?.(toHex(tx.hash()));
     const sent = await server.sendTransaction(tx);
-    if (sent.status !== "ERROR") return waitForTransaction(server, sent.hash);
-    const text = sent.errorResult?.toXDR("base64") ?? "";
-    if (attempt === 0 && sent.errorResult?.result.type === "txBadSeq") {
-      tx = ready.withAccount(await freshAccount(server, payer.publicKey()));
+    if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
+      return waitForTransaction(server, sent.hash, timing.pollAttempts, timing.pollIntervalMs);
+    }
+    if (sent.status === "TRY_AGAIN_LATER") {
+      if (tries === TRY_AGAIN_ATTEMPTS) {
+        throw new SubmissionRefused("the network asked to try again later and did not take it");
+      }
+      await sleep(timing.retryDelayMs ?? 2000);
+      tx = copy(ready.transaction);
       continue;
     }
-    throw new Error(`Submission refused: ${text || "unknown error"}`);
+    const text = sent.errorResult?.toXDR("base64") ?? "";
+    if (!staleRetried && sent.errorResult?.result.type === "txBadSeq") {
+      staleRetried = true;
+      tx = ready.withAccount(await freshAccount(server, ready.transaction.source));
+      continue;
+    }
+    throw new SubmissionRefused(text || "unknown error");
   }
-  throw new Error("Submission failed");
+  throw new SubmissionRefused("the network did not take the transaction");
 }

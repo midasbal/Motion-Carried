@@ -26,16 +26,24 @@ npm run live:batch     # batch payout contract measured through a real smart acc
 npm run live:wallet    # a wallet-signed nested entry plus an Ed25519 approval
 npm run live:proposals # one proposal model: chunked payout, removed and re-added signers, spending limit rechecked
 npm run live:proposals-classic # the same model on a classic multisig account
+npm run live:hardening # observations the safety checks rest on (unused entries, sequence bump, token approve)
+npm run live:classic-delegate # a classic multisig account as one delegated signer of a smart treasury
 npm run live:pool      # the signature pool: separate signer processes talking only through its HTTP API
 ```
 
-The signature pool stores and relays proposals and approvals, public data only: it holds no key and never signs or pays. Clients re-verify everything it returns, so a pool that lies is refused and the worst it can do is delay. Start one locally with no configuration (testnet, data in `.motion-carried/pool.sqlite`, needs Node 22.13 or newer for the built-in SQLite):
+The signature pool stores and relays proposals and approvals, public data only: it holds no key and never signs or pays. Clients re-verify everything a pool returns that can be recomputed (the proposal id, every digest and payload, every signature, the creator's proof), so a pool cannot make a signer approve something other than what they are shown. A pool can still withhold or delay proposals, show a proposal made by someone who is not a signer (the creator proof is checked against the chain by the pool, not by the client), and call a chunk executed; a client built with a chain check (`PoolClient` option `chain`) refuses that last one. The pool itself records an execution only after reading the transaction from the chain, and a proposal's state is always decided from the chain, never from the pool's word.
+
+An approval that was shared is a bearer authorization until its expiry: anyone holding it can use it. Withdrawing or cancelling in the pool removes it from the pool, it does not unsign. Classic proposals expire after 72 hours by default and can be revoked by consuming their sequence number; smart proposals last until their ledger expiry.
+
+Start a pool locally with no configuration (testnet, data in `.motion-carried/pool.sqlite`, needs Node 22.13 or newer for the built-in SQLite):
 
 ```
 npm run pool           # http://127.0.0.1:8787, check /v1/health
 ```
 
-Set `DATABASE_URL` to use Postgres instead (hosted), `POOL_DB` for another SQLite file, `PORT` or `POOL_PORT`, and `POOL_TRUST_PROXY=1` behind a proxy. A proposal with all its approvals can be exported to one file and imported into any other pool.
+Variables: `DATABASE_URL` (Postgres, for hosting), `POOL_DB` (another SQLite file), `PORT` or `POOL_PORT`, `POOL_HOST`, `POOL_NETWORK`, and `POOL_TRUSTED_HOPS`, the number of reverse proxies in front of the pool (1 on Railway; unset when the pool is reached directly, so `X-Forwarded-For` is ignored). Proposals that ended without any approval are deleted after 30 days; executed proposals and any proposal that ever received an approval are kept. A proposal with all its approvals can be exported to one file and imported into any other pool.
+
+To host it on Railway, create a service from this repository with the Railway Postgres plugin, set the build command to `npm ci --ignore-scripts && npx tsc -b packages/pool`, the start command to `npm run pool:start`, the health check path to `/v1/health`, and the variables `NPM_CONFIG_IGNORE_SCRIPTS=true`, `RAILPACK_NODE_VERSION=22`, `DATABASE_URL` (reference the Postgres plugin's URL) and `POOL_TRUSTED_HOPS=1`. Railway sets `PORT`, and the pool then listens on all interfaces.
 
 The web app (Vite and React) is in `packages/web`:
 

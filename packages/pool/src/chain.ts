@@ -1,12 +1,16 @@
 import {
+  addressCredentials,
   type ChunkConfirmation,
   type ChunkRecord,
   confirmChunk,
   createHorizon,
   createRpc,
+  isSmartChunk,
   type NetworkConfig,
+  nonceConsumed,
   type PolicyDirectory,
   type ProposalKind,
+  parseAccountEntry,
   readClassicState,
   readSmartState,
   TESTNET_CONTRACTS,
@@ -26,8 +30,13 @@ export interface PoolChain {
   ledger(): Promise<number>;
   /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
   state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
-  /** Look a transaction up and decide whether it executed this chunk. */
+  /**
+   * Look a transaction up and decide whether it executed this chunk. Everything is read from the
+   * chain: a hash is only where to look, never a claim to believe.
+   */
   confirm(chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation>;
+  /** Whether the authorization of a smart chunk has been used on chain (its nonce is consumed). */
+  nonceUsed(chunk: ChunkRecord): Promise<boolean>;
 }
 
 export interface RpcChainOptions {
@@ -82,5 +91,12 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
     },
     confirm: (chunk, txHash) =>
       retried(() => confirmChunk({ rpc, horizon }, network, chunk, txHash)),
+    nonceUsed: async (chunk) => {
+      if (!isSmartChunk(chunk.signable)) return false;
+      const signable = chunk.signable;
+      const entry = addressCredentials(parseAccountEntry(signable));
+      if (!entry) return false;
+      return retried(() => nonceConsumed(rpc, signable.account, entry.nonce.toString()));
+    },
   };
 }

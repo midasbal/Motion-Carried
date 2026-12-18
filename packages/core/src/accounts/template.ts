@@ -177,6 +177,42 @@ export function policyInstalls(spec: RuleSpec, directory: PolicyDirectory): Poli
   );
 }
 
+/** Shapes of a template that cannot work, found without reading any rule: repeats of a token, a name or a signer. */
+function structuralFindings(params: TemplateParams, specs: readonly RuleSpec[]): Finding[] {
+  const out: Finding[] = [];
+  const refuse = (code: string, message: string): void => {
+    out.push({ code, severity: "error", ruleIds: [], message });
+  };
+  const tokens = new Set<string>();
+  for (const t of params.tokens) {
+    const key = t.contract.toUpperCase();
+    if (tokens.has(key)) {
+      refuse(
+        "duplicate-token",
+        `The token ${t.label} (${t.contract.slice(0, 8)}...) is listed twice. Each token gets one payout rule with one limit; two would let signers use both limits.`,
+      );
+    }
+    tokens.add(key);
+  }
+  const names = new Set<string>();
+  for (const s of specs) {
+    if (names.has(s.name)) {
+      refuse(
+        "duplicate-rule-name",
+        `Two rules would be named "${s.name}". Give each token its own label.`,
+      );
+    }
+    names.add(s.name);
+  }
+  const team = new Set<string>();
+  for (const s of params.signers) {
+    const id = signerId(s);
+    if (team.has(id)) refuse("duplicate-signer", "A signer is listed twice in the team.");
+    team.add(id);
+  }
+  return out;
+}
+
 /** Lint a template before anything is deployed. Warnings are returned, errors refuse. */
 export function checkTemplate(params: TemplateParams): Finding[] {
   if (params.signers.length === 0)
@@ -190,6 +226,8 @@ export function checkTemplate(params: TemplateParams): Finding[] {
     ]);
   const directory = params.policies ?? TESTNET_POLICIES;
   const specs = templateRules(params, THIS_ACCOUNT);
+  const structural = structuralFindings(params, specs);
+  if (structural.length > 0) throw new TemplateRefused(structural);
   const findings = lintRules(
     specs.map((s, i) => specView(s, i + 1, directory)),
     {

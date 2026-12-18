@@ -1,4 +1,4 @@
-import type { xdr } from "@stellar/stellar-sdk";
+import { StrKey, type xdr } from "@stellar/stellar-sdk";
 
 /**
  * Human-readable meaning of the error codes the OpenZeppelin smart account, its
@@ -295,36 +295,98 @@ const HOST_ERRORS: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-const CONTRACT_RE = /Error\(Contract, #(\d+)\)/;
+const CONTRACT_RE = /Error\(Contract, #(\d+)\)(?: raised by (C[A-Z2-7]{55}))?/;
 const HOST_RE =
   /Error\((Auth|Object|Context|Crypto|Value|Budget|Storage|WasmVm|Events|Account), (\w+)\)/;
 
 /**
+ * The batch payout contract's own error codes (contracts/batch/src/lib.rs). They are
+ * small numbers, so they collide with the codes of other contracts such as tokens;
+ * they are only named as batch codes when the raising contract is known to be one.
+ */
+const BATCH_ERRORS: ReadonlyMap<number, Entry> = new Map([
+  [1, e("EmptyBatch", "batch payout contract", "The batch has no payments.")],
+  [
+    2,
+    e(
+      "BatchTooLarge",
+      "batch payout contract",
+      "The batch has more payments than one call may carry (50).",
+    ),
+  ],
+  [
+    3,
+    e("InvalidAmount", "batch payout contract", "A payment in the batch is not a positive amount."),
+  ],
+]);
+
+/** Contracts whose codes are listed in CONTRACT_ERRORS: the account, the policies and the verifiers. */
+const KNOWN_CODE_FLOOR = 3000;
+
+/** Where in a failed simulation a contract error was raised. */
+export interface ContractErrorSite {
+  readonly code: number;
+  /** The contract whose frame logged the error, when the event names one. */
+  readonly contractId?: string;
+}
+
+/**
  * The innermost contract error recorded in the diagnostic events of a failed
- * simulation, as text `explainError` understands. The host reports a refusal
- * inside an account's `__check_auth` only as a generic Auth error; the real code
- * (a policy refusal such as 3221, say) is in the events.
+ * simulation. The host logs an error where it is raised, then only adds generic
+ * host errors (Auth, InvalidAction) as the failure unwinds through `__check_auth`
+ * and the calls above it. So the first contract error in event order is the one
+ * raised at the deepest call, and a later contract error means a caller replaced
+ * the cause with its own code; the root cause is the first.
+ */
+export function contractErrorSite(
+  events: readonly xdr.DiagnosticEvent[],
+): ContractErrorSite | undefined {
+  for (const ev of events) {
+    for (const topic of ev.event.body.v0.topics) {
+      if (topic.type === "scvError" && topic.error.type === "sceContract") {
+        const id = ev.event.contractId;
+        return {
+          code: topic.error.contractCode,
+          ...(id ? { contractId: StrKey.encodeContract(id.value) } : {}),
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The innermost contract error of a failed simulation, as text `explainError`
+ * understands: `Error(Contract, #N)`, followed by ` raised by C...` when the event
+ * names the contract, which lets small codes be told apart by their origin. The
+ * host reports a refusal inside an account's `__check_auth` only as a generic Auth
+ * error; the real code (a policy refusal such as 3221, say) is in the events.
  */
 export function contractErrorFromEvents(
   events: readonly xdr.DiagnosticEvent[],
 ): string | undefined {
-  let found: string | undefined;
-  for (const ev of events) {
-    const body = ev.event.body;
-    for (const topic of body.v0.topics) {
-      if (topic.type === "scvError" && topic.error.type === "sceContract") {
-        found = `Error(Contract, #${topic.error.contractCode})`;
-      }
-    }
-  }
-  return found;
+  const site = contractErrorSite(events);
+  if (!site) return undefined;
+  return `Error(Contract, #${site.code})${site.contractId ? ` raised by ${site.contractId}` : ""}`;
+}
+
+/** The contract error code in an error text, matched exactly, or undefined. */
+export function contractCodeOf(text: string): number | undefined {
+  const c = CONTRACT_RE.exec(text);
+  return c?.[1] === undefined ? undefined : Number(c[1]);
+}
+
+export interface ExplainOptions {
+  /** Batch payout contracts of the treasury; codes 1 to 3 raised by one of them are named as batch codes. */
+  readonly batchContracts?: readonly string[];
 }
 
 /** Explain an error message from a simulation or a transaction result. */
-export function explainError(text: string): ExplainedError {
+export function explainError(text: string, opts: ExplainOptions = {}): ExplainedError {
   const c = CONTRACT_RE.exec(text);
   if (c?.[1] !== undefined) {
     const code = Number(c[1]);
+    const raisedBy = c[2];
     const known = CONTRACT_ERRORS.get(code);
     if (known) {
       return {
@@ -334,6 +396,26 @@ export function explainError(text: string): ExplainedError {
         origin: known.origin,
         message: known.message,
       };
+    }
+    const batch = BATCH_ERRORS.get(code);
+    if (batch && code < KNOWN_CODE_FLOOR) {
+      if (raisedBy !== undefined && opts.batchContracts?.includes(raisedBy)) {
+        return {
+          kind: "contract",
+          code,
+          name: batch.name,
+          origin: batch.origin,
+          message: batch.message,
+        };
+      }
+      if (raisedBy !== undefined) {
+        return {
+          kind: "contract",
+          code,
+          name: "Unknown",
+          message: `Contract error ${code} raised by ${raisedBy}. The batch payout contract uses this code for "${batch.name}": ${batch.message} Check that the contract is the treasury's batch contract; other contracts use this code for other errors.`,
+        };
+      }
     }
     return {
       kind: "contract",

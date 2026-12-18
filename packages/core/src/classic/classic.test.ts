@@ -9,10 +9,13 @@ import {
 } from "@stellar/stellar-sdk";
 import { classicSignatureVector } from "../accounts/nested.js";
 import { loadFixture } from "../fixtures.js";
+import { TESTNET } from "../network.js";
+import { createClassicPayout, createClassicRevocation } from "../proposals/create.js";
 import {
   buildClassicProposal,
   type ClassicProposal,
   type ClassicSignature,
+  DEFAULT_CLASSIC_LIFETIME_SECONDS,
   feeBump,
   mergeClassicSignatures,
   parseClassicProposal,
@@ -217,4 +220,74 @@ test("the delegate signature vector is sorted by public key bytes", () => {
   });
   const want = keys.map((k) => Buffer.from(k.rawPublicKey()).toString("hex")).sort();
   assert.deepEqual(order, want);
+});
+
+test("the stated sequence, time bounds and network must be the ones in the transaction", () => {
+  const acct = Keypair.random().publicKey();
+  const good = buildClassicProposal({
+    account: acct,
+    accountSequence: "100",
+    operations: [Operation.bumpSequence({ bumpTo: "0" })],
+    networkPassphrase: TESTNET.passphrase,
+    minTime: 0,
+    maxTime: 2_000_000_000,
+  });
+  assert.doesNotThrow(() => parseClassicProposal(good, TESTNET.passphrase));
+  assert.throws(
+    () => parseClassicProposal({ ...good, maxTime: good.maxTime + 3600 }),
+    /expiry time is not the one/,
+  );
+  assert.throws(() => parseClassicProposal({ ...good, minTime: 5 }), /start time is not the one/);
+  assert.throws(
+    () => parseClassicProposal({ ...good, sequence: "999" }),
+    /sequence number is not the one/,
+  );
+  // Built consistently for another network, so its hash is self-consistent but it is not for this one.
+  const foreign = buildClassicProposal({
+    account: acct,
+    accountSequence: "100",
+    operations: [Operation.bumpSequence({ bumpTo: "0" })],
+    networkPassphrase: "Some Other Network ; 2026",
+    maxTime: 2_000_000_000,
+  });
+  assert.doesNotThrow(() => parseClassicProposal(foreign));
+  assert.throws(() => parseClassicProposal(foreign, TESTNET.passphrase), /another network/);
+});
+
+test("a classic proposal lasts 72 hours unless told otherwise, and a revocation consumes the sequence number", () => {
+  assert.equal(DEFAULT_CLASSIC_LIFETIME_SECONDS, 72 * 3600);
+  const acct = Keypair.random().publicKey();
+  const creator = Keypair.random().publicKey();
+  const base = {
+    account: acct,
+    creator,
+    accountSequence: "100",
+    networkPassphrase: TESTNET.passphrase,
+    network: "testnet" as const,
+    now: 1_800_000_000,
+  };
+  const pay = createClassicPayout({ ...base, lines: [{ to: creator, amount: "5" }] });
+  assert.equal(
+    (pay.chunks[0] as { signable: ClassicProposal }).signable.maxTime,
+    base.now + 72 * 3600,
+  );
+  assert.equal(pay.expiry.value, base.now + 72 * 3600);
+  const target = (pay.chunks[0] as { signable: ClassicProposal }).signable.sequence;
+  const revoke = createClassicRevocation({
+    account: acct,
+    creator,
+    sequenceToConsume: target,
+    networkPassphrase: TESTNET.passphrase,
+    network: "testnet",
+    now: base.now,
+  });
+  const r = revoke.chunks[0]?.signable as ClassicProposal;
+  assert.equal(r.sequence, target, "same sequence number as what it revokes");
+  const tx = parseClassicProposal(r, TESTNET.passphrase);
+  assert.equal(tx.operations[0]?.type, "bumpSequence");
+  assert.equal(transactionCategory(tx), "low");
+  assert.throws(
+    () => createClassicRevocation({ ...base, sequenceToConsume: "0", account: acct }),
+    /no sequence number/,
+  );
 });

@@ -1,0 +1,148 @@
+import {
+  type ActionProof,
+  applyRevalidation,
+  cancelProposal,
+  checkActionProof,
+  OPEN_STATUSES,
+  type Proposal,
+  proofSigner,
+  revalidateProposal,
+  TransitionRefused,
+  toHex,
+  withdrawApprovals,
+} from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
+import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
+import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
+
+function actionProof(v: unknown): ActionProof {
+  if (!isRecord(v) || typeof v.publicKey !== "string" || typeof v.signature !== "string") {
+    return fail(
+      "proof_required",
+      "This needs a signature from a G key, as {publicKey, signature}.",
+    );
+  }
+  return { publicKey: v.publicKey, signature: v.signature };
+}
+
+/** The signer ids a G key can be, for the approvals it could have given. */
+function idsOfKey(p: Proposal, publicKey: string, verifiers: readonly string[]): string[] {
+  if (p.kind === "classic") return [publicKey];
+  const raw = toHex(StrKey.decodeEd25519PublicKey(publicKey));
+  return [`delegated:${publicKey}`, ...verifiers.map((v) => `external:${v}:${raw}`)];
+}
+
+/**
+ * POST /v1/proposals/{id}/cancel. The creator, or any current signer of the treasury, signs the
+ * cancel message with a G key. Why any current signer: the signers control the treasury together, a
+ * proposal they no longer want should be removable by them even if its creator is gone, and cancelling
+ * moves no funds. It is also recorded who did it, so a signer cancelling others' work is visible.
+ * A signer whose key is not a G key (a passkey) can ask any other signer, or let the proposal expire.
+ * Cancelling ends the pool's record; it does not unsign. Approvals already shared stay valid until
+ * the proposal expires, and an execution the chain shows is still recorded.
+ */
+export async function cancel(ctx: PoolContext, req: Request, id: string): Promise<Response> {
+  const raw = await readBody(req);
+  const proof = actionProof(raw.proof);
+  const reason =
+    typeof raw.reason === "string" && raw.reason.length <= 200 ? raw.reason.trim() : undefined;
+  if (raw.reason !== undefined && reason === undefined) {
+    return fail("too_large", "A reason is at most 200 characters.");
+  }
+  const first = await ctx.store.get(id);
+  if (!first) return fail("not_found", "No proposal has this id.");
+  const p0 = first.proposal;
+  const check = checkActionProof("cancel", p0, proof);
+  if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
+  if (!OPEN_STATUSES.includes(p0.status)) {
+    return fail("wrong_state", `This proposal is ${p0.status}, so there is nothing to cancel.`);
+  }
+  let allowed = proof.publicKey === p0.creator;
+  if (!allowed) {
+    const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+    allowed =
+      proofSigner(
+        state,
+        p0.chunks.map((c) => c.signable),
+        { kind: "ed25519", publicKey: proof.publicKey, signature: proof.signature },
+        ctx.chain.ed25519Verifiers,
+      ) !== undefined;
+  }
+  if (!allowed) {
+    return fail(
+      "not_a_signer",
+      "Only the creator or a current signer of this treasury can cancel a proposal.",
+    );
+  }
+  const who = `${proof.publicKey.slice(0, 6)}...${proof.publicKey.slice(-4)}`;
+  const saved = await mutate(ctx, id, async (s) => {
+    if (!OPEN_STATUSES.includes(s.proposal.status)) {
+      return fail(
+        "wrong_state",
+        `This proposal is ${s.proposal.status}, so there is nothing to cancel.`,
+      );
+    }
+    try {
+      return cancelProposal(
+        s.proposal,
+        `Cancelled by ${who}${reason ? `: ${reason}` : ""}`,
+        ctx.now(),
+      );
+    } catch (e) {
+      if (e instanceof TransitionRefused) return fail("wrong_state", e.message);
+      throw e;
+    }
+  });
+  return reply(200, viewOf(ctx, saved), { etag: etagOf(saved.version) });
+}
+
+/**
+ * POST /v1/proposals/{id}/withdraw. A signer takes their own approvals out of the pool's record by
+ * signing the withdraw message with the G key behind them. Honest limit: this removes the approval
+ * from this pool. Anyone who already copied it can still use it until the proposal expires, so a
+ * withdrawal is housekeeping, not revocation. For a classic proposal the real revocation is to
+ * consume its sequence number; for a smart one it is to change the rules the proposal depends on.
+ */
+export async function withdraw(ctx: PoolContext, req: Request, id: string): Promise<Response> {
+  const raw = await readBody(req);
+  const proof = actionProof(raw.proof);
+  const signer = raw.signer;
+  if (typeof signer !== "string" || signer.length === 0 || signer.length > 400) {
+    return fail("bad_request", "Name the signer whose approval is withdrawn.");
+  }
+  const first = await ctx.store.get(id);
+  if (!first) return fail("not_found", "No proposal has this id.");
+  const p0 = first.proposal;
+  const check = checkActionProof("withdraw", p0, proof);
+  if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
+  if (!idsOfKey(p0, proof.publicKey, ctx.chain.ed25519Verifiers).includes(signer)) {
+    return fail(
+      "not_a_signer",
+      "This key is not the signer behind that approval, so it cannot withdraw it. Approvals made with a passkey cannot be withdrawn here.",
+    );
+  }
+  if (first.proof.kind === "approval" && first.proof.signer === signer) {
+    return fail(
+      "wrong_state",
+      "This approval is the creator's proof for the proposal. Cancel the proposal instead.",
+    );
+  }
+  if (!p0.approvals.some((a) => a.signer === signer)) {
+    return fail("not_found", "This signer has no approval on the proposal.");
+  }
+  const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+  const saved = await mutate(ctx, id, async (s) => {
+    if (!OPEN_STATUSES.includes(s.proposal.status)) {
+      return fail("wrong_state", `This proposal is ${s.proposal.status}.`);
+    }
+    try {
+      const t = ctx.now();
+      const p = withdrawApprovals(s.proposal, signer, t);
+      return applyRevalidation(p, revalidateProposal(p, state), t);
+    } catch (e) {
+      if (e instanceof TransitionRefused) return fail("wrong_state", e.message);
+      throw e;
+    }
+  });
+  return reply(200, viewOf(ctx, saved), { etag: etagOf(saved.version) });
+}

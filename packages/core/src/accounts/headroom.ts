@@ -134,7 +134,28 @@ export function headroomFromEvents(
   };
 }
 
-/** The enforced spends of one rule since `startLedger`, read from the policy contract's events. */
+/** Pages of 200 events one history read may take before it gives up. */
+const MAX_EVENT_PAGES = 50;
+
+/**
+ * The spending history could not be read in full: the window starts before the node's
+ * retention, or the history is longer than one read will page through. A partial total
+ * would understate what was spent, so no total is returned; callers show "unknown"
+ * or refuse.
+ */
+export class SpendingHistoryIncomplete extends Error {
+  readonly reason: "retention" | "pages";
+  constructor(reason: "retention" | "pages", detail: string) {
+    super(`The spending history is incomplete: ${detail}`);
+    this.name = "SpendingHistoryIncomplete";
+    this.reason = reason;
+  }
+}
+
+/**
+ * The enforced spends of one rule since `startLedger`, read from the policy contract's events.
+ * Throws `SpendingHistoryIncomplete` rather than return a partial list.
+ */
 export async function fetchEnforcedSpends(
   server: rpc.Server,
   p: { policy: string; account: string; ruleId: number; startLedger: number },
@@ -153,12 +174,29 @@ export async function fetchEnforcedSpends(
   ];
   const out: EnforcedSpend[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < 50; page++) {
-    const res = await server.getEvents(
-      cursor === undefined
-        ? { startLedger: p.startLedger, filters, limit: 200 }
-        : { cursor, filters, limit: 200 },
-    );
+  for (let page = 0; page < MAX_EVENT_PAGES; page++) {
+    let res: Awaited<ReturnType<typeof server.getEvents>>;
+    try {
+      res = await server.getEvents(
+        cursor === undefined
+          ? { startLedger: p.startLedger, filters, limit: 200 }
+          : { cursor, filters, limit: 200 },
+      );
+    } catch (e) {
+      if (cursor === undefined && /ledger range|oldest|retention/i.test(String(e))) {
+        throw new SpendingHistoryIncomplete(
+          "retention",
+          `ledger ${p.startLedger} is older than the events this node still holds.`,
+        );
+      }
+      throw e;
+    }
+    if (res.oldestLedger > p.startLedger) {
+      throw new SpendingHistoryIncomplete(
+        "retention",
+        `the window starts at ledger ${p.startLedger} but this node only holds events from ledger ${res.oldestLedger}.`,
+      );
+    }
     for (const ev of res.events) {
       const data = scValToNative(ev.value) as Native;
       const topicAccount = ev.topic[1] ? String(scValToNative(ev.topic[1])) : "";
@@ -169,10 +207,13 @@ export async function fetchEnforcedSpends(
         out.push({ ledger: ev.ledger, amount: BigInt(data.amount as bigint) });
       }
     }
-    if (res.events.length < 200) break;
+    if (res.events.length < 200) return out;
     cursor = res.cursor;
   }
-  return out;
+  throw new SpendingHistoryIncomplete(
+    "pages",
+    `there are more than ${MAX_EVENT_PAGES * 200} events in the window.`,
+  );
 }
 
 export interface FitResult {

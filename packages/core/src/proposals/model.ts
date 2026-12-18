@@ -9,7 +9,7 @@ import {
   parseClassicProposal,
   verifyClassicSignature,
 } from "../classic/proposal.js";
-import type { NetworkName } from "../network.js";
+import { type NetworkName, networkByName } from "../network.js";
 import { canonicalHash, canonicalJson } from "./canonical.js";
 
 export type ProposalKind = "classic" | "smart";
@@ -22,8 +22,7 @@ export type ProposalStatus =
   | "executed"
   | "partially-executed"
   | "expired"
-  | "invalidated"
-  | "refused";
+  | "invalidated";
 
 export const PROPOSAL_STATUSES: readonly ProposalStatus[] = [
   "draft",
@@ -34,18 +33,29 @@ export const PROPOSAL_STATUSES: readonly ProposalStatus[] = [
   "partially-executed",
   "expired",
   "invalidated",
-  "refused",
 ];
 
-/** Where a chunk stands. `submitted` means the transaction hash is recorded and the outcome is not. */
-export type ChunkState = "pending" | "submitted" | "executed" | "failed";
+/**
+ * Where a chunk stands.
+ * - pending: nothing is known to have been sent.
+ * - submitted: an executor sent a transaction and recorded its hash; the outcome is not known yet.
+ *   Only an executor keeps this state, in its own copy. A pool never stores it.
+ * - failed: the executor's transaction landed and failed. Kept in the executor's own copy with the
+ *   reason; it can be retried and is never terminal. A pool never stores it.
+ * - consumed: the chunk's authorization was used on chain (its nonce is gone) but no transaction has
+ *   been verified as the one that ran it. The chunk is NOT shown as paid and no one may send it
+ *   again; naming the transaction (a hint the pool verifies) turns it into executed.
+ * - executed: a transaction that carries the chunk's authorization and call was read as successful
+ *   on chain by whoever recorded it.
+ */
+export type ChunkState = "pending" | "submitted" | "executed" | "failed" | "consumed";
 
 export type Signable = SmartProposal | ClassicProposal;
 
 export interface Expiry {
   /** Smart proposals expire by ledger, classic ones by the time bound of the transaction. */
   readonly unit: "ledger" | "time";
-  /** Ledger sequence or unix seconds; 0 with unit "time" means no expiry. */
+  /** Ledger sequence or unix seconds. */
   readonly value: number;
 }
 
@@ -115,7 +125,7 @@ export interface Proposal {
   /** Unix seconds. */
   readonly createdAt: number;
   readonly expiry: Expiry;
-  /** Free text from the drafter. Never used for decoding and not part of the id. */
+  /** Free text from the drafter. Part of the id; never used for decoding. */
   readonly label?: string;
   readonly chunks: readonly ChunkRecord[];
   readonly approvals: readonly ApprovalRecord[];
@@ -124,11 +134,24 @@ export interface Proposal {
   readonly headroom?: readonly HeadroomRecord[];
 }
 
-/** What the id covers: everything fixed when the proposal is created. */
+/**
+ * What the id covers: everything fixed when the proposal is created, including the label and the
+ * creator's recorded spending check, so a relay cannot change either. The spending check is still the
+ * creator's claim; every client re-reads the chain before relying on it.
+ */
 export function immutablePart(
   p: Pick<
     Proposal,
-    "version" | "kind" | "network" | "treasury" | "creator" | "createdAt" | "expiry" | "chunks"
+    | "version"
+    | "kind"
+    | "network"
+    | "treasury"
+    | "creator"
+    | "createdAt"
+    | "expiry"
+    | "chunks"
+    | "label"
+    | "headroom"
   >,
 ): unknown {
   return {
@@ -140,6 +163,8 @@ export function immutablePart(
     createdAt: p.createdAt,
     expiry: p.expiry,
     chunks: p.chunks.map((c) => c.signable),
+    label: p.label,
+    headroom: p.headroom,
   };
 }
 
@@ -152,12 +177,7 @@ export const isClassicChunk = (s: Signable): s is ClassicProposal => "txXdr" in 
 /** Identity of one signable: the digest every signer approves, or the transaction hash. */
 export const signableId = (s: Signable): string => (isSmartChunk(s) ? s.digest : s.txHash);
 
-export const TERMINAL: readonly ProposalStatus[] = [
-  "executed",
-  "expired",
-  "invalidated",
-  "refused",
-];
+export const TERMINAL: readonly ProposalStatus[] = ["executed", "expired", "invalidated"];
 
 export const chunksExecuted = (p: Proposal): number =>
   p.chunks.filter((c) => c.state === "executed").length;
@@ -179,8 +199,9 @@ function expiryOf(kind: ProposalKind, chunks: readonly Signable[]): Expiry {
       value: Math.min(...chunks.map((c) => (c as SmartProposal).expiryLedger)),
     };
   }
-  const times = chunks.map((c) => (c as ClassicProposal).maxTime).filter((t) => t > 0);
-  return { unit: "time", value: times.length === 0 ? 0 : Math.min(...times) };
+  const times = chunks.map((c) => (c as ClassicProposal).maxTime);
+  if (times.some((t) => !(t > 0))) throw new Error("Every classic chunk needs an expiry time");
+  return { unit: "time", value: Math.min(...times) };
 }
 
 /** Create a proposal in the draft state. Every signable is verified first. */
@@ -195,7 +216,7 @@ export function newProposal(input: NewProposal): Proposal {
       treasuries.add(s.account);
     } else {
       if (!isClassicChunk(s)) throw new Error("A classic proposal holds transactions only");
-      parseClassicProposal(s);
+      parseClassicProposal(s, networkByName(input.network).passphrase);
       treasuries.add(s.account);
     }
   }
@@ -219,7 +240,7 @@ export function newProposal(input: NewProposal): Proposal {
   };
   return {
     ...base,
-    id: proposalId(base),
+    id: proposalId({ ...base, label: input.label, headroom: input.headroom }),
     ...(input.label === undefined ? {} : { label: input.label }),
     approvals: [],
     status: "draft",
@@ -228,7 +249,8 @@ export function newProposal(input: NewProposal): Proposal {
   };
 }
 
-const SECRET_KEY_PATTERN = /\bS[A-Z2-7]{55}\b/;
+/** A secret seed anywhere in the text, even glued to other characters. */
+const SECRET_KEY_PATTERN = /S[A-Z2-7]{55}/;
 
 /**
  * Check a proposal as received from anywhere: the id must be the one its signables give, every
@@ -251,7 +273,7 @@ export function verifyProposal(p: Proposal): void {
     } else {
       if (!isClassicChunk(c.signable))
         throw new Error("A classic proposal holds transactions only");
-      parseClassicProposal(c.signable);
+      parseClassicProposal(c.signable, networkByName(p.network).passphrase);
       if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
     }
   });

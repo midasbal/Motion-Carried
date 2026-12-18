@@ -1,49 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonicalJson } from "@motion-carried/core";
-import { type Loose, makeWorld, T0, type World } from "./fixtures.js";
-import { createPool, type Pool, type RuntimeLimits } from "./handlers.js";
-import { SqliteStore } from "./sqlite.js";
-
-interface Answer {
-  status: number;
-  json: Loose;
-  headers: Headers;
-}
-
-async function call(
-  pool: Pool,
-  method: string,
-  path: string,
-  body?: unknown,
-  headers: Record<string, string> = {},
-): Promise<Answer> {
-  const res = await pool.handle(
-    new Request(`http://pool.test${path}`, {
-      method,
-      headers: {
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...headers,
-      },
-      ...(body === undefined
-        ? {}
-        : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-    }),
-    { ip: "10.0.0.1" },
-  );
-  const text = await res.text();
-  return { status: res.status, json: text ? JSON.parse(text) : undefined, headers: res.headers };
-}
-
-function setup(
-  limits: Partial<RuntimeLimits> = {},
-  clock = { t: T0 },
-): { world: World; pool: Pool; store: SqliteStore; clock: { t: number } } {
-  const world = makeWorld();
-  const store = new SqliteStore(":memory:");
-  const pool = createPool({ store, chain: world.chain, now: () => clock.t, limits });
-  return { world, pool, store, clock };
-}
+import { type Loose, T0 } from "./fixtures.js";
+import { call, setup } from "./testkit.js";
 
 test("a signer creates a proposal with a message signature, and anyone can read it back", async () => {
   const { world, pool } = setup();
@@ -263,77 +222,8 @@ test("an approval proof both authenticates the creator and counts as the first a
   assert.equal(out.status, 403);
 });
 
-test("a removed signer's approval is refused, and an executed chunk is recorded only after the chain confirms it", async () => {
-  const { world, pool } = setup();
-  const { proposal, draft } = world.smartDraft();
-  const [a, b, c] = world.keys;
-  assert.ok(a && b && c);
-  await call(pool, "POST", "/v1/proposals", { draft, proof: world.proof(proposal, a) });
-  const hash = "ab".repeat(32);
-  const early = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: hash,
-  });
-  assert.equal(
-    early.status,
-    200 + 209,
-    "without approvals the pool refuses to record a payment with 409",
-  );
-  await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
-    session: world.smartSession(proposal, b),
-  });
-  await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
-    session: world.smartSession(proposal, c),
-  });
-  const badChunk = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 5,
-    txHash: hash,
-  });
-  assert.equal(badChunk.status, 400);
-  const badHash = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: "xyz",
-  });
-  assert.equal(badHash.status, 400);
-  const pending = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: hash,
-  });
-  assert.equal(pending.status, 202);
-  assert.equal(pending.json.view.proposal.chunks[0].state, "submitted");
-  assert.equal(pending.json.view.proposal.status, "executing");
-  world.chain.outcomes.set("cd".repeat(32), {
-    state: "mismatch",
-    reason: "That transaction does not carry this chunk's authorization",
-  });
-  const wrong = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: "cd".repeat(32),
-  });
-  assert.equal(wrong.status, 400);
-  assert.match(wrong.json.error.message, /does not carry/);
-  world.chain.outcomes.set(hash, { state: "executed", ledger: 123 });
-  const done = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: hash,
-  });
-  assert.equal(done.status, 200);
-  assert.equal(done.json.state, "executed");
-  assert.equal(done.json.view.proposal.status, "executed");
-  assert.equal(done.json.view.proposal.chunks[0].ledger, 123);
-  const repeat = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
-    chunk: 0,
-    txHash: hash,
-  });
-  assert.equal(repeat.status, 200);
-  const late = await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
-    session: world.smartSession(proposal, a),
-  });
-  assert.equal(late.status, 409);
-});
-
-test("a reading of a submitted chunk settles it from the chain, and a stale one is released", async () => {
-  const { world, pool, clock } = setup({ refreshSeconds: 0 });
+test("an execution is a hint: nothing is recorded until the chain shows this chunk's successful transaction", async () => {
+  const { world, pool } = setup({ refreshSeconds: 0 });
   const { proposal, draft } = world.smartDraft();
   const [a, b, c] = world.keys;
   assert.ok(a && b && c);
@@ -342,21 +232,139 @@ test("a reading of a submitted chunk settles it from the chain, and a stale one 
     await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
       session: world.smartSession(proposal, k),
     });
-  const hash = "ef".repeat(32);
-  await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, { chunk: 0, txHash: hash });
-  clock.t += 601;
-  clock.t += 1;
-  const released = await call(pool, "GET", `/v1/proposals/${proposal.id}`);
-  assert.equal(
-    released.json.proposal.chunks[0].state,
-    "pending",
-    "never reached the chain and past its deadline",
+  const path = `/v1/proposals/${proposal.id}/executions`;
+  const hash = "ab".repeat(32);
+  assert.equal((await call(pool, "POST", path, { chunk: 5, txHash: hash })).status, 400);
+  assert.equal((await call(pool, "POST", path, { chunk: 0, txHash: "xyz" })).status, 400);
+
+  // Not on the chain yet: nothing changes, and there is no "submitted" state in a pool.
+  const pending = await call(pool, "POST", path, { chunk: 0, txHash: hash });
+  assert.equal(pending.status, 202);
+  assert.equal(pending.json.state, "pending");
+  assert.equal(pending.json.settled, false);
+  assert.equal(pending.json.view.proposal.chunks[0].state, "pending");
+  assert.equal(pending.json.view.proposal.status, "ready");
+
+  // A failed transaction is reported but never stored as final.
+  world.chain.outcomes.set(hash, {
+    state: "failed",
+    reason: "The transaction failed on the network",
+  });
+  const failed = await call(pool, "POST", path, { chunk: 0, txHash: hash });
+  assert.equal(failed.status, 200);
+  assert.equal(failed.json.state, "failed");
+  assert.equal(failed.json.settled, false);
+  assert.equal(failed.json.view.proposal.chunks[0].state, "pending");
+  assert.equal(failed.json.view.proposal.status, "ready");
+
+  // A transaction that is not this chunk's is refused, whatever its hash.
+  world.chain.outcomes.set("cd".repeat(32), {
+    state: "mismatch",
+    reason: "That transaction is not this chunk's call with this chunk's authorization",
+  });
+  const wrong = await call(pool, "POST", path, { chunk: 0, txHash: "cd".repeat(32) });
+  assert.equal(wrong.status, 422);
+  assert.equal(wrong.json.error.code, "invalid_execution");
+  assert.match(wrong.json.error.message, /not an execution of this chunk/);
+
+  // A later success is recorded, even though a failure was reported before: failed to executed.
+  const good = "ef".repeat(32);
+  world.chain.outcomes.set(good, { state: "executed", ledger: 123 });
+  const done = await call(pool, "POST", path, { chunk: 0, txHash: good });
+  assert.equal(done.status, 200);
+  assert.equal(done.json.state, "executed");
+  assert.equal(done.json.settled, true);
+  assert.equal(done.json.view.proposal.status, "executed");
+  assert.equal(done.json.view.proposal.chunks[0].ledger, 123);
+  assert.equal((await call(pool, "POST", path, { chunk: 0, txHash: good })).status, 200);
+  const other = await call(pool, "POST", path, { chunk: 0, txHash: hash });
+  assert.equal(other.status, 409, "a different transaction cannot replace the recorded one");
+  const late = await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
+    session: world.smartSession(proposal, a),
+  });
+  assert.equal(late.status, 409);
+});
+
+test("execution hints have their own limits, per address and per proposal", async () => {
+  const { world, pool } = setup({ hintsPerIpPerMinute: 2, hintsPerProposalPerHour: 3 });
+  const { proposal, draft } = world.smartDraft();
+  const a = world.keys[0];
+  assert.ok(a);
+  await call(pool, "POST", "/v1/proposals", { draft, proof: world.proof(proposal, a) });
+  const path = `/v1/proposals/${proposal.id}/executions`;
+  const codes: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    codes.push((await call(pool, "POST", path, { chunk: 0, txHash: "ab".repeat(32) })).status);
+  }
+  assert.deepEqual(codes, [202, 202, 429]);
+  assert.equal(world.chain.lookups.length, 2, "a refused hint costs no chain read");
+  const elsewhere = await pool.handle(
+    new Request(`http://pool.test${path}`, {
+      method: "POST",
+      body: JSON.stringify({ chunk: 0, txHash: "ab".repeat(32) }),
+    }),
+    { ip: "10.0.0.2" },
   );
-  await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, { chunk: 0, txHash: hash });
-  world.chain.outcomes.set(hash, { state: "executed", ledger: 77 });
-  clock.t += 1;
-  const settled = await call(pool, "GET", `/v1/proposals/${proposal.id}`);
-  assert.equal(settled.json.proposal.status, "executed");
+  assert.equal(elsewhere.status, 202);
+  const capped = await pool.handle(
+    new Request(`http://pool.test${path}`, {
+      method: "POST",
+      body: JSON.stringify({ chunk: 0, txHash: "ab".repeat(32) }),
+    }),
+    { ip: "10.0.0.3" },
+  );
+  assert.equal(capped.status, 429, "the proposal's own budget is spent for everyone");
+});
+
+test("the sweep finds a classic transaction that someone else sent, and an authorization used on chain is consumed, not paid", async () => {
+  const { world, pool } = setup({ refreshSeconds: 0 });
+  const [a, b] = world.keys;
+  assert.ok(a && b);
+  const classic = world.classicDraft();
+  await call(pool, "POST", "/v1/proposals", {
+    draft: classic.draft,
+    proof: world.proof(classic.proposal, a),
+  });
+  await call(pool, "POST", `/v1/proposals/${classic.proposal.id}/approvals`, {
+    session: world.classicSession(classic.proposal, a),
+  });
+  const chunkHash = (classic.proposal.chunks[0] as unknown as { signable: { txHash: string } })
+    .signable.txHash;
+  world.chain.outcomes.set(chunkHash, { state: "executed", ledger: 9 });
+  await pool.sweep();
+  const found = await call(pool, "GET", `/v1/proposals/${classic.proposal.id}`);
+  assert.equal(found.json.proposal.status, "executed");
+  assert.equal(found.json.proposal.chunks[0].txHash, chunkHash);
+
+  const smart = world.smartDraft(T0 + 5);
+  await call(pool, "POST", "/v1/proposals", {
+    draft: smart.draft,
+    proof: world.proof(smart.proposal, a),
+  });
+  await call(pool, "POST", `/v1/proposals/${smart.proposal.id}/approvals`, {
+    session: world.smartSession(smart.proposal, b),
+  });
+  world.chain.used.add(
+    (smart.proposal.chunks[0] as unknown as { signable: { digest: string } }).signable.digest,
+  );
+  await pool.sweep();
+  const used = await call(pool, "GET", `/v1/proposals/${smart.proposal.id}`);
+  assert.equal(used.json.proposal.chunks[0].state, "consumed");
+  assert.notEqual(used.json.proposal.status, "executed", "never shown as paid");
+  assert.notEqual(used.json.proposal.status, "expired");
+  const hash = "77".repeat(32);
+  world.chain.outcomes.set(hash, { state: "executed", ledger: 11 });
+  const resolved = await call(pool, "POST", `/v1/proposals/${smart.proposal.id}/executions`, {
+    chunk: 0,
+    txHash: hash,
+  });
+  assert.equal(resolved.json.view.proposal.status, "executed");
+  const byTx = await call(pool, "GET", `/v1/transactions/${hash}`);
+  assert.deepEqual(
+    byTx.json.items.map((i: Loose) => i.id),
+    [smart.proposal.id],
+  );
+  assert.equal((await call(pool, "GET", "/v1/transactions/nope")).status, 400);
 });
 
 test("listing is by treasury, newest first, filterable, paged by cursor and cheap to poll", async () => {

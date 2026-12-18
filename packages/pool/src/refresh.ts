@@ -1,0 +1,88 @@
+import {
+  applyRevalidation,
+  type ChunkRecord,
+  isClassicChunk,
+  isSmartChunk,
+  markConsumed,
+  OPEN_STATUSES,
+  PoolError,
+  type Proposal,
+  revalidateProposal,
+  settleChunk,
+} from "@motion-carried/core";
+import { chainCall, mutate, type PoolContext, sameProposal } from "./context.js";
+import { StoreConflict, type StoredProposal } from "./store.js";
+
+/** The one chunk of a classic proposal that can run next: sequence numbers fix the order. */
+const firstOpenChunk = (p: Proposal): ChunkRecord | undefined =>
+  p.chunks.find((c) => c.state !== "executed");
+
+/**
+ * Bring one open proposal in line with the chain, at most every few seconds unless forced.
+ * Order matters: read the treasury first, then look for what has already happened on chain
+ * (a classic chunk's transaction, a smart chunk's used authorization), and only then revalidate.
+ * Revalidating first could judge a classic proposal invalid because its sequence number moved
+ * when the payment itself was what moved it.
+ *
+ * Only a network that cannot be read is tolerated (the stored answer is served and nothing
+ * changes). Any other failure is a fault in the pool and surfaces.
+ */
+export async function refresh(
+  ctx: PoolContext,
+  s0: StoredProposal,
+  force = false,
+): Promise<StoredProposal> {
+  const p0 = s0.proposal;
+  if (!OPEN_STATUSES.includes(p0.status)) return s0;
+  const t = ctx.now();
+  if (!force && t - (ctx.refreshed.get(p0.id) ?? 0) < ctx.lim.refreshSeconds) return s0;
+  ctx.refreshed.set(p0.id, t);
+  if (ctx.refreshed.size > 5000)
+    for (const [k, v] of ctx.refreshed) if (t - v > 3600) ctx.refreshed.delete(k);
+  try {
+    return await mutate(ctx, p0.id, async (s) => {
+      let p = s.proposal;
+      const state = await chainCall(() => ctx.chain.state(p.kind, p.treasury));
+      p = await discover(ctx, p, t);
+      p = applyRevalidation(p, revalidateProposal(p, state), t);
+      return sameProposal(p, s.proposal) ? undefined : p;
+    });
+  } catch (e) {
+    if (e instanceof PoolError && e.code === "chain_unavailable") return s0;
+    if (e instanceof StoreConflict) return s0;
+    if (e instanceof PoolError && e.code === "wrong_state") return s0;
+    throw e;
+  }
+}
+
+/** Find out from the chain what has happened to chunks nobody told the pool about. */
+async function discover(ctx: PoolContext, p0: Proposal, t: number): Promise<Proposal> {
+  let p = p0;
+  const next = firstOpenChunk(p);
+  if (!next) return p;
+  if (isClassicChunk(next.signable)) {
+    // A classic chunk is one transaction whose hash is fixed, so look it up.
+    if (p.approvals.length === 0) return p;
+    const conf = await chainCall(() =>
+      ctx.chain.confirm(next, (next.signable as { txHash: string }).txHash),
+    );
+    if (conf.state === "executed") {
+      p = settleChunk(
+        p,
+        next.index,
+        { ok: true, txHash: (next.signable as { txHash: string }).txHash, ledger: conf.ledger },
+        t,
+      );
+    }
+    return p;
+  }
+  // A smart chunk's transaction is not known in advance, but using its authorization leaves a
+  // mark on chain. A used authorization with no verified transaction is "consumed": it is not
+  // shown as paid, and a verified hash (a hint, or a lookup) turns it into executed.
+  if (p.approvals.length === 0) return p;
+  for (const c of p.chunks) {
+    if (c.state !== "pending" || !isSmartChunk(c.signable)) continue;
+    if (await chainCall(() => ctx.chain.nonceUsed(c))) p = markConsumed(p, c.index, t);
+  }
+  return p;
+}

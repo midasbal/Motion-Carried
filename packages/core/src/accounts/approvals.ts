@@ -1,6 +1,8 @@
 import { authorizeEntry, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import { fromBase64, fromHex, fromUtf8, toHex } from "../bytes.js";
-import { networkByName } from "../network.js";
+import type { ClassicAccountInfo } from "../classic/threshold.js";
+import { networkByName, signingNetwork } from "../network.js";
+import { compareBytes } from "../scval.js";
 import { signaturePayload } from "./digest.js";
 import {
   buildNestedEntry,
@@ -79,6 +81,7 @@ export function approvalSigner(a: Approval): SignerRef {
  * handed in from outside.
  */
 export function signEd25519(p: SmartProposal, keypair: Keypair, verifier: string): Ed25519Approval {
+  signingNetwork(p.network);
   const v = verifySmartProposal(p);
   return {
     kind: "ed25519",
@@ -99,8 +102,8 @@ export async function signDelegated(
   keypair: Keypair,
   opts: DelegateOptions = {},
 ): Promise<DelegatedApproval> {
+  const network = signingNetwork(p.network);
   const v = verifySmartProposal(p);
-  const network = networkByName(p.network);
   const expiry = opts.expiryLedger ?? p.expiryLedger;
   const entry = buildNestedEntry({
     delegate: keypair.publicKey(),
@@ -123,8 +126,8 @@ export async function signDelegatedAsClassic(
   keypairs: readonly Keypair[],
   opts: DelegateOptions = {},
 ): Promise<DelegatedApproval> {
+  const network = signingNetwork(p.network);
   const v = verifySmartProposal(p);
-  const network = networkByName(p.network);
   const expiry = opts.expiryLedger ?? p.expiryLedger;
   const entry = buildNestedEntry({
     delegate: classicAccount,
@@ -170,8 +173,8 @@ export async function signDelegatedWithWallet(
   wallet: WalletAuthEntrySigner,
   opts: DelegateOptions = {},
 ): Promise<DelegatedApproval> {
+  const network = signingNetwork(p.network);
   const v = verifySmartProposal(p);
-  const network = networkByName(p.network);
   const expiry = opts.expiryLedger ?? p.expiryLedger;
   const entry = buildNestedEntry({
     delegate,
@@ -227,18 +230,50 @@ function readKeySignatures(value: xdr.ScVal): { publicKey: Uint8Array; signature
   });
 }
 
+export interface VerifyOptions {
+  /**
+   * The classic account record (as Horizon returns it) of a delegate that is a G
+   * account. With it, a classic multisig delegate is also checked for membership
+   * and weight: every key must be a signer of the account, and the weights must
+   * reach the account's MEDIUM threshold. Without it only the cryptography is
+   * checked and the threshold is left to the enforcing simulation.
+   */
+  readonly classicAccount?: ClassicAccountInfo;
+}
+
 /**
- * Check one approval against the proposal without the network. Ed25519 and
- * delegated approvals are verified cryptographically. For a delegate that is a
- * classic multisig account, every signature present is checked, but whether they
- * reach the account's own threshold is decided by the network at execution.
+ * Check one approval against the proposal without the network. Ed25519, passkey
+ * and delegated approvals are verified cryptographically.
+ *
+ * A delegate that is a G address signs in one of two ways. A plain key signs with
+ * exactly one signature whose key is the address itself. Anything else is a
+ * classic multisig account: its signature value is a vector of
+ * `{public_key, signature}` maps, and EACH signature is verified here against its
+ * own key and the entry's signature payload. Empty vectors, duplicate keys,
+ * unsorted keys (the host requires strictly ascending keys) and keys that are not
+ * 32 byte Ed25519 keys are refused.
+ *
+ * Threshold of a classic multisig delegate: the host checks the collected weights
+ * against the account's MEDIUM threshold, observed on testnet with thresholds
+ * (low 1, medium 2, high 3): one weight 1 key is refused, two keys are accepted.
+ * When the caller passes `classicAccount` this function applies the same rule
+ * (keys must be signers of the account, weights sum to at least medium). Without
+ * it, whether the keys reach the threshold is decided by the network at
+ * execution, which the enforcing simulation reports before anything is submitted.
  */
-export async function verifyApproval(p: SmartProposal, a: Approval): Promise<ApprovalCheck> {
+export async function verifyApproval(
+  p: SmartProposal,
+  a: Approval,
+  opts: VerifyOptions = {},
+): Promise<ApprovalCheck> {
   const v = verifySmartProposal(p);
   const network = networkByName(p.network);
   if (a.kind === "ed25519") {
-    const key = keypairFromRaw(fromHex(a.publicKey));
-    return key.verify(v.digest, fromHex(a.signature))
+    const raw = fromHex(a.publicKey);
+    const sig = fromHex(a.signature);
+    if (raw.length !== 32 || sig.length !== 64)
+      return bad("The key or signature has the wrong size");
+    return keypairFromRaw(raw).verify(v.digest, sig)
       ? { valid: true }
       : bad("The signature does not match the digest");
   }
@@ -280,16 +315,42 @@ export async function verifyApproval(p: SmartProposal, a: Approval): Promise<App
   }
   if (sigs.length === 0) return bad("The nested entry carries no signature");
   const payload = signaturePayload(entry, expiry, network.passphrase);
+  const seen = new Set<string>();
+  let previous: Uint8Array | undefined;
   for (const s of sigs) {
-    const ok = keypairFromRaw(s.publicKey).verify(payload, s.signature);
-    if (!ok) return bad("A signature in the nested entry does not verify");
+    if (s.publicKey.length !== 32 || s.signature.length !== 64) {
+      return bad("A signature in the nested entry has a key or signature of the wrong size");
+    }
+    const keyId = toHex(s.publicKey);
+    if (seen.has(keyId)) return bad("The same key signed the nested entry twice");
+    seen.add(keyId);
+    if (previous && compareBytes(previous, s.publicKey) >= 0) {
+      return bad("The keys in the nested entry are not in ascending order");
+    }
+    previous = s.publicKey;
+    if (!keypairFromRaw(s.publicKey).verify(payload, s.signature)) {
+      return bad("A signature in the nested entry does not verify");
+    }
   }
-  if (
-    a.address.startsWith("G") &&
-    (sigs.length !== 1 ||
-      keypairFromRaw((sigs[0] as { publicKey: Uint8Array }).publicKey).publicKey() !== a.address)
-  ) {
-    return bad("A G address delegate must sign with its own key");
+  if (!a.address.startsWith("G")) return { valid: true };
+  const first = sigs[0] as { publicKey: Uint8Array };
+  const plainKey = sigs.length === 1 && keypairFromRaw(first.publicKey).publicKey() === a.address;
+  if (plainKey) return { valid: true };
+  // A classic multisig delegate: the account's own signers and thresholds decide.
+  const account = opts.classicAccount;
+  if (!account) return { valid: true };
+  if (account.id !== a.address) return bad("The classic account record is for another account");
+  let weight = 0;
+  for (const s of sigs) {
+    const key = keypairFromRaw(s.publicKey).publicKey();
+    const signer = account.signers.find((x) => x.key === key && x.type === "ed25519_public_key");
+    if (!signer) return bad(`The key ${key} is not a signer of ${a.address}`);
+    weight += signer.weight;
+  }
+  if (weight < account.thresholds.medium) {
+    return bad(
+      `The keys carry a weight of ${weight}, below the medium threshold of ${account.thresholds.medium} that ${a.address} needs`,
+    );
   }
   return { valid: true };
 }

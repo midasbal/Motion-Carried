@@ -97,7 +97,7 @@ export function Decode({
       {decoded.warnings
         .filter((w) => w.severity === "critical")
         .map((w) => (
-          <div key={w.code} className="warn">
+          <div key={`${w.code}:${w.message}`} className="warn">
             {w.message}
           </div>
         ))}
@@ -113,7 +113,7 @@ export function Decode({
       {decoded.warnings
         .filter((w) => w.severity === "warning")
         .map((w) => (
-          <div key={w.code} className="warn">
+          <div key={`${w.code}:${w.message}`} className="warn">
             {w.message}
           </div>
         ))}

@@ -9,9 +9,11 @@ import {
   isOpenStatus,
   type ListPage,
   type ListQuery,
+  type OpenCursor,
   type PoolStore,
   StoreConflict,
   type StoredProposal,
+  txColumn,
 } from "./store.js";
 
 interface Row {
@@ -60,6 +62,9 @@ export class PostgresStore implements PoolStore {
       await this
         .sql`create index if not exists proposals_by_treasury on proposals (network, treasury, created_at desc, id desc)`;
       await this.sql`create index if not exists proposals_open on proposals (open, updated_at)`;
+      await this.sql`alter table proposals add column if not exists txs text not null default ''`;
+      await this
+        .sql`alter table proposals add column if not exists approvals integer not null default 0`;
     })();
     return this.ready;
   }
@@ -84,15 +89,16 @@ export class PostgresStore implements PoolStore {
     const proof = canonicalJson(entry.proof);
     if (expectedVersion === null) {
       const res = await this.sql`
-        insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof)
-        values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof})
+        insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals)
+        values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof}, ${txColumn(p)}, ${p.approvals.length})
         on conflict (id) do nothing`;
       if (res.count !== 1) throw new StoreConflict();
       return 1;
     }
     const res = await this.sql`
       update proposals set status = ${p.status}, open = ${open}, updated_at = ${entry.updatedAt},
-        version = version + 1, proposal = ${body}, proof = ${proof}
+        version = version + 1, proposal = ${body}, proof = ${proof}, txs = ${txColumn(p)},
+        approvals = greatest(approvals, ${p.approvals.length})
       where id = ${p.id} and version = ${expectedVersion}`;
     if (res.count !== 1) throw new StoreConflict();
     return expectedVersion + 1;
@@ -123,11 +129,28 @@ export class PostgresStore implements PoolStore {
     return Number(rows[0]?.n ?? 0);
   }
 
-  async listOpen(limit: number): Promise<readonly StoredProposal[]> {
+  async listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]> {
     await this.init();
-    const rows = await this.sql<
-      Row[]
-    >`select proposal, proof, version, updated_at from proposals where open = 1 order by updated_at asc limit ${limit}`;
+    const rows = await this.sql<Row[]>`
+      select proposal, proof, version, updated_at from proposals
+      where open = 1
+        ${after ? this.sql`and (updated_at > ${after.updatedAt} or (updated_at = ${after.updatedAt} and id > ${after.id}))` : this.sql``}
+      order by updated_at asc, id asc
+      limit ${limit}`;
+    return rows.map(toStored);
+  }
+
+  async findByTx(
+    network: NetworkName,
+    hash: string,
+    limit: number,
+  ): Promise<readonly StoredProposal[]> {
+    await this.init();
+    const rows = await this.sql<Row[]>`
+      select proposal, proof, version, updated_at from proposals
+      where network = ${network} and position(${` ${hash} `} in txs) > 0
+      order by created_at desc, id desc
+      limit ${limit}`;
     return rows.map(toStored);
   }
 
@@ -139,9 +162,10 @@ export class PostgresStore implements PoolStore {
     return { proposals: Number(rows[0]?.n ?? 0), open: Number(rows[0]?.o ?? 0) };
   }
 
-  async deleteFinishedBefore(time: number): Promise<number> {
+  async pruneUnapproved(time: number): Promise<number> {
     await this.init();
-    const res = await this.sql`delete from proposals where open = 0 and updated_at < ${time}`;
+    const res = await this
+      .sql`delete from proposals where open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ${time}`;
     return res.count;
   }
 

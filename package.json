@@ -10,7 +10,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.12 <25"
+    "node": ">=22.13 <25"
   },
   "workspaces": [
     "packages/*"
@@ -30,6 +30,8 @@
     "live:wallet": "tsc -b && node scripts/dist/live/wallet-signing.js",
     "live:proposals": "tsc -b && node scripts/dist/live/proposals.js",
     "live:proposals-classic": "tsc -b && node scripts/dist/live/proposals-classic.js",
+    "live:hardening": "tsc -b && node scripts/dist/live/hardening.js",
+    "live:classic-delegate": "tsc -b && node scripts/dist/live/classic-delegate.js",
     "live:pool": "tsc -b && node scripts/dist/live/pool.js",
     "live:batch": "tsc -b && node scripts/dist/live/batch.js",
     "live:browser": "tsc -b && node scripts/dist/live/lab-browser.js",

@@ -1,3 +1,27 @@
+/**
+ * THE POOL'S WIRE FORMAT, in one place. JSON over HTTP; every answer is verified by the client
+ * (verify.ts) and none is trusted. Errors are `{ error: { code, message, details? } }` with the
+ * HTTP status of POOL_ERROR_STATUS.
+ *
+ *   GET  /v1/health                          PoolHealth
+ *   POST /v1/proposals                       CreateRequest        -> PoolProposal (201, or 200 if known)
+ *   GET  /v1/proposals?treasury=&status=&limit=&cursor=   -> PoolList      (status: a list of statuses or "open")
+ *   GET  /v1/proposals/{id}                  -> PoolProposal      (ETag; If-None-Match gives 304)
+ *   POST /v1/proposals/{id}/approvals        ApprovalsRequest     -> PoolProposal
+ *   POST /v1/proposals/{id}/executions       ExecutionRequest     -> ExecutionResult   (a hint, see below)
+ *   POST /v1/proposals/{id}/cancel           CancelRequest        -> PoolProposal
+ *   POST /v1/proposals/{id}/withdraw         WithdrawRequest      -> PoolProposal
+ *   GET  /v1/transactions/{hash}             -> PoolList          (proposals with a chunk behind this transaction)
+ *
+ * An execution is never taken on a caller's word. POST .../executions is a hint: the pool reads
+ * the transaction from the chain itself and records the chunk as executed only when the chain
+ * shows a successful transaction that carries this chunk's authorization (smart) or is this
+ * chunk's transaction (classic). Anything else changes nothing.
+ *
+ * A signature on cancel or withdraw proves control of a G key and nothing more. An approval that
+ * was shared is a bearer authorization until its expiry: cancelling or withdrawing removes it from
+ * this pool, it does not unsign it.
+ */
 import type { NetworkName } from "../network.js";
 import type {
   ApprovalSession,
@@ -79,6 +103,25 @@ export interface ExecutionRequest {
   readonly txHash: string;
 }
 
+/** A G key's signature over the cancel or withdraw message (proof.ts). */
+export interface ActionProof {
+  readonly publicKey: string;
+  readonly signature: string;
+}
+
+/** Cancel: the creator or any current signer, by message signature with a G key. */
+export interface CancelRequest {
+  readonly proof: ActionProof;
+  readonly reason?: string;
+}
+
+/** Withdraw: the approver, by message signature with the G key behind their approval. */
+export interface WithdrawRequest {
+  /** The signer id of the approval to remove. */
+  readonly signer: string;
+  readonly proof: ActionProof;
+}
+
 /** A proposal with the server's view of it. Clients verify all of it and trust none of it. */
 export interface PoolProposal {
   readonly proposal: Proposal;
@@ -121,8 +164,15 @@ export interface PoolHealth {
 }
 
 export interface ExecutionResult {
+  /** True when this answer recorded the chunk as executed (or it already was, by this transaction). */
   readonly settled: boolean;
+  /**
+   * What the chain shows about the transaction: executed, failed (the transaction ran and failed;
+   * nothing is recorded), or pending (not seen yet; ask again later).
+   */
   readonly state: "executed" | "failed" | "pending";
+  /** Why, in a sentence, when the state is failed or pending. Never stored. */
+  readonly reason?: string;
   readonly view: PoolProposal;
 }
 
@@ -136,6 +186,7 @@ export type PoolErrorCode =
   | "too_large"
   | "invalid_proposal"
   | "invalid_approval"
+  | "invalid_execution"
   | "rate_limited"
   | "chain_unavailable"
   | "internal";
@@ -150,6 +201,7 @@ export const POOL_ERROR_STATUS: Readonly<Record<PoolErrorCode, number>> = {
   too_large: 413,
   invalid_proposal: 422,
   invalid_approval: 422,
+  invalid_execution: 422,
   rate_limited: 429,
   chain_unavailable: 503,
   internal: 500,

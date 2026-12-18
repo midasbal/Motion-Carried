@@ -17,6 +17,8 @@ import {
   applyRevalidation,
   beginChunk,
   cancelProposal,
+  markConsumed,
+  nextChunk,
   openProposal,
   releaseChunk,
   settleChunk,
@@ -25,6 +27,7 @@ import {
 import {
   type ApprovalData,
   addApprovalSession,
+  chunksExecuted,
   newProposal,
   type Proposal,
   parseProposal,
@@ -123,9 +126,18 @@ async function smartProposal(chunks = 2): Promise<Proposal> {
   return openProposal(made, NOW);
 }
 
-test("the id is deterministic, ignores the label and key order, and refuses tampering", async () => {
+test("the id is deterministic and covers the label and every chunk, and tampering is refused", async () => {
   const a = await smartProposal();
-  const b = newProposal({
+  const same = newProposal({
+    kind: "smart",
+    network: "testnet",
+    creator: PAYEE,
+    createdAt: NOW,
+    chunks: a.chunks.map((c) => c.signable),
+    label: "June payouts",
+  });
+  assert.equal(a.id, same.id);
+  const relabelled = newProposal({
     kind: "smart",
     network: "testnet",
     creator: PAYEE,
@@ -133,7 +145,8 @@ test("the id is deterministic, ignores the label and key order, and refuses tamp
     chunks: a.chunks.map((c) => c.signable),
     label: "another label",
   });
-  assert.equal(a.id, b.id);
+  assert.notEqual(a.id, relabelled.id, "a relay cannot rename a proposal");
+  assert.throws(() => verifyProposal({ ...a, label: "Payroll" }), /id does not match/);
   assert.match(a.id, /^[0-9a-f]{64}$/);
   assert.equal(
     canonicalJson({ b: 1, a: { d: 2, c: [3, undefined] } }),
@@ -387,7 +400,7 @@ test("lifecycle: chunks run in order, never twice, and a partial run stays parti
   verifyProposal(p);
 });
 
-test("a refused first chunk makes the proposal refused, and a draft cannot be executed", async () => {
+test("a chunk that failed or was released is never final: the proposal goes back to ready and can be retried", async () => {
   let p = await smartProposal(2);
   const draft = newProposal({
     kind: "smart",
@@ -402,12 +415,15 @@ test("a refused first chunk makes the proposal refused, and a draft cannot be ex
   p = await addApprovalSession(p, session(p, b), { now: NOW });
   p = applyRevalidation(p, revalidateProposal(p, state([rule(keys)])), NOW);
   p = beginChunk(p, 0, { txHash: "aa", at: NOW, validUntil: NOW + 130 });
-  p = settleChunk(p, 0, { ok: false, reason: "contract error" }, NOW + 1);
-  assert.equal(p.status, "refused");
-  assert.throws(
-    () => beginChunk(p, 0, { txHash: "bb", at: NOW, validUntil: NOW }),
-    TransitionRefused,
-  );
+  p = settleChunk(p, 0, { ok: false, reason: "contract error", txHash: "aa" }, NOW + 1);
+  assert.equal(p.status, "ready", "a failure is not terminal");
+  assert.equal(p.chunks[0]?.state, "failed");
+  assert.equal(p.chunks[0]?.failure, "contract error");
+  // Retried, and a later success is recorded: failed to executed is allowed.
+  p = beginChunk(p, 0, { txHash: "bb", at: NOW + 2, validUntil: NOW + 132 });
+  p = settleChunk(p, 0, { ok: true, txHash: "bb", ledger: 20 }, NOW + 3);
+  assert.equal(p.chunks[0]?.state, "executed");
+  assert.equal(p.chunks[0]?.failure, undefined);
   // A chunk that never reached the network can be released and sent again.
   let q = await smartProposal(1);
   q = await addApprovalSession(q, session(q, a), { now: NOW });
@@ -419,6 +435,52 @@ test("a refused first chunk makes the proposal refused, and a draft cannot be ex
   assert.equal(q.chunks[0]?.txHash, undefined);
   q = beginChunk(q, 0, { txHash: "bb", at: NOW + 2, validUntil: NOW + 132 });
   assert.equal(q.chunks[0]?.txHash, "bb");
+});
+
+test("releasing a chunk with nothing executed returns the proposal to ready, so expiry applies again", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let q = await smartProposal(1);
+  q = await addApprovalSession(q, session(q, a), { now: NOW });
+  q = await addApprovalSession(q, session(q, b), { now: NOW });
+  q = applyRevalidation(q, revalidateProposal(q, state([rule(keys)])), NOW);
+  q = beginChunk(q, 0, { txHash: "aa", at: NOW, validUntil: NOW + 130 });
+  q = releaseChunk(q, 0, NOW + 1, true);
+  assert.equal(q.status, "ready");
+  const expired = revalidateProposal(q, state([rule(keys)], { ledger: 6_000_000 }));
+  assert.equal(applyRevalidation(q, expired, NOW + 2).status, "expired");
+});
+
+test("a used authorization with no verified transaction is consumed: not paid, not sendable, and resolved by a verified hash", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let q = await smartProposal(2);
+  q = await addApprovalSession(q, session(q, a), { now: NOW });
+  q = await addApprovalSession(q, session(q, b), { now: NOW });
+  q = applyRevalidation(q, revalidateProposal(q, state([rule(keys)])), NOW);
+  q = markConsumed(q, 0, NOW + 1);
+  assert.equal(q.chunks[0]?.state, "consumed");
+  assert.equal(chunksExecuted(q), 0, "never shown as paid");
+  assert.equal(nextChunk(q), undefined, "no further attempt at it, and none after it");
+  assert.throws(
+    () => beginChunk(q, 0, { txHash: "zz", at: NOW, validUntil: NOW }),
+    TransitionRefused,
+  );
+  // Expiry cannot bury it while its outcome is unknown.
+  const late = revalidateProposal(q, state([rule(keys)], { ledger: 6_000_000 }));
+  assert.equal(applyRevalidation(q, late, NOW + 2).status, "executing");
+  q = settleChunk(q, 0, { ok: true, txHash: "aa", ledger: 30 }, NOW + 3);
+  assert.equal(q.chunks[0]?.state, "executed");
+  assert.equal(nextChunk(q)?.index, 1);
+});
+
+test("a verified execution is recorded even when the proposal was cancelled or had expired: the chain is the truth", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let q = await smartProposal(1);
+  q = await addApprovalSession(q, session(q, a), { now: NOW });
+  q = await addApprovalSession(q, session(q, b), { now: NOW });
+  const cancelled = cancelProposal(q, "typo", NOW + 1);
+  assert.equal(cancelled.status, "invalidated");
+  const recorded = settleChunk(cancelled, 0, { ok: true, txHash: "aa", ledger: 40 }, NOW + 2);
+  assert.equal(recorded.status, "executed");
 });
 
 // ---------------------------------------------------------------- classic
@@ -540,4 +602,23 @@ test("signer changes are classic proposals the same model carries, with high thr
   };
   assert.equal(decode.requirement.category, "high");
   assert.equal(decode.requirement.required, 2);
+});
+
+test("a rule whose policy cannot be counted is never shown as ready, and a rule ending at the current ledger is already too late", async () => {
+  let p = await smartProposal(1);
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  p = await addApprovalSession(p, session(p, a), { now: NOW });
+  p = await addApprovalSession(p, session(p, b), { now: NOW });
+  const weighted = {
+    ...rule(keys),
+    policies: [{ address: C.thresholdPolicy, kind: "weighted-threshold" as const }],
+  };
+  const unknown = revalidateProposal(p, state([weighted]));
+  assert.equal(unknown.ready, false, "approvals counted, but how many are needed is unknown");
+  assert.equal(unknown.chunks[0]?.rules[0]?.met, false);
+  assert.ok(unknown.chunks[0]?.findings.some((f) => f.code === "unknown-requirement"));
+  const ending = revalidateProposal(p, state([{ ...rule(keys), validUntil: 5_000_000 }]));
+  assert.equal(ending.invalid, true, "it would land in the next ledger, after the rule ended");
+  const later = revalidateProposal(p, state([{ ...rule(keys), validUntil: 5_000_001 }]));
+  assert.equal(later.invalid, false);
 });

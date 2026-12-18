@@ -1,6 +1,9 @@
-import type { ApprovalSession, ProposalStatus } from "../proposals/model.js";
+import type { NetworkConfig } from "../network.js";
+import type { ApprovalSession, ChunkRecord, ProposalStatus } from "../proposals/model.js";
+import { type ChunkConfirmation, confirmChunk } from "./confirm.js";
 import { verifyPoolProposal } from "./verify.js";
 import {
+  type ActionProof,
   type CreateRequest,
   type ExecutionResult,
   POOL_ERROR_STATUS,
@@ -19,6 +22,18 @@ import {
 export interface PoolClientOptions {
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
+  /**
+   * Check the chain before believing that a chunk the pool calls executed was. With it, a pool that
+   * records a payment the chain does not show is refused as tampered. Without it the pool's word is
+   * taken for that one fact (everything else is verified from the data itself).
+   */
+  readonly chain?: ChainCheck;
+}
+
+/** How a client reads the chain to check an executed chunk. */
+export interface ChainCheck {
+  readonly network: NetworkConfig;
+  readonly readers: Parameters<typeof confirmChunk>[0];
 }
 
 type Json = Record<string, unknown>;
@@ -33,10 +48,57 @@ const isRecord = (v: unknown): v is Json =>
 export class PoolClient {
   private readonly base: string;
   private readonly doFetch: typeof fetch;
+  private readonly chain: ChainCheck | undefined;
+  /** Highest version seen per proposal: a pool that goes backwards is refused. */
+  private readonly seen = new Map<string, number>();
+  /** Executed chunks already checked against the chain, by proposal id, chunk and transaction. */
+  private readonly checked = new Set<string>();
 
   constructor(opts: PoolClientOptions) {
     this.base = opts.baseUrl.replace(/\/+$/, "");
     this.doFetch = opts.fetch ?? ((input, init) => fetch(input, init));
+    this.chain = opts.chain;
+  }
+
+  /** Verify an answer, then refuse a version older than one already seen, and check executed chunks on the chain. */
+  private async accept(json: unknown, expect: Parameters<typeof verifyPoolProposal>[1]) {
+    const view = await verifyPoolProposal(json, expect);
+    const id = view.proposal.id;
+    const before = this.seen.get(id) ?? 0;
+    if (view.version < before) {
+      throw new PoolTampered(
+        `The pool sent version ${view.version} of this proposal after version ${before}. It went backwards, so it was refused.`,
+      );
+    }
+    if (this.chain) await this.checkExecuted(view.proposal.chunks, id);
+    if (this.seen.size > 500) this.seen.clear();
+    this.seen.set(id, view.version);
+    return view;
+  }
+
+  private async checkExecuted(chunks: readonly ChunkRecord[], id: string): Promise<void> {
+    const chain = this.chain;
+    if (!chain) return;
+    for (const c of chunks) {
+      if (c.state !== "executed" || !c.txHash) continue;
+      const key = `${id}:${c.index}:${c.txHash}`;
+      if (this.checked.has(key)) continue;
+      let conf: ChunkConfirmation;
+      try {
+        conf = await confirmChunk(chain.readers, chain.network, c, c.txHash);
+      } catch {
+        continue; // the network could not be read; nothing is learned either way
+      }
+      if (conf.state === "failed" || conf.state === "mismatch") {
+        throw new PoolTampered(
+          `The pool says chunk ${c.index + 1} was paid, but the network does not show that (${conf.reason}).`,
+        );
+      }
+      if (conf.state === "executed") {
+        if (this.checked.size > 2000) this.checked.clear();
+        this.checked.add(key);
+      }
+    }
   }
 
   private async call(
@@ -105,7 +167,7 @@ export class PoolClient {
   ): Promise<PoolProposal> {
     const body: CreateRequest = { draft, proof, ...(session ? { session } : {}) };
     const { json } = await this.call("POST", "/v1/proposals", body);
-    return verifyPoolProposal(json, {
+    return this.accept(json, {
       id: draft.id,
       network: draft.network,
       treasury: draft.treasury,
@@ -128,7 +190,7 @@ export class PoolClient {
     if (status === 304) return { unchanged: true };
     return {
       unchanged: false,
-      view: await verifyPoolProposal(json, { id }),
+      view: await this.accept(json, { id }),
       ...(etag ? { etag } : {}),
     };
   }
@@ -178,18 +240,51 @@ export class PoolClient {
   /** Post one signer's complete session. The returned proposal is verified. */
   async postApprovals(id: string, session: ApprovalSession): Promise<PoolProposal> {
     const { json } = await this.call("POST", `/v1/proposals/${id}/approvals`, { session });
-    return verifyPoolProposal(json, { id });
+    return this.accept(json, { id });
   }
 
-  /** Tell the pool a chunk was sent. The pool checks the chain itself before recording anything. */
+  /**
+   * Tell the pool about a transaction that ran a chunk. This is a hint: the pool reads the chain
+   * itself and records the chunk only if the transaction is verified as this chunk's successful
+   * execution. A transaction the chain does not show yet comes back as pending: ask again later.
+   */
   async recordExecution(id: string, chunk: number, txHash: string): Promise<ExecutionResult> {
     const { json } = await this.call("POST", `/v1/proposals/${id}/executions`, { chunk, txHash });
     if (!isRecord(json) || typeof json.settled !== "boolean") {
       throw new PoolTampered("The pool's execution answer is not in the expected format");
     }
-    const view = await verifyPoolProposal(json.view, { id });
+    const view = await this.accept(json.view, { id });
     const state = json.state === "executed" || json.state === "failed" ? json.state : "pending";
-    return { settled: json.settled, state, view };
+    return {
+      settled: json.settled,
+      state,
+      ...(typeof json.reason === "string" ? { reason: json.reason } : {}),
+      view,
+    };
+  }
+
+  /** Cancel a proposal in the pool (the creator or a current signer). Approvals already shared stay valid until expiry. */
+  async cancel(id: string, proof: ActionProof, reason?: string): Promise<PoolProposal> {
+    const { json } = await this.call("POST", `/v1/proposals/${id}/cancel`, {
+      proof,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    return this.accept(json, { id });
+  }
+
+  /** Remove one's own approval from the pool. A copy someone already took can still be used until expiry. */
+  async withdraw(id: string, signer: string, proof: ActionProof): Promise<PoolProposal> {
+    const { json } = await this.call("POST", `/v1/proposals/${id}/withdraw`, { signer, proof });
+    return this.accept(json, { id });
+  }
+
+  /** The proposals that have a chunk behind this transaction. Summaries; open one with get to verify it. */
+  async byTransaction(hash: string): Promise<PoolList> {
+    const { json } = await this.call("GET", `/v1/transactions/${hash}`);
+    if (!isRecord(json) || !Array.isArray(json.items)) {
+      throw new PoolTampered("The pool's list is not in the expected format");
+    }
+    return { items: json.items as unknown as PoolListItem[] };
   }
 }
 

@@ -1,4 +1,4 @@
-import type { Memo, rpc, xdr } from "@stellar/stellar-sdk";
+import { type Memo, Operation, type rpc, type xdr } from "@stellar/stellar-sdk";
 import { crossCheckDigest } from "../accounts/digest.js";
 import {
   batchRuleIds,
@@ -22,7 +22,11 @@ import {
   type ClassicPaymentLine,
   classicPaymentOperations,
 } from "../classic/operations.js";
-import { buildClassicProposal, MAX_CLASSIC_OPERATIONS } from "../classic/proposal.js";
+import {
+  buildClassicProposal,
+  DEFAULT_CLASSIC_LIFETIME_SECONDS,
+  MAX_CLASSIC_OPERATIONS,
+} from "../classic/proposal.js";
 import type { NetworkConfig } from "../network.js";
 import { newProposal, type Proposal } from "./model.js";
 import { checkSpending } from "./spending.js";
@@ -178,6 +182,7 @@ export interface ClassicCreateParams {
   readonly network: "testnet" | "mainnet";
   /** Unix seconds. */
   readonly now: number;
+  /** How long the signed transaction stays valid. Defaults to 72 hours. */
   readonly lifetimeSeconds?: number;
   readonly memo?: Memo;
   readonly label?: string;
@@ -185,7 +190,7 @@ export interface ClassicCreateParams {
 
 /** Build a classic proposal: one transaction per group, on consecutive sequence numbers. */
 export function createClassicProposal(p: ClassicCreateParams): Proposal {
-  const maxTime = p.now + (p.lifetimeSeconds ?? 7 * 24 * 3600);
+  const maxTime = p.now + (p.lifetimeSeconds ?? DEFAULT_CLASSIC_LIFETIME_SECONDS);
   const chunks = p.groups.map((ops, k) =>
     buildClassicProposal({
       account: p.account,
@@ -217,4 +222,39 @@ export function createClassicPayout(
   if (p.lines.length === 0) throw new Error("The payout has no recipients");
   const ops = classicPaymentOperations(p.lines, p.asset);
   return createClassicProposal({ ...p, groups: splitIntoChunks(ops, MAX_CLASSIC_OPERATIONS) });
+}
+
+export interface ClassicRevocationParams {
+  readonly account: string;
+  readonly creator: string;
+  /** The sequence number the proposal to revoke uses (its transaction's own sequence). */
+  readonly sequenceToConsume: string;
+  readonly networkPassphrase: string;
+  readonly network: "testnet" | "mainnet";
+  readonly now: number;
+  readonly lifetimeSeconds?: number;
+  readonly label?: string;
+}
+
+/**
+ * A classic proposal whose only operation moves the sequence number to zero, which consumes the
+ * sequence number and does nothing else. When it runs, every pending proposal that uses that sequence
+ * number (or an earlier one) can no longer be submitted, and it needs only the low threshold, which
+ * is usually fewer signatures than the payment it revokes. The same property means a single signer
+ * who holds the low threshold can do this to anyone's pending classic proposal.
+ */
+export function createClassicRevocation(p: ClassicRevocationParams): Proposal {
+  const consumed = BigInt(p.sequenceToConsume);
+  if (consumed < 1n) throw new Error("There is no sequence number to consume");
+  return createClassicProposal({
+    account: p.account,
+    creator: p.creator,
+    accountSequence: (consumed - 1n).toString(),
+    groups: [[Operation.bumpSequence({ bumpTo: "0" })]],
+    networkPassphrase: p.networkPassphrase,
+    network: p.network,
+    now: p.now,
+    ...(p.lifetimeSeconds === undefined ? {} : { lifetimeSeconds: p.lifetimeSeconds }),
+    label: p.label ?? "Revoke a pending proposal",
+  });
 }

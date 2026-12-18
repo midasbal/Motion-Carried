@@ -45,11 +45,27 @@ export interface TxOutcome {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Poll until the transaction is final. Throws if it never shows up, which usually means it was dropped. */
+/**
+ * No result for a transaction yet. This is not a failure: a transaction that was accepted can still
+ * land inside its time bound after the caller stopped waiting. Check the hash before sending anything again.
+ */
+export class TransactionUnknown extends Error {
+  readonly hash: string;
+  constructor(hash: string, attempts: number) {
+    super(
+      `No result for transaction ${hash} after ${attempts} checks. It may still land; look the hash up before sending anything again.`,
+    );
+    this.name = "TransactionUnknown";
+    this.hash = hash;
+  }
+}
+
+/** Poll until the transaction is final. Throws TransactionUnknown if no result shows up in time. */
 export async function waitForTransaction(
   server: rpc.Server,
   hash: string,
   attempts = 40,
+  intervalMs = 1500,
 ): Promise<TxOutcome> {
   for (let i = 0; i < attempts; i++) {
     const r = await server.getTransaction(hash);
@@ -57,11 +73,9 @@ export async function waitForTransaction(
       return { hash, ledger: r.ledger, status: "SUCCESS", returnValue: r.returnValue, raw: r };
     }
     if (r.status === "FAILED") return { hash, ledger: r.ledger, status: "FAILED", raw: r };
-    await sleep(1500);
+    await sleep(intervalMs);
   }
-  throw new Error(
-    `Transaction ${hash} was not found after ${attempts} attempts. It may have been dropped.`,
-  );
+  throw new TransactionUnknown(hash, attempts);
 }
 
 export interface InvokeParams {

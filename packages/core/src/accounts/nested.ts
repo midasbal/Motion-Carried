@@ -1,5 +1,6 @@
 import { Address, authorizeEntry, type Keypair, xdr } from "@stellar/stellar-sdk";
 import { equalBytes, fromUtf8, randomBytes, toHex } from "../bytes.js";
+import { assertSigningPassphrase } from "../network.js";
 import { bytes, compareBytes, scStruct, vec } from "../scval.js";
 import { signaturePayload } from "./digest.js";
 
@@ -78,6 +79,7 @@ export function signNestedWithKeypair(
   expiryLedger: number,
   networkPassphrase: string,
 ): Promise<xdr.SorobanAuthorizationEntry> {
+  assertSigningPassphrase(networkPassphrase);
   return authorizeEntry(entry, keypair, expiryLedger, networkPassphrase);
 }
 
@@ -106,6 +108,10 @@ export function signNestedAsClassicAccount(
   expiryLedger: number,
   networkPassphrase: string,
 ): Promise<xdr.SorobanAuthorizationEntry> {
+  assertSigningPassphrase(networkPassphrase);
+  if (keypairs.length === 0) throw new Error("A classic multisig delegate needs at least one key");
+  const keys = new Set(keypairs.map((k) => k.publicKey()));
+  if (keys.size !== keypairs.length) throw new Error("The same key was given twice");
   const payload = signaturePayload(entry, expiryLedger, networkPassphrase);
   const value = classicSignatureVector(
     keypairs.map((k) => ({
