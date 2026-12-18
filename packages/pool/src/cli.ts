@@ -1,0 +1,53 @@
+import { networkByName } from "@motion-carried/core";
+import { rpcChain } from "./chain.js";
+import { createPool } from "./handlers.js";
+import { listen } from "./http.js";
+import { PostgresStore } from "./postgres.js";
+import { SqliteStore } from "./sqlite.js";
+import type { PoolStore } from "./store.js";
+
+/**
+ * Start a pool. With no configuration it serves testnet on 127.0.0.1:8787 and keeps its data in
+ * ./.motion-carried/pool.sqlite. Variables: DATABASE_URL (Postgres), POOL_DB (SQLite file),
+ * POOL_NETWORK, PORT or POOL_PORT, POOL_HOST, POOL_TRUST_PROXY=1.
+ */
+async function main(): Promise<void> {
+  const env = process.env;
+  const network = networkByName(env.POOL_NETWORK ?? "testnet");
+  const store: PoolStore = env.DATABASE_URL
+    ? new PostgresStore(env.DATABASE_URL)
+    : new SqliteStore(env.POOL_DB ?? ".motion-carried/pool.sqlite");
+  const pool = createPool({
+    store,
+    chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
+    trustProxy: env.POOL_TRUST_PROXY === "1",
+  });
+  const hosted = env.PORT !== undefined;
+  const { url, server } = await listen(pool, {
+    port: Number(env.POOL_PORT ?? env.PORT ?? 8787),
+    host: env.POOL_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1"),
+  });
+  const timer = setInterval(() => {
+    pool
+      .sweep()
+      .catch((e: unknown) =>
+        console.error("sweep failed:", e instanceof Error ? e.message : String(e)),
+      );
+  }, 60_000);
+  console.log(
+    `Pool for ${network.name} listening on ${url} (store: ${store.kind}). Health: ${url}/v1/health`,
+  );
+  const stop = (): void => {
+    clearInterval(timer);
+    server.close(() => {
+      store.close().finally(() => process.exit(0));
+    });
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
+
+main().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(1);
+});

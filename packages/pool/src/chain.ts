@@ -1,0 +1,86 @@
+import {
+  type ChunkConfirmation,
+  type ChunkRecord,
+  confirmChunk,
+  createHorizon,
+  createRpc,
+  type NetworkConfig,
+  type PolicyDirectory,
+  type ProposalKind,
+  readClassicState,
+  readSmartState,
+  TESTNET_CONTRACTS,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+  type TreasuryState,
+} from "@motion-carried/core";
+
+/**
+ * What the pool needs from the network. The pool never signs; it only reads. Everything it
+ * records as fact (membership, readiness, execution) comes through here.
+ */
+export interface PoolChain {
+  readonly network: NetworkConfig;
+  /** Verifiers whose 32 byte key data is an Ed25519 public key. */
+  readonly ed25519Verifiers: readonly string[];
+  ledger(): Promise<number>;
+  /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
+  state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
+  /** Look a transaction up and decide whether it executed this chunk. */
+  confirm(chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation>;
+}
+
+export interface RpcChainOptions {
+  readonly network: NetworkConfig;
+  readonly directory?: PolicyDirectory;
+  readonly source?: string;
+  /** Seconds a reading is reused for the same treasury. */
+  readonly cacheSeconds?: number;
+  readonly clock?: () => number;
+}
+
+const TRANSIENT = /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|50[0-9]/i;
+
+/** One more try after a short pause when the public endpoint drops a request. */
+async function retried<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!TRANSIENT.test(e instanceof Error ? `${e.message} ${String(e.cause ?? "")}` : String(e)))
+      throw e;
+    await new Promise((r) => setTimeout(r, 600));
+    return fn();
+  }
+}
+
+/** The real chain, through public Soroban RPC and Horizon. Readings are cached briefly per treasury. */
+export function rpcChain(opts: RpcChainOptions): PoolChain {
+  const { network } = opts;
+  const rpc = createRpc(network);
+  const horizon = createHorizon(network);
+  const directory = opts.directory ?? TESTNET_POLICIES;
+  const source = opts.source ?? TESTNET_READ_SOURCE;
+  const ttl = (opts.cacheSeconds ?? 5) * 1000;
+  const clock = opts.clock ?? (() => Date.now());
+  const cache = new Map<string, { at: number; value: Promise<TreasuryState> }>();
+  return {
+    network,
+    ed25519Verifiers: [TESTNET_CONTRACTS.ed25519Verifier],
+    ledger: async () => (await retried(() => rpc.getLatestLedger())).sequence,
+    state(kind, treasury) {
+      const key = `${kind}:${treasury}`;
+      const hit = cache.get(key);
+      if (hit && clock() - hit.at < ttl) return hit.value;
+      const value: Promise<TreasuryState> =
+        kind === "smart"
+          ? readSmartState(rpc, network, treasury, source, directory, {})
+          : readClassicState(horizon, treasury, Math.floor(clock() / 1000));
+      cache.set(key, { at: clock(), value });
+      value.catch(() => cache.delete(key));
+      if (cache.size > 500) for (const [k, v] of cache) if (clock() - v.at >= ttl) cache.delete(k);
+      return value;
+    },
+    confirm: (chunk, txHash) =>
+      retried(() => confirmChunk({ rpc, horizon }, network, chunk, txHash)),
+  };
+}
