@@ -100,6 +100,8 @@ export interface HistoryEntry {
   readonly to: ProposalStatus;
   readonly event: string;
   readonly note: string;
+  /** Short machine code for why, when the change had a reason worth naming. */
+  readonly code?: string;
 }
 
 /** The spending check recorded when the proposal was created. Amounts are base units as text. */

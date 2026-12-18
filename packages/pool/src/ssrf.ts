@@ -1,0 +1,330 @@
+import { lookup as dnsLookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest, type RequestOptions } from "node:https";
+import { isIP } from "node:net";
+import { webhookUrlDigest } from "@motion-carried/core";
+import { replaceControls } from "./messages.js";
+
+/**
+ * Everything the pool does to reach a webhook goes through here, because a webhook URL is chosen by
+ * whoever registers it and the pool sits next to a private network (a database, other services,
+ * cloud metadata). The rules:
+ * - the URL is https on port 443, has no user name, and names a host (never an IP address in any
+ *   notation, which also closes decimal, octal and hex forms);
+ * - the name is resolved once per delivery, every answer must be a public address, and the
+ *   connection is made to that very address (the name is not resolved a second time, so a DNS
+ *   answer cannot change between the check and the connection);
+ * - the check runs again on every delivery, not only at registration;
+ * - no redirect is followed, the response body is read for at most a few hundred bytes, and the
+ *   whole attempt has a short deadline.
+ * A test-only switch allows plain http to the loopback address and nothing else.
+ */
+
+export class WebhookRefused extends Error {
+  /** True when asking again later could succeed (a name that did not resolve just now). */
+  readonly retryable: boolean;
+  constructor(message: string, retryable = false) {
+    super(message);
+    this.name = "WebhookRefused";
+    this.retryable = retryable;
+  }
+}
+
+export const MAX_URL_LENGTH = 512;
+const BLOCKED_SUFFIXES = [
+  ".local",
+  ".localhost",
+  ".internal",
+  ".lan",
+  ".home",
+  ".home.arpa",
+  ".corp",
+  ".intranet",
+  ".private",
+];
+
+// ---------------------------------------------------------------- addresses
+
+const v4 = (s: string): number[] | undefined => {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return undefined;
+  const parts = m.slice(1).map(Number);
+  return parts.some((n) => n > 255) ? undefined : parts;
+};
+
+/** Why an IPv4 address is not a public one, or undefined when it is public. */
+function refuseV4(a: readonly number[]): string | undefined {
+  const [p, q, r] = a as [number, number, number, number];
+  if (p === 0) return "the unspecified or 'this network' range";
+  if (p === 10) return "a private address";
+  if (p === 100 && q >= 64 && q <= 127) return "the carrier-grade NAT range";
+  if (p === 127) return "a loopback address";
+  if (p === 169 && q === 254) return "a link-local address (cloud metadata lives here)";
+  if (p === 172 && q >= 16 && q <= 31) return "a private address";
+  if (p === 192 && q === 0 && r === 0) return "a reserved address";
+  if (p === 192 && q === 0 && r === 2) return "a documentation address";
+  if (p === 192 && q === 88 && r === 99) return "a reserved address";
+  if (p === 192 && q === 168) return "a private address";
+  if (p === 198 && (q === 18 || q === 19)) return "a benchmarking address";
+  if (p === 198 && q === 51 && r === 100) return "a documentation address";
+  if (p === 203 && q === 0 && r === 113) return "a documentation address";
+  if (p >= 224 && p <= 239) return "a multicast address";
+  if (p >= 240) return "a reserved address";
+  return undefined;
+}
+
+/** Eight 16-bit groups of an IPv6 address, or undefined when it is not one. */
+function parseV6(input: string): number[] | undefined {
+  if (input.includes("%") || !input.includes(":")) return undefined;
+  let s = input.toLowerCase();
+  const tail = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(s);
+  if (tail?.[1]) {
+    const q = v4(tail[1]);
+    if (!q) return undefined;
+    const [a, b, c, d] = q as [number, number, number, number];
+    s = `${s.slice(0, -tail[1].length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return undefined;
+  const side = (x: string): string[] => (x === "" ? [] : x.split(":"));
+  const head = side(halves[0] ?? "");
+  const rest = halves.length === 2 ? side(halves[1] ?? "") : [];
+  if (halves.length === 1 && head.length !== 8) return undefined;
+  if (halves.length === 2 && head.length + rest.length > 7) return undefined;
+  const fill =
+    halves.length === 2 ? new Array<string>(8 - head.length - rest.length).fill("0") : [];
+  const groups = [...head, ...fill, ...rest];
+  if (groups.length !== 8) return undefined;
+  const out: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return undefined;
+    out.push(Number.parseInt(g, 16));
+  }
+  return out;
+}
+
+/** Why an IPv6 address is not a public one, or undefined when it is public. */
+function refuseV6(g: readonly number[]): string | undefined {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const zero5 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  const embedded = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  if (zero5 && g5 === 0 && g6 === 0 && g7 === 0) return "the unspecified address";
+  if (zero5 && g5 === 0 && g6 === 0 && g7 === 1) return "a loopback address";
+  if (zero5 && g5 === 0xffff) {
+    return refuseV4(embedded)
+      ? `an IPv4-mapped form of ${refuseV4(embedded)}`
+      : "an IPv4-mapped address";
+  }
+  if (zero5 && g5 === 0) return "an IPv4-compatible address";
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return refuseV4(embedded) ? `a NAT64 form of ${refuseV4(embedded)}` : "a NAT64 address";
+  }
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 1) return "a local-use NAT64 address";
+  if (g0 === 0x100 && g1 === 0 && g2 === 0 && g3 === 0) return "a discard-only address";
+  if (g0 === 0x2001 && g1 === 0) return "a Teredo address";
+  if (g0 === 0x2001 && g1 === 0xdb8) return "a documentation address";
+  if (g0 === 0x2001 && g1 < 0x200) return "a reserved address";
+  if (g0 === 0x2002) return "a 6to4 address";
+  if ((g0 & 0xfe00) === 0xfc00)
+    return "a unique-local address (private network, includes Railway's)";
+  if ((g0 & 0xffc0) === 0xfe80) return "a link-local address";
+  if ((g0 & 0xffc0) === 0xfec0) return "a site-local address";
+  if ((g0 & 0xff00) === 0xff00) return "a multicast address";
+  if ((g0 & 0xe000) !== 0x2000) return "not a global unicast address";
+  if (g0 === 0x3fff) return "a documentation address";
+  return undefined;
+}
+
+/**
+ * Why this address may not be connected to, or undefined when it is a public one. Accepts a
+ * literal in any form the system resolver can return.
+ */
+export function refuseAddress(address: string): string | undefined {
+  const four = v4(address);
+  if (four) return refuseV4(four);
+  const six = parseV6(address);
+  if (six) return refuseV6(six);
+  return "not an address this pool understands";
+}
+
+// ---------------------------------------------------------------- URLs
+
+export interface UrlRules {
+  /** Test only: plain http to the loopback address is allowed. */
+  readonly allowLoopback?: boolean;
+}
+
+const isLoopbackHost = (host: string): boolean =>
+  host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+
+/** The URL, parsed, or a WebhookRefused with a message a person can act on. */
+export function parseWebhookUrl(raw: string, rules: UrlRules = {}): URL {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_URL_LENGTH) {
+    throw new WebhookRefused(`The URL must be 1 to ${MAX_URL_LENGTH} characters.`);
+  }
+  if (replaceControls(raw, "\u0000") !== raw || raw.includes(" "))
+    throw new WebhookRefused("The URL contains spaces or control characters.");
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new WebhookRefused("That is not a URL.");
+  }
+  const loopbackOk = rules.allowLoopback === true && isLoopbackHost(url.hostname);
+  if (loopbackOk) {
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new WebhookRefused("Only http or https URLs are accepted.");
+    }
+    return url;
+  }
+  if (url.protocol !== "https:") throw new WebhookRefused("The URL must start with https://.");
+  if (url.username !== "" || url.password !== "") {
+    throw new WebhookRefused("The URL must not contain a user name or password.");
+  }
+  if (url.port !== "" && url.port !== "443") throw new WebhookRefused("The URL must use port 443.");
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  // WHATWG parsing turns 2130706433, 0x7f.1 and 0177.0.0.1 into 127.0.0.1, and bracketed hosts are
+  // IPv6; refuse every literal, and also the raw text of a numeric-looking host.
+  const authority =
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(raw)?.[1] ?? "";
+  if (
+    host.startsWith("[") ||
+    isIP(host) !== 0 ||
+    v4(host) !== undefined ||
+    /^[0-9a-fx.]+$/i.test(authority) ||
+    authority.startsWith("[")
+  ) {
+    throw new WebhookRefused("Use a host name, not an IP address.");
+  }
+  if (
+    !host.includes(".") ||
+    host === "localhost" ||
+    BLOCKED_SUFFIXES.some((x) => host.endsWith(x))
+  ) {
+    throw new WebhookRefused("That host name is local to a private network.");
+  }
+  if (!/^[a-z0-9.-]+$/.test(host))
+    throw new WebhookRefused("The host name has unusual characters.");
+  return url;
+}
+
+/** Host and the first characters of the URL digest: enough to tell hooks apart, never the URL. */
+export const urlDigest = (url: string): string => webhookUrlDigest(url);
+export const fingerprintOf = (url: URL, digest: string): string =>
+  `${url.hostname}/${digest.slice(0, 10)}`;
+
+// ---------------------------------------------------------------- reaching the host
+
+export interface OutgoingRequest {
+  readonly url: URL;
+  /** The vetted address to connect to. The name is never resolved again. */
+  readonly address: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly timeoutMs: number;
+}
+
+export interface IoResponse {
+  readonly status: number;
+  /** Seconds the receiver asked to wait, when it said. */
+  readonly retryAfter?: number;
+}
+
+export interface WebhookIo {
+  resolve(host: string): Promise<readonly string[]>;
+  send(req: OutgoingRequest): Promise<IoResponse>;
+}
+
+/** Bytes of a response body that are read before the connection is dropped. */
+export const RESPONSE_READ_CAP = 1024;
+
+export const realIo: WebhookIo = {
+  async resolve(host) {
+    const found = await dnsLookup(host, { all: true, verbatim: true });
+    return found.map((f) => f.address);
+  },
+  send(r) {
+    return new Promise<IoResponse>((resolve, reject) => {
+      const secure = r.url.protocol === "https:";
+      const family = isIP(r.address);
+      // The only lookup the socket ever does answers with the address that was checked.
+      const lookup = (_h: string, o: unknown, cb: (...a: unknown[]) => void): void => {
+        if ((o as { all?: boolean } | undefined)?.all) cb(null, [{ address: r.address, family }]);
+        else cb(null, r.address, family);
+      };
+      const req = (secure ? httpsRequest : httpRequest)(
+        {
+          protocol: r.url.protocol,
+          hostname: r.url.hostname,
+          port: r.url.port === "" ? (secure ? 443 : 80) : Number(r.url.port),
+          path: `${r.url.pathname}${r.url.search}`,
+          method: "POST",
+          headers: { ...r.headers, "content-length": String(Buffer.byteLength(r.body)) },
+          lookup,
+          agent: false,
+        } as unknown as RequestOptions,
+        (res) => {
+          let read = 0;
+          res.on("data", (chunk: Buffer) => {
+            read += chunk.length;
+            if (read >= RESPONSE_READ_CAP) res.destroy();
+          });
+          const after = Number(res.headers["retry-after"]);
+          const done = (): void => {
+            clearTimeout(timer);
+            resolve({
+              status: res.statusCode ?? 0,
+              ...(Number.isFinite(after) && after >= 0 ? { retryAfter: after } : {}),
+            });
+          };
+          res.on("end", done);
+          res.on("close", done);
+          res.on("error", done);
+        },
+      );
+      const timer = setTimeout(() => req.destroy(new Error("timeout")), r.timeoutMs);
+      req.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      req.end(r.body);
+    });
+  },
+};
+
+/**
+ * Resolve the host, require every answer to be public (or loopback in the test mode), and return
+ * the one address to connect to. Throws WebhookRefused.
+ */
+export async function vetHost(url: URL, io: WebhookIo, rules: UrlRules = {}): Promise<string> {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) {
+    // Only reachable in the loopback test mode, where parseWebhookUrl lets a loopback literal through.
+    if (rules.allowLoopback === true && refuseAddress(host)?.includes("loopback")) return host;
+    throw new WebhookRefused("Use a host name, not an IP address.");
+  }
+  let answers: readonly string[];
+  try {
+    answers = await io.resolve(host);
+  } catch {
+    throw new WebhookRefused("The host name does not resolve.", true);
+  }
+  if (answers.length === 0) throw new WebhookRefused("The host name does not resolve.", true);
+  for (const a of answers) {
+    const why = refuseAddress(a);
+    const loopbackOk = rules.allowLoopback === true && why?.includes("loopback") === true;
+    if (why !== undefined && !loopbackOk) {
+      throw new WebhookRefused(`The host name points at ${why}, which is not allowed.`);
+    }
+  }
+  return answers[0] as string;
+}

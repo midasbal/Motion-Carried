@@ -591,3 +591,21 @@ export const usableApprovals = (
   chunk: number,
 ): readonly ApprovalRecord[] =>
   (rv.chunks[chunk]?.usable ?? []).map((i) => p.approvals[i] as ApprovalRecord);
+
+/**
+ * How many approvals the most demanding rule of the chunks still to run needs, or null when that
+ * is not known (a rule only the network can count). Used for messages like "2 of 3".
+ */
+export function approvalsNeeded(rv: Revalidation): number | null {
+  let need = 0;
+  let any = false;
+  for (const c of rv.chunks) {
+    if (c.executed) continue;
+    for (const r of c.rules) {
+      if (r.required === null) return null;
+      any = true;
+      need = Math.max(need, r.required);
+    }
+  }
+  return any ? need : null;
+}

@@ -6,8 +6,10 @@ import {
   type Proposal,
 } from "@motion-carried/core";
 import type { PoolChain } from "./chain.js";
+import type { EventInfo } from "./events.js";
 import { RateLimiter } from "./limits.js";
 import { DEFAULT_ALLOWED_ORIGINS, fail } from "./respond.js";
+import type { WebhookIo } from "./ssrf.js";
 import { type PoolStore, StoreConflict, type StoredProposal } from "./store.js";
 
 export interface RuntimeLimits {
@@ -25,6 +27,14 @@ export interface RuntimeLimits {
   readonly clockSkewSeconds: number;
   /** How often one proposal is checked against the chain on reads, in seconds. */
   readonly refreshSeconds: number;
+  /** Webhooks one treasury may have, active or not. */
+  readonly webhooksPerTreasury: number;
+  /** Webhook registrations and removals one treasury accepts per hour. */
+  readonly webhookChangesPerTreasuryPerHour: number;
+  /** How far a webhook proof's time may differ from the pool's clock, in seconds. */
+  readonly webhookProofSkewSeconds: number;
+  /** Deliveries sent at the same moment by one pool process. */
+  readonly deliveryConcurrency: number;
 }
 
 export const DEFAULT_LIMITS: RuntimeLimits = {
@@ -37,6 +47,10 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   hintsPerProposalPerHour: 60,
   clockSkewSeconds: 600,
   refreshSeconds: 10,
+  webhooksPerTreasury: 5,
+  webhookChangesPerTreasuryPerHour: 20,
+  webhookProofSkewSeconds: 600,
+  deliveryConcurrency: 4,
 };
 
 export interface PoolOptions {
@@ -60,6 +74,23 @@ export interface PoolOptions {
   /** Include the forwarding headers the pool received in the health answer (for checking a proxy setup). */
   readonly debugHeaders?: boolean;
   readonly limits?: Partial<RuntimeLimits>;
+  /**
+   * Allow a webhook receiver on the loopback address over plain http. For the live check only: off by
+   * default, and the command line refuses to turn it on for a hosted pool.
+   */
+  readonly allowLoopbackWebhooks?: boolean;
+  /** Replace DNS and the outgoing request (tests). The default resolves and sends for real. */
+  readonly webhookIo?: WebhookIo;
+  /**
+   * Where a message may link to a proposal, with `{id}` for the proposal id and `{treasury}` for the
+   * treasury address. Empty by default: there is no page to link to until a web app serves one. A
+   * transaction event always links to the public explorer, which exists.
+   */
+  readonly linkTemplate?: string;
+  /** Send deliveries soon after a change (default). Off in tests that drive `deliver()` themselves. */
+  readonly autoDeliver?: boolean;
+  /** The pool's own public address, used only as the feed's own link. */
+  readonly publicUrl?: string;
   /** A proposal that ended without any approval is deleted this long after its last change. */
   readonly retentionSeconds?: number;
 }
@@ -80,6 +111,12 @@ export interface PoolContext {
   readonly clientIpHeader: string | undefined;
   readonly allowedOrigins: readonly string[];
   readonly debugHeaders: boolean;
+  readonly allowLoopbackWebhooks: boolean;
+  readonly webhookIo: WebhookIo | undefined;
+  readonly linkTemplate: string;
+  readonly publicUrl: string;
+  /** Ask for the delivery queue to be looked at soon. Set by createPool; does nothing before. */
+  kick: () => void;
   readonly limiters: {
     readonly writes: RateLimiter;
     readonly reads: RateLimiter;
@@ -87,6 +124,7 @@ export interface PoolContext {
     readonly createsByCreator: RateLimiter;
     readonly hintsByIp: RateLimiter;
     readonly hintsByProposal: RateLimiter;
+    readonly webhookChanges: RateLimiter;
   };
   /** When each proposal was last checked against the chain, for the refresh throttle. */
   readonly refreshed: Map<string, number>;
@@ -105,6 +143,11 @@ export function makeContext(opts: PoolOptions): PoolContext {
     clientIpHeader: opts.clientIpHeader?.toLowerCase(),
     allowedOrigins: opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS,
     debugHeaders: opts.debugHeaders ?? false,
+    allowLoopbackWebhooks: opts.allowLoopbackWebhooks ?? false,
+    webhookIo: opts.webhookIo,
+    linkTemplate: opts.linkTemplate ?? "",
+    publicUrl: (opts.publicUrl ?? "").replace(/\/+$/, ""),
+    kick: () => {},
     limiters: {
       writes: new RateLimiter(lim.writesPerIpPerMinute, 60, now),
       reads: new RateLimiter(lim.readsPerIpPerMinute, 60, now),
@@ -112,6 +155,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
       createsByCreator: new RateLimiter(lim.createsPerCreatorPerHour, 3600, now),
       hintsByIp: new RateLimiter(lim.hintsPerIpPerMinute, 60, now),
       hintsByProposal: new RateLimiter(lim.hintsPerProposalPerHour, 3600, now),
+      webhookChanges: new RateLimiter(lim.webhookChangesPerTreasuryPerHour, 3600, now),
     },
     refreshed: new Map(),
   };
@@ -153,6 +197,7 @@ export async function mutate(
   ctx: PoolContext,
   id: string,
   fn: (s: StoredProposal) => Promise<Proposal | undefined>,
+  infoOf?: (next: Proposal) => EventInfo,
 ): Promise<StoredProposal> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const s = await ctx.store.get(id);
@@ -164,7 +209,9 @@ export async function mutate(
       const version = await ctx.store.put(
         { proposal: next, proof: s.proof, updatedAt: at },
         s.version,
+        infoOf?.(next),
       );
+      ctx.kick();
       return { ...s, proposal: next, version, updatedAt: at };
     } catch (e) {
       if (!(e instanceof StoreConflict)) throw e;

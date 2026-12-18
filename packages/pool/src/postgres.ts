@@ -1,19 +1,28 @@
 import {
   canonicalJson,
+  type EventType,
   type NetworkName,
+  type PoolEvent,
   type Proposal,
   type ProposerProof,
 } from "@motion-carried/core";
 import postgres from "postgres";
+import { deriveEvents, type EventInfo, type NewEvent } from "./events.js";
 import {
+  type ClaimedDelivery,
+  type DeliveryOutcome,
+  type EventQuery,
   isOpenStatus,
   type ListPage,
   type ListQuery,
+  type NewWebhook,
   type OpenCursor,
   type PoolStore,
   StoreConflict,
   type StoredProposal,
   txColumn,
+  WEBHOOK_DISABLE_AFTER,
+  type WebhookRow,
 } from "./store.js";
 
 interface Row {
@@ -22,6 +31,79 @@ interface Row {
   version: number | string;
   updated_at: number | string;
 }
+
+interface EventRow {
+  seq: number | string;
+  id: string;
+  network: string;
+  treasury: string;
+  proposal: string;
+  type: string;
+  at: number | string;
+  data: string;
+}
+
+const eventOf = (r: EventRow): PoolEvent =>
+  ({
+    ...(JSON.parse(r.data) as Record<string, unknown>),
+    seq: Number(r.seq),
+    id: r.id,
+    type: r.type as EventType,
+    network: r.network as NetworkName,
+    treasury: r.treasury,
+    proposal: r.proposal,
+    at: Number(r.at),
+  }) as PoolEvent;
+
+const eventData = (e: NewEvent): string =>
+  canonicalJson({
+    short: e.short,
+    ...(e.ledger === undefined ? {} : { ledger: e.ledger }),
+    ...(e.tx === undefined ? {} : { tx: e.tx }),
+    ...(e.approvals === undefined ? {} : { approvals: e.approvals }),
+    ...(e.chunks === undefined ? {} : { chunks: e.chunks }),
+    ...(e.reason === undefined ? {} : { reason: e.reason }),
+  });
+
+interface WebhookDbRow {
+  id: string;
+  network: string;
+  treasury: string;
+  url: string;
+  digest: string;
+  fingerprint: string;
+  format: string;
+  events: string;
+  labels: number;
+  secret: string | null;
+  status: string;
+  reason: string | null;
+  fail_streak: number;
+  created_at: number | string;
+  last_at: number | string | null;
+  last_ok: number | null;
+  last_result: string | null;
+}
+
+const webhookOf = (r: WebhookDbRow): WebhookRow => ({
+  id: r.id,
+  network: r.network as NetworkName,
+  treasury: r.treasury,
+  url: r.url,
+  digest: r.digest,
+  fingerprint: r.fingerprint,
+  format: r.format as WebhookRow["format"],
+  events: JSON.parse(r.events) as EventType[],
+  labels: Number(r.labels) === 1,
+  secret: r.secret,
+  status: r.status as WebhookRow["status"],
+  ...(r.reason === null ? {} : { reason: r.reason }),
+  failStreak: Number(r.fail_streak),
+  createdAt: Number(r.created_at),
+  ...(r.last_at === null ? {} : { lastAt: Number(r.last_at) }),
+  ...(r.last_ok === null ? {} : { lastOk: Number(r.last_ok) === 1 }),
+  ...(r.last_result === null ? {} : { lastResult: r.last_result }),
+});
 
 const toStored = (r: Row): StoredProposal => ({
   proposal: JSON.parse(r.proposal) as Proposal,
@@ -39,8 +121,9 @@ export class PostgresStore implements PoolStore {
   private readonly sql: postgres.Sql;
   private ready: Promise<void> | undefined;
 
-  constructor(url: string) {
-    this.sql = postgres(url, { max: 5, idle_timeout: 20, onnotice: () => {} });
+  /** `connections` is the size of the connection pool; an engine that serves one session (the embedded one used in tests) needs 1. */
+  constructor(url: string, connections = 5) {
+    this.sql = postgres(url, { max: connections, idle_timeout: 20, onnotice: () => {} });
   }
 
   private init(): Promise<void> {
@@ -62,9 +145,71 @@ export class PostgresStore implements PoolStore {
       await this
         .sql`create index if not exists proposals_by_treasury on proposals (network, treasury, created_at desc, id desc)`;
       await this.sql`create index if not exists proposals_open on proposals (open, updated_at)`;
+      await this.sql`create table if not exists events (
+        seq bigserial primary key,
+        id text not null unique,
+        network text not null,
+        treasury text not null,
+        proposal text not null,
+        type text not null,
+        at bigint not null,
+        data text not null
+      )`;
+      await this
+        .sql`create index if not exists events_by_treasury on events (network, treasury, seq desc)`;
+      await this.sql`create index if not exists events_by_proposal on events (proposal)`;
+      await this.sql`create table if not exists webhooks (
+        id text primary key,
+        network text not null,
+        treasury text not null,
+        url text not null,
+        digest text not null,
+        fingerprint text not null,
+        format text not null,
+        events text not null,
+        labels integer not null,
+        secret text,
+        status text not null,
+        reason text,
+        fail_streak integer not null default 0,
+        created_at bigint not null,
+        last_at bigint,
+        last_ok integer,
+        last_result text,
+        unique (network, treasury, digest)
+      )`;
+      await this.sql`create table if not exists deliveries (
+        id bigserial primary key,
+        webhook text not null,
+        event text not null,
+        status text not null,
+        attempts integer not null default 0,
+        next_at bigint not null,
+        last_at bigint,
+        last_result text
+      )`;
+      await this.sql`create index if not exists deliveries_due on deliveries (status, next_at)`;
+      await this.sql`create index if not exists deliveries_by_webhook on deliveries (webhook)`;
+      const present = await this.sql<{ column_name: string }[]>`
+        select column_name from information_schema.columns
+        where table_name = 'proposals' and table_schema = current_schema()`;
+      const have = new Set(present.map((c) => c.column_name));
       await this.sql`alter table proposals add column if not exists txs text not null default ''`;
       await this
         .sql`alter table proposals add column if not exists approvals integer not null default 0`;
+      // Rows written before these columns existed carry their defaults; fill them from the stored
+      // document, once, so the transaction lookup and retention see old rows correctly.
+      if (!have.has("txs") || !have.has("approvals")) {
+        await this.sql.begin(async (tx) => {
+          const rows = await tx<
+            { id: string; proposal: string }[]
+          >`select id, proposal from proposals`;
+          for (const r of rows) {
+            const doc = JSON.parse(r.proposal) as Proposal;
+            await tx`update proposals set txs = ${txColumn(doc)}, approvals = ${doc.approvals.length} where id = ${r.id}`;
+          }
+        });
+      }
     })();
     return this.ready;
   }
@@ -81,27 +226,168 @@ export class PostgresStore implements PoolStore {
   async put(
     entry: { proposal: Proposal; proof: ProposerProof; updatedAt: number },
     expectedVersion: number | null,
+    info: EventInfo = {},
   ): Promise<number> {
     await this.init();
     const p = entry.proposal;
     const open = isOpenStatus(p.status) ? 1 : 0;
     const body = canonicalJson(p);
     const proof = canonicalJson(entry.proof);
-    if (expectedVersion === null) {
-      const res = await this.sql`
-        insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals)
-        values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof}, ${txColumn(p)}, ${p.approvals.length})
-        on conflict (id) do nothing`;
-      if (res.count !== 1) throw new StoreConflict();
-      return 1;
-    }
-    const res = await this.sql`
-      update proposals set status = ${p.status}, open = ${open}, updated_at = ${entry.updatedAt},
-        version = version + 1, proposal = ${body}, proof = ${proof}, txs = ${txColumn(p)},
-        approvals = greatest(approvals, ${p.approvals.length})
-      where id = ${p.id} and version = ${expectedVersion}`;
-    if (res.count !== 1) throw new StoreConflict();
-    return expectedVersion + 1;
+    // The proposal and its events are one transaction: a change is never stored without its events.
+    return this.sql.begin(async (tx) => {
+      let prev: Proposal | undefined;
+      if (expectedVersion === null) {
+        const res = await tx`
+          insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals)
+          values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof}, ${txColumn(p)}, ${p.approvals.length})
+          on conflict (id) do nothing`;
+        if (res.count !== 1) throw new StoreConflict();
+      } else {
+        const old = await tx<
+          { proposal: string }[]
+        >`select proposal from proposals where id = ${p.id} and version = ${expectedVersion} for update`;
+        if (!old[0]) throw new StoreConflict();
+        prev = JSON.parse(old[0].proposal) as Proposal;
+        const res = await tx`
+          update proposals set status = ${p.status}, open = ${open}, updated_at = ${entry.updatedAt},
+            version = version + 1, proposal = ${body}, proof = ${proof}, txs = ${txColumn(p)},
+            approvals = greatest(approvals, ${p.approvals.length})
+          where id = ${p.id} and version = ${expectedVersion}`;
+        if (res.count !== 1) throw new StoreConflict();
+      }
+      for (const e of deriveEvents(prev, p, entry.updatedAt, info)) {
+        const ins = await tx`
+          insert into events (id, network, treasury, proposal, type, at, data)
+          values (${e.id}, ${e.network}, ${e.treasury}, ${e.proposal}, ${e.type}, ${e.at}, ${eventData(e)})
+          on conflict (id) do nothing`;
+        if (ins.count === 1) {
+          await tx`
+            insert into deliveries (webhook, event, status, attempts, next_at)
+            select id, ${e.id}, 'pending', 0, ${e.at} from webhooks
+            where network = ${e.network} and treasury = ${e.treasury} and status = 'active'`;
+        }
+      }
+      return expectedVersion === null ? 1 : expectedVersion + 1;
+    });
+  }
+
+  async listEvents(q: EventQuery): Promise<readonly PoolEvent[]> {
+    await this.init();
+    const rows = await this.sql<EventRow[]>`
+      select seq, id, network, treasury, proposal, type, at, data from events
+      where network = ${q.network} and treasury = ${q.treasury}
+      order by seq desc limit ${q.limit}`;
+    return rows.map(eventOf);
+  }
+
+  async upsertWebhook(w: NewWebhook, now: number): Promise<WebhookRow> {
+    await this.init();
+    const events = canonicalJson(w.events);
+    const labels = w.labels ? 1 : 0;
+    const rows = await this.sql<WebhookDbRow[]>`
+      insert into webhooks (id, network, treasury, url, digest, fingerprint, format, events, labels, secret, status, fail_streak, created_at)
+      values (${w.id}, ${w.network}, ${w.treasury}, ${w.url}, ${w.digest}, ${w.fingerprint}, ${w.format}, ${events}, ${labels}, ${w.secret}, 'active', 0, ${now})
+      on conflict (network, treasury, digest) do update set
+        format = excluded.format, events = excluded.events, labels = excluded.labels,
+        secret = excluded.secret, status = 'active', reason = null, fail_streak = 0
+      returning *`;
+    return webhookOf(rows[0] as WebhookDbRow);
+  }
+
+  async webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]> {
+    await this.init();
+    const rows = await this.sql<WebhookDbRow[]>`
+      select * from webhooks where network = ${network} and treasury = ${treasury}
+      order by created_at asc, id asc`;
+    return rows.map(webhookOf);
+  }
+
+  async getWebhook(id: string): Promise<WebhookRow | undefined> {
+    await this.init();
+    const rows = await this.sql<WebhookDbRow[]>`select * from webhooks where id = ${id}`;
+    return rows[0] ? webhookOf(rows[0]) : undefined;
+  }
+
+  async removeWebhook(id: string): Promise<boolean> {
+    await this.init();
+    return this.sql.begin(async (tx) => {
+      await tx`delete from deliveries where webhook = ${id}`;
+      const res = await tx`delete from webhooks where id = ${id}`;
+      return res.count === 1;
+    });
+  }
+
+  async claimDeliveries(
+    now: number,
+    limit: number,
+    leaseSeconds: number,
+  ): Promise<readonly ClaimedDelivery[]> {
+    await this.init();
+    return this.sql.begin(async (tx) => {
+      const due = await tx<{ id: string; attempts: number; webhook: string; event: string }[]>`
+        select d.id as id, d.attempts as attempts, d.webhook as webhook, d.event as event
+        from deliveries d join webhooks w on w.id = d.webhook
+        where d.status = 'pending' and d.next_at <= ${now} and w.status = 'active'
+        order by d.next_at asc, d.id asc
+        limit ${limit}
+        for update of d skip locked`;
+      const out: ClaimedDelivery[] = [];
+      for (const d of due) {
+        await tx`update deliveries set next_at = ${now + leaseSeconds} where id = ${d.id}`;
+        const w = await tx<WebhookDbRow[]>`select * from webhooks where id = ${d.webhook}`;
+        const e = await tx<
+          EventRow[]
+        >`select seq, id, network, treasury, proposal, type, at, data from events where id = ${d.event}`;
+        if (!w[0] || !e[0]) {
+          await tx`update deliveries set status = 'dead', last_result = 'gone' where id = ${d.id}`;
+          continue;
+        }
+        out.push({
+          id: Number(d.id),
+          attempts: Number(d.attempts),
+          webhook: webhookOf(w[0]),
+          event: eventOf(e[0]),
+        });
+      }
+      return out;
+    });
+  }
+
+  async finishDelivery(id: number, outcome: DeliveryOutcome, now: number): Promise<void> {
+    await this.init();
+    await this.sql.begin(async (tx) => {
+      const d = await tx<{ webhook: string }[]>`select webhook from deliveries where id = ${id}`;
+      const hook = d[0]?.webhook;
+      if (hook === undefined) return;
+      if (outcome.kind === "skip") {
+        await tx`update deliveries set status = 'done', last_at = ${now} where id = ${id}`;
+        return;
+      }
+      if (outcome.kind === "ok") {
+        await tx`update deliveries set status = 'done', attempts = attempts + 1, last_at = ${now}, last_result = ${outcome.result} where id = ${id}`;
+        await tx`update webhooks set fail_streak = 0, last_at = ${now}, last_ok = 1, last_result = ${outcome.result} where id = ${hook}`;
+        return;
+      }
+      if (outcome.kind === "retry") {
+        await tx`update deliveries set attempts = attempts + 1, next_at = ${outcome.at}, last_at = ${now}, last_result = ${outcome.result} where id = ${id}`;
+      } else {
+        await tx`update deliveries set status = 'dead', attempts = attempts + 1, last_at = ${now}, last_result = ${outcome.result} where id = ${id}`;
+      }
+      const w = await tx<
+        { fail_streak: number }[]
+      >`update webhooks set fail_streak = fail_streak + 1, last_at = ${now}, last_ok = 0, last_result = ${outcome.result} where id = ${hook} returning fail_streak`;
+      const tooMany = w[0] !== undefined && Number(w[0].fail_streak) >= WEBHOOK_DISABLE_AFTER;
+      const reason =
+        outcome.kind === "dead" && outcome.disable !== undefined
+          ? outcome.disable
+          : tooMany
+            ? "Deliveries kept failing"
+            : undefined;
+      if (reason !== undefined) {
+        await tx`update webhooks set status = 'disabled', reason = ${reason} where id = ${hook}`;
+        await tx`update deliveries set status = 'dead', last_result = 'webhook disabled' where webhook = ${hook} and status = 'pending'`;
+      }
+    });
   }
 
   async list(q: ListQuery): Promise<ListPage> {
@@ -164,9 +450,15 @@ export class PostgresStore implements PoolStore {
 
   async pruneUnapproved(time: number): Promise<number> {
     await this.init();
-    const res = await this
-      .sql`delete from proposals where open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ${time}`;
-    return res.count;
+    return this.sql.begin(async (tx) => {
+      // Events go with their proposal, so the log never outlives what it describes.
+      const gone = tx`select id from proposals where open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ${time}`;
+      await tx`delete from deliveries where event in (select id from events where proposal in (${gone}))`;
+      await tx`delete from events where proposal in (${gone})`;
+      const res = await tx`delete from proposals where id in (${gone})`;
+      await tx`delete from deliveries where status != 'pending' and last_at < ${time}`;
+      return res.count;
+    });
   }
 
   async close(): Promise<void> {

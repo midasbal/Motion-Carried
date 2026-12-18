@@ -6,12 +6,15 @@ import {
   type PoolOptions,
   type RequestContext,
 } from "./context.js";
+import { type DeliverResult, makeDeliverer } from "./deliver.js";
 import { clientAddress, fail, reply, withCors } from "./respond.js";
 import { cancel, withdraw } from "./routes/actions.js";
 import { approvals } from "./routes/approvals.js";
 import { create } from "./routes/create.js";
 import { executions } from "./routes/executions.js";
+import { feed } from "./routes/feed.js";
 import { byTransaction, getOne, health, list } from "./routes/read.js";
+import { listHooks, register, remove } from "./routes/webhooks.js";
 import { StoreConflict } from "./store.js";
 import { makeSweep, type SweepResult } from "./sweep.js";
 
@@ -21,12 +24,15 @@ export {
   type RequestContext,
   type RuntimeLimits,
 } from "./context.js";
+export type { DeliverResult } from "./deliver.js";
 export type { SweepResult } from "./sweep.js";
 
 export interface Pool {
   handle(req: Request, ctx?: RequestContext): Promise<Response>;
   /** Check open proposals against the chain, then delete old proposals that never got an approval. */
   sweep(): Promise<SweepResult>;
+  /** Send the webhook deliveries that are due. Never overlaps itself. */
+  deliver(): Promise<DeliverResult>;
 }
 
 /**
@@ -41,7 +47,7 @@ export function createPool(opts: PoolOptions): Pool {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     const ip = clientAddress(req, peer, ctx.trustedHops, ctx.clientIpHeader);
-    const write = req.method === "POST";
+    const write = req.method === "POST" || req.method === "DELETE";
     limited(
       write ? ctx.limiters.writes.hit(ip) : ctx.limiters.reads.hit(ip),
       write ? "writes from this address" : "requests from this address",
@@ -51,6 +57,16 @@ export function createPool(opts: PoolOptions): Pool {
     if (path === "/v1/proposals") {
       if (req.method === "POST") return create(ctx, req);
       if (req.method === "GET") return list(ctx, req, url);
+    }
+    const tr = /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
+    if (tr) {
+      const address = tr[1] ?? "";
+      if (tr[2] === "feed.atom" && !tr[3] && req.method === "GET") return feed(ctx, req, address);
+      if (tr[2] === "webhooks") {
+        if (!tr[3] && req.method === "POST") return register(ctx, req, address);
+        if (!tr[3] && req.method === "GET") return listHooks(ctx, address);
+        if (tr[3] && req.method === "DELETE") return remove(ctx, req, address, tr[3]);
+      }
     }
     const tx = /^\/v1\/transactions\/([^/]+)$/.exec(path);
     if (tx && req.method === "GET") return byTransaction(ctx, tx[1] ?? "");
@@ -109,5 +125,20 @@ export function createPool(opts: PoolOptions): Pool {
     }
   }
 
-  return { handle, sweep: makeSweep(ctx) };
+  const deliver = makeDeliverer(ctx);
+  // After a change, look at the queue soon rather than at the next timer tick. One pending call at most.
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  ctx.kick = () => {
+    if (opts.autoDeliver === false) return;
+    if (soon !== undefined) return;
+    soon = setTimeout(() => {
+      soon = undefined;
+      deliver().catch((e: unknown) =>
+        console.error("delivery failed:", e instanceof Error ? e.message : String(e)),
+      );
+    }, 100);
+    soon.unref();
+  };
+
+  return { handle, sweep: makeSweep(ctx), deliver };
 }

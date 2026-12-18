@@ -7,6 +7,7 @@ import {
   signerAllowed,
 } from "@motion-carried/core";
 import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
+import { infoFor } from "../events.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
 import { sessionOf } from "./session.js";
 
@@ -60,28 +61,33 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
     );
   }
   const t = ctx.now();
-  const saved = await mutate(ctx, id, async (s) => {
-    let p = s.proposal;
-    if (!OPEN_STATUSES.includes(p.status))
-      fail("wrong_state", `This proposal is ${p.status} and takes no more approvals.`);
-    if (p.approvals.some((a) => a.signer === session.signer))
-      fail("wrong_state", "This signer has already approved this proposal.");
-    try {
-      p = await addApprovalSession(p, session, {
-        now: t,
-        ledger: "ledger" in state ? state.ledger : 0,
-        ...("rules" in state ? { rules: state.rules } : {}),
-      });
-    } catch (e) {
-      return fail(
-        "invalid_approval",
-        `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
-      );
-    }
-    if (p.chunks.every((c) => c.state === "pending"))
-      p = applyRevalidation(p, revalidateProposal(p, state), t);
-    return p;
-  });
+  const saved = await mutate(
+    ctx,
+    id,
+    async (s) => {
+      let p = s.proposal;
+      if (!OPEN_STATUSES.includes(p.status))
+        fail("wrong_state", `This proposal is ${p.status} and takes no more approvals.`);
+      if (p.approvals.some((a) => a.signer === session.signer))
+        fail("wrong_state", "This signer has already approved this proposal.");
+      try {
+        p = await addApprovalSession(p, session, {
+          now: t,
+          ledger: "ledger" in state ? state.ledger : 0,
+          ...("rules" in state ? { rules: state.rules } : {}),
+        });
+      } catch (e) {
+        return fail(
+          "invalid_approval",
+          `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
+        );
+      }
+      if (p.chunks.every((c) => c.state === "pending"))
+        p = applyRevalidation(p, revalidateProposal(p, state), t);
+      return p;
+    },
+    (next) => infoFor(next, state),
+  );
   return reply(200, viewOf(ctx, saved, "ledger" in state ? state.ledger : undefined), {
     etag: etagOf(saved.version),
   });

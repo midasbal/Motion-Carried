@@ -1,6 +1,7 @@
 import {
   addApprovalSession,
   applyRevalidation,
+  approvalsNeeded,
   type CreateRequest,
   checkProposerProof,
   MAX_EXPIRY_AHEAD_LEDGERS,
@@ -185,13 +186,20 @@ export async function create(ctx: PoolContext, req: Request): Promise<Response> 
       );
     }
   }
+  let need: number | null = null;
   try {
-    p = applyRevalidation(p, revalidateProposal(p, state), t);
+    const rv = revalidateProposal(p, state);
+    need = approvalsNeeded(rv);
+    p = applyRevalidation(p, rv, t);
   } catch {
     // A proposal that cannot be revalidated yet stays collecting.
   }
   try {
-    const version = await ctx.store.put({ proposal: p, proof: pr, updatedAt: t }, null);
+    const version = await ctx.store.put({ proposal: p, proof: pr, updatedAt: t }, null, {
+      need,
+      ...("ledger" in state ? { ledger: state.ledger } : {}),
+    });
+    ctx.kick();
     return reply(
       201,
       viewOf(

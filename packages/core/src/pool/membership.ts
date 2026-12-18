@@ -3,7 +3,7 @@ import { signerId } from "../accounts/signers.js";
 import { toHex } from "../bytes.js";
 import { isSmartChunk, type Signable } from "../proposals/model.js";
 import type { ClassicState, SmartState } from "../proposals/revalidate.js";
-import type { ProposerProof } from "./wire.js";
+import { type ActionProof, isPasskeyProof, type ProposerProof } from "./wire.js";
 
 export type TreasuryState = SmartState | ClassicState;
 
@@ -55,4 +55,34 @@ export function proofSigner(
     ...ed25519Verifiers.map((v) => `external:${v}:${toHex(raw)}`),
   ];
   return candidates.find((id) => signerAllowed(state, chunks, id));
+}
+
+/**
+ * The signer id a cancel, withdraw or webhook proof stands for, when that signer belongs to the
+ * treasury at all: any signer of any rule that has not expired (smart), or a key with weight
+ * (classic). A passkey is a signer only on a smart account, through a verifier the pool knows.
+ */
+export function treasurySigner(
+  state: TreasuryState,
+  proof: ActionProof,
+  verifiers: { readonly ed25519: readonly string[]; readonly webauthn: readonly string[] },
+): string | undefined {
+  if (!isSmart(state)) {
+    if (isPasskeyProof(proof)) return undefined;
+    return state.account.signers.some((s) => s.key === proof.publicKey && s.weight > 0)
+      ? proof.publicKey
+      : undefined;
+  }
+  const live = state.rules.filter((r) => r.validUntil === null || r.validUntil >= state.ledger);
+  const has = (id: string): boolean => live.some((r) => r.signers.some((s) => signerId(s) === id));
+  if (isPasskeyProof(proof)) {
+    if (!verifiers.webauthn.includes(proof.verifier)) return undefined;
+    const id = `external:${proof.verifier}:${proof.keyData}`;
+    return has(id) ? id : undefined;
+  }
+  const raw = toHex(StrKey.decodeEd25519PublicKey(proof.publicKey));
+  return [
+    `delegated:${proof.publicKey}`,
+    ...verifiers.ed25519.map((v) => `external:${v}:${raw}`),
+  ].find(has);
 }

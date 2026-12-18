@@ -3,19 +3,28 @@ import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   canonicalJson,
+  type EventType,
   type NetworkName,
+  type PoolEvent,
   type Proposal,
   type ProposerProof,
 } from "@motion-carried/core";
+import { deriveEvents, type EventInfo, type NewEvent } from "./events.js";
 import {
+  type ClaimedDelivery,
+  type DeliveryOutcome,
+  type EventQuery,
   isOpenStatus,
   type ListPage,
   type ListQuery,
+  type NewWebhook,
   type OpenCursor,
   type PoolStore,
   StoreConflict,
   type StoredProposal,
   txColumn,
+  WEBHOOK_DISABLE_AFTER,
+  type WebhookRow,
 } from "./store.js";
 
 interface Row {
@@ -24,6 +33,80 @@ interface Row {
   version: number;
   updated_at: number;
 }
+
+interface EventRow {
+  seq: number;
+  id: string;
+  network: string;
+  treasury: string;
+  proposal: string;
+  type: string;
+  at: number;
+  data: string;
+}
+
+const eventOf = (r: EventRow): PoolEvent =>
+  ({
+    ...(JSON.parse(r.data) as Record<string, unknown>),
+    seq: Number(r.seq),
+    id: r.id,
+    type: r.type as EventType,
+    network: r.network as NetworkName,
+    treasury: r.treasury,
+    proposal: r.proposal,
+    at: Number(r.at),
+  }) as PoolEvent;
+
+/** The parts of an event kept in its JSON column. */
+const eventData = (e: NewEvent): string =>
+  canonicalJson({
+    short: e.short,
+    ...(e.ledger === undefined ? {} : { ledger: e.ledger }),
+    ...(e.tx === undefined ? {} : { tx: e.tx }),
+    ...(e.approvals === undefined ? {} : { approvals: e.approvals }),
+    ...(e.chunks === undefined ? {} : { chunks: e.chunks }),
+    ...(e.reason === undefined ? {} : { reason: e.reason }),
+  });
+
+interface WebhookDbRow {
+  id: string;
+  network: string;
+  treasury: string;
+  url: string;
+  digest: string;
+  fingerprint: string;
+  format: string;
+  events: string;
+  labels: number;
+  secret: string | null;
+  status: string;
+  reason: string | null;
+  fail_streak: number;
+  created_at: number;
+  last_at: number | null;
+  last_ok: number | null;
+  last_result: string | null;
+}
+
+const webhookOf = (r: WebhookDbRow): WebhookRow => ({
+  id: r.id,
+  network: r.network as NetworkName,
+  treasury: r.treasury,
+  url: r.url,
+  digest: r.digest,
+  fingerprint: r.fingerprint,
+  format: r.format as WebhookRow["format"],
+  events: JSON.parse(r.events) as EventType[],
+  labels: r.labels === 1,
+  secret: r.secret,
+  status: r.status as WebhookRow["status"],
+  ...(r.reason === null ? {} : { reason: r.reason }),
+  failStreak: Number(r.fail_streak),
+  createdAt: Number(r.created_at),
+  ...(r.last_at === null ? {} : { lastAt: Number(r.last_at) }),
+  ...(r.last_ok === null ? {} : { lastOk: r.last_ok === 1 }),
+  ...(r.last_result === null ? {} : { lastResult: r.last_result }),
+});
 
 const toStored = (r: Row): StoredProposal => ({
   proposal: JSON.parse(r.proposal) as Proposal,
@@ -63,16 +146,86 @@ export class SqliteStore implements PoolStore {
       );
       create index if not exists proposals_by_treasury on proposals (network, treasury, created_at desc, id desc);
       create index if not exists proposals_open on proposals (open, updated_at);
+      create table if not exists events (
+        seq integer primary key autoincrement,
+        id text not null unique,
+        network text not null,
+        treasury text not null,
+        proposal text not null,
+        type text not null,
+        at integer not null,
+        data text not null
+      );
+      create index if not exists events_by_treasury on events (network, treasury, seq desc);
+      create index if not exists events_by_proposal on events (proposal);
+      create table if not exists webhooks (
+        id text primary key,
+        network text not null,
+        treasury text not null,
+        url text not null,
+        digest text not null,
+        fingerprint text not null,
+        format text not null,
+        events text not null,
+        labels integer not null,
+        secret text,
+        status text not null,
+        reason text,
+        fail_streak integer not null default 0,
+        created_at integer not null,
+        last_at integer,
+        last_ok integer,
+        last_result text,
+        unique (network, treasury, digest)
+      );
+      create table if not exists deliveries (
+        id integer primary key autoincrement,
+        webhook text not null,
+        event text not null,
+        status text not null,
+        attempts integer not null default 0,
+        next_at integer not null,
+        last_at integer,
+        last_result text
+      );
+      create index if not exists deliveries_due on deliveries (status, next_at);
+      create index if not exists deliveries_by_webhook on deliveries (webhook);
     `);
     const columns = new Set(
       (this.db.prepare("pragma table_info(proposals)").all() as { name: string }[]).map(
         (c) => c.name,
       ),
     );
+    const added = !columns.has("txs") || !columns.has("approvals");
     if (!columns.has("txs"))
       this.db.exec("alter table proposals add column txs text not null default ''");
     if (!columns.has("approvals"))
       this.db.exec("alter table proposals add column approvals integer not null default 0");
+    if (added) this.backfill();
+  }
+
+  /**
+   * Rows written before the queried columns existed carry their defaults. Fill both from the stored
+   * document, once, so the transaction lookup finds old payouts and retention never treats an
+   * approved proposal as unapproved.
+   */
+  private backfill(): void {
+    this.db.exec("begin immediate");
+    try {
+      const rows = this.db.prepare("select id, proposal from proposals").all() as {
+        id: string;
+        proposal: string;
+      }[];
+      const update = this.db.prepare("update proposals set txs = ?, approvals = ? where id = ?");
+      for (const r of rows) {
+        const p = JSON.parse(r.proposal) as Proposal;
+        update.run(txColumn(p), p.approvals.length, r.id);
+      }
+      this.db.exec("commit");
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
   }
 
   private stmt(sql: string): StatementSync {
@@ -94,50 +247,246 @@ export class SqliteStore implements PoolStore {
   async put(
     entry: { proposal: Proposal; proof: ProposerProof; updatedAt: number },
     expectedVersion: number | null,
+    info: EventInfo = {},
   ): Promise<number> {
     const p = entry.proposal;
     const open = isOpenStatus(p.status) ? 1 : 0;
     const body = canonicalJson(p);
     const proof = canonicalJson(entry.proof);
-    if (expectedVersion === null) {
-      try {
-        this.stmt(
-          "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
-        ).run(
+    // The proposal and its events are one transaction: a change is never stored without its events.
+    this.db.exec("begin immediate");
+    try {
+      let prev: Proposal | undefined;
+      if (expectedVersion === null) {
+        try {
+          this.stmt(
+            "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+          ).run(
+            p.id,
+            p.network,
+            p.treasury,
+            p.creator,
+            p.status,
+            open,
+            p.createdAt,
+            entry.updatedAt,
+            body,
+            proof,
+            txColumn(p),
+            p.approvals.length,
+          );
+        } catch (e) {
+          if (/UNIQUE|constraint/i.test(String(e))) throw new StoreConflict();
+          throw e;
+        }
+      } else {
+        const old = this.stmt("select proposal from proposals where id = ? and version = ?").get(
           p.id,
-          p.network,
-          p.treasury,
-          p.creator,
+          expectedVersion,
+        ) as { proposal: string } | undefined;
+        if (!old) throw new StoreConflict();
+        prev = JSON.parse(old.proposal) as Proposal;
+        const res = this.stmt(
+          "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ?, txs = ?, approvals = max(approvals, ?) where id = ? and version = ?",
+        ).run(
           p.status,
           open,
-          p.createdAt,
           entry.updatedAt,
           body,
           proof,
           txColumn(p),
           p.approvals.length,
+          p.id,
+          expectedVersion,
         );
-      } catch (e) {
-        if (/UNIQUE|constraint/i.test(String(e))) throw new StoreConflict();
-        throw e;
+        if (Number(res.changes) !== 1) throw new StoreConflict();
       }
-      return 1;
+      for (const e of deriveEvents(prev, p, entry.updatedAt, info)) {
+        const ins = this.stmt(
+          "insert or ignore into events (id, network, treasury, proposal, type, at, data) values (?, ?, ?, ?, ?, ?, ?)",
+        ).run(e.id, e.network, e.treasury, e.proposal, e.type, e.at, eventData(e));
+        if (Number(ins.changes) === 1) {
+          this.stmt(
+            "insert into deliveries (webhook, event, status, attempts, next_at) select id, ?, 'pending', 0, ? from webhooks where network = ? and treasury = ? and status = 'active'",
+          ).run(e.id, e.at, e.network, e.treasury);
+        }
+      }
+      this.db.exec("commit");
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
     }
-    const res = this.stmt(
-      "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ?, txs = ?, approvals = max(approvals, ?) where id = ? and version = ?",
-    ).run(
-      p.status,
-      open,
-      entry.updatedAt,
-      body,
-      proof,
-      txColumn(p),
-      p.approvals.length,
-      p.id,
-      expectedVersion,
+    return expectedVersion === null ? 1 : expectedVersion + 1;
+  }
+
+  async listEvents(q: EventQuery): Promise<readonly PoolEvent[]> {
+    const rows = this.stmt(
+      "select seq, id, network, treasury, proposal, type, at, data from events where network = ? and treasury = ? order by seq desc limit ?",
+    ).all(q.network, q.treasury, q.limit) as unknown as EventRow[];
+    return rows.map(eventOf);
+  }
+
+  async upsertWebhook(w: NewWebhook, now: number): Promise<WebhookRow> {
+    const existing = this.stmt(
+      "select id from webhooks where network = ? and treasury = ? and digest = ?",
+    ).get(w.network, w.treasury, w.digest) as { id: string } | undefined;
+    if (existing) {
+      this.stmt(
+        "update webhooks set format = ?, events = ?, labels = ?, secret = ?, status = 'active', reason = null, fail_streak = 0 where id = ?",
+      ).run(w.format, canonicalJson(w.events), w.labels ? 1 : 0, w.secret, existing.id);
+    } else {
+      this.stmt(
+        "insert into webhooks (id, network, treasury, url, digest, fingerprint, format, events, labels, secret, status, fail_streak, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?)",
+      ).run(
+        w.id,
+        w.network,
+        w.treasury,
+        w.url,
+        w.digest,
+        w.fingerprint,
+        w.format,
+        canonicalJson(w.events),
+        w.labels ? 1 : 0,
+        w.secret,
+        now,
+      );
+    }
+    const row = this.stmt(
+      "select * from webhooks where network = ? and treasury = ? and digest = ?",
+    ).get(w.network, w.treasury, w.digest) as unknown as WebhookDbRow;
+    return webhookOf(row);
+  }
+
+  async webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]> {
+    const rows = this.stmt(
+      "select * from webhooks where network = ? and treasury = ? order by created_at asc, id asc",
+    ).all(network, treasury) as unknown as WebhookDbRow[];
+    return rows.map(webhookOf);
+  }
+
+  async getWebhook(id: string): Promise<WebhookRow | undefined> {
+    const row = this.stmt("select * from webhooks where id = ?").get(id) as
+      | WebhookDbRow
+      | undefined;
+    return row ? webhookOf(row) : undefined;
+  }
+
+  async removeWebhook(id: string): Promise<boolean> {
+    this.db.exec("begin immediate");
+    try {
+      this.stmt("delete from deliveries where webhook = ?").run(id);
+      const res = this.stmt("delete from webhooks where id = ?").run(id);
+      this.db.exec("commit");
+      return Number(res.changes) === 1;
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
+  }
+
+  async claimDeliveries(
+    now: number,
+    limit: number,
+    leaseSeconds: number,
+  ): Promise<readonly ClaimedDelivery[]> {
+    this.db.exec("begin immediate");
+    try {
+      const due = this.stmt(
+        "select d.id as id, d.attempts as attempts, d.webhook as webhook, d.event as event from deliveries d join webhooks w on w.id = d.webhook where d.status = 'pending' and d.next_at <= ? and w.status = 'active' order by d.next_at asc, d.id asc limit ?",
+      ).all(now, limit) as unknown as {
+        id: number;
+        attempts: number;
+        webhook: string;
+        event: string;
+      }[];
+      const out: ClaimedDelivery[] = [];
+      for (const d of due) {
+        this.stmt("update deliveries set next_at = ? where id = ?").run(now + leaseSeconds, d.id);
+        const w = this.stmt("select * from webhooks where id = ?").get(d.webhook) as
+          | WebhookDbRow
+          | undefined;
+        const e = this.stmt(
+          "select seq, id, network, treasury, proposal, type, at, data from events where id = ?",
+        ).get(d.event) as EventRow | undefined;
+        if (!w || !e) {
+          this.stmt("update deliveries set status = 'dead', last_result = 'gone' where id = ?").run(
+            d.id,
+          );
+          continue;
+        }
+        out.push({
+          id: Number(d.id),
+          attempts: Number(d.attempts),
+          webhook: webhookOf(w),
+          event: eventOf(e),
+        });
+      }
+      this.db.exec("commit");
+      return out;
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
+  }
+
+  async finishDelivery(id: number, outcome: DeliveryOutcome, now: number): Promise<void> {
+    this.db.exec("begin immediate");
+    try {
+      const d = this.stmt("select webhook from deliveries where id = ?").get(id) as
+        | { webhook: string }
+        | undefined;
+      if (!d) {
+        this.db.exec("commit");
+        return;
+      }
+      if (outcome.kind === "skip") {
+        this.stmt("update deliveries set status = 'done', last_at = ? where id = ?").run(now, id);
+      } else if (outcome.kind === "ok") {
+        this.stmt(
+          "update deliveries set status = 'done', attempts = attempts + 1, last_at = ?, last_result = ? where id = ?",
+        ).run(now, outcome.result, id);
+        this.stmt(
+          "update webhooks set fail_streak = 0, last_at = ?, last_ok = 1, last_result = ? where id = ?",
+        ).run(now, outcome.result, d.webhook);
+      } else {
+        const result = outcome.result;
+        if (outcome.kind === "retry") {
+          this.stmt(
+            "update deliveries set attempts = attempts + 1, next_at = ?, last_at = ?, last_result = ? where id = ?",
+          ).run(outcome.at, now, result, id);
+        } else {
+          this.stmt(
+            "update deliveries set status = 'dead', attempts = attempts + 1, last_at = ?, last_result = ? where id = ?",
+          ).run(now, result, id);
+        }
+        this.stmt(
+          "update webhooks set fail_streak = fail_streak + 1, last_at = ?, last_ok = 0, last_result = ? where id = ?",
+        ).run(now, result, d.webhook);
+        const w = this.stmt("select fail_streak from webhooks where id = ?").get(d.webhook) as
+          | { fail_streak: number }
+          | undefined;
+        const tooMany = w !== undefined && Number(w.fail_streak) >= WEBHOOK_DISABLE_AFTER;
+        if (outcome.kind === "dead" && outcome.disable !== undefined) {
+          this.disable(d.webhook, outcome.disable);
+        } else if (tooMany) {
+          this.disable(d.webhook, "Deliveries kept failing");
+        }
+      }
+      this.db.exec("commit");
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
+  }
+
+  private disable(webhook: string, reason: string): void {
+    this.stmt("update webhooks set status = 'disabled', reason = ? where id = ?").run(
+      reason,
+      webhook,
     );
-    if (Number(res.changes) !== 1) throw new StoreConflict();
-    return expectedVersion + 1;
+    this.stmt(
+      "update deliveries set status = 'dead', last_result = 'webhook disabled' where webhook = ? and status = 'pending'",
+    ).run(webhook);
   }
 
   async list(q: ListQuery): Promise<ListPage> {
@@ -197,10 +546,26 @@ export class SqliteStore implements PoolStore {
   }
 
   async pruneUnapproved(time: number): Promise<number> {
-    const res = this.stmt(
-      "delete from proposals where open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ?",
-    ).run(time);
-    return Number(res.changes);
+    this.db.exec("begin immediate");
+    try {
+      const where =
+        "open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ?";
+      // Events go with their proposal, so the log never outlives what it describes.
+      this.stmt(
+        `delete from deliveries where event in (select id from events where proposal in (select id from proposals where ${where}))`,
+      ).run(time);
+      this.stmt(
+        `delete from events where proposal in (select id from proposals where ${where})`,
+      ).run(time);
+      const res = this.stmt(`delete from proposals where ${where}`).run(time);
+      // Finished delivery records are kept only as long as proposals are.
+      this.stmt("delete from deliveries where status != 'pending' and last_at < ?").run(time);
+      this.db.exec("commit");
+      return Number(res.changes);
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
   }
 
   async close(): Promise<void> {

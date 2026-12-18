@@ -18,7 +18,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 
-function actionProof(v: unknown): ActionProof {
+export function actionProof(v: unknown): ActionProof {
   if (
     isRecord(v) &&
     v.kind === "webauthn" &&

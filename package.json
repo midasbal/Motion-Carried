@@ -9,6 +9,7 @@
     "url": "https://github.com/midasbal/Motion-Carried.git"
   },
   "type": "module",
+  "packageManager": "npm@10.9.9",
   "engines": {
     "node": ">=22.13 <25"
   },

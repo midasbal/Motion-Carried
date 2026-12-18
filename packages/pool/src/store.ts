@@ -1,5 +1,15 @@
-import type { NetworkName, Proposal, ProposalStatus, ProposerProof } from "@motion-carried/core";
+import type {
+  EventType,
+  NetworkName,
+  PoolEvent,
+  Proposal,
+  ProposalStatus,
+  ProposerProof,
+  WebhookFormat,
+  WebhookStatus,
+} from "@motion-carried/core";
 import { OPEN_STATUSES } from "@motion-carried/core";
+import type { EventInfo } from "./events.js";
 
 export interface StoredProposal {
   readonly proposal: Proposal;
@@ -46,6 +56,61 @@ export function txHashesOf(p: Proposal): string[] {
 /** Stored as " h1 h2 " so a lookup is a plain substring match on one indexed-free column. */
 export const txColumn = (p: Proposal): string => ` ${txHashesOf(p).join(" ")} `;
 
+/** A registered webhook as stored. `url` and `secret` are bearer secrets and never leave the pool. */
+export interface WebhookRow {
+  readonly id: string;
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly url: string;
+  /** Full SHA-256 of the URL, hex: what registration proofs are bound to. */
+  readonly digest: string;
+  /** Host plus the first characters of the digest, safe to show. */
+  readonly fingerprint: string;
+  readonly format: WebhookFormat;
+  readonly events: readonly EventType[];
+  readonly labels: boolean;
+  /** HMAC key for the json format; null for the chat formats. */
+  readonly secret: string | null;
+  readonly status: WebhookStatus;
+  readonly reason?: string;
+  /** Failed attempts in a row since the last success. */
+  readonly failStreak: number;
+  readonly createdAt: number;
+  readonly lastAt?: number;
+  readonly lastOk?: boolean;
+  readonly lastResult?: string;
+}
+
+export type NewWebhook = Omit<
+  WebhookRow,
+  "status" | "reason" | "failStreak" | "createdAt" | "lastAt" | "lastOk" | "lastResult"
+>;
+
+/** After this many failed attempts in a row a webhook is disabled until a signer registers it again. */
+export const WEBHOOK_DISABLE_AFTER = 8;
+
+export interface ClaimedDelivery {
+  readonly id: number;
+  /** Attempts already made. */
+  readonly attempts: number;
+  readonly webhook: WebhookRow;
+  readonly event: PoolEvent;
+}
+
+export type DeliveryOutcome =
+  | { readonly kind: "ok"; readonly result: string }
+  /** The webhook does not want this event type: finished, not counted as a delivery. */
+  | { readonly kind: "skip" }
+  | { readonly kind: "retry"; readonly at: number; readonly result: string }
+  /** No more attempts for this event. `disable` also turns the webhook off, with that reason. */
+  | { readonly kind: "dead"; readonly result: string; readonly disable?: string };
+
+export interface EventQuery {
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly limit: number;
+}
+
 export interface ListPage {
   readonly items: readonly StoredProposal[];
   readonly next?: ListCursor;
@@ -75,7 +140,26 @@ export interface PoolStore {
       readonly updatedAt: number;
     },
     expectedVersion: number | null,
+    info?: EventInfo,
   ): Promise<number>;
+  /** Newest first. */
+  listEvents(q: EventQuery): Promise<readonly PoolEvent[]>;
+  /** Add a webhook, or replace the one with the same URL (new settings, active again). */
+  upsertWebhook(w: NewWebhook, now: number): Promise<WebhookRow>;
+  webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]>;
+  getWebhook(id: string): Promise<WebhookRow | undefined>;
+  /** Delete the webhook and every delivery waiting for it. */
+  removeWebhook(id: string): Promise<boolean>;
+  /**
+   * Take up to `limit` deliveries that are due for active webhooks and hold them for `leaseSeconds`
+   * (so another pool process, or a slow attempt, does not send them twice at once).
+   */
+  claimDeliveries(
+    now: number,
+    limit: number,
+    leaseSeconds: number,
+  ): Promise<readonly ClaimedDelivery[]>;
+  finishDelivery(id: number, outcome: DeliveryOutcome, now: number): Promise<void>;
   /** Newest first, by (createdAt, id). */
   list(query: ListQuery): Promise<ListPage>;
   countOpen(network: NetworkName, treasury: string): Promise<number>;

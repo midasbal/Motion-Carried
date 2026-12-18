@@ -12,6 +12,17 @@
  *   POST /v1/proposals/{id}/cancel           CancelRequest        -> PoolProposal
  *   POST /v1/proposals/{id}/withdraw         WithdrawRequest      -> PoolProposal
  *   GET  /v1/transactions/{hash}             -> PoolList          (proposals with a chunk behind this transaction)
+ *   GET  /v1/treasuries/{address}/feed.atom  Atom 1.0 feed of the treasury's recent events (ETag), numbers only
+ *   GET  /v1/treasuries/{address}/webhooks   -> WebhookList       (never a URL or a secret)
+ *   POST /v1/treasuries/{address}/webhooks   WebhookRegisterRequest -> WebhookRegistered (201; the secret once)
+ *   DELETE /v1/treasuries/{address}/webhooks/{id}   WebhookRemoveRequest -> {removed}
+ *
+ * Events (PoolEvent) are written by the pool whenever a stored proposal changes, one log per treasury,
+ * and drive both the feed and the webhooks. Registering or removing a webhook takes a proof from a
+ * current signer of the treasury (a G key or a passkey) over `webhookMessage`, which names the
+ * action, treasury, the digest of the URL and the time. A json delivery carries `x-mc-event-id`
+ * (stable per event, for deduplication), `x-mc-timestamp` and `x-mc-signature: v1=` followed by the
+ * hex HMAC-SHA256, with the registration secret, of `<timestamp>.<body>`.
  *
  * An execution is never taken on a caller's word. POST .../executions is a hint: the pool reads
  * the transaction from the chain itself and records the chunk as executed only when the chain
@@ -210,6 +221,7 @@ export type PoolErrorCode =
   | "invalid_proposal"
   | "invalid_approval"
   | "invalid_execution"
+  | "invalid_webhook"
   | "rate_limited"
   | "chain_unavailable"
   | "internal";
@@ -225,6 +237,7 @@ export const POOL_ERROR_STATUS: Readonly<Record<PoolErrorCode, number>> = {
   invalid_proposal: 422,
   invalid_approval: 422,
   invalid_execution: 422,
+  invalid_webhook: 422,
   rate_limited: 429,
   chain_unavailable: 503,
   internal: 500,
@@ -263,3 +276,111 @@ export const OPEN_STATUSES: readonly ProposalStatus[] = [
   "executing",
   "partially-executed",
 ];
+
+// ---------------------------------------------------------------- events and webhooks
+
+/**
+ * What the pool writes to a treasury's event log whenever a stored proposal changes. Numbers only:
+ * no payee, amount or label is ever part of an event.
+ * - proposal.created: a new proposal was stored.
+ * - approval.added: another signer approved (`approvals` says how many of how many).
+ * - proposal.ready: every chunk has the approvals it needs.
+ * - chunk.executed: one chunk of several was paid (the last chunk is `proposal.executed`).
+ * - proposal.executed: everything was paid.
+ * - chunk.consumed: a chunk's authorization was used on chain but no verified transaction is known.
+ * - proposal.stopped: some chunks were paid and the rest can no longer run as approved.
+ * - proposal.expired: the proposal ran out of time.
+ * - proposal.invalidated: a chunk can no longer run as approved (`reason` is a short code).
+ * - proposal.cancelled: a signer or the creator cancelled it.
+ */
+export const EVENT_TYPES = [
+  "proposal.created",
+  "approval.added",
+  "proposal.ready",
+  "chunk.executed",
+  "proposal.executed",
+  "chunk.consumed",
+  "proposal.stopped",
+  "proposal.expired",
+  "proposal.invalidated",
+  "proposal.cancelled",
+] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export interface PoolEvent {
+  /** Rises with every event the pool writes; use it as a cursor. */
+  readonly seq: number;
+  /** Stable, 32 hex characters: the same transition always has the same id. */
+  readonly id: string;
+  readonly type: EventType;
+  readonly network: NetworkName;
+  readonly treasury: string;
+  /** The full proposal id. */
+  readonly proposal: string;
+  /** The first 8 characters of the proposal id, how people refer to it. */
+  readonly short: string;
+  /** Unix seconds the pool wrote the event. */
+  readonly at: number;
+  readonly ledger?: number;
+  /** The transaction, for events that are about one. */
+  readonly tx?: string;
+  /** Approvers recorded, and how many the most demanding rule needs (null when unknown). */
+  readonly approvals?: { readonly have: number; readonly need: number | null };
+  readonly chunks?: { readonly done: number; readonly total: number };
+  /** Short code for why a proposal was invalidated or stopped. */
+  readonly reason?: string;
+}
+
+export interface PoolEvents {
+  /** Newest first. */
+  readonly items: readonly PoolEvent[];
+}
+
+export type WebhookFormat = "discord" | "slack" | "json";
+export const WEBHOOK_FORMATS: readonly WebhookFormat[] = ["discord", "slack", "json"];
+
+/** Register: a current signer's proof over `webhookMessage("register", ...)`, made at `at`. */
+export interface WebhookRegisterRequest {
+  readonly url: string;
+  readonly format: WebhookFormat;
+  /** Event types to send; omitted or empty means all. */
+  readonly events?: readonly EventType[];
+  /** Put the proposal label in messages. Off unless asked. */
+  readonly includeLabels?: boolean;
+  /** Unix seconds when the proof was made; the pool refuses one that is far from its own clock. */
+  readonly at: number;
+  readonly proof: ActionProof;
+}
+
+/** Remove: a current signer's proof over `webhookMessage("remove", ...)` for the hook's own URL digest. */
+export interface WebhookRemoveRequest {
+  readonly at: number;
+  readonly proof: ActionProof;
+}
+
+export type WebhookStatus = "active" | "disabled";
+
+/** What a webhook looks like on the wire. The URL is never part of it. */
+export interface WebhookInfo {
+  readonly id: string;
+  /** Host and the first characters of the URL's digest: enough to tell hooks apart, never the URL. */
+  readonly fingerprint: string;
+  readonly format: WebhookFormat;
+  readonly events: readonly EventType[];
+  readonly includeLabels: boolean;
+  readonly status: WebhookStatus;
+  /** Why it is disabled, when it is. */
+  readonly reason?: string;
+  readonly createdAt: number;
+  readonly last?: { readonly at: number; readonly ok: boolean; readonly result: string };
+}
+
+/** The answer to registering: the signing secret appears here once and nowhere else (json format only). */
+export interface WebhookRegistered {
+  readonly webhook: WebhookInfo;
+  readonly secret?: string;
+}
+
+export interface WebhookList {
+  readonly items: readonly WebhookInfo[];
+}

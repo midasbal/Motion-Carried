@@ -51,11 +51,19 @@ export function transition(
   event: string,
   note: string,
   now: number,
+  code?: string,
 ): Proposal {
   if (!TRANSITIONS[p.status].includes(to)) {
     throw new TransitionRefused(`A proposal that is ${p.status} cannot become ${to} (${event})`);
   }
-  const entry: HistoryEntry = { at: now, from: p.status, to, event, note };
+  const entry: HistoryEntry = {
+    at: now,
+    from: p.status,
+    to,
+    event,
+    note,
+    ...(code ? { code } : {}),
+  };
   return { ...p, status: to, history: [...p.history, entry] };
 }
 
@@ -88,7 +96,7 @@ export function cancelProposal(p: Proposal, reason: string, now: number): Propos
       "A chunk of this proposal was sent or its authorization was used, so it cannot be cancelled until that is resolved",
     );
   }
-  return transition(p, "invalidated", "cancel", reason, now);
+  return transition(p, "invalidated", "cancel", reason, now, "cancelled");
 }
 
 /**
@@ -120,6 +128,14 @@ export function withdrawApprovals(p: Proposal, signer: string, now: number): Pro
   };
 }
 
+/** The code of the first permanent finding that makes a proposal invalid, or a general one. */
+function blockCode(rv: Revalidation): string {
+  for (const f of [...rv.chunks.flatMap((c) => c.findings), ...rv.findings]) {
+    if (f.permanent && f.severity === "block") return f.code;
+  }
+  return "cannot-run";
+}
+
 /**
  * Fold a revalidation into the proposal: record approvals that stopped counting (so a later
  * return is shown as revived) and move the status. Once a chunk has executed the status can only
@@ -147,7 +163,14 @@ export function applyRevalidation(p: Proposal, rv: Revalidation, now: number): P
         : rv.expired
           ? "the remaining chunks expired"
           : "the remaining chunks are not approved enough right now";
-      next = transition(next, "partially-executed", "revalidate", `Stopped: ${why}`, now);
+      next = transition(
+        next,
+        "partially-executed",
+        "revalidate",
+        `Stopped: ${why}`,
+        now,
+        rv.invalid ? blockCode(rv) : rv.expired ? "expired" : "not-approved",
+      );
     }
     // A partially executed proposal that is ready again stays partially-executed until the next chunk is sent.
     return next;
@@ -159,8 +182,10 @@ export function applyRevalidation(p: Proposal, rv: Revalidation, now: number): P
       "revalidate",
       "A chunk can no longer run as approved",
       now,
+      blockCode(rv),
     );
-  if (rv.expired) return transition(next, "expired", "revalidate", "The proposal expired", now);
+  if (rv.expired)
+    return transition(next, "expired", "revalidate", "The proposal expired", now, "expired");
   if (p.status === "collecting" && rv.ready)
     return transition(next, "ready", "revalidate", "Every chunk has the approvals it needs", now);
   if (p.status === "ready" && !rv.ready && !rv.held) {

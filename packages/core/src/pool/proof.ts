@@ -111,36 +111,45 @@ export function checkProposerProof(
   return valid ? { ok: true } : { ok: false, reason: "The proof's signature does not verify" };
 }
 
-const actionMessage = (
-  kind: "cancel" | "withdraw",
-  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
-): string => (kind === "cancel" ? cancelMessage(p) : withdrawMessage(p));
+type ActionTarget = {
+  readonly id: string;
+  readonly network: NetworkName;
+  readonly treasury: string;
+};
+
+const actionMessage = (kind: "cancel" | "withdraw", p: ActionTarget): string =>
+  kind === "cancel" ? cancelMessage(p) : withdrawMessage(p);
+
+/** Sign any message with a G key, as a proof of the same form cancel and withdraw use. */
+export function signMessage(message: string, keypair: Keypair): GKeyActionProof {
+  return {
+    publicKey: keypair.publicKey(),
+    signature: toHex(keypair.sign(sep53Hash(message))),
+  };
+}
 
 /** Sign a cancel or withdraw message with a G key. */
 export function signAction(
   kind: "cancel" | "withdraw",
-  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
+  p: ActionTarget,
   keypair: Keypair,
 ): GKeyActionProof {
-  return {
-    publicKey: keypair.publicKey(),
-    signature: toHex(keypair.sign(sep53Hash(actionMessage(kind, p)))),
-  };
+  return signMessage(actionMessage(kind, p), keypair);
 }
 
+/** The challenge a passkey signs for a message: its SEP-53 hash. */
+export const messageChallenge = (message: string): Uint8Array => sep53Hash(message);
+
 /** The challenge a passkey signs for a cancel or withdraw: the hash of the action message. */
-export const actionChallenge = (
-  kind: "cancel" | "withdraw",
-  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
-): Uint8Array => sep53Hash(actionMessage(kind, p));
+export const actionChallenge = (kind: "cancel" | "withdraw", p: ActionTarget): Uint8Array =>
+  messageChallenge(actionMessage(kind, p));
 
 /**
- * Turn a passkey answer into an action proof, after checking here that it is for this action and
- * verifies. The browser asks for an assertion whose challenge is `actionChallenge`.
+ * Turn a passkey answer into a proof over a message, after checking here that it is for this
+ * message and verifies. The browser asks for an assertion whose challenge is `messageChallenge`.
  */
-export async function actionProofFromAssertion(
-  kind: "cancel" | "withdraw",
-  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
+export async function proofFromAssertion(
+  message: string,
   credential: { readonly publicKey65: Uint8Array; readonly credentialId: Uint8Array },
   verifier: string,
   response: {
@@ -159,7 +168,7 @@ export async function actionProofFromAssertion(
   };
   const check = await verifyWebAuthnAssertion({
     publicKey65: credential.publicKey65,
-    digest: actionChallenge(kind, p),
+    digest: messageChallenge(message),
     assertion,
     ...(expect ? { expectedRpId: expect.rpId, expectedOrigin: expect.origin } : {}),
   });
@@ -172,16 +181,28 @@ export async function actionProofFromAssertion(
   };
 }
 
+/** Turn a passkey answer into a cancel or withdraw proof. */
+export function actionProofFromAssertion(
+  kind: "cancel" | "withdraw",
+  p: ActionTarget,
+  credential: { readonly publicKey65: Uint8Array; readonly credentialId: Uint8Array },
+  verifier: string,
+  response: {
+    readonly signature: Uint8Array;
+    readonly authenticatorData: Uint8Array;
+    readonly clientDataJson: Uint8Array;
+  },
+  expect?: { readonly rpId: string; readonly origin: string },
+): Promise<PasskeyActionProof> {
+  return proofFromAssertion(actionMessage(kind, p), credential, verifier, response, expect);
+}
+
 /**
- * Check the mathematics of a cancel or withdraw proof. Membership is a separate check against the
+ * Check the mathematics of a proof over a message. Membership is a separate check against the
  * chain. A passkey proof is checked like an approval is: the challenge, the flags and the signature
  * (the relying party is not known to a pool; the browser and authenticator enforce it).
  */
-export async function checkActionProof(
-  kind: "cancel" | "withdraw",
-  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
-  proof: ActionProof,
-): Promise<ProofCheck> {
+export async function checkMessageProof(message: string, proof: ActionProof): Promise<ProofCheck> {
   if (isPasskeyProof(proof)) {
     if (!/^[0-9a-f]{130,512}$/.test(proof.keyData) || proof.keyData.length % 2 !== 0) {
       return { ok: false, reason: "The passkey key data is malformed" };
@@ -193,7 +214,7 @@ export async function checkActionProof(
       const key = fromHex(proof.keyData);
       const check = await verifyWebAuthnAssertion({
         publicKey65: key.slice(0, 65),
-        digest: actionChallenge(kind, p),
+        digest: messageChallenge(message),
         assertion: decodeWebAuthnSignature(fromHex(proof.signature)),
       });
       return check.valid ? { ok: true } : { ok: false, reason: check.reason ?? "invalid" };
@@ -211,8 +232,45 @@ export async function checkActionProof(
     return { ok: false, reason: "The proof's signature is not 64 bytes of hex" };
   }
   const valid = Keypair.fromPublicKey(proof.publicKey).verify(
-    sep53Hash(actionMessage(kind, p)),
+    sep53Hash(message),
     fromHex(proof.signature),
   );
   return valid ? { ok: true } : { ok: false, reason: "The proof's signature does not verify" };
+}
+
+/** Check the mathematics of a cancel or withdraw proof. */
+export const checkActionProof = (
+  kind: "cancel" | "withdraw",
+  p: ActionTarget,
+  proof: ActionProof,
+): Promise<ProofCheck> => checkMessageProof(actionMessage(kind, p), proof);
+
+// ---------------------------------------------------------------- webhooks
+
+export type WebhookAction = "register" | "remove";
+
+/**
+ * What a signer signs to register or remove a webhook. It names the action, the network, the
+ * treasury, the full digest of the URL (so the proof cannot be reused for another URL) and the time
+ * it was made (so an old proof cannot be replayed later). The URL itself is not in the message.
+ */
+export function webhookMessage(
+  action: WebhookAction,
+  p: {
+    readonly network: NetworkName;
+    readonly treasury: string;
+    readonly urlDigest: string;
+    /** Unix seconds. */
+    readonly at: number;
+  },
+): string {
+  return `Motion Carried ${action} webhook ${p.urlDigest} on ${p.network} for ${p.treasury} at ${p.at}`;
+}
+
+/**
+ * The digest a webhook proof is bound to: SHA-256 of the URL in its normalized form (what
+ * `new URL(url).toString()` gives), as hex. Registering and signing must use the same string.
+ */
+export function webhookUrlDigest(url: string): string {
+  return toHex(sha256(utf8(new URL(url).toString())));
 }

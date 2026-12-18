@@ -13,7 +13,11 @@ import type { PoolStore } from "./store.js";
  * front of the pool; 0 or unset when it is reached directly), POOL_CLIENT_IP_HEADER (a header the
  * edge sets to the one client address, such as x-real-ip), POOL_ALLOWED_ORIGINS (comma separated
  * origins that may write from a browser; default the web app and local dev ports) and
- * POOL_DEBUG_HEADERS=1 (show the forwarding headers received in /v1/health, to check a proxy setup).
+ * POOL_DEBUG_HEADERS=1 (show the forwarding headers received in /v1/health, to check a proxy setup),
+ * POOL_LINK_TEMPLATE (where a message may link to a proposal, with {id} and {treasury}; empty by
+ * default), POOL_PUBLIC_URL (the pool's own address, for the feed's self link) and
+ * POOL_ALLOW_LOOPBACK_WEBHOOKS=1 (live checks only: lets a webhook point at a receiver on this
+ * machine; the pool refuses to start with it on a hosted setup).
  */
 process.on("uncaughtException", (e) => {
   console.error("uncaught exception, still serving:", e instanceof Error ? e.message : String(e));
@@ -26,8 +30,22 @@ async function main(): Promise<void> {
   const env = process.env;
   const network = networkByName(env.POOL_NETWORK ?? "testnet");
   const store: PoolStore = env.DATABASE_URL
-    ? new PostgresStore(env.DATABASE_URL)
+    ? new PostgresStore(env.DATABASE_URL, Number(env.POOL_DB_CONNECTIONS ?? 0) || 5)
     : new SqliteStore(env.POOL_DB ?? ".motion-carried/pool.sqlite");
+  const hosted = env.PORT !== undefined;
+  const host = env.POOL_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1");
+  const allowLoopbackWebhooks = env.POOL_ALLOW_LOOPBACK_WEBHOOKS === "1";
+  if (
+    allowLoopbackWebhooks &&
+    (remoteDatabase(env.DATABASE_URL) ||
+      hosted ||
+      Object.keys(env).some((k) => k.startsWith("RAILWAY_")) ||
+      !["127.0.0.1", "localhost", "::1"].includes(host))
+  ) {
+    throw new Error(
+      "POOL_ALLOW_LOOPBACK_WEBHOOKS is for live checks on one machine and cannot be used on a hosted pool.",
+    );
+  }
   const pool = createPool({
     store,
     chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
@@ -41,19 +59,30 @@ async function main(): Promise<void> {
         }
       : {}),
     debugHeaders: env.POOL_DEBUG_HEADERS === "1",
+    allowLoopbackWebhooks,
+    ...(env.POOL_LINK_TEMPLATE ? { linkTemplate: env.POOL_LINK_TEMPLATE } : {}),
+    ...(env.POOL_PUBLIC_URL ? { publicUrl: env.POOL_PUBLIC_URL } : {}),
   });
-  const hosted = env.PORT !== undefined;
   const { url, server } = await listen(pool, {
     port: Number(env.POOL_PORT ?? env.PORT ?? 8787),
-    host: env.POOL_HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1"),
+    host,
   });
+  // One timer: deliveries every 10 seconds (retries come due on it), the chain sweep every minute.
+  let ticks = 0;
   const timer = setInterval(() => {
+    pool
+      .deliver()
+      .catch((e: unknown) =>
+        console.error("delivery failed:", e instanceof Error ? e.message : String(e)),
+      );
+    ticks += 1;
+    if (ticks % 6 !== 0) return;
     pool
       .sweep()
       .catch((e: unknown) =>
         console.error("sweep failed:", e instanceof Error ? e.message : String(e)),
       );
-  }, 60_000);
+  }, 10_000);
   console.log(
     `Pool for ${network.name} listening on ${url} (store: ${store.kind}). Health: ${url}/v1/health`,
   );
@@ -71,3 +100,13 @@ main().catch((e: unknown) => {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(1);
 });
+
+/** A database that is not on this machine means a hosted setup; a loopback one is a local check. */
+function remoteDatabase(url: string | undefined): boolean {
+  if (url === undefined) return false;
+  try {
+    return !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
+  } catch {
+    return true;
+  }
+}

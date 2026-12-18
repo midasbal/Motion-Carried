@@ -21,7 +21,7 @@ export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = [
 ];
 
 const CORS_COMMON = {
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
   "access-control-allow-headers": "content-type, if-none-match",
   "access-control-expose-headers": "etag, retry-after",
   "access-control-max-age": "600",
@@ -40,7 +40,9 @@ export function corsHeaders(
   method: string,
   allowed: readonly string[],
 ): Record<string, string> {
-  if (method !== "POST") return { ...CORS_COMMON, "access-control-allow-origin": "*" };
+  if (method !== "POST" && method !== "DELETE") {
+    return { ...CORS_COMMON, "access-control-allow-origin": "*" };
+  }
   if (origin !== null && allowed.includes(origin)) {
     return { ...CORS_COMMON, "access-control-allow-origin": origin, vary: "origin" };
   }

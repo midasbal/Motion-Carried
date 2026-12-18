@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { openProposal, type Proposal } from "@motion-carried/core";
+import { DatabaseSync } from "node:sqlite";
+import { after, before, test } from "node:test";
+import { canonicalJson, openProposal, type Proposal } from "@motion-carried/core";
 import postgres from "postgres";
 import { makeWorld, T0, type World } from "./fixtures.js";
+import { startTestPostgres, type TestPostgres } from "./pgserver.js";
 import { PostgresStore } from "./postgres.js";
 import { SqliteStore } from "./sqlite.js";
-import { type PoolStore, StoreConflict } from "./store.js";
+import { type PoolStore, StoreConflict, WEBHOOK_DISABLE_AFTER } from "./store.js";
 
 function entry(world: World, at: number, status?: Proposal["status"]) {
   const base = openProposal(world.smartDraft(at).proposal, at);
@@ -22,10 +24,9 @@ function entry(world: World, at: number, status?: Proposal["status"]) {
 }
 
 /** The same behaviour is required of every adapter. */
-export async function storeContract(make: () => Promise<PoolStore>): Promise<void> {
+async function proposalsContract(store: PoolStore): Promise<void> {
   const world = makeWorld();
-  const store = await make();
-  try {
+  {
     const one = entry(world, T0);
     assert.equal(await store.get(one.proposal.id), undefined);
     assert.equal(await store.put(one, null), 1);
@@ -156,14 +157,582 @@ export async function storeContract(make: () => Promise<PoolStore>): Promise<voi
     );
     assert.equal((await store.findByTx("mainnet", "ab".repeat(32), 5)).length, 0);
     assert.equal((await store.findByTx("testnet", "cd".repeat(32), 5)).length, 0);
-  } finally {
-    await store.close();
+    // The lookup follows the proposal as it changes: a new hash is found, the old one is not.
+    const next = {
+      ...withTx,
+      proposal: {
+        ...withTx.proposal,
+        chunks: [{ ...chunk0, state: "executed" as const, txHash: "ef".repeat(32) }],
+      },
+    };
+    await store.put(next, 1);
+    assert.equal((await store.findByTx("testnet", "ab".repeat(32), 5)).length, 0);
+    assert.equal((await store.findByTx("testnet", "ef".repeat(32), 5)).length, 1);
   }
 }
 
-test("sqlite store meets the contract", async () => {
-  await storeContract(async () => new SqliteStore(":memory:"));
+// ---------------------------------------------------------------- events
+
+const NET = "testnet" as const;
+const approvalRecord = (signer: string, createdAt: number) =>
+  ({ chunk: 0, signer, data: { scheme: "classic", signature: {} }, createdAt }) as never;
+
+async function eventsContract(store: PoolStore): Promise<void> {
+  const world = makeWorld();
+  const base = entry(world, T0);
+  const { treasury, id } = base.proposal;
+  const types = async (): Promise<string[]> =>
+    (await store.listEvents({ network: NET, treasury, limit: 50 })).map((e) => e.type).reverse();
+
+  // A new proposal writes its event in the same transaction; a lost insert writes nothing.
+  assert.equal(await store.put(base, null, { need: 2, ledger: 500 }), 1);
+  assert.deepEqual(await types(), ["proposal.created"]);
+  await assert.rejects(() => store.put(base, null), StoreConflict);
+  assert.deepEqual(await types(), ["proposal.created"], "a conflict leaves no event behind");
+
+  // Sweep-style and route-style updates: approvals, then ready, then paid.
+  const approved: Proposal = {
+    ...base.proposal,
+    approvals: [approvalRecord("s1", T0 + 1), approvalRecord("s2", T0 + 2)],
+    status: "ready",
+    history: [
+      ...base.proposal.history,
+      { at: T0 + 2, from: "collecting", to: "ready", event: "revalidate", note: "ok" },
+    ],
+  };
+  assert.equal(
+    await store.put({ ...base, proposal: approved, updatedAt: T0 + 2 }, 1, { need: 2 }),
+    2,
+  );
+  assert.deepEqual(await types(), [
+    "proposal.created",
+    "approval.added",
+    "approval.added",
+    "proposal.ready",
+  ]);
+  await assert.rejects(
+    () => store.put({ ...base, proposal: approved, updatedAt: T0 + 3 }, 1, { need: 2 }),
+    StoreConflict,
+  );
+  assert.equal((await types()).length, 4, "a stale write leaves no event behind");
+  // A write that changes nothing in the proposal's story writes no event.
+  assert.equal(await store.put({ ...base, proposal: approved, updatedAt: T0 + 4 }, 2), 3);
+  assert.equal((await types()).length, 4);
+
+  const chunk0 = approved.chunks[0];
+  assert.ok(chunk0);
+  const paid: Proposal = {
+    ...approved,
+    chunks: [{ ...chunk0, state: "executed", txHash: "ab".repeat(32), ledger: 77 }],
+    status: "executed",
+    history: [
+      ...approved.history,
+      { at: T0 + 5, from: "ready", to: "executed", event: "settle", note: "paid" },
+    ],
+  };
+  await store.put({ ...base, proposal: paid, updatedAt: T0 + 5 }, 3);
+  const log = await store.listEvents({ network: NET, treasury, limit: 50 });
+  assert.equal(log[0]?.type, "proposal.executed");
+  assert.equal(log[0]?.tx, "ab".repeat(32));
+  assert.equal(log[0]?.ledger, 77);
+  assert.equal(log[0]?.proposal, id);
+  assert.deepEqual(log[0]?.chunks, { done: 1, total: 1 });
+  const added = log.filter((e) => e.type === "approval.added").reverse();
+  assert.deepEqual(
+    added.map((e) => e.approvals),
+    [
+      { have: 1, need: 2 },
+      { have: 2, need: 2 },
+    ],
+  );
+  // Cursor: newest first, strictly decreasing sequence numbers, a limit is honoured, ids are unique.
+  const seqs = log.map((e) => e.seq);
+  assert.deepEqual(
+    seqs,
+    [...seqs].sort((x, y) => y - x),
+  );
+  assert.equal(new Set(seqs).size, seqs.length);
+  assert.equal(new Set(log.map((e) => e.id)).size, log.length);
+  const two = await store.listEvents({ network: NET, treasury, limit: 2 });
+  assert.deepEqual(
+    two.map((e) => e.seq),
+    seqs.slice(0, 2),
+  );
+  assert.deepEqual(await store.listEvents({ network: "mainnet", treasury, limit: 5 }), []);
+  assert.deepEqual(await store.listEvents({ network: NET, treasury: "CNOPE", limit: 5 }), []);
+
+  // Import: a proposal that arrives with approvals and a paid chunk is one created event.
+  const imported = entry(world, T0 + 60);
+  const arrived: Proposal = {
+    ...imported.proposal,
+    approvals: [approvalRecord("s1", T0 + 61), approvalRecord("s2", T0 + 62)],
+  };
+  await store.put({ ...imported, proposal: arrived }, null, { need: 2 });
+  const importedEvents = (await store.listEvents({ network: NET, treasury, limit: 50 })).filter(
+    (e) => e.proposal === arrived.id,
+  );
+  assert.deepEqual(
+    importedEvents.map((e) => [e.type, e.approvals]),
+    [["proposal.created", { have: 2, need: 2 }]],
+  );
+
+  // Two writers race on one version: one wins, one loses, and the events are written once.
+  const racing = entry(world, T0 + 90);
+  await store.put(racing, null);
+  const step = (n: number): Proposal => ({
+    ...racing.proposal,
+    approvals: [approvalRecord(`r${n}`, T0 + 91)],
+  });
+  const results = await Promise.allSettled([
+    store.put({ ...racing, proposal: step(1), updatedAt: T0 + 91 }, 1),
+    store.put({ ...racing, proposal: step(2), updatedAt: T0 + 91 }, 1),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(
+    results.filter((r) => r.status === "rejected" && r.reason instanceof StoreConflict).length,
+    1,
+  );
+  const raced = (await store.listEvents({ network: NET, treasury, limit: 100 })).filter(
+    (e) => e.proposal === racing.proposal.id,
+  );
+  assert.deepEqual(raced.map((e) => e.type).reverse(), ["proposal.created", "approval.added"]);
+}
+
+// ---------------------------------------------------------------- webhooks and deliveries
+
+const hook = (n: number, treasury: string, extra: Record<string, unknown> = {}) => ({
+  id: `${n}`.padStart(32, "0"),
+  network: NET,
+  treasury,
+  url: `https://hooks.example.com/${n}`,
+  digest: `${n}`.padStart(64, "d"),
+  fingerprint: `hooks.example.com/${n}`,
+  format: "json" as const,
+  events: [] as never[],
+  labels: false,
+  secret: `secret${n}`,
+  ...extra,
 });
+
+async function webhooksContract(store: PoolStore): Promise<void> {
+  const world = makeWorld();
+  const p = entry(world, T0);
+  const treasury = p.proposal.treasury;
+  const NOW = T0 + 10_000;
+
+  // Register, list, get, re-register, remove.
+  const first = await store.upsertWebhook(hook(1, treasury), NOW);
+  assert.equal(first.status, "active");
+  assert.equal(first.failStreak, 0);
+  assert.equal(first.createdAt, NOW);
+  assert.equal(first.secret, "secret1");
+  await store.upsertWebhook(
+    hook(2, treasury, {
+      format: "discord",
+      secret: null,
+      labels: true,
+      events: ["proposal.ready"],
+    }),
+    NOW + 1,
+  );
+  const listed = await store.webhooksOf(NET, treasury);
+  assert.deepEqual(
+    listed.map((w) => w.id),
+    [hook(1, treasury).id, hook(2, treasury).id],
+  );
+  assert.deepEqual(listed[1]?.events, ["proposal.ready"]);
+  assert.equal(listed[1]?.labels, true);
+  assert.equal(listed[1]?.secret, null);
+  assert.equal((await store.getWebhook(first.id))?.url, "https://hooks.example.com/1");
+  assert.equal(await store.getWebhook("f".repeat(32)), undefined);
+  assert.deepEqual(await store.webhooksOf(NET, "COTHER"), []);
+
+  // Events written after a registration queue one delivery per active hook; earlier events do not.
+  await store.put(p, null);
+  const before = await store.claimDeliveries(NOW, 50, 60);
+  assert.equal(before.length, 2, "one created event, two hooks");
+  assert.deepEqual(
+    before.map((d) => d.event.type),
+    ["proposal.created", "proposal.created"],
+  );
+  assert.equal(before[0]?.webhook.id, first.id);
+  assert.equal(before[0]?.attempts, 0);
+
+  // A claim is held for 60 seconds: nobody else gets those deliveries, then they come back.
+  const [d1, d2] = before;
+  assert.ok(d1 && d2);
+  assert.deepEqual(await store.claimDeliveries(NOW + 30, 50, 60), []);
+  assert.equal((await store.claimDeliveries(NOW + 61, 50, 60)).length, 2);
+
+  // Two claimers at once never get the same delivery.
+  const raced = await Promise.all([
+    store.claimDeliveries(NOW + 200, 50, 60),
+    store.claimDeliveries(NOW + 200, 50, 60),
+  ]);
+  const ids = raced.flat().map((d) => d.id);
+  assert.equal(ids.length, 2);
+  assert.equal(new Set(ids).size, 2);
+
+  // Outcomes: ok finishes and clears the streak; retry schedules; skip finishes quietly.
+  // The subscription filter belongs to the deliverer, which answers skip; the store only queues.
+  await store.finishDelivery(d2.id, { kind: "skip" }, NOW + 299);
+  await store.finishDelivery(
+    d1.id,
+    { kind: "retry", at: NOW + 1000, result: "http 500" },
+    NOW + 300,
+  );
+  let w1 = await store.getWebhook(first.id);
+  assert.equal(w1?.failStreak, 1);
+  assert.equal(w1?.lastOk, false);
+  assert.equal(w1?.lastResult, "http 500");
+  assert.deepEqual(
+    await store.claimDeliveries(NOW + 999, 50, 60),
+    [],
+    "not due before the retry time",
+  );
+  const again = await store.claimDeliveries(NOW + 1000, 50, 60);
+  assert.deepEqual(
+    again.map((d) => [d.id, d.attempts]),
+    [[d1.id, 1]],
+  );
+  await store.finishDelivery(d1.id, { kind: "ok", result: "http 204" }, NOW + 1001);
+  w1 = await store.getWebhook(first.id);
+  assert.equal(w1?.failStreak, 0);
+  assert.equal(w1?.lastOk, true);
+  assert.equal(w1?.lastAt, NOW + 1001);
+  assert.deepEqual(await store.claimDeliveries(NOW + 100_000, 50, 60), [], "finished is finished");
+
+  // Eight failures in a row disable the hook and cancel what is queued for it.
+  const second = world.smartDraft(T0 + 10).proposal;
+  const next = entry(world, T0 + 10);
+  void second;
+  await store.put(next, null);
+  let claimed = await store.claimDeliveries(NOW + 200_000, 50, 60);
+  const mine = claimed.find((d) => d.webhook.id === first.id);
+  assert.ok(mine);
+  for (let i = 0; i < WEBHOOK_DISABLE_AFTER; i++) {
+    const last = i === WEBHOOK_DISABLE_AFTER - 1;
+    await store.finishDelivery(
+      mine.id,
+      last
+        ? { kind: "dead", result: "http 500; gave up" }
+        : { kind: "retry", at: NOW + 200_001, result: "http 500" },
+      NOW + 200_002,
+    );
+  }
+  const off = await store.getWebhook(first.id);
+  assert.equal(off?.status, "disabled");
+  assert.match(off?.reason ?? "", /kept failing/);
+  await store.put(entry(world, T0 + 20), null);
+  claimed = await store.claimDeliveries(NOW + 300_000, 50, 60);
+  assert.ok(
+    claimed.every((d) => d.webhook.id !== first.id),
+    "a disabled hook gets nothing new",
+  );
+
+  // Registering the same URL again is the same hook: active again, settings and secret replaced.
+  const back = await store.upsertWebhook(
+    hook(1, treasury, { secret: "fresh", format: "slack", id: "9".repeat(32) }),
+    NOW + 400_000,
+  );
+  assert.equal(back.id, first.id);
+  assert.equal(back.status, "active");
+  assert.equal(back.failStreak, 0);
+  assert.equal(back.reason, undefined);
+  assert.equal(back.secret, "fresh");
+  assert.equal(back.format, "slack");
+  assert.equal(back.createdAt, NOW, "it keeps its place and creation time");
+
+  // A hook that says it is gone is disabled at once, with its own reason.
+  await store.put(entry(world, T0 + 30), null);
+  const gone = (await store.claimDeliveries(NOW + 500_000, 50, 60)).find(
+    (d) => d.webhook.id === hook(2, treasury).id,
+  );
+  assert.ok(gone);
+  await store.finishDelivery(
+    gone.id,
+    { kind: "dead", result: "http 410", disable: "no longer exists" },
+    NOW + 500_001,
+  );
+  assert.equal((await store.getWebhook(hook(2, treasury).id))?.reason, "no longer exists");
+
+  // Removing a hook removes what was queued for it.
+  await store.put(entry(world, T0 + 40), null);
+  assert.equal(await store.removeWebhook(first.id), true);
+  assert.equal(await store.removeWebhook(first.id), false);
+  assert.equal(await store.getWebhook(first.id), undefined);
+  const left = await store.claimDeliveries(NOW + 600_000, 50, 60);
+  assert.ok(left.every((d) => d.webhook.id !== first.id));
+}
+
+// ---------------------------------------------------------------- pruning
+
+async function pruningContract(store: PoolStore): Promise<void> {
+  const world = makeWorld();
+  const NOW = T0 + 10_000;
+  const lonely = entry(world, T0 + 200, "expired");
+  const treasury = lonely.proposal.treasury;
+  await store.upsertWebhook(hook(1, treasury), NOW);
+  const approvedBase = entry(world, T0 + 210, "expired");
+  const approved = {
+    ...approvedBase,
+    proposal: { ...approvedBase.proposal, approvals: [approvalRecord("s1", T0 + 211)] },
+  };
+  const live = entry(world, T0 + 220);
+  for (const e of [lonely, approved, live]) await store.put(e, null);
+  const countFor = async (id: string): Promise<number> =>
+    (await store.listEvents({ network: NET, treasury, limit: 100 })).filter(
+      (e) => e.proposal === id,
+    ).length;
+  assert.equal(await countFor(lonely.proposal.id), 1);
+  const queuedBefore = (await store.claimDeliveries(NOW + 1000, 50, 1)).length;
+  assert.equal(queuedBefore, 3);
+
+  assert.equal(await store.pruneUnapproved(T0 + 100), 0);
+  assert.equal(await store.pruneUnapproved(Number.MAX_SAFE_INTEGER), 1);
+  assert.equal(await store.get(lonely.proposal.id), undefined);
+  assert.equal(await countFor(lonely.proposal.id), 0, "events go with their proposal");
+  assert.equal(await countFor(approved.proposal.id), 1, "an approved proposal keeps its events");
+  assert.equal(await countFor(live.proposal.id), 1);
+  const queuedAfter = (await store.claimDeliveries(NOW + 2000, 50, 1)).map((d) => d.event.proposal);
+  assert.ok(!queuedAfter.includes(lonely.proposal.id), "its queued deliveries are gone too");
+  assert.equal(queuedAfter.length, 2);
+  // Finished deliveries are dropped once they are old.
+  const [one] = queuedAfter.length > 0 ? await store.claimDeliveries(NOW + 3000, 1, 1) : [];
+  if (one) await store.finishDelivery(one.id, { kind: "ok", result: "http 204" }, 50);
+  await store.pruneUnapproved(100);
+  assert.equal((await store.getWebhook(hook(1, treasury).id))?.lastResult, "http 204");
+}
+
+// ---------------------------------------------------------------- migration of an older database
+
+const OLD_ROW = (world: World, at: number, withTx: boolean) => {
+  const e = entry(world, at);
+  const p = e.proposal;
+  const chunk0 = p.chunks[0];
+  if (!chunk0) throw new Error("no chunk");
+  const proposal: Proposal = withTx
+    ? {
+        ...p,
+        approvals: [approvalRecord("s1", at + 1)],
+        chunks: [{ ...chunk0, state: "executed", txHash: "12".repeat(32) }],
+        status: "executed",
+      }
+    : p;
+  return { proposal, proof: e.proof };
+};
+
+const ROW_COLUMNS =
+  "id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof";
+
+/** The proposals table as the first pool wrote it (no `txs`, no `approvals`). */
+const OLD_V1 = `create table proposals (
+  id text primary key, network text not null, treasury text not null, creator text not null,
+  status text not null, open integer not null, created_at integer not null, updated_at integer not null,
+  version integer not null, proposal text not null, proof text not null)`;
+
+async function migrationContract(
+  legacy: (schema: "first" | "hardened", rows: ReturnType<typeof OLD_ROW>[]) => Promise<void>,
+  open: () => Promise<PoolStore>,
+  schema: "first" | "hardened",
+): Promise<void> {
+  const world = makeWorld();
+  const old = OLD_ROW(world, T0, true);
+  const plain = OLD_ROW(world, T0 + 10, false);
+  await legacy(schema, [old, plain]);
+  const store = await open();
+  try {
+    // Nothing is lost: both rows read back, the older one is found by its transaction.
+    const got = await store.get(old.proposal.id);
+    assert.equal(got?.proposal.status, "executed");
+    assert.equal(got?.version, 1);
+    assert.equal((await store.stats()).proposals, 2);
+    const listed = await store.list({ network: NET, treasury: old.proposal.treasury, limit: 10 });
+    assert.equal(listed.items.length, 2);
+    const byTx = await store.findByTx(NET, "12".repeat(32), 5);
+    assert.deepEqual(
+      byTx.map((s) => s.proposal.id),
+      [old.proposal.id],
+      "the transaction lookup is filled in for rows written before the column existed",
+    );
+    // The approvals count is filled in too, so pruning keeps an approved proposal.
+    const expired = { ...old.proposal, status: "expired" as const };
+    await store.put({ proposal: expired, proof: old.proof, updatedAt: T0 + 50 }, 1);
+    assert.equal(
+      await store.pruneUnapproved(Number.MAX_SAFE_INTEGER),
+      0,
+      "the approved row is kept",
+    );
+    // New code writes to old rows: the log starts from the change, with the old row as the before.
+    const row = await store.get(plain.proposal.id);
+    assert.ok(row);
+    const changed = { ...plain.proposal, approvals: [approvalRecord("s1", T0 + 30)] };
+    await store.put({ proposal: changed, proof: plain.proof, updatedAt: T0 + 30 }, row.version, {
+      need: 2,
+    });
+    const events = await store.listEvents({
+      network: NET,
+      treasury: plain.proposal.treasury,
+      limit: 10,
+    });
+    assert.deepEqual(
+      events.map((e) => [e.type, e.approvals]),
+      [["approval.added", { have: 1, need: 2 }]],
+    );
+    // And a second open of the same database is a no-op.
+  } finally {
+    await store.close();
+  }
+  const again = await open();
+  try {
+    assert.equal((await again.stats()).proposals, 2);
+    assert.equal((await again.findByTx(NET, "12".repeat(32), 5)).length, 1);
+  } finally {
+    await again.close();
+  }
+}
+
+// ---------------------------------------------------------------- runner
+
+let pg: TestPostgres;
+before(async () => {
+  pg = await startTestPostgres();
+});
+after(async () => {
+  await pg?.stop();
+});
+
+const backends: { name: string; fresh: () => Promise<PoolStore> }[] = [
+  { name: "sqlite", fresh: async () => new SqliteStore(":memory:") },
+  {
+    name: "postgres",
+    fresh: async () => {
+      await pg.reset();
+      return new PostgresStore(pg.url, 1);
+    },
+  },
+];
+
+const cases: [string, (store: PoolStore) => Promise<void>][] = [
+  ["proposals, listing, paging, pruning and transaction lookup", proposalsContract],
+  ["events are written with the proposal, in order, once", eventsContract],
+  ["webhooks and the delivery queue", webhooksContract],
+  ["pruning takes events and queued deliveries with the proposal", pruningContract],
+];
+
+for (const b of backends) {
+  for (const [name, run] of cases) {
+    test(`${b.name} store: ${name}`, async () => {
+      const store = await b.fresh();
+      try {
+        await run(store);
+      } finally {
+        await store.close();
+      }
+    });
+  }
+}
+
+for (const schema of ["first", "hardened"] as const) {
+  test(`sqlite store: a database from the ${schema} schema is migrated in place without loss`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pool-migrate-"));
+    const path = join(dir, "pool.sqlite");
+    try {
+      await migrationContract(
+        async (sch, rows) => {
+          const db = new DatabaseSync(path);
+          db.exec(OLD_V1);
+          if (sch === "hardened") {
+            db.exec("alter table proposals add column txs text not null default ''");
+            db.exec("alter table proposals add column approvals integer not null default 0");
+          }
+          for (const r of rows) insertOld(db, r, sch);
+          db.close();
+        },
+        async () => new SqliteStore(path),
+        schema,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test(`postgres store: a database from the ${schema} schema is migrated in place without loss`, async () => {
+    await pg.reset();
+    await migrationContract(
+      async (sch, rows) => {
+        // The test engine serves one connection at a time: the legacy writer closes before the store opens.
+        const sql = postgres(pg.url, { max: 1, onnotice: () => {} });
+        try {
+          await sql.unsafe(OLD_V1.replace(/integer not null/g, "bigint not null"));
+          if (sch === "hardened") {
+            await sql.unsafe("alter table proposals add column txs text not null default ''");
+            await sql.unsafe(
+              "alter table proposals add column approvals integer not null default 0",
+            );
+          }
+          for (const r of rows) {
+            const p = r.proposal;
+            const cols = sch === "hardened" ? `${ROW_COLUMNS}, txs, approvals` : ROW_COLUMNS;
+            const values: (string | number)[] = [
+              p.id,
+              p.network,
+              p.treasury,
+              p.creator,
+              p.status,
+              0,
+              p.createdAt,
+              p.createdAt,
+              1,
+              canonicalJson(p),
+              canonicalJson(r.proof),
+            ];
+            if (sch === "hardened") values.push(txOf(p), p.approvals.length);
+            await sql.unsafe(
+              `insert into proposals (${cols}) values (${values.map((_, i) => `$${i + 1}`).join(", ")})`,
+              values,
+            );
+          }
+        } finally {
+          await sql.end({ timeout: 5 });
+        }
+      },
+      async () => new PostgresStore(pg.url, 1),
+      schema,
+    );
+  });
+}
+
+function txOf(p: Proposal): string {
+  const hashes = p.chunks.map((c) => c.txHash).filter((h): h is string => typeof h === "string");
+  return ` ${hashes.join(" ")} `;
+}
+
+function insertOld(
+  db: DatabaseSync,
+  r: ReturnType<typeof OLD_ROW>,
+  schema: "first" | "hardened",
+): void {
+  const p = r.proposal;
+  const cols = schema === "hardened" ? `${ROW_COLUMNS}, txs, approvals` : ROW_COLUMNS;
+  const values: (string | number)[] = [
+    p.id,
+    p.network,
+    p.treasury,
+    p.creator,
+    p.status,
+    0,
+    p.createdAt,
+    p.createdAt,
+    1,
+    canonicalJson(p),
+    canonicalJson(r.proof),
+  ];
+  if (schema === "hardened") values.push(txOf(p), p.approvals.length);
+  db.prepare(`insert into proposals (${cols}) values (${values.map(() => "?").join(", ")})`).run(
+    ...values,
+  );
+}
 
 test("sqlite store keeps proposals across a restart", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pool-store-"));
@@ -183,15 +752,4 @@ test("sqlite store keeps proposals across a restart", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-const url = process.env.POOL_TEST_DATABASE_URL;
-test("postgres store meets the contract (runs only with POOL_TEST_DATABASE_URL set to a throwaway database)", {
-  skip: url ? false : "no database configured",
-}, async () => {
-  if (!url) return;
-  const throwaway = postgres(url, { max: 1, onnotice: () => {} });
-  await throwaway`drop table if exists proposals`;
-  await throwaway.end({ timeout: 5 });
-  await storeContract(async () => new PostgresStore(url));
 });

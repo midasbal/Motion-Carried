@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,8 +14,11 @@ import {
   PoolClient,
   readSmartState,
   setupSafeTreasury,
+  signMessage,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  webhookMessage,
+  webhookUrlDigest,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import {
@@ -40,6 +44,8 @@ const scratch = mkdtempSync(join(tmpdir(), "pool-live-"));
 const here = new URL(".", import.meta.url).pathname;
 const repo = join(here, "..", "..", "..");
 const children: ChildProcess[] = [];
+/** Stops the Postgres engine this script started (LIVE_POSTGRES=1), if any. */
+let stopDatabase: () => Promise<void> = async () => {};
 
 interface Started {
   proc: ChildProcess;
@@ -47,13 +53,22 @@ interface Started {
   port: number;
 }
 
-function startPool(db: string, port = 0): Promise<Started> {
+function startPool(db: string, port = 0, ownDatabase = false): Promise<Started> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    POOL_DB: db,
+    POOL_PORT: String(port),
+    // Lets the receiver below, on this machine, be a webhook target. Never set on a hosted pool.
+    POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
+  };
+  // A pool that must start empty (the second one of the import step) never shares the Postgres engine.
+  if (ownDatabase) delete env.DATABASE_URL;
   return new Promise((resolve, reject) => {
     const proc = spawn(
       process.execPath,
       ["--disable-warning=ExperimentalWarning", join(repo, "packages", "pool", "dist", "cli.js")],
       {
-        env: { ...process.env, POOL_DB: db, POOL_PORT: String(port) },
+        env,
         stdio: ["ignore", "pipe", "inherit"],
       },
     );
@@ -212,6 +227,25 @@ await step(
 
 /** With POOL_URL set, the script talks to a pool that is already running (a hosted one) instead of starting its own. */
 const hosted = process.env.POOL_URL?.replace(/\/+$/, "");
+/**
+ * With LIVE_POSTGRES=1 the local pool runs on a real Postgres engine (the Postgres compiled to
+ * WebAssembly, behind a local socket) instead of a SQLite file, so the Postgres store is what the
+ * events, the feed and the deliveries below run through.
+ */
+if (process.env.LIVE_POSTGRES === "1" && !hosted) {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { PGLiteSocketServer } = await import("@electric-sql/pglite-socket");
+  const engine = await PGlite.create();
+  const server = new PGLiteSocketServer({ db: engine, port: 0, host: "127.0.0.1" });
+  await server.start();
+  process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  // The embedded engine is one session: the pool holds one connection to it.
+  process.env.POOL_DB_CONNECTIONS = "1";
+  stopDatabase = async () => {
+    await server.stop();
+    await engine.close();
+  };
+}
 let pool!: Started;
 const db1 = join(scratch, "pool-one.sqlite");
 await step(
@@ -231,6 +265,88 @@ await step(
     return `${pool.url}, store ${h.store}, ledger ${h.ledger}, ${h.proposals} proposals`;
   },
 );
+
+// ------------------------------------------------------------------ webhook receiver
+
+/** A real HTTP receiver on this machine; every delivery is checked against the secret the pool returned once. */
+interface Delivery {
+  path: string;
+  type: string;
+  proposal: string;
+  tx?: string;
+  eventId: string;
+  signatureOk: boolean;
+}
+const deliveries: Delivery[] = [];
+const secrets = new Map<string, string>();
+const receiver: Server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (d: Buffer) => {
+    body += d.toString();
+  });
+  req.on("end", () => {
+    const path = req.url ?? "";
+    const ts = String(req.headers["x-mc-timestamp"] ?? "");
+    const expected = `v1=${createHmac("sha256", secrets.get(path) ?? "")
+      .update(`${ts}.${body}`)
+      .digest("hex")}`;
+    const event = (JSON.parse(body) as { event: { type: string; proposal: string; tx?: string } })
+      .event;
+    deliveries.push({
+      path,
+      type: event.type,
+      proposal: event.proposal,
+      ...(event.tx ? { tx: event.tx } : {}),
+      eventId: String(req.headers["x-mc-event-id"] ?? ""),
+      signatureOk: req.headers["x-mc-signature"] === expected,
+    });
+    res.statusCode = 204;
+    res.end();
+  });
+});
+await new Promise<void>((r) => receiver.listen(0, "127.0.0.1", r));
+const receiverUrl = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`;
+
+if (!hosted) {
+  await step(
+    "webhooks: a signer registers a json webhook for each treasury, the secret is returned once, the URL never",
+    async () => {
+      const out: string[] = [];
+      for (const [name, treasury] of [
+        ["smart", smart],
+        ["classic", classic],
+      ] as const) {
+        const url = `${receiverUrl}/${name}`;
+        const at = Math.floor(Date.now() / 1000);
+        const proof = signMessage(
+          webhookMessage("register", {
+            network: "testnet",
+            treasury,
+            urlDigest: webhookUrlDigest(url),
+            at,
+          }),
+          a,
+        );
+        const res = await fetch(`${pool.url}/v1/treasuries/${treasury}/webhooks`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url, format: "json", at, proof }),
+        });
+        const text = await res.text();
+        if (res.status !== 201) throw new Error(`registration answered ${res.status}: ${text}`);
+        if (text.includes(url)) throw new Error("the registration answer contains the URL");
+        secrets.set(`/${name}`, (JSON.parse(text) as { secret: string }).secret);
+        const list = await (await fetch(`${pool.url}/v1/treasuries/${treasury}/webhooks`)).text();
+        if (list.includes(url) || list.includes(secrets.get(`/${name}`) ?? "?"))
+          throw new Error("the list route shows a URL or a secret");
+        out.push(
+          `${name}: ${(JSON.parse(text) as { webhook: { fingerprint: string } }).webhook.fingerprint}`,
+        );
+      }
+      return out.join("; ");
+    },
+  );
+}
 
 // ------------------------------------------------------------------ smart flow
 
@@ -481,7 +597,7 @@ await step(
     ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
     const file = join(scratch, "proposal.mcproposal.json");
     const ex = ok(await agent("export", { pool: pool.url, id: made.id, out: file }));
-    second = await startPool(join(scratch, "pool-two.sqlite"));
+    second = await startPool(join(scratch, "pool-two.sqlite"), 0, true);
     const empty = await new PoolClient({ baseUrl: second.url }).health();
     if (empty.proposals !== 0) throw new Error("the second pool is not empty");
     const imp = ok(await agent("import", { pool: second.url, file }));
@@ -500,9 +616,82 @@ await step(
   },
 );
 
+// ------------------------------------------------------------------ webhook deliveries
+
+if (!hosted) {
+  await step(
+    "webhooks: the receiver got the events of the real smart payout and the real classic payout, each signed",
+    async () => {
+      const has = (path: string, type: string): boolean =>
+        deliveries.some((d) => d.path === path && d.type === type);
+      for (let i = 0; i < 40; i++) {
+        if (has("/smart", "proposal.executed") && has("/classic", "proposal.executed")) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      const mine = deliveries.filter((d) => d.path === "/classic" || d.proposal === id);
+      const bad = mine.filter((d) => !d.signatureOk);
+      if (bad.length > 0) throw new Error(`${bad.length} deliveries had a wrong signature`);
+      const ids = deliveries.map((d) => d.eventId);
+      if (new Set(ids).size !== ids.length) throw new Error("an event was delivered twice");
+      const lines: string[] = [];
+      for (const path of ["/smart", "/classic"]) {
+        const got = mine.filter((d) => d.path === path);
+        for (const need of [
+          "proposal.created",
+          "approval.added",
+          "proposal.ready",
+          "proposal.executed",
+        ]) {
+          if (!got.some((d) => d.type === need))
+            throw new Error(`${path}: no ${need} event arrived`);
+        }
+        const last = got.find((d) => d.type === "proposal.executed");
+        lines.push(
+          `${path.slice(1)}: ${got.map((d) => d.type).join(", ")}${last?.tx ? ` ${explorer(last.tx)}` : ""}`,
+        );
+      }
+      return `${deliveries.length} deliveries, all signatures valid; ${lines.join(" | ")}`;
+    },
+  );
+}
+
+// ------------------------------------------------------------------ the feed
+
+await step(
+  "the treasury feed: valid Atom with this run's events, conditional requests answer 304",
+  async () => {
+    const url = `${pool.url}/v1/treasuries/${smart}/feed.atom`;
+    const res = await fetch(url);
+    const body = await res.text();
+    if (res.status !== 200) throw new Error(`feed status ${res.status}`);
+    if (!(res.headers.get("content-type") ?? "").startsWith("application/atom+xml"))
+      throw new Error(`feed content type ${res.headers.get("content-type")}`);
+    if (!body.startsWith("<?xml") || !body.includes('<feed xmlns="http://www.w3.org/2005/Atom"'))
+      throw new Error("not an Atom feed");
+    const entries = body.split("<entry>").length - 1;
+    const types = [...body.matchAll(/<category term="([^"]+)"/g)].map((m) => m[1]);
+    for (const need of [
+      "proposal.created",
+      "approval.added",
+      "proposal.ready",
+      "proposal.executed",
+    ])
+      if (!types.includes(need)) throw new Error(`the feed has no ${need} entry`);
+    if (/label|payee|amount/i.test(body.replace(/<id>[^<]*<\/id>/g, "")))
+      throw new Error("the feed names something it should not");
+    const etag = res.headers.get("etag");
+    if (!etag) throw new Error("no ETag");
+    const again = await fetch(url, { headers: { "if-none-match": etag } });
+    if (again.status !== 304) throw new Error(`conditional request answered ${again.status}`);
+    return `${url}: ${entries} entries (${[...new Set(types)].join(", ")}), ETag ${etag}, 304 on repeat`;
+  },
+);
+receiver.close();
+
 // ------------------------------------------------------------------ done
 
 proxy.close();
 for (const ch of children) ch.kill("SIGTERM");
+await stopDatabase();
 rmSync(scratch, { recursive: true, force: true });
 finish("pool");

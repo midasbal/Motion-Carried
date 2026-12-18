@@ -1,0 +1,161 @@
+import { canonicalJson, type PoolEvent, type WebhookFormat } from "@motion-carried/core";
+
+/** The largest body a delivery sends. A label is dropped before a body goes past it. */
+export const MAX_BODY_BYTES = 4096;
+const LABEL_MAX = 80;
+
+const short = (address: string): string => `${address.slice(0, 4)}...${address.slice(-4)}`;
+
+const approvalsText = (e: PoolEvent): string => {
+  const a = e.approvals;
+  if (!a) return "";
+  return a.need === null ? `${a.have} approvals` : `${a.have} of ${a.need} approvals`;
+};
+
+/** The public explorer page of a transaction: a place that exists for every transaction. */
+export const explorerLink = (network: string, tx: string): string =>
+  `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
+
+/** A page for the proposal itself, only when the operator configured where such pages live. */
+export function proposalLink(template: string, e: PoolEvent): string | undefined {
+  if (template === "") return undefined;
+  return template.replaceAll("{id}", e.proposal).replaceAll("{treasury}", e.treasury);
+}
+
+/** The link an event carries: its transaction when it has one, else the configured proposal page. */
+export const linkFor = (e: PoolEvent, template: string): string | undefined =>
+  e.tx ? explorerLink(e.network, e.tx) : proposalLink(template, e);
+
+/** What happened, in numbers and plain words. No payee, amount or label. */
+export function sentence(e: PoolEvent): string {
+  const who = `Proposal ${e.short} (${e.network}, treasury ${short(e.treasury)})`;
+  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} payments` : "";
+  switch (e.type) {
+    case "proposal.created":
+      return `${who} was created${e.approvals ? `: ${approvalsText(e)} so far` : ""}.`;
+    case "approval.added":
+      return `${who} now has ${approvalsText(e)}.`;
+    case "proposal.ready":
+      return `${who} has every approval it needs${e.approvals ? ` (${approvalsText(e)})` : ""} and is ready to run.`;
+    case "chunk.executed":
+      return `${who}: ${parts} executed on chain.`;
+    case "proposal.executed":
+      return `${who} was fully executed on chain${e.chunks ? ` (${e.chunks.total} payments)` : ""}.`;
+    case "chunk.consumed":
+      return `${who}: a payment's authorization was used on chain but no matching transaction is known yet. Do not send it again.`;
+    case "proposal.stopped":
+      return `${who} stopped after ${parts}: the rest can no longer run as approved (reason: ${e.reason ?? "unknown"}).`;
+    case "proposal.expired":
+      return `${who} expired.`;
+    case "proposal.invalidated":
+      return `${who} can no longer run as approved (reason: ${e.reason ?? "unknown"}).`;
+    case "proposal.cancelled":
+      return `${who} was cancelled.`;
+  }
+}
+
+/** A short line for a feed entry title. */
+export function headline(e: PoolEvent): string {
+  switch (e.type) {
+    case "proposal.created":
+      return `Proposal ${e.short} created`;
+    case "approval.added":
+      return `Proposal ${e.short}: ${approvalsText(e)}`;
+    case "proposal.ready":
+      return `Proposal ${e.short} is ready to run`;
+    case "chunk.executed":
+      return `Proposal ${e.short}: ${e.chunks?.done ?? "?"} of ${e.chunks?.total ?? "?"} payments executed`;
+    case "proposal.executed":
+      return `Proposal ${e.short} executed`;
+    case "chunk.consumed":
+      return `Proposal ${e.short}: a payment was used on chain, transaction unknown`;
+    case "proposal.stopped":
+      return `Proposal ${e.short} stopped`;
+    case "proposal.expired":
+      return `Proposal ${e.short} expired`;
+    case "proposal.invalidated":
+      return `Proposal ${e.short} can no longer run`;
+    case "proposal.cancelled":
+      return `Proposal ${e.short} cancelled`;
+  }
+}
+
+/** Control characters (and the invisible direction overrides) of a text, each changed to `fill`. */
+export function replaceControls(s: string, fill: string, keep = ""): string {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0;
+    const control =
+      (c < 32 && !keep.includes(ch)) ||
+      c === 127 ||
+      c === 0x2028 ||
+      c === 0x2029 ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069);
+    out += control ? fill : ch;
+  }
+  return out;
+}
+
+export const withoutControls = (s: string): string => replaceControls(s, "", "\t\n\r");
+
+/** A label made safe to show: no control characters, one line, a fixed length. */
+export function cleanLabel(label: string): string {
+  const flat = replaceControls(label, " ").replace(/\s+/g, " ").trim();
+  return flat.length > LABEL_MAX ? `${flat.slice(0, LABEL_MAX - 3)}...` : flat;
+}
+
+const discordEscape = (s: string): string => s.replace(/[\\*_~`|>[\]()@#:<]/g, (c) => `\\${c}`);
+const slackEscape = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export interface Rendered {
+  readonly body: string;
+  readonly contentType: string;
+}
+
+/**
+ * The body of one delivery, in the receiver's own format. The chat formats carry the sentence and
+ * the link; mentions are switched off so a label can never ping a channel. Labels only appear when
+ * the webhook asked for them.
+ */
+export function render(
+  format: WebhookFormat,
+  e: PoolEvent,
+  opts: { readonly label?: string; readonly link?: string },
+): Rendered {
+  const make = (label: string | undefined): Rendered => {
+    const text = sentence(e);
+    const link = opts.link;
+    if (format === "json") {
+      return {
+        contentType: "application/json",
+        body: canonicalJson({
+          event: e,
+          ...(label ? { label } : {}),
+          ...(link ? { link } : {}),
+        }),
+      };
+    }
+    if (format === "discord") {
+      const withLabel = label ? `${text} Label: ${discordEscape(label)}` : text;
+      return {
+        contentType: "application/json",
+        body: canonicalJson({
+          content: link ? `${withLabel} ${link}` : withLabel,
+          allowed_mentions: { parse: [] },
+          username: "Motion Carried",
+        }),
+      };
+    }
+    const withLabel = label ? `${text} Label: ${label}` : text;
+    return {
+      contentType: "application/json",
+      body: canonicalJson({ text: slackEscape(link ? `${withLabel} ${link}` : withLabel) }),
+    };
+  };
+  const label = opts.label ? cleanLabel(opts.label) : undefined;
+  const full = make(label);
+  if (Buffer.byteLength(full.body) <= MAX_BODY_BYTES) return full;
+  return make(undefined);
+}

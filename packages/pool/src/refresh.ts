@@ -11,6 +11,7 @@ import {
   settleChunk,
 } from "@motion-carried/core";
 import { chainCall, mutate, type PoolContext, sameProposal } from "./context.js";
+import { type EventInfo, infoFor } from "./events.js";
 import { StoreConflict, type StoredProposal } from "./store.js";
 
 /** The one chunk of a classic proposal that can run next: sequence numbers fix the order. */
@@ -39,14 +40,21 @@ export async function refresh(
   ctx.refreshed.set(p0.id, t);
   if (ctx.refreshed.size > 5000)
     for (const [k, v] of ctx.refreshed) if (t - v > 3600) ctx.refreshed.delete(k);
+  let info: EventInfo = {};
   try {
-    return await mutate(ctx, p0.id, async (s) => {
-      let p = s.proposal;
-      const state = await chainCall(() => ctx.chain.state(p.kind, p.treasury));
-      p = await discover(ctx, p, t);
-      p = applyRevalidation(p, revalidateProposal(p, state), t);
-      return sameProposal(p, s.proposal) ? undefined : p;
-    });
+    return await mutate(
+      ctx,
+      p0.id,
+      async (s) => {
+        let p = s.proposal;
+        const state = await chainCall(() => ctx.chain.state(p.kind, p.treasury));
+        p = await discover(ctx, p, t);
+        p = applyRevalidation(p, revalidateProposal(p, state), t);
+        info = infoFor(p, state);
+        return sameProposal(p, s.proposal) ? undefined : p;
+      },
+      () => info,
+    );
   } catch (e) {
     if (e instanceof PoolError && e.code === "chain_unavailable") return s0;
     if (e instanceof StoreConflict) return s0;
