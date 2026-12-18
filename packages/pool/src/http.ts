@@ -24,10 +24,11 @@ export function listen(
     const chunks: Buffer[] = [];
     let size = 0;
     let tooLarge = false;
+    const declared = Number(req.headers["content-length"] ?? 0);
     req.on("data", (c: Buffer) => {
       if (tooLarge) return;
       size += c.length;
-      if (size > POOL_LIMITS.bodyBytes) {
+      if (size > POOL_LIMITS.bodyBytes || declared > POOL_LIMITS.bodyBytes) {
         tooLarge = true;
         chunks.length = 0;
         // Stop reading at once and close the connection: the rest of the body is never buffered.
@@ -73,7 +74,16 @@ export function listen(
           res.writeHead(r.status, Object.fromEntries(r.headers.entries()));
           res.end(text);
         })
-        .catch(() => {
+        .catch((e: unknown) => {
+          // The caller sees one plain sentence; the operator needs the cause. Never the request
+          // body or headers: they may hold signatures or a webhook URL.
+          const top =
+            e instanceof Error
+              ? `${e.name}: ${e.message} ${e.stack?.split("\n")[1]?.trim() ?? ""}`
+              : String(e);
+          console.error(
+            `pool 500 on ${request.method} ${new URL(request.url).pathname}: ${top.trim()}`,
+          );
           bad(res, 500, "The pool failed on its side.");
         });
     });

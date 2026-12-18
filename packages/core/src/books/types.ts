@@ -42,6 +42,12 @@ export interface Movement {
   readonly muxedId?: string;
   /** The token contract that emitted the event (events only). */
   readonly token?: string;
+  /**
+   * Set on a row that stands for this many tiny incoming transfers from one sender (see `dust` in
+   * a statement): the books fold a flood of dust into one row per sender and day, with every unit
+   * still in the sum, so a stranger cannot fill a book with it.
+   */
+  readonly folded?: number;
 }
 
 /** A movement as it travels in JSON: the amount is a decimal string of base units. */
@@ -57,6 +63,7 @@ export interface MovementJson {
   readonly counterparty?: string;
   readonly muxedId?: string;
   readonly token?: string;
+  readonly folded?: number;
 }
 
 export const movementToJson = (m: Movement): MovementJson => ({ ...m, delta: m.delta.toString() });
@@ -86,7 +93,11 @@ export interface Opening {
   readonly ledger: number;
   /** Base units per asset; an asset that is missing was zero. */
   readonly balances: Readonly<Record<AssetKey, string>>;
-  readonly kind: "creation" | "stated";
+  /**
+   * `creation`: the treasury's creation transaction was read from the chain (zero then). `stated`: a
+   * person gave the balances. `unknown`: neither, so the opening is not known and nothing can be proved.
+   */
+  readonly kind: "creation" | "stated" | "unknown";
 }
 
 export interface AssetMeta {

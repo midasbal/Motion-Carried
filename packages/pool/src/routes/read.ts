@@ -38,11 +38,17 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
 
 export async function health(ctx: PoolContext, req: Request, client: string): Promise<Response> {
   const stats = await ctx.store.stats();
+  // The chain is asked at most every 10 seconds, however often health is: it is a free route.
   let ledger: number | undefined;
-  try {
-    ledger = await ctx.chain.ledger();
-  } catch {
-    ledger = undefined;
+  const cached = ctx.healthLedger;
+  if (cached && ctx.now() - cached.at < 10) ledger = cached.ledger;
+  else {
+    try {
+      ledger = await ctx.chain.ledger();
+      ctx.healthLedger = { ledger, at: ctx.now() };
+    } catch {
+      ledger = undefined;
+    }
   }
   const out: PoolHealth = {
     ok: true,

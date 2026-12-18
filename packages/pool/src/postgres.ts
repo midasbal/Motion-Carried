@@ -10,6 +10,7 @@ import {
 import {
   applyUpdate,
   type BookRegistration,
+  type BookRevision,
   type BookRow,
   type BookState,
   emptyState,
@@ -19,9 +20,11 @@ import {
 } from "@motion-carried/indexer";
 import postgres from "postgres";
 import { deriveEvents, type EventInfo, type NewEvent } from "./events.js";
+import { hostKeyOf, newFingerprintTag } from "./hostkey.js";
 import {
   type ClaimedDelivery,
   type DeliveryOutcome,
+  type EventMark,
   type EventQuery,
   isOpenStatus,
   type ListPage,
@@ -33,6 +36,8 @@ import {
   type StoredProposal,
   txColumn,
   WEBHOOK_DISABLE_AFTER,
+  WebhookCapReached,
+  type WebhookCaps,
   type WebhookRow,
 } from "./store.js";
 
@@ -79,6 +84,7 @@ interface MovementRow {
   counterparty: string | null;
   muxed_id: string | null;
   token: string | null;
+  folded: number | string | null;
 }
 
 const movementOf = (r: MovementRow): MovementJson => ({
@@ -93,6 +99,7 @@ const movementOf = (r: MovementRow): MovementJson => ({
   ...(r.counterparty === null ? {} : { counterparty: r.counterparty }),
   ...(r.muxed_id === null ? {} : { muxedId: r.muxed_id }),
   ...(r.token === null ? {} : { token: r.token }),
+  ...(r.folded === null || r.folded === undefined ? {} : { folded: Number(r.folded) }),
 });
 
 const eventData = (e: NewEvent): string =>
@@ -168,7 +175,8 @@ export class PostgresStore implements PoolStore {
   }
 
   private init(): Promise<void> {
-    this.ready ??= (async () => {
+    if (this.ready) return this.ready;
+    const attempt = (async () => {
       await this.sql`
         create table if not exists proposals (
           id text primary key,
@@ -231,12 +239,15 @@ export class PostgresStore implements PoolStore {
       )`;
       await this.sql`create index if not exists deliveries_due on deliveries (status, next_at)`;
       await this.sql`create index if not exists deliveries_by_webhook on deliveries (webhook)`;
+      await this.hookSchema();
       await this.sql`create table if not exists books (
         network text not null,
         treasury text not null,
         kind text not null,
         from_ledger bigint not null,
         at_creation integer not null,
+        creation_tx text,
+        registrant text,
         registered_at bigint not null,
         through_ledger bigint not null default 0,
         cursors text not null default '{}',
@@ -265,8 +276,14 @@ export class PostgresStore implements PoolStore {
         counterparty text,
         muxed_id text,
         token text,
+        folded integer,
         primary key (network, treasury, id)
       )`;
+      // Books made before the opening was verified: new columns. A row with at_creation set and no
+      // creation transaction is read as "opening not verified".
+      await this.sql`alter table books add column if not exists creation_tx text`;
+      await this.sql`alter table books add column if not exists registrant text`;
+      await this.sql`alter table book_movements add column if not exists folded integer`;
       await this
         .sql`create index if not exists book_movements_order on book_movements (network, treasury, ledger, id)`;
       const present = await this.sql<{ column_name: string }[]>`
@@ -298,7 +315,41 @@ export class PostgresStore implements PoolStore {
         });
       }
     })();
-    return this.ready;
+    this.ready = attempt;
+    // A failed first connection is not kept for the life of the process: the next call tries again.
+    attempt.catch(() => {
+      if (this.ready === attempt) this.ready = undefined;
+    });
+    return attempt;
+  }
+
+  /**
+   * Webhook columns and tables added after the first release: the receiver key the per-host cap
+   * counts, and the record of used proofs. Hooks stored before get their key from their URL and a
+   * new random public tag (their old tag was derived from the URL).
+   */
+  private async hookSchema(): Promise<void> {
+    await this
+      .sql`create table if not exists webhook_proofs (key text primary key, expires_at bigint not null)`;
+    const present = await this.sql<{ column_name: string }[]>`
+      select column_name from information_schema.columns
+      where table_name = 'webhooks' and table_schema = current_schema()`;
+    if (!present.some((c) => c.column_name === "host_key")) {
+      await this.sql.begin(async (tx) => {
+        await tx`alter table webhooks add column if not exists host_key text not null default ''`;
+        const rows = await tx<{ id: string; url: string }[]>`select id, url from webhooks`;
+        for (const r of rows) {
+          let host = "";
+          try {
+            host = new URL(r.url).hostname;
+          } catch {
+            // A stored URL that no longer parses keeps an empty key and is never counted.
+          }
+          await tx`update webhooks set host_key = ${hostKeyOf(r.url)}, fingerprint = ${`${host}/${newFingerprintTag()}`} where id = ${r.id}`;
+        }
+      });
+    }
+    await this.sql`create index if not exists webhooks_by_host on webhooks (host_key, status)`;
   }
 
   async get(id: string): Promise<StoredProposal | undefined> {
@@ -363,25 +414,75 @@ export class PostgresStore implements PoolStore {
 
   async listEvents(q: EventQuery): Promise<readonly PoolEvent[]> {
     await this.init();
-    const rows = await this.sql<EventRow[]>`
-      select seq, id, network, treasury, proposal, type, at, data from events
-      where network = ${q.network} and treasury = ${q.treasury}
-      order by seq desc limit ${q.limit}`;
+    const rows =
+      q.after === undefined
+        ? await this.sql<EventRow[]>`
+            select seq, id, network, treasury, proposal, type, at, data from events
+            where network = ${q.network} and treasury = ${q.treasury}
+            order by seq desc limit ${q.limit}`
+        : await this.sql<EventRow[]>`
+            select seq, id, network, treasury, proposal, type, at, data from events
+            where network = ${q.network} and treasury = ${q.treasury} and seq > ${q.after}
+            order by seq asc limit ${q.limit}`;
     return rows.map(eventOf);
   }
 
-  async upsertWebhook(w: NewWebhook, now: number): Promise<WebhookRow> {
+  async eventMark(network: NetworkName, treasury: string): Promise<EventMark> {
+    await this.init();
+    const rows = await this.sql<{ n: string; top: string }[]>`
+      select count(*) as n, coalesce(max(seq), 0) as top from events
+      where network = ${network} and treasury = ${treasury}`;
+    return { count: Number(rows[0]?.n ?? 0), maxSeq: Number(rows[0]?.top ?? 0) };
+  }
+
+  async upsertWebhook(w: NewWebhook, now: number, caps?: WebhookCaps): Promise<WebhookRow> {
     await this.init();
     const events = canonicalJson(w.events);
     const labels = w.labels ? 1 : 0;
-    const rows = await this.sql<WebhookDbRow[]>`
-      insert into webhooks (id, network, treasury, url, digest, fingerprint, format, events, labels, secret, status, fail_streak, created_at)
-      values (${w.id}, ${w.network}, ${w.treasury}, ${w.url}, ${w.digest}, ${w.fingerprint}, ${w.format}, ${events}, ${labels}, ${w.secret}, 'active', 0, ${now})
-      on conflict (network, treasury, digest) do update set
-        format = excluded.format, events = excluded.events, labels = excluded.labels,
-        secret = excluded.secret, status = 'active', reason = null, fail_streak = 0
-      returning *`;
-    return webhookOf(rows[0] as WebhookDbRow);
+    const hostKey = hostKeyOf(w.url);
+    // Count and write in one transaction, behind one lock, so two registrations cannot both fit
+    // under a cap for one. Registrations are rare, so one lock for all of them costs nothing.
+    return this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext('motion-carried-webhooks'))`;
+      const found = await tx<{ id: string; status: string }[]>`
+        select id, status from webhooks
+        where network = ${w.network} and treasury = ${w.treasury} and digest = ${w.digest}`;
+      const existing = found[0];
+      if (caps) {
+        if (!existing) {
+          const n = await tx<{ n: string }[]>`
+            select count(*) as n from webhooks where network = ${w.network} and treasury = ${w.treasury}`;
+          if (Number(n[0]?.n ?? 0) >= caps.perTreasury) {
+            throw new WebhookCapReached("treasury", caps.perTreasury);
+          }
+        }
+        if (hostKey !== "" && existing?.status !== "active") {
+          const n = await tx<{ n: string }[]>`
+            select count(*) as n from webhooks where host_key = ${hostKey} and status = 'active'`;
+          if (Number(n[0]?.n ?? 0) >= caps.perHost)
+            throw new WebhookCapReached("host", caps.perHost);
+        }
+      }
+      // The failure count is kept: registering again must not be a way to start counting from zero.
+      // A hook that was switched off has one failure left, so a receiver that still fails is off again at once.
+      const rows = await tx<WebhookDbRow[]>`
+        insert into webhooks (id, network, treasury, url, digest, fingerprint, format, events, labels, secret, status, fail_streak, created_at, host_key)
+        values (${w.id}, ${w.network}, ${w.treasury}, ${w.url}, ${w.digest}, ${w.fingerprint}, ${w.format}, ${events}, ${labels}, ${w.secret}, 'active', 0, ${now}, ${hostKey})
+        on conflict (network, treasury, digest) do update set
+          format = excluded.format, events = excluded.events, labels = excluded.labels,
+          secret = excluded.secret, status = 'active', reason = null,
+          fail_streak = least(webhooks.fail_streak, ${WEBHOOK_DISABLE_AFTER - 1})
+        returning *`;
+      return webhookOf(rows[0] as WebhookDbRow);
+    });
+  }
+
+  async useWebhookProof(key: string, now: number, expiresAt: number): Promise<boolean> {
+    await this.init();
+    await this.sql`delete from webhook_proofs where expires_at < ${now}`;
+    const res = await this
+      .sql`insert into webhook_proofs (key, expires_at) values (${key}, ${expiresAt}) on conflict (key) do nothing`;
+    return res.count === 1;
   }
 
   async webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]> {
@@ -451,6 +552,11 @@ export class PostgresStore implements PoolStore {
       if (hook === undefined) return;
       if (outcome.kind === "skip") {
         await tx`update deliveries set status = 'done', last_at = ${now} where id = ${id}`;
+        return;
+      }
+      if (outcome.kind === "defer") {
+        // Held back by a send limit: no attempt used, no failure counted against the hook.
+        await tx`update deliveries set next_at = ${outcome.at}, last_result = ${outcome.result} where id = ${id}`;
         return;
       }
       if (outcome.kind === "ok") {
@@ -546,7 +652,8 @@ export class PostgresStore implements PoolStore {
       await tx`delete from deliveries where event in (select id from events where proposal in (${gone}))`;
       await tx`delete from events where proposal in (${gone})`;
       const res = await tx`delete from proposals where id in (${gone})`;
-      await tx`delete from deliveries where status != 'pending' and last_at < ${time}`;
+      // A record that was never tried (its hook was removed or switched off) has no last_at, so its due time dates it.
+      await tx`delete from deliveries where status != 'pending' and coalesce(last_at, next_at) < ${time}`;
       return res.count;
     });
   }
@@ -556,28 +663,42 @@ export class PostgresStore implements PoolStore {
   ): Promise<{ readonly state: BookState; readonly created: boolean }> {
     await this.init();
     const res = await this
-      .sql`insert into books (network, treasury, kind, from_ledger, at_creation, registered_at)
-      values (${reg.network}, ${reg.treasury}, ${reg.kind}, ${reg.fromLedger}, ${reg.atCreation ? 1 : 0}, ${reg.registeredAt})
+      .sql`insert into books (network, treasury, kind, from_ledger, at_creation, creation_tx, registrant, registered_at)
+      values (${reg.network}, ${reg.treasury}, ${reg.kind}, ${reg.fromLedger}, ${reg.atCreation ? 1 : 0}, ${reg.creationTx ?? null}, ${reg.registrant ?? null}, ${reg.registeredAt})
       on conflict do nothing`;
     const created = res.count === 1;
     const existing = await this.getBook(reg.network, reg.treasury);
-    if (
-      !created &&
-      existing &&
-      reg.kind === "smart" &&
-      reg.fromLedger < existing.registration.fromLedger
-    ) {
-      // An earlier start widens the books, so a late first registration can never hide the history.
-      await this
-        .sql`update books set from_ledger = ${reg.fromLedger}, at_creation = ${reg.atCreation ? 1 : 0},
-        through_ledger = 0, gaps = '[]', version = version + 1
-        where network = ${reg.network} and treasury = ${reg.treasury}`;
-      return {
-        state: (await this.getBook(reg.network, reg.treasury)) ?? emptyState(reg),
-        created: false,
-      };
-    }
     return { state: existing ?? emptyState(reg), created };
+  }
+
+  async reviseBook(network: NetworkName, treasury: string, rev: BookRevision): Promise<BookState> {
+    await this.init();
+    await this.sql.begin(async (tx) => {
+      const rows = await tx<
+        BookRow[]
+      >`select * from books where network = ${network} and treasury = ${treasury} for update`;
+      const row = rows[0];
+      if (!row) throw new Error("This treasury is not registered.");
+      const widen = row.kind === "smart" && rev.fromLedger < Number(row.from_ledger);
+      const verified = rev.atCreation || stateFromRow(row).registration.atCreation;
+      // An earlier start restarts the scan from it; movements already kept are not kept twice.
+      await tx`update books set from_ledger = ${widen ? rev.fromLedger : Number(row.from_ledger)},
+        at_creation = ${verified ? 1 : 0}, creation_tx = ${rev.creationTx ?? row.creation_tx ?? null},
+        through_ledger = ${widen ? 0 : Number(row.through_ledger)}, gaps = ${widen ? "[]" : row.gaps},
+        version = version + 1
+        where network = ${network} and treasury = ${treasury}`;
+    });
+    const state = await this.getBook(network, treasury);
+    if (!state) throw new Error("This treasury is not registered.");
+    return state;
+  }
+
+  async countBooksBy(registrant: string): Promise<number> {
+    await this.init();
+    const rows = await this.sql<
+      { n: string }[]
+    >`select count(*) as n from books where registrant = ${registrant}`;
+    return Number(rows[0]?.n ?? 0);
   }
 
   async getBook(network: NetworkName, treasury: string): Promise<BookState | undefined> {
@@ -612,8 +733,8 @@ export class PostgresStore implements PoolStore {
       const row = rows[0];
       if (!row) throw new Error("This treasury is not registered.");
       for (const m of update.movements) {
-        await tx`insert into book_movements (network, treasury, id, source, ledger, closed_at, tx_hash, asset, delta, kind, counterparty, muxed_id, token)
-          values (${network}, ${treasury}, ${m.id}, ${m.source}, ${m.ledger}, ${m.closedAt}, ${m.txHash}, ${m.asset}, ${m.delta}, ${m.kind}, ${m.counterparty ?? null}, ${m.muxedId ?? null}, ${m.token ?? null})
+        await tx`insert into book_movements (network, treasury, id, source, ledger, closed_at, tx_hash, asset, delta, kind, counterparty, muxed_id, token, folded)
+          values (${network}, ${treasury}, ${m.id}, ${m.source}, ${m.ledger}, ${m.closedAt}, ${m.txHash}, ${m.asset}, ${m.delta}, ${m.kind}, ${m.counterparty ?? null}, ${m.muxedId ?? null}, ${m.token ?? null}, ${m.folded ?? null})
           on conflict do nothing`;
       }
       const count = await tx<

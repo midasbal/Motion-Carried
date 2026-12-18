@@ -3,17 +3,19 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newFundedKeypair } from "@motion-carried/core";
-import { beginSet, claimResults, record, report } from "./claims.js";
+import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
+import { planCount, planFor, planTotal } from "./plan.js";
 import { faucetCallsAfterPrefund, mode, network, prefund, ScriptEnded } from "./support.js";
 
 /**
  * `npm run demo`: every live check in this repository as one run on the Stellar test network, from
- * a fresh clone, ending in one table of claims, each PASS or FAIL with its evidence, and an exit
- * status that is 0 only if all of them passed.
+ * a fresh clone, ending in one table of claims, each PASS, FAIL, OBSERVED or SKIP with its evidence, and an exit
+ * status that is 0 only if no claim failed and no setup step broke.
  *
- * Funding: one faucet call makes a root account. Every other account is created from it, in one
- * transaction, before the checks start; a check that needs more than was planned falls back to the
- * faucet and the run says so. The root key is held in memory for this run and never written or
+ * Funding: one faucet call makes a root account. Every other account is created from it, in as
+ * few transactions as it takes, before the checks start (the plan is plan.ts: what the chosen sets
+ * ask for, under the faucet's grant); a check that needs more than was planned, or an account the
+ * network would not create, falls back to the faucet and the run says so. The root key is held in memory for this run and never written or
  * printed, so a run that stops partway cannot be continued, but any part can be run again with
  * --only or --from, which makes a fresh root. The printed root address shows what was left.
  *
@@ -45,9 +47,6 @@ const SETS: readonly SetSpec[] = [
   { name: "artifacts", title: "contract artifacts", module: "./artifacts.js" },
 ];
 
-/** How many accounts of each size the sets above ask for, with room to spare (10,000 XLM from the faucet). */
-const PLAN = { small: 50, standard: 9, medium: 2, large: 2 };
-
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i < 0 ? undefined : process.argv[i + 1];
@@ -58,10 +57,17 @@ if (process.argv.includes("--list")) {
   process.exit(0);
 }
 const only = arg("only")?.split(",");
+const unknown = (only ?? []).filter((n) => !SETS.some((s) => s.name === n));
+if (unknown.length > 0) {
+  console.error(
+    `No set named ${unknown.join(", ")}. The sets are: ${SETS.map((s) => s.name).join(", ")}.`,
+  );
+  process.exit(2);
+}
 const from = arg("from");
 const startAt = from ? SETS.findIndex((s) => s.name === from) : 0;
 if (from && startAt < 0) {
-  console.error(`No set named ${from}. Run with --list.`);
+  console.error(`No set named ${from}. The sets are: ${SETS.map((s) => s.name).join(", ")}.`);
   process.exit(2);
 }
 const chosen = SETS.slice(startAt).filter((s) => !only || only.includes(s.name));
@@ -109,9 +115,11 @@ const root = await rootAccount();
 console.log(
   `Root account ${root.publicKey()}: made once from the faucet, it pays for every account below.`,
 );
-const fundingTx = await prefund(root, PLAN);
+const plan = planFor(chosen.map((s) => s.name));
+console.log(`Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000.`);
+const funding = await prefund(root, plan);
 console.log(
-  `Created ${Object.values(PLAN).reduce((a, b) => a + b, 0)} accounts from the root in one transaction ${fundingTx}`,
+  `Created ${funding.created} of ${funding.wanted} accounts from the root in ${funding.hashes.length} transaction${funding.hashes.length === 1 ? "" : "s"}: ${funding.hashes.join(", ") || "none"}`,
 );
 
 for (const s of chosen) {
@@ -125,7 +133,7 @@ for (const s of chosen) {
       record(
         s.name,
         `${s.title}: the set ran to its end`,
-        false,
+        "FAIL",
         e instanceof Error ? e.message : String(e),
         Date.now() - t0,
       );
@@ -139,6 +147,7 @@ const all = claimResults();
 const code = report(all, {
   title: `Motion Carried: ${all.length} claims on the Stellar ${network.name}`,
   slow: 8,
+  setups: setupResults(),
 });
 const secs = Math.round((Date.now() - started) / 1000);
 console.log(

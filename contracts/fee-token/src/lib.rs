@@ -9,6 +9,11 @@
 //!
 //! It exists to be deployed on the test network by the live checks and nowhere else. It has no
 //! access control on `mint` and no allowances: do not use it for anything of value.
+//!
+//! Rebuild: `npm run contracts:build-fee-token` (it runs `stellar contract build --package
+//! motion-carried-test-token-fee` and copies the result to
+//! `contracts/test-artifacts/motion_carried_test_token_fee.wasm`, the file the live checks deploy).
+//! The shipped file is a test input, not a pinned product artifact, so it is not byte compared.
 
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Env, MuxedAddress, String,

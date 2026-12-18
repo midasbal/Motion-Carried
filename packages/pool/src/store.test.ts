@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -443,7 +444,11 @@ async function webhooksContract(store: PoolStore): Promise<void> {
   );
   assert.equal(back.id, first.id);
   assert.equal(back.status, "active");
-  assert.equal(back.failStreak, 0);
+  assert.equal(
+    back.failStreak,
+    WEBHOOK_DISABLE_AFTER - 1,
+    "one failure left: re-registering does not reset the count",
+  );
   assert.equal(back.reason, undefined);
   assert.equal(back.secret, "fresh");
   assert.equal(back.format, "slack");
@@ -627,15 +632,22 @@ async function booksContract(store: PoolStore): Promise<void> {
     kind: "classic" as const,
     fromLedger: 10,
     atCreation: true,
+    creationTx: "ab".repeat(32),
+    registrant: "r1",
     registeredAt: 1000,
   };
   const first = await store.registerBook(reg);
   assert.equal(first.created, true);
   assert.equal(first.state.throughLedger, 0);
-  const again = await store.registerBook({ ...reg, fromLedger: 99, atCreation: false });
-  assert.equal(again.created, false, "a later start never narrows the books");
+  assert.equal(first.state.registration.atCreation, true);
+  assert.equal(first.state.registration.creationTx, "ab".repeat(32));
+  // Registering again changes nothing, whatever it says: only a revision (which the route authorizes) does.
+  const again = await store.registerBook({ ...reg, fromLedger: 1, atCreation: false });
+  assert.equal(again.created, false);
   assert.equal(again.state.registration.fromLedger, 10);
   assert.equal(again.state.registration.atCreation, true);
+  assert.equal(await store.countBooksBy("r1"), 1);
+  assert.equal(await store.countBooksBy("someone else"), 0);
   // A smart treasury registered late can be widened by an earlier start; its scan restarts.
   const late = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
   const lateReg = {
@@ -644,6 +656,7 @@ async function booksContract(store: PoolStore): Promise<void> {
     kind: "smart" as const,
     fromLedger: 500,
     atCreation: false,
+    creationTx: undefined,
   };
   await store.registerBook(lateReg);
   await store.applySync("testnet", late, {
@@ -652,15 +665,35 @@ async function booksContract(store: PoolStore): Promise<void> {
     gaps: [{ from: 500, to: 520, reason: "x" }],
     now: 1,
   });
-  const wide = await store.registerBook({ ...lateReg, fromLedger: 400, atCreation: true });
-  assert.equal(wide.state.registration.fromLedger, 400);
-  assert.equal(wide.state.registration.atCreation, true);
-  assert.equal(wide.state.throughLedger, 0);
-  assert.equal(wide.state.gaps.length, 0);
   assert.equal(
-    (await store.registerBook({ ...lateReg, fromLedger: 450 })).state.registration.fromLedger,
-    400,
+    (await store.registerBook({ ...lateReg, fromLedger: 400, atCreation: true })).state.registration
+      .fromLedger,
+    500,
+    "registering again never rewrites the start",
   );
+  const wide = await store.reviseBook("testnet", late, {
+    fromLedger: 400,
+    atCreation: true,
+    creationTx: "cd".repeat(32),
+  });
+  assert.equal(wide.registration.fromLedger, 400);
+  assert.equal(wide.registration.atCreation, true);
+  assert.equal(wide.throughLedger, 0);
+  assert.equal(wide.gaps.length, 0);
+  assert.equal(
+    (await store.reviseBook("testnet", late, { fromLedger: 450, atCreation: false })).registration
+      .fromLedger,
+    400,
+    "a later start never narrows the books",
+  );
+  // A read that began before the widening is measured against a start that no longer holds: its position is dropped.
+  const stale = await store.applySync("testnet", late, {
+    basedOn: { throughLedger: 600, fromLedger: 500 },
+    movements: [],
+    throughLedger: 700,
+    now: 5,
+  });
+  assert.equal(stale.throughLedger, 0, "a stale read cannot leave a hole between the two starts");
   assert.equal(await store.countBooks(), 2);
 
   const mv = (n: number, asset = "native", delta = "5") => ({
@@ -886,5 +919,36 @@ test("sqlite store keeps proposals across a restart", async () => {
     await second.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a first connection that fails is not kept: the next call tries again and works", async () => {
+  await pg.reset();
+  const target = new URL(pg.url);
+  // A port nothing listens on yet: the first call fails to connect.
+  const probe = net.createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  const port = (probe.address() as net.AddressInfo).port;
+  await new Promise((r) => probe.close(r));
+  const store = new PostgresStore(`postgres://postgres:postgres@127.0.0.1:${port}/postgres`, 1);
+  await assert.rejects(() => store.stats());
+  // The database comes up on that port (a forwarder to the test engine), as in a rolling deploy.
+  const forward = net.createServer((client) => {
+    const up = net.connect(Number(target.port), target.hostname);
+    client.pipe(up).pipe(client);
+    const end = () => {
+      client.destroy();
+      up.destroy();
+    };
+    client.on("error", end);
+    up.on("error", end);
+    client.on("close", end);
+  });
+  await new Promise<void>((r) => forward.listen(port, "127.0.0.1", r));
+  try {
+    assert.deepEqual(await store.stats(), { proposals: 0, open: 0 });
+  } finally {
+    await store.close();
+    await new Promise((r) => forward.close(r));
   }
 });

@@ -1,0 +1,108 @@
+/**
+ * The demo's funding plan, as plain data so a unit test can add it up.
+ *
+ * `npm run demo` makes one root account from the faucet (10,000 XLM) and creates every other
+ * account from it before the checks start. Each set below lists the accounts it takes with
+ * `funded(size)`, counted by reading the script (a call inside a loop or a helper counts once per
+ * run of that code). The plan is the sum over the sets that are going to run, so `--only` funds
+ * just what it needs. A set that asks for more than planned falls back to the faucet, so a wrong
+ * count costs a faucet call, never a failed run.
+ */
+export type Size = "small" | "standard" | "medium" | "large";
+
+/** Starting balance of each size, in XLM. */
+export const SIZE_XLM: Record<Size, number> = {
+  small: 50,
+  standard: 250,
+  medium: 600,
+  large: 1700,
+};
+
+/** What the test network's faucet gives one new account. */
+export const FAUCET_GRANT = 10_000;
+
+/** What the root keeps for itself: its own reserve and the fees of the creating transactions. */
+export const ROOT_KEEPS = 20;
+
+/** The planning ceiling: under the grant, with room for the root's reserve and fees. */
+export const PLAN_CEILING = 9_500;
+
+export type Plan = Record<Size, number>;
+
+const none = (): Plan => ({ small: 0, standard: 0, medium: 0, large: 0 });
+const need = (small: number, standard = 0, medium = 0, large = 0): Plan => ({
+  small,
+  standard,
+  medium,
+  large,
+});
+
+/** Accounts each set asks for, by the name the demo uses. */
+export const NEEDS: Readonly<Record<string, Plan>> = {
+  transfers: need(5, 1),
+  mixed: need(3, 1),
+  safe: need(0, 0, 0, 1),
+  wallet: need(2, 1),
+  proposals: need(1, 0, 1),
+  "proposals-classic": need(3),
+  "classic-delegate": need(3, 1),
+  hardening: need(4, 0, 1),
+  batch: need(0, 0, 0, 1),
+  pool: need(5, 1),
+  cli: need(3, 2),
+  payouts: need(10, 1),
+  books: need(6, 1),
+  artifacts: need(1),
+};
+
+/** The accounts to create for the named sets. An unknown name asks for nothing. */
+export function planFor(sets: readonly string[]): Plan {
+  const out = none();
+  for (const s of sets) {
+    const n = NEEDS[s];
+    if (!n) continue;
+    for (const k of Object.keys(out) as Size[]) out[k] += n[k];
+  }
+  return out;
+}
+
+/** The plan for a full run. */
+export const PLAN: Plan = planFor(Object.keys(NEEDS));
+
+export function planTotal(plan: Plan = PLAN): number {
+  return (Object.keys(plan) as Size[]).reduce((sum, k) => sum + plan[k] * SIZE_XLM[k], 0);
+}
+
+export const planCount = (plan: Plan): number =>
+  (Object.keys(plan) as Size[]).reduce((sum, k) => sum + plan[k], 0);
+
+/**
+ * Submit `items` in one go; if the network rejects the batch (underfunded, a bad operation, a
+ * dropped request), split it in halves and try each half, down to single items, which are given
+ * up on. `budget` caps the transactions tried in all, so a dead network ends the loop quickly.
+ * Returns the items that were accepted. It never throws for a rejection.
+ */
+export async function submitInHalves<T>(
+  items: readonly T[],
+  submit: (batch: readonly T[]) => Promise<void>,
+  opts: { budget: number; onReject?: (size: number, e: unknown) => void },
+): Promise<T[]> {
+  const done: T[] = [];
+  let budget = opts.budget;
+  const go = async (batch: readonly T[]): Promise<void> => {
+    if (batch.length === 0 || budget <= 0) return;
+    budget--;
+    try {
+      await submit(batch);
+      done.push(...batch);
+    } catch (e) {
+      opts.onReject?.(batch.length, e);
+      if (batch.length === 1) return;
+      const half = Math.ceil(batch.length / 2);
+      await go(batch.slice(0, half));
+      await go(batch.slice(half));
+    }
+  };
+  await go(items);
+  return done;
+}

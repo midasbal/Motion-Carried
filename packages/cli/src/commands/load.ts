@@ -18,6 +18,7 @@ export async function loadProposal(
     );
   }
   const view = await ctx.client(!ctx.offline).fetch(what);
+  for (const u of view.unverified ?? []) ctx.io.err(`NOTE  chunk ${u.chunk + 1}: ${u.reason}\n`);
   const numbered =
     view.number === undefined
       ? ""

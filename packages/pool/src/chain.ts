@@ -5,6 +5,7 @@ import {
   confirmChunk,
   createHorizon,
   createRpc,
+  findChunkTransaction,
   isSmartChunk,
   type NetworkConfig,
   nonceConsumed,
@@ -30,6 +31,8 @@ export interface PoolChain {
   /** Verifiers that check WebAuthn (passkey) signatures, the only ones whose proofs the pool verifies. */
   readonly webauthnVerifiers: readonly string[];
   ledger(): Promise<number>;
+  /** The oldest ledger the RPC still holds; a smart treasury's books cannot start before it. */
+  oldestLedger(): Promise<number>;
   /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
   state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
   /**
@@ -39,6 +42,11 @@ export interface PoolChain {
   confirm(chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation>;
   /** Whether the authorization of a smart chunk has been used on chain (its nonce is consumed). */
   nonceUsed(chunk: ChunkRecord): Promise<boolean>;
+  /**
+   * The hash of the transaction that used a smart chunk's authorization, found without any hint
+   * (bounded by what the RPC keeps). A candidate only: it still goes through `confirm`.
+   */
+  findExecution(chunk: ChunkRecord): Promise<string | undefined>;
 }
 
 export interface RpcChainOptions {
@@ -50,7 +58,7 @@ export interface RpcChainOptions {
   readonly clock?: () => number;
 }
 
-const TRANSIENT = /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|50[0-9]/i;
+const TRANSIENT = /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|\b50[0-9]\b/i;
 
 /** One more try after a short pause when the public endpoint drops a request. */
 async function retried<T>(fn: () => Promise<T>): Promise<T> {
@@ -79,6 +87,7 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
     ed25519Verifiers: [TESTNET_CONTRACTS.ed25519Verifier],
     webauthnVerifiers: [TESTNET_CONTRACTS.webauthnVerifier],
     ledger: async () => (await retried(() => rpc.getLatestLedger())).sequence,
+    oldestLedger: async () => (await retried(() => rpc.getHealth())).oldestLedger ?? 1,
     state(kind, treasury) {
       const key = `${kind}:${treasury}`;
       const hit = cache.get(key);
@@ -101,5 +110,6 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
       if (!entry) return false;
       return retried(() => nonceConsumed(rpc, signable.account, entry.nonce.toString()));
     },
+    findExecution: (chunk) => retried(() => findChunkTransaction(rpc, network, chunk)),
   };
 }

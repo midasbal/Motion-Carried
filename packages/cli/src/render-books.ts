@@ -7,7 +7,8 @@ import {
 } from "@motion-carried/core";
 
 const short = (a: string): string => (a.length > 14 ? `${a.slice(0, 5)}...${a.slice(-5)}` : a);
-const when = (t: number): string => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+const when = (t: number): string =>
+  `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 function lineText(l: StatementLine, decimals: number): string {
   const m = l.movement;
@@ -15,7 +16,7 @@ function lineText(l: StatementLine, decimals: number): string {
   const sign = d >= 0n ? "+" : "";
   const who = m.counterparty ? ` ${d >= 0n ? "from" : "to"} ${short(m.counterparty)}` : "";
   const parts = [
-    `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? "  [dust]" : ""}`,
+    `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? (m.folded !== undefined && m.folded > 1 ? `  [dust, ${m.folded} transfers folded]` : "  [dust]") : ""}`,
     `balance ${amountText(l.balanceAfter, decimals)}`,
   ];
   const extra: string[] = [];
@@ -41,10 +42,12 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
     `Coverage: ledgers ${st.coverage.fromLedger} to ${st.coverage.throughLedger}. Opening: ${
       st.opening.kind === "stated"
         ? `a stated checkpoint at ledger ${st.opening.ledger}; nothing before it is proved`
-        : "zero, at creation"
+        : st.opening.kind === "unknown"
+          ? "not known (the treasury's creation was not shown), so nothing can be proved without a checkpoint"
+          : "zero, at its creation (shown from the creation itself)"
     }.`,
     st.proven
-      ? "PROVEN: for every asset, the opening balance plus every movement equals the balance the chain reports, at the same ledger."
+      ? "PROVEN: for every asset listed, the opening balance plus every movement equals the balance the chain reports, at the same ledger. A token the treasury holds that never moved is not listed."
       : "NOT PROVEN: see the assets below for exactly what does not add up or could not be checked.",
     "",
   );

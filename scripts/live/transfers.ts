@@ -27,6 +27,7 @@ import {
   verifySmartProposal,
 } from "@motion-carried/core";
 import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { THRESHOLD_REFUSED } from "./checks.js";
 import {
   explorer,
   finish,
@@ -35,6 +36,7 @@ import {
   refusal,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -55,7 +57,7 @@ async function smartScenario(
       : delegatedSigner(s.key.publicKey()),
   );
   let account = "";
-  await step(`${label}: deploy a 2-of-3 account from the mapped code`, async () => {
+  await setup(`${label}: deploy a 2-of-3 account from the mapped code`, async () => {
     const d = await deploySmartAccount(server, network, funder, {
       wasmHash: C.accountWasmHash,
       signers: refs,
@@ -65,7 +67,7 @@ async function smartScenario(
     return `${account} ${explorer(d.outcome.hash)}`;
   });
   if (!account) return;
-  await step(
+  await setup(
     `${label}: fund the account with 20 XLM`,
     async () => `${explorer(await sendNative(funder, account, 20n * XLM))}`,
   );
@@ -114,7 +116,7 @@ async function smartScenario(
   await refusal(
     `${label}: one signature is refused with a plain reason`,
     async () => prepareExecution(server, p, [await sign(0)], { payer: funder.publicKey() }),
-    /threshold|approved|authorization/i,
+    THRESHOLD_REFUSED,
   );
 
   await step(`${label}: two of three signers approve, enforcing simulation, submit`, async () => {
@@ -133,7 +135,7 @@ async function smartScenario(
       });
       return submitExecution(server, ready, funder);
     },
-    /already used|nonce|failed|Existing/i,
+    /already used|Existing|Authorization failed/i,
   );
 }
 
@@ -142,7 +144,7 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
   const horizon = createHorizon(network);
   const master = await funded();
   const members = [Keypair.random(), Keypair.random(), Keypair.random()];
-  await step(
+  await setup(
     `${label}: configure the account (master weight 0, three signers of weight 1, thresholds 2)`,
     async () => {
       const info = await loadClassicAccount(horizon, master.publicKey());
@@ -169,7 +171,7 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
     },
   );
   let proposal: ReturnType<typeof buildClassicProposal> | undefined;
-  await step(`${label}: propose a payment with an expiry`, async () => {
+  await setup(`${label}: propose a payment with an expiry`, async () => {
     const info = await loadClassicAccount(horizon, master.publicKey());
     proposal = roundTrip(
       buildClassicProposal({

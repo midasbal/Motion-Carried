@@ -9,7 +9,7 @@ import {
   isKnownBatchWasm,
   uploadWasm,
 } from "@motion-carried/core";
-import { explorer, finish, funded, network, server, step } from "./support.js";
+import { explorer, finish, funded, network, Skip, server, step } from "./support.js";
 
 /**
  * The contract that ships in this repository is the contract the product trusts: the file in
@@ -20,7 +20,7 @@ import { explorer, finish, funded, network, server, step } from "./support.js";
 const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 const batchFile = join(repo, "contracts", "artifacts", "motion_carried_batch.wasm");
-const feeFile = join(repo, "contracts", "artifacts", "motion_carried_test_token_fee.wasm");
+const feeFile = join(repo, "contracts", "test-artifacts", "motion_carried_test_token_fee.wasm");
 
 await step(
   "the batch contract file in the repository has exactly the wasm hash the registry pins",
@@ -57,7 +57,9 @@ await step(
       cargo.status !== 0 ||
       !existsSync(join(repo, "contracts", "Cargo.toml"))
     ) {
-      return "not run: this machine has no cargo and stellar CLI, so the build was not reproduced here (run it where they exist)";
+      throw new Skip(
+        "this machine has no cargo and stellar CLI, so the build was not reproduced here (run it where they exist)",
+      );
     }
     const build = spawnSync("stellar", ["contract", "build", "--package", "motion-carried-batch"], {
       cwd: join(repo, "contracts"),

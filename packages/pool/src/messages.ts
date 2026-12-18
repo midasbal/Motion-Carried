@@ -35,6 +35,8 @@ export function sentence(e: PoolEvent): string {
       return `${who} was created${e.approvals ? `: ${approvalsText(e)} so far` : ""}.`;
     case "approval.added":
       return `${who} now has ${approvalsText(e)}.`;
+    case "approval.withdrawn":
+      return `${who}: an approval was withdrawn from this pool's record${e.approvals ? `, leaving ${approvalsText(e)}` : ""}. A copy already shared can still be used until the proposal expires.`;
     case "proposal.ready":
       return `${who} has every approval it needs${e.approvals ? ` (${approvalsText(e)})` : ""} and is ready to run.`;
     case "chunk.executed":
@@ -61,6 +63,8 @@ export function headline(e: PoolEvent): string {
       return `Proposal ${e.short} created`;
     case "approval.added":
       return `Proposal ${e.short}: ${approvalsText(e)}`;
+    case "approval.withdrawn":
+      return `Proposal ${e.short}: an approval was withdrawn`;
     case "proposal.ready":
       return `Proposal ${e.short} is ready to run`;
     case "chunk.executed":
@@ -106,8 +110,28 @@ export function cleanLabel(label: string): string {
 }
 
 const discordEscape = (s: string): string => s.replace(/[\\*_~`|>[\]()@#:<]/g, (c) => `\\${c}`);
-const slackEscape = (s: string): string =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Free text made safe for a receiver that takes the Slack format (Slack itself, Mattermost and
+ * others that copy it). Slack marks mentions and links with < >, but several copies also act on a
+ * bare @here, @channel or @name, on backticks, on [text](url) links and on bare web addresses. So
+ * the text loses every character that starts one of those: & < > go to their entities, @ and
+ * backticks and square brackets become look-alike characters, and a web address is broken after
+ * its scheme so it is not linked. The text stays readable; it can no longer notify anyone or link
+ * anywhere. A receiver with some other mention syntax is not covered by this.
+ */
+export function slackSafe(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/@/g, "\uff20")
+    .replace(/`/g, "'")
+    .replace(/\[/g, "\uff3b")
+    .replace(/\]/g, "\uff3d")
+    .replace(/:\/\//g, ":\u200b//")
+    .replace(/\bwww\./gi, (m) => `${m.slice(0, 3)}\u200b.`);
+}
 
 export interface Rendered {
   readonly body: string;
@@ -116,8 +140,9 @@ export interface Rendered {
 
 /**
  * The body of one delivery, in the receiver's own format. The chat formats carry the sentence and
- * the link; mentions are switched off so a label can never ping a channel. Labels only appear when
- * the webhook asked for them.
+ * the link. Discord is told to parse no mentions at all; for the Slack format the label is made
+ * safe with `slackSafe`, which removes what Slack and the receivers that copy it read as a mention
+ * or a link. Labels only appear when the webhook asked for them.
  */
 export function render(
   format: WebhookFormat,
@@ -148,10 +173,15 @@ export function render(
         }),
       };
     }
-    const withLabel = label ? `${text} Label: ${label}` : text;
+    const withLabel = slackSafe(label ? `${text} Label: ${label}` : text);
     return {
       contentType: "application/json",
-      body: canonicalJson({ text: slackEscape(link ? `${withLabel} ${link}` : withLabel) }),
+      // The link is ours (an explorer page or the operator's template): only the entities change.
+      body: canonicalJson({
+        text: link
+          ? `${withLabel} ${link.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}`
+          : withLabel,
+      }),
     };
   };
   const label = opts.label ? cleanLabel(opts.label) : undefined;

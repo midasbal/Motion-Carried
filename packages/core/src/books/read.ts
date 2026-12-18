@@ -155,31 +155,42 @@ async function getEventsPatiently(
 const PAGE = 200;
 const MAX_PAGES = 2000;
 
+/** What bounds one read. A read that runs out of any of these stops cleanly at the last ledger it covered fully. */
+export interface ScanBudget {
+  /** Most pages one read may fetch. */
+  readonly maxPages?: number;
+  /** Wall-clock time (ms since the epoch) after which the read stops. */
+  readonly deadline?: number;
+  /** Stop once at least this many movements are in hand (the book's room), at a ledger boundary. */
+  readonly room?: number;
+}
+
 /**
- * Read every event that names the treasury from `from` to the RPC's latest ledger. A start before
- * the RPC's oldest ledger leaves a gap that is reported, never filled in. The scan follows the
- * RPC's cursor until it has passed the latest ledger, because one request only looks at part of a
- * wide range and answers with no events and a cursor when that part held none.
+ * Read every event that names the treasury from `from` to the RPC's latest ledger, or as far as the
+ * budget allows. A start before the RPC's oldest ledger leaves a gap that is reported, never filled
+ * in; so does an oldest ledger that moves forward during the read. The scan follows the RPC's
+ * cursor until it has passed the latest ledger, because one request only looks at part of a wide
+ * range and answers with no events and a cursor when that part held none. A read that stops early
+ * says so by `throughLedger`: it is the last ledger covered completely, and movements after it are
+ * left out (the next read starts there), so a truncated read never claims more than it saw.
  */
 export async function scanTreasuryEvents(
   rpc: JsonRpc,
   treasury: string,
   passphrase: string,
   from: number,
-  opts: { readonly maxPages?: number } = {},
+  opts: ScanBudget = {},
 ): Promise<EventScan> {
   const health = await rpc.call<RpcHealth>("getHealth");
   const gaps: CoverageGap[] = [];
   let start = from;
+  const kept = (oldest: number): string =>
+    `older than the RPC keeps (it holds ledgers ${oldest} to ${health.latestLedger})`;
   if (from < health.oldestLedger) {
-    gaps.push({
-      from,
-      to: health.oldestLedger - 1,
-      reason: `older than the RPC keeps (it holds ledgers ${health.oldestLedger} to ${health.latestLedger})`,
-    });
+    gaps.push({ from, to: health.oldestLedger - 1, reason: kept(health.oldestLedger) });
     start = health.oldestLedger;
   }
-  const movements: Movement[] = [];
+  let movements: Movement[] = [];
   let ignored = 0;
   const filters = treasuryFilters(treasury);
   let latest = health.latestLedger;
@@ -196,13 +207,25 @@ export async function scanTreasuryEvents(
   }
   let cursor: string | undefined;
   const seen = new Set<string>();
-  for (let page = 0; page < (opts.maxPages ?? MAX_PAGES); page++) {
+  const maxPages = opts.maxPages ?? MAX_PAGES;
+  let covered = start - 1;
+  let complete = false;
+  for (let page = 0; page < maxPages; page++) {
+    if (opts.deadline !== undefined && Date.now() > opts.deadline) break;
     const params = (): unknown =>
       cursor
         ? { filters, pagination: { cursor, limit: PAGE } }
         : { startLedger: start, filters, pagination: { limit: PAGE } };
-    const res = await getEventsPatiently(rpc, params, (a) => {
-      if (page === 0) start = Math.max(start, a);
+    const res = await getEventsPatiently(rpc, params, (oldest) => {
+      // The RPC's oldest ledger moved past where this read is: what fell off is a gap, and the read
+      // goes on from the new oldest ledger.
+      const at = cursor ? ledgerOfCursor(cursor) : start;
+      if (oldest > at) {
+        gaps.push({ from: at, to: oldest - 1, reason: kept(oldest) });
+        start = Math.max(start, oldest);
+        cursor = undefined;
+        covered = Math.max(covered, oldest - 1);
+      }
     });
     if (page === 0) target = res.latestLedger;
     latest = res.latestLedger;
@@ -214,13 +237,25 @@ export async function scanTreasuryEvents(
       movements.push(...got);
     }
     const reached = res.cursor ? ledgerOfCursor(res.cursor) : target;
-    if (res.events.length < PAGE && reached >= target) break;
-    if (!res.cursor || res.cursor === cursor) break;
+    if (res.events.length < PAGE && reached >= target) {
+      complete = true;
+      break;
+    }
+    if (!res.cursor || res.cursor === cursor) {
+      complete = true;
+      break;
+    }
     cursor = res.cursor;
+    covered = Math.max(covered, reached - 1);
+    if (opts.room !== undefined && movements.length >= opts.room) break;
+  }
+  if (!complete) {
+    // Stopped by a budget: keep only what lies within the ledgers covered completely.
+    movements = movements.filter((m) => m.ledger <= covered);
   }
   return {
     movements,
-    throughLedger: target,
+    throughLedger: complete ? target : Math.max(from - 1, covered),
     gaps,
     ignored,
     oldestLedger: health.oldestLedger,
@@ -427,10 +462,22 @@ export interface ClassicCursors {
   readonly transactions?: string;
 }
 
+/** What bounds one classic read (see ScanBudget). */
+export interface ClassicBudget {
+  readonly maxPages?: number;
+  readonly deadline?: number;
+  /** Most operations looked up to name the other side of a transfer. */
+  readonly maxLookups?: number;
+  /** Where the book already stood, so an early stop never reports less than that. */
+  readonly priorThrough?: number;
+}
+
 export interface ClassicScan {
   readonly movements: Movement[];
   readonly cursors: ClassicCursors;
   readonly throughLedger: number;
+  /** False when the budget stopped the read before the end of Horizon's listings; the next read resumes. */
+  readonly complete: boolean;
   readonly gaps: CoverageGap[];
   /** Effects of a kind the books do not understand, which touch this account. */
   readonly unknownEffects: string[];
@@ -443,24 +490,41 @@ export interface ClassicScan {
 
 const LIMIT = 200;
 
+/** The pages one classic read may spend, shared by its two listings so a busy account cannot stall the pool. */
+class PageBudget {
+  constructor(
+    private left: number,
+    private readonly deadline: number | undefined,
+  ) {}
+  /** Whether another page may be fetched; takes one when it may. */
+  take(): boolean {
+    if (this.left <= 0) return false;
+    if (this.deadline !== undefined && Date.now() > this.deadline) return false;
+    this.left -= 1;
+    return true;
+  }
+}
+
+/** Read a Horizon listing from a cursor. `done` is false when the budget ended it before the end of the listing. */
 async function pages<T extends { paging_token: string }>(
   h: JsonGet,
   path: string,
   cursor: string | undefined,
   each: (r: T) => boolean,
-): Promise<string | undefined> {
+  budget: PageBudget,
+): Promise<{ cursor: string | undefined; done: boolean }> {
   let at = cursor;
-  for (let i = 0; i < MAX_PAGES; i++) {
+  for (;;) {
+    if (!budget.take()) return { cursor: at, done: false };
     const q = `${path}${path.includes("?") ? "&" : "?"}order=asc&limit=${LIMIT}${at ? `&cursor=${encodeURIComponent(at)}` : ""}`;
     const page = await h.get<HorizonPage<T>>(q);
     const records = page._embedded.records;
     for (const r of records) {
-      if (!each(r)) return at;
+      if (!each(r)) return { cursor: at, done: true };
       at = r.paging_token;
     }
-    if (records.length < LIMIT) return at;
+    if (records.length < LIMIT) return { cursor: at, done: true };
   }
-  return at;
 }
 
 interface HorizonOperation {
@@ -482,11 +546,16 @@ async function withCounterparties(
   h: JsonGet,
   account: string,
   movements: readonly Movement[],
+  maxLookups: number,
 ): Promise<Movement[]> {
   const wanted = movements.filter(
     (m) => m.source === "effects" && m.kind === "transfer" && m.counterparty === undefined,
   );
-  const ops = [...new Set(wanted.map((m) => BigInt(m.id.split("-")[0] ?? "0").toString()))];
+  // One lookup per operation, newest first and no more than the budget: a stranger can send
+  // thousands of payments, and each would cost a request. A line left without its counterparty keeps its amount.
+  const ops = [...new Set(wanted.map((m) => BigInt(m.id.split("-")[0] ?? "0").toString()))]
+    .reverse()
+    .slice(0, maxLookups);
   const cache = new Map<string, HorizonOperation | undefined>();
   for (let i = 0; i < ops.length; i += 5) {
     await Promise.all(
@@ -522,40 +591,68 @@ export async function scanClassicAccount(
   h: JsonGet,
   account: string,
   prior: ClassicCursors = {},
+  opts: ClassicBudget = {},
 ): Promise<ClassicScan> {
   const tip = await horizonTip(h);
+  const budget = new PageBudget(opts.maxPages ?? MAX_PAGES, opts.deadline);
+  let txCovered = opts.priorThrough ?? 0;
+  let effCovered = opts.priorThrough ?? 0;
   const movements: Movement[] = [];
   const notes: EffectNotes = { unknown: [] };
   const hashOf = new Map<string, string>(); // tx toid -> hash
   const txs: HorizonTransaction[] = [];
-  const txCursor = await pages<HorizonTransaction & { paging_token: string }>(
+  const txRead = await pages<HorizonTransaction & { paging_token: string }>(
     h,
     `/accounts/${account}/transactions?include_failed=true`,
     prior.transactions,
     (t) => {
       if (t.ledger > tip.latest) return false;
+      txCovered = Math.max(txCovered, t.ledger);
       txs.push(t);
       hashOf.set(txToidOf(BigInt(t.paging_token)).toString(), t.hash);
       const fee = feeMovement(t, account);
       if (fee) movements.push(fee);
       return true;
     },
+    budget,
   );
+  const txCursor = txRead.cursor;
   const effects: HorizonEffect[] = [];
   let startsAtCreation: boolean | undefined;
-  const effCursor = await pages<HorizonEffect>(
+  const effRead = await pages<HorizonEffect>(
     h,
     `/accounts/${account}/effects`,
     prior.effects,
     (e) => {
-      if (ledgerOfToid(toidOf(e.paging_token)) > tip.latest) return false;
+      const at = ledgerOfToid(toidOf(e.paging_token));
+      if (at > tip.latest) return false;
       if (startsAtCreation === undefined && prior.effects === undefined) {
         startsAtCreation = e.type === "account_created";
       }
+      effCovered = Math.max(effCovered, at);
       effects.push(e);
       return true;
     },
+    budget,
   );
+  let effCursor = effRead.cursor;
+  if (!effRead.done) {
+    // The budget ended the listing, maybe in the middle of a transaction. Effects of one transaction
+    // are read together (a path payment's debit and its trades), so the unfinished one is left for
+    // the next read, which resumes just before it.
+    const last = effects[effects.length - 1];
+    if (last) {
+      const lastTx = txToidOf(toidOf(last.paging_token)).toString();
+      while (effects.length > 0) {
+        const e = effects[effects.length - 1];
+        if (!e || txToidOf(toidOf(e.paging_token)).toString() !== lastTx) break;
+        effects.pop();
+      }
+      effCursor = effects[effects.length - 1]?.paging_token ?? prior.effects;
+    }
+    effCovered = Math.max(opts.priorThrough ?? 0, effCovered - 1);
+  }
+  if (!txRead.done) txCovered = Math.max(opts.priorThrough ?? 0, txCovered - 1);
   // Group by operation so a path payment's debit and trades are read together.
   const byTx = new Map<string, HorizonEffect[]>();
   for (const e of effects) {
@@ -577,7 +674,7 @@ export async function scanClassicAccount(
     }
     movements.push(...movementsOfEffects(list, account, hash, notes));
   }
-  const named = await withCounterparties(h, account, movements);
+  const named = await withCounterparties(h, account, movements, opts.maxLookups ?? 400);
   const gaps: CoverageGap[] = [];
   if (startsAtCreation === false) {
     gaps.push({
@@ -592,7 +689,12 @@ export async function scanClassicAccount(
       ...(effCursor ? { effects: effCursor } : {}),
       ...(txCursor ? { transactions: txCursor } : {}),
     },
-    throughLedger: tip.latest,
+    // A read the budget cut short has covered only up to the earlier of its two listings.
+    throughLedger:
+      txRead.done && effRead.done
+        ? tip.latest
+        : Math.min(txRead.done ? tip.latest : txCovered, effRead.done ? tip.latest : effCovered),
+    complete: txRead.done && effRead.done,
     gaps,
     unknownEffects: notes.unknown,
     authority: authorityEventsOf(effects),

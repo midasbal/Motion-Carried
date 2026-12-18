@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseWebhookUrl, refuseAddress, vetHost, type WebhookIo, WebhookRefused } from "./ssrf.js";
+import {
+  parseWebhookUrl,
+  refuseAddress,
+  vetHost,
+  vetHostAll,
+  type WebhookIo,
+  WebhookRefused,
+} from "./ssrf.js";
 
 const REFUSED_ADDRESSES: readonly [string, RegExp][] = [
   ["0.0.0.0", /unspecified/],
@@ -161,4 +168,51 @@ test("a name whose DNS answer is private, in any form, or partly private, is ref
   // The test switch lets a loopback answer through and nothing else.
   assert.equal(await vetHost(url, answering("127.0.0.1"), { allowLoopback: true }), "127.0.0.1");
   await assert.rejects(vetHost(url, answering("10.0.0.7"), { allowLoopback: true }), /not allowed/);
+});
+
+test("a host name made only of hex letters and digits is a name, not an IP address", () => {
+  for (const ok of [
+    "https://dead.cafe/hook",
+    "https://beef.example.com/hook",
+    "https://face.b00c.io/hook",
+    "https://a.b.c.fed/hook",
+  ]) {
+    assert.doesNotThrow(() => parseWebhookUrl(ok), ok);
+  }
+  // Real address forms are still refused, whatever their notation.
+  for (const bad of [
+    "https://1.2.3.4/hook",
+    "https://0x7f.0x0.0x0.0x1/hook",
+    "https://0x7f000001/hook",
+    "https://017700000001/hook",
+    "https://2130706433/hook",
+    "https://[2606:4700::1111]/hook",
+  ]) {
+    assert.throws(
+      () => parseWebhookUrl(bad),
+      (e: unknown) => e instanceof WebhookRefused && /host name/.test(e.message),
+      bad,
+    );
+  }
+});
+
+test("a name that never resolves is given up on at the deadline, and the refusal can be retried", async () => {
+  const url = new URL("https://slow.example.com/x");
+  const hung: WebhookIo = {
+    resolve: () => new Promise<never>(() => {}),
+    send: async () => ({ status: 204 }),
+  };
+  const t0 = Date.now();
+  await assert.rejects(
+    vetHostAll(url, hung, { dnsDeadlineMs: 40 }),
+    (e: unknown) => e instanceof WebhookRefused && e.retryable && /in time/.test(e.message),
+  );
+  assert.ok(Date.now() - t0 < 1500, "it did not wait for the resolver");
+});
+
+test("every vetted address is returned, in the resolver's order and at most three", async () => {
+  const url = new URL("https://hooks.example.com/x");
+  const four = ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"];
+  assert.deepEqual(await vetHostAll(url, answering(...four)), four.slice(0, 3));
+  await assert.rejects(vetHostAll(url, answering("8.8.8.8", "169.254.169.254")), /not allowed/);
 });

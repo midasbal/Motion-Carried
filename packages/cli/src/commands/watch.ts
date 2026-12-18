@@ -1,49 +1,56 @@
+import { EVENTS_PAGE_MAX, type PoolEvent } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
 
-export interface FeedEntry {
-  readonly id: string;
-  readonly updated: string;
-  readonly type: string;
-  readonly title: string;
-  readonly link?: string;
-}
+const approvalsText = (e: PoolEvent): string => {
+  const a = e.approvals;
+  if (!a) return "";
+  return a.need === null ? `${a.have} approvals` : `${a.have} of ${a.need} approvals`;
+};
 
-const unxml = (s: string): string =>
-  s
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
-
-/** Entries of the pool's own Atom feed (a fixed, simple shape), newest first as served. */
-export function parseFeed(xml: string): FeedEntry[] {
-  const out: FeedEntry[] = [];
-  for (const m of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
-    const body = m[1] ?? "";
-    const get = (re: RegExp): string | undefined => {
-      const hit = re.exec(body);
-      return hit?.[1] === undefined ? undefined : unxml(hit[1]);
-    };
-    const id = get(/<id>([^<]*)<\/id>/);
-    const updated = get(/<updated>([^<]*)<\/updated>/);
-    const type = get(/<category term="([^"]*)"/);
-    const title = get(/<title>([^<]*)<\/title>/);
-    const link = get(/<link rel="alternate" href="([^"]*)"/);
-    if (id && updated && type && title)
-      out.push({ id, updated, type, title, ...(link ? { link } : {}) });
+/** One line about an event, from its numbers only (an event never carries a payee, amount or label). */
+export function describeEvent(e: PoolEvent): string {
+  const p = `Proposal ${e.short}`;
+  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} payments` : "";
+  switch (e.type) {
+    case "proposal.created":
+      return `${p} created`;
+    case "approval.added":
+      return `${p}: ${approvalsText(e)}`;
+    case "approval.withdrawn":
+      return `${p}: an approval was withdrawn${e.approvals ? ` (${approvalsText(e)} left)` : ""}`;
+    case "proposal.ready":
+      return `${p} is ready to run`;
+    case "chunk.executed":
+      return `${p}: ${parts} executed`;
+    case "proposal.executed":
+      return `${p} executed`;
+    case "chunk.consumed":
+      return `${p}: a payment was used on chain, transaction unknown`;
+    case "proposal.stopped":
+      return `${p} stopped after ${parts} (${e.reason ?? "unknown reason"})`;
+    case "proposal.expired":
+      return `${p} expired`;
+    case "proposal.invalidated":
+      return `${p} can no longer run (${e.reason ?? "unknown reason"})`;
+    case "proposal.cancelled":
+      return `${p} cancelled`;
   }
-  return out;
 }
+
+const explorerUrl = (network: string, tx: string): string =>
+  `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
+
+const iso = (seconds: number): string =>
+  new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export const watch: Command = {
   name: "watch",
-  summary: "Follow a treasury's Atom feed and print each event as it happens",
+  summary: "Follow a treasury's events and print each one as it happens",
   usage: "carried watch <treasury-address> [--once] [--interval SECONDS]",
   description:
-    "Polls the pool's feed with conditional requests (an unchanged feed costs no body) and prints new events, oldest first. Events carry short ids, counts and transaction links, never payees, amounts or labels. Without --once it runs until you stop it.",
+    "Asks the pool for the events after the last one it printed, so none is missed however many arrive between two polls, and prints them oldest first. Events carry short ids, counts and transaction links, never payees, amounts or labels. Without --once it runs until you stop it.",
   positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
   options: {
     once: { type: "boolean", help: "print the current events and exit" },
@@ -55,7 +62,7 @@ export const watch: Command = {
     count: {
       type: "number",
       value: "N",
-      help: "with --once: how many recent events to print (default 20)",
+      help: "how many of the most recent events to print first (default 20)",
     },
   },
   examples: ["carried watch CABC... --once", "carried watch GABC... --pool http://127.0.0.1:8787"],
@@ -68,35 +75,50 @@ export const watch: Command = {
       throw new UsageError("Give the treasury address (a C or G address).");
     }
     const interval = Math.max(5, (args.options.interval as number | undefined) ?? 15) * 1000;
-    const limit = (args.options.count as number | undefined) ?? 20;
+    const first = Math.min(
+      EVENTS_PAGE_MAX,
+      Math.max(1, (args.options.count as number | undefined) ?? 20),
+    );
     const client = ctx.client(false);
-    const seen = new Set<string>();
-    let etag: string | undefined;
-    let first = true;
+    const show = (e: PoolEvent): void => {
+      const link = e.tx ? explorerUrl(ctx.network.name, e.tx) : undefined;
+      const line = {
+        id: e.id,
+        seq: e.seq,
+        updated: iso(e.at),
+        type: e.type,
+        title: describeEvent(e),
+      };
+      ctx.io.out(
+        ctx.json
+          ? `${JSON.stringify({ ...line, ...(link ? { link } : {}) })}\n`
+          : `${line.updated}  ${e.type.padEnd(20)} ${line.title}${link ? `  ${link}` : ""}\n`,
+      );
+    };
+    // The cursor is the highest seq printed. Each poll asks for what came after it, a page at a time.
+    let cursor: number | undefined;
     const stop = new AbortController();
     const onSignal = (): void => stop.abort();
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
     try {
       for (;;) {
-        const r = await client.feed(treasury, etag);
-        if (r.status === 200 && r.text !== undefined) {
-          etag = r.etag;
-          const entries = parseFeed(r.text);
-          const fresh = entries.filter((e) => !seen.has(e.id));
-          for (const e of entries) seen.add(e.id);
-          const shown = (first ? fresh.slice(0, limit) : fresh).reverse();
-          for (const e of shown) {
-            ctx.io.out(
-              ctx.json
-                ? `${JSON.stringify(e)}\n`
-                : `${e.updated}  ${e.type.padEnd(20)} ${e.title}${e.link ? `  ${e.link}` : ""}\n`,
-            );
+        if (cursor === undefined) {
+          const recent = (await client.events(treasury, { limit: first })).items;
+          cursor = recent.reduce((m, e) => Math.max(m, e.seq), 0);
+          for (const e of [...recent].reverse()) show(e);
+          if (recent.length === 0 && !ctx.json) ctx.io.err("No events yet for this treasury.\n");
+        } else {
+          for (;;) {
+            const page = (await client.events(treasury, { after: cursor, limit: EVENTS_PAGE_MAX }))
+              .items;
+            for (const e of page) {
+              show(e);
+              cursor = Math.max(cursor, e.seq);
+            }
+            if (page.length < EVENTS_PAGE_MAX) break;
           }
-          if (first && shown.length === 0 && !ctx.json)
-            ctx.io.err("No events yet for this treasury.\n");
         }
-        first = false;
         if (args.options.once === true) return 0;
         await new Promise<void>((res) => {
           const t = setTimeout(res, interval);

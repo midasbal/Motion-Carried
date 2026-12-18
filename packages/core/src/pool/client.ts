@@ -1,7 +1,12 @@
 import type { Statement } from "../books/statement.js";
 import type { MovementJson } from "../books/types.js";
 import { createRpc, type NetworkConfig, type NetworkName, networkByName } from "../network.js";
-import type { ApprovalSession, ChunkRecord, ProposalStatus } from "../proposals/model.js";
+import {
+  type ApprovalSession,
+  type ChunkRecord,
+  isSmartChunk,
+  type ProposalStatus,
+} from "../proposals/model.js";
 import { createHorizon } from "../testnet.js";
 import { type ChunkConfirmation, confirmChunk } from "./confirm.js";
 import { verifyPoolProposal } from "./verify.js";
@@ -15,6 +20,7 @@ import {
   POOL_ERROR_STATUS,
   PoolError,
   type PoolErrorCode,
+  type PoolEvents,
   type PoolHealth,
   type PoolList,
   type PoolListItem,
@@ -23,6 +29,7 @@ import {
   PROPOSAL_ID_PATTERN,
   type ProposalDraft,
   type ProposerProof,
+  type UnverifiedChunk,
   type WebhookList,
   type WebhookRegistered,
   type WebhookRegisterRequest,
@@ -33,8 +40,11 @@ export interface PoolClientOptions {
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
   /**
-   * How a chunk the pool calls executed is checked against the chain, so a pool that shows a payment
-   * the chain does not show is refused as tampered. On by default, using the public endpoints of the
+   * How a chunk the pool calls executed is checked against the chain. A payment the chain does not
+   * show (a classic transaction, or a smart one inside the RPC's window of about seven days) is
+   * refused as tampered. A smart payment older than the window cannot be looked up, and one whose
+   * lookup failed on the network cannot be judged: both are returned as `unverified`, never as
+   * confirmed. On by default, using the public endpoints of the
    * proposal's own network. Pass a ChainCheck to use other endpoints, or false to skip the check
    * (offline tools and tests); then the pool's word is taken for that one fact, and everything else
    * is still verified from the data itself.
@@ -83,20 +93,31 @@ export class PoolClient {
         `The pool sent version ${view.version} of this proposal after version ${before}. It went backwards, so it was refused.`,
       );
     }
-    if (this.chain !== false) {
-      await this.checkExecuted(view.proposal.chunks, id, view.proposal.network);
-    }
+    // Whatever a pool says about unchecked chunks is dropped: only this client's own reading counts.
+    const { unverified: _ignored, ...own } = view;
+    const unverified =
+      this.chain === false
+        ? []
+        : await this.checkExecuted(view.proposal.chunks, id, view.proposal.network);
     if (this.seen.size > 500) this.seen.clear();
     this.seen.set(id, view.version);
-    return view;
+    return unverified.length > 0 ? { ...own, unverified } : own;
   }
 
+  /**
+   * Every chunk the pool calls executed must be shown by the chain. A transaction the chain does not
+   * know is tampering (classic history is complete; a smart transaction counts as unknown only when
+   * it is newer than what the RPC keeps). What cannot be looked up, a smart transaction older than
+   * the RPC's memory or a network that cannot be read, is returned as unverified and never counted
+   * as confirmed.
+   */
   private async checkExecuted(
     chunks: readonly ChunkRecord[],
     id: string,
     network: NetworkName,
-  ): Promise<void> {
-    if (!chunks.some((c) => c.state === "executed" && c.txHash)) return;
+  ): Promise<UnverifiedChunk[]> {
+    const unverified: UnverifiedChunk[] = [];
+    if (!chunks.some((c) => c.state === "executed" && c.txHash)) return unverified;
     let chain = this.chain || undefined;
     if (!chain) {
       chain = this.defaults.get(network);
@@ -117,18 +138,39 @@ export class PoolClient {
       try {
         conf = await confirmChunk(chain.readers, chain.network, c, c.txHash);
       } catch {
-        continue; // the network could not be read; nothing is learned either way
+        unverified.push({
+          chunk: c.index,
+          reason: "The network could not be read, so this payment was not checked.",
+        });
+        continue;
       }
       if (conf.state === "failed" || conf.state === "mismatch") {
         throw new PoolTampered(
           `The pool says chunk ${c.index + 1} was paid, but the network does not show that (${conf.reason}).`,
         );
       }
-      if (conf.state === "executed") {
-        if (this.checked.size > 2000) this.checked.clear();
-        this.checked.add(key);
+      if (conf.state === "pending") {
+        const outsideWindow =
+          isSmartChunk(c.signable) &&
+          c.ledger !== undefined &&
+          conf.oldestLedger !== undefined &&
+          c.ledger < conf.oldestLedger;
+        if (!outsideWindow) {
+          throw new PoolTampered(
+            `The pool says chunk ${c.index + 1} was paid, but the network has no such transaction. A node that is a few seconds behind can cause this: ask again, and treat it as not paid until the network shows it.`,
+          );
+        }
+        unverified.push({
+          chunk: c.index,
+          reason:
+            "Unverified: this payment is older than what the Soroban RPC keeps, so the network cannot be asked about it.",
+        });
+        continue;
       }
+      if (this.checked.size > 2000) this.checked.clear();
+      this.checked.add(key);
     }
+    return unverified;
   }
 
   private async call(
@@ -329,6 +371,29 @@ export class PoolClient {
     return json as unknown as WebhookList;
   }
 
+  /**
+   * A treasury's events. With `after` (the `seq` of the last event seen), the events after it,
+   * oldest first, at most `limit` (default 50, most 100): call again with the last `seq` until
+   * fewer than `limit` come back. Without it, the newest `limit`, newest first.
+   */
+  async events(
+    treasury: string,
+    opts: { readonly after?: number; readonly limit?: number } = {},
+  ): Promise<PoolEvents> {
+    const q = new URLSearchParams();
+    if (opts.after !== undefined) q.set("after", String(opts.after));
+    if (opts.limit !== undefined) q.set("limit", String(opts.limit));
+    const query = q.toString();
+    const { json } = await this.call(
+      "GET",
+      `/v1/treasuries/${treasury}/events${query === "" ? "" : `?${query}`}`,
+    );
+    if (!isRecord(json) || !Array.isArray(json.items)) {
+      throw new PoolTampered("The pool's event list is not in the expected format");
+    }
+    return json as unknown as PoolEvents;
+  }
+
   async removeWebhook(treasury: string, id: string, body: WebhookRemoveRequest): Promise<void> {
     await this.call("DELETE", `/v1/treasuries/${treasury}/webhooks/${id}`, body);
   }
@@ -356,7 +421,7 @@ export class PoolClient {
     return { status: 200, text: await res.text(), ...(tag ? { etag: tag } : {}) };
   }
 
-  /** Ask the pool to keep a treasury's books. Open to anyone; the first, earliest start stands. */
+  /** Ask the pool to keep a treasury's books. Open to anyone for a new treasury; a change to one it keeps needs the creation transaction or a signer's proof. */
   async registerBook(body: BookRegisterRequest): Promise<{ status: BookStatus; created: boolean }> {
     const { json, status } = await this.call("POST", "/v1/treasuries", body);
     if (!isRecord(json) || typeof json.treasury !== "string") {
@@ -457,15 +522,15 @@ export async function watchProposal(
 
 /**
  * The hook to give `setupSafeTreasury` so a new treasury is registered with a pool the moment it
- * exists, from the ledger just before it was created. Registering is never worth stopping a setup for:
- * the setup notes a failure and the treasury can be registered afterwards.
+ * exists, with the transaction that created it so the pool can verify the opening. Registering is
+ * never worth stopping a setup for: the setup notes a failure and the treasury can be registered afterwards.
  */
 export const registerOnCreation =
   (client: PoolClient) =>
-  async (info: { account: string; startLedger: number }): Promise<void> => {
+  async (info: { account: string; startLedger: number; creationTx: string }): Promise<void> => {
     await client.registerBook({
       treasury: info.account,
       fromLedger: info.startLedger,
-      atCreation: true,
+      creationTx: info.creationTx,
     });
   };

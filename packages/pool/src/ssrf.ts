@@ -11,12 +11,16 @@ import { replaceControls } from "./messages.js";
  * cloud metadata). The rules:
  * - the URL is https on port 443, has no user name, and names a host (never an IP address in any
  *   notation, which also closes decimal, octal and hex forms);
- * - the name is resolved once per delivery, every answer must be a public address, and the
- *   connection is made to that very address (the name is not resolved a second time, so a DNS
- *   answer cannot change between the check and the connection);
+ * - the name is resolved once per delivery, under a deadline of its own (the system resolver has
+ *   none), every answer must be a public address, and the connection is made to one of those very
+ *   addresses (the name is not resolved a second time, so a DNS answer cannot change between the
+ *   check and the connection); up to three are tried in order;
  * - the check runs again on every delivery, not only at registration;
- * - no redirect is followed, the response body is read for at most a few hundred bytes, and the
- *   whole attempt has a short deadline.
+ * - no redirect is followed, the response body is read for at most a kilobyte, and the whole
+ *   attempt (resolve, connect, send, read) has a deadline.
+ * What this does not do: it does not stop a registered URL from receiving the pool's posts. Limits
+ * on how often one receiver is sent to, and how many hooks may point at it, live in deliver.ts and
+ * routes/webhooks.ts.
  * A test-only switch allows plain http to the loopback address and nothing else.
  */
 
@@ -163,6 +167,13 @@ export interface UrlRules {
   readonly allowLoopback?: boolean;
 }
 
+/**
+ * A host written only as numbers: decimal, octal or 0x hex parts, joined by dots. Letters that
+ * happen to be hex digits are not enough (dead.cafe is a real name), so every part must be a plain
+ * number or start with 0x.
+ */
+const NUMERIC_HOST = /^(?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+))*$/i;
+
 const isLoopbackHost = (host: string): boolean =>
   host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 
@@ -200,7 +211,7 @@ export function parseWebhookUrl(raw: string, rules: UrlRules = {}): URL {
     host.startsWith("[") ||
     isIP(host) !== 0 ||
     v4(host) !== undefined ||
-    /^[0-9a-fx.]+$/i.test(authority) ||
+    NUMERIC_HOST.test(authority) ||
     authority.startsWith("[")
   ) {
     throw new WebhookRefused("Use a host name, not an IP address.");
@@ -217,10 +228,12 @@ export function parseWebhookUrl(raw: string, rules: UrlRules = {}): URL {
   return url;
 }
 
-/** Host and the first characters of the URL digest: enough to tell hooks apart, never the URL. */
 export const urlDigest = (url: string): string => webhookUrlDigest(url);
-export const fingerprintOf = (url: URL, digest: string): string =>
-  `${url.hostname}/${digest.slice(0, 10)}`;
+/**
+ * The public name of a hook: its host and a random tag chosen when the hook is first stored. The
+ * tag is not derived from the URL, so nobody can test a guessed URL against it.
+ */
+export const fingerprintOf = (url: URL, tag: string): string => `${url.hostname}/${tag}`;
 
 // ---------------------------------------------------------------- reaching the host
 
@@ -301,22 +314,54 @@ export const realIo: WebhookIo = {
   },
 };
 
+/** How long a name may take to resolve before the delivery is put off. */
+export const DNS_DEADLINE_MS = 3000;
+/** The most addresses of one name that a delivery will try. */
+export const MAX_ADDRESSES = 3;
+
+/** Resolve, but give up after `ms`: the system resolver has no deadline of its own. */
+async function resolveWithin(io: WebhookIo, host: string, ms: number): Promise<readonly string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("dns deadline")), ms);
+  });
+  try {
+    return await Promise.race([io.resolve(host), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface VetRules extends UrlRules {
+  /** Deadline for name resolution in milliseconds (default DNS_DEADLINE_MS). */
+  readonly dnsDeadlineMs?: number;
+}
+
 /**
  * Resolve the host, require every answer to be public (or loopback in the test mode), and return
- * the one address to connect to. Throws WebhookRefused.
+ * the addresses to try, in the order the resolver gave them, at most MAX_ADDRESSES. Throws
+ * WebhookRefused.
  */
-export async function vetHost(url: URL, io: WebhookIo, rules: UrlRules = {}): Promise<string> {
+export async function vetHostAll(
+  url: URL,
+  io: WebhookIo,
+  rules: VetRules = {},
+): Promise<readonly string[]> {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(host) !== 0) {
     // Only reachable in the loopback test mode, where parseWebhookUrl lets a loopback literal through.
-    if (rules.allowLoopback === true && refuseAddress(host)?.includes("loopback")) return host;
+    if (rules.allowLoopback === true && refuseAddress(host)?.includes("loopback")) return [host];
     throw new WebhookRefused("Use a host name, not an IP address.");
   }
   let answers: readonly string[];
   try {
-    answers = await io.resolve(host);
-  } catch {
-    throw new WebhookRefused("The host name does not resolve.", true);
+    answers = await resolveWithin(io, host, rules.dnsDeadlineMs ?? DNS_DEADLINE_MS);
+  } catch (e) {
+    const slow = e instanceof Error && e.message === "dns deadline";
+    throw new WebhookRefused(
+      slow ? "The host name did not resolve in time." : "The host name does not resolve.",
+      true,
+    );
   }
   if (answers.length === 0) throw new WebhookRefused("The host name does not resolve.", true);
   for (const a of answers) {
@@ -326,5 +371,10 @@ export async function vetHost(url: URL, io: WebhookIo, rules: UrlRules = {}): Pr
       throw new WebhookRefused(`The host name points at ${why}, which is not allowed.`);
     }
   }
-  return answers[0] as string;
+  return answers.slice(0, MAX_ADDRESSES);
+}
+
+/** The first vetted address (registration only needs to know that the name is acceptable). */
+export async function vetHost(url: URL, io: WebhookIo, rules: VetRules = {}): Promise<string> {
+  return (await vetHostAll(url, io, rules))[0] as string;
 }

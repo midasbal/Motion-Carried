@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  FAUCET_GRANT,
+  NEEDS,
+  PLAN,
+  PLAN_CEILING,
+  planCount,
+  planFor,
+  planTotal,
+  ROOT_KEEPS,
+  submitInHalves,
+} from "./plan.js";
+
+test("the full funding plan fits the faucet grant with room for the root's reserve and fees", () => {
+  assert.ok(planTotal() <= PLAN_CEILING, `the plan asks for ${planTotal()} XLM`);
+  assert.ok(planTotal() + ROOT_KEEPS <= FAUCET_GRANT);
+  // One creating transaction holds at most 100 operations; the plan may need two, the code splits.
+  assert.ok(planCount(PLAN) > 0);
+});
+
+test("a subset of sets is planned from the sets' own needs", () => {
+  const one = planFor(["batch"]);
+  assert.deepEqual(one, { small: 0, standard: 0, medium: 0, large: 1 });
+  assert.equal(planFor(["nope"]).small, 0);
+  assert.equal(planCount(planFor(Object.keys(NEEDS))), planCount(PLAN));
+});
+
+test("a rejected batch is split until what fits is made, and nothing throws", async () => {
+  // A root with 10 units; each item costs 3, so at most 3 items can ever be made.
+  let balance = 10;
+  const items = [1, 2, 3, 4, 5, 6];
+  const made = await submitInHalves(
+    items,
+    async (batch) => {
+      const cost = batch.length * 3;
+      if (cost > balance) throw new Error("op_underfunded");
+      balance -= cost;
+    },
+    { budget: 12 },
+  );
+  assert.equal(made.length, 3);
+  assert.equal(balance, 1);
+});
+
+test("a dead network ends the loop at the budget instead of looping", async () => {
+  let tries = 0;
+  const made = await submitInHalves(
+    Array.from({ length: 50 }, (_, i) => i),
+    async () => {
+      tries++;
+      throw new Error("fetch failed");
+    },
+    { budget: 12 },
+  );
+  assert.equal(made.length, 0);
+  assert.equal(tries, 12);
+});

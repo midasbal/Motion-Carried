@@ -5,18 +5,30 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
-import { consumedNonces } from "../accounts/nonce.js";
-import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
+import { consumedNonces, nonceLedgerKey } from "../accounts/nonce.js";
+import { addressCredentials, parseAccountEntry, type SmartProposal } from "../accounts/proposal.js";
 import { fromUtf8, toBase64 } from "../bytes.js";
 import type { NetworkConfig } from "../network.js";
 import { type ChunkRecord, isClassicChunk, isSmartChunk } from "../proposals/model.js";
 
 /** What the chain says about a transaction a client claims executed a chunk. */
 export type ChunkConfirmation =
-  | { readonly state: "executed"; readonly ledger: number }
+  | {
+      readonly state: "executed";
+      readonly ledger: number;
+      /** The chunk's authorization was used through another contract that called the chunk's call. */
+      readonly wrapped?: true;
+    }
   | { readonly state: "failed"; readonly reason: string }
-  /** Not on the chain (yet). `oldestLedgerCloseTime` (unix seconds) is the start of what the RPC still remembers. */
-  | { readonly state: "pending"; readonly oldestLedgerCloseTime?: number }
+  /**
+   * Not on the chain (yet). `oldestLedger` and `oldestLedgerCloseTime` (unix seconds) are the start
+   * of what the RPC still remembers; a smart transaction older than that cannot be looked up.
+   */
+  | {
+      readonly state: "pending";
+      readonly oldestLedger?: number;
+      readonly oldestLedgerCloseTime?: number;
+    }
   | { readonly state: "mismatch"; readonly reason: string };
 
 const sameXdr = (a: { toXDR(): Uint8Array }, b: { toXDR(): Uint8Array }): boolean => {
@@ -43,11 +55,16 @@ export async function confirmChunk(
     if (!chain.rpc) throw new Error("A Soroban RPC connection is needed to confirm a smart chunk");
     const res = await chain.rpc.getTransaction(txHash);
     if (res.status === "NOT_FOUND") {
-      return { state: "pending", oldestLedgerCloseTime: res.oldestLedgerCloseTime };
+      return {
+        state: "pending",
+        oldestLedger: res.oldestLedger,
+        oldestLedgerCloseTime: res.oldestLedgerCloseTime,
+      };
     }
     const envelope = (res as { envelopeXdr?: xdr.TransactionEnvelope }).envelopeXdr;
     if (!envelope) return { state: "mismatch", reason: "The network returned no transaction body" };
-    if (!isAttemptAtChunk(envelope, network, signable)) {
+    const attempt = attemptAtChunk(envelope, network, signable);
+    if (!attempt) {
       return {
         state: "mismatch",
         reason: "That transaction is not this chunk's call with this chunk's authorization",
@@ -69,7 +86,9 @@ export async function confirmChunk(
         reason: "That transaction succeeded without using this chunk's authorization",
       };
     }
-    return { state: "executed", ledger: res.ledger };
+    return attempt === "wrapped"
+      ? { state: "executed", ledger: res.ledger, wrapped: true }
+      : { state: "executed", ledger: res.ledger };
   }
   if (!isClassicChunk(signable)) return { state: "mismatch", reason: "Unknown kind of chunk" };
   if (!chain.horizon) throw new Error("A Horizon connection is needed to confirm a classic chunk");
@@ -99,44 +118,87 @@ export async function confirmChunk(
 }
 
 /**
- * The transaction is an attempt at this chunk: it invokes exactly the chunk's call (contract,
- * function and every argument) and carries the chunk's own authorization entry (same account,
- * nonce and call tree). The host accepts a transaction that merely rides along with an unused
- * entry (observed on testnet), so carrying the entry proves nothing alone.
+ * The transaction is an attempt at this chunk. It carries the chunk's own authorization entry (same
+ * account, nonce and call tree), and either invokes exactly the chunk's call itself ("direct") or
+ * invokes another contract that does ("wrapped"). The host takes an authorization entry for any
+ * call in the tree, so anyone holding the approvals can use them through a wrapper contract
+ * (observed on testnet: the payment is made exactly as approved). Carrying the entry proves
+ * nothing alone, because the host also accepts an entry it never uses; the caller still requires a
+ * successful transaction that consumed the entry's nonce, which only happens when the entry's call
+ * ran. A wrapped attempt is accepted only when the chunk's own call is the entry's root call.
  */
-function isAttemptAtChunk(
+function attemptAtChunk(
   envelope: xdr.TransactionEnvelope,
   network: NetworkConfig,
-  signable: Parameters<typeof parseAccountEntry>[0],
-): boolean {
+  signable: SmartProposal,
+): "direct" | "wrapped" | undefined {
   const tx = TransactionBuilder.fromXDR(envelope.toXDR("base64"), network.passphrase);
   const inner = "innerTransaction" in tx ? tx.innerTransaction : tx;
-  if (inner.operations.length !== 1) return false;
+  if (inner.operations.length !== 1) return undefined;
   const op = inner.operations[0];
-  if (op?.type !== "invokeHostFunction") return false;
-  if (op.func.type !== "hostFunctionTypeInvokeContract") return false;
-  const call = op.func.invokeContract;
-  if (
-    Address.fromScAddress(call.contractAddress).toString() !== signable.call.contract ||
-    fromUtf8(call.functionName.bytes) !== signable.call.function ||
-    call.args.length !== signable.call.args.length ||
-    !call.args.every((a, i) => toBase64(a.toXDR()) === signable.call.args[i])
-  ) {
-    return false;
-  }
+  if (op?.type !== "invokeHostFunction") return undefined;
+  if (op.func.type !== "hostFunctionTypeInvokeContract") return undefined;
   const wanted = parseAccountEntry(signable);
   const wantedCred = addressCredentials(wanted);
-  if (!wantedCred) return false;
-  for (const entry of op.auth ?? []) {
+  if (!wantedCred) return undefined;
+  const carries = (op.auth ?? []).some((entry) => {
     const cred = addressCredentials(entry);
-    if (!cred) continue;
-    if (
+    return (
+      cred !== undefined &&
       sameXdr(cred.address, wantedCred.address) &&
       cred.nonce.toString() === wantedCred.nonce.toString() &&
       sameXdr(entry.rootInvocation, wanted.rootInvocation)
-    ) {
-      return true;
+    );
+  });
+  if (!carries) return undefined;
+  const sameCall = (c: xdr.InvokeContractArgs): boolean =>
+    Address.fromScAddress(c.contractAddress).toString() === signable.call.contract &&
+    fromUtf8(c.functionName.bytes) === signable.call.function &&
+    c.args.length === signable.call.args.length &&
+    c.args.every((a, i) => toBase64(a.toXDR()) === signable.call.args[i]);
+  if (sameCall(op.func.invokeContract)) return "direct";
+  const root = wanted.rootInvocation.function;
+  if (root.type !== "sorobanAuthorizedFunctionTypeContractFn") return undefined;
+  return sameCall(root.contractFn) ? "wrapped" : undefined;
+}
+
+/**
+ * Find the transaction that used a smart chunk's authorization, with no hint from anyone: the
+ * nonce entry the host left behind says in which ledger it was created, and that ledger's
+ * transactions are searched for one that carries this chunk's entry. Returns the hash of a
+ * candidate; the caller still confirms it with confirmChunk, which reads everything again.
+ * Bounded by what the RPC keeps (about seven days) and by a few pages of one ledger; undefined
+ * when the entry is gone, the ledger is older than the RPC's memory or nothing matches.
+ */
+export async function findChunkTransaction(
+  server: rpc.Server,
+  network: NetworkConfig,
+  chunk: ChunkRecord,
+): Promise<string | undefined> {
+  const signable = chunk.signable;
+  if (!isSmartChunk(signable)) return undefined;
+  const cred = addressCredentials(parseAccountEntry(signable));
+  if (!cred) return undefined;
+  const found = await server.getLedgerEntries(
+    nonceLedgerKey(signable.account, cred.nonce.toString()),
+  );
+  const at = found.entries[0]?.lastModifiedLedgerSeq;
+  if (at === undefined) return undefined;
+  const pageSize = 200;
+  let page = await server.getTransactions({ startLedger: at, pagination: { limit: pageSize } });
+  for (let i = 0; i < 3; i++) {
+    for (const t of page.transactions) {
+      if (t.ledger > at) return undefined;
+      if (
+        t.ledger === at &&
+        t.status === "SUCCESS" &&
+        attemptAtChunk(t.envelopeXdr, network, signable)
+      ) {
+        return t.txHash;
+      }
     }
+    if (page.transactions.length < pageSize) return undefined;
+    page = await server.getTransactions({ pagination: { cursor: page.cursor, limit: pageSize } });
   }
-  return false;
+  return undefined;
 }

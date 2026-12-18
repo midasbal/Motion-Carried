@@ -5,9 +5,19 @@
  * and the evidence the check prints: transaction hashes (shown as explorer links), a ledger, a
  * proposal id. The live scripts register their claims here as they run (see support.ts), each
  * script can still be run on its own, and `npm run demo` runs them all and prints the one table
- * below, with an exit status that is 0 only when every claim passed.
+ * below, with an exit status that is 0 only when no claim failed and no setup step broke.
+ *
+ * Every claim ends in one of four states:
+ *   PASS      the check asserted something about the outcome and it held;
+ *   FAIL      the check asserted something and it did not hold, or it could not run;
+ *   OBSERVED  an experiment that records what the network did and asserts nothing about it;
+ *   SKIP      a tool or condition the check needs was missing (the reason is printed).
+ * Only FAIL changes the exit status. Setup steps (fund an account, deploy a contract) are not
+ * claims: they print as `setup` lines, are listed apart, and a broken one fails the run.
  */
 export const EXPLORER = "https://stellar.expert/explorer/testnet/tx/";
+
+export type Status = "PASS" | "FAIL" | "OBSERVED" | "SKIP";
 
 export interface Evidence {
   /** What the check saw, in a sentence or two. */
@@ -24,16 +34,25 @@ export interface ClaimResult {
   readonly id: string;
   readonly set: string;
   readonly sentence: string;
-  readonly ok: boolean;
+  readonly status: Status;
   readonly evidence: Evidence;
   readonly ms: number;
 }
 
+export interface SetupResult {
+  readonly set: string;
+  readonly title: string;
+  readonly ok: boolean;
+  readonly note: string;
+}
+
 const results: ClaimResult[] = [];
+const setups: SetupResult[] = [];
 const counters = new Map<string, number>();
 let currentSet = "";
 
 export const claimResults = (): readonly ClaimResult[] => results;
+export const setupResults = (): readonly SetupResult[] => setups;
 
 export function beginSet(name: string): void {
   currentSet = name;
@@ -59,20 +78,25 @@ export function evidenceOf(text: string): Evidence {
   };
 }
 
+/** The next id of a set. Setup steps take a number too, so a claim keeps its id when a step before it stops being a claim. */
+function nextId(set: string): string {
+  const n = (counters.get(set) ?? 0) + 1;
+  counters.set(set, n);
+  return `${set}.${String(n).padStart(2, "0")}`;
+}
+
 export function record(
   set: string,
   sentence: string,
-  ok: boolean,
+  status: Status,
   detail: string | Evidence,
   ms: number,
 ): ClaimResult {
-  const n = (counters.get(set) ?? 0) + 1;
-  counters.set(set, n);
   const result: ClaimResult = {
-    id: `${set}.${String(n).padStart(2, "0")}`,
+    id: nextId(set),
     set,
     sentence,
-    ok,
+    status,
     evidence: typeof detail === "string" ? evidenceOf(detail) : detail,
     ms,
   };
@@ -80,36 +104,84 @@ export function record(
   return result;
 }
 
+export function recordSetup(set: string, title: string, ok: boolean, note: string): SetupResult {
+  nextId(set);
+  const result: SetupResult = { set, title, ok, note };
+  setups.push(result);
+  return result;
+}
+
 const clip = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 3)}...`);
 
-/** The one PASS or FAIL table. Returns the exit status: 0 when every claim passed. */
+export interface Counts {
+  readonly total: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly observed: number;
+  readonly skipped: number;
+}
+
+export function countStatuses(all: readonly ClaimResult[]): Counts {
+  const n = (s: Status): number => all.filter((r) => r.status === s).length;
+  return {
+    total: all.length,
+    passed: n("PASS"),
+    failed: n("FAIL"),
+    observed: n("OBSERVED"),
+    skipped: n("SKIP"),
+  };
+}
+
+/** The one summary line, each status counted apart. */
+export function summaryLine(c: Counts, setupFailures = 0): string {
+  return `${c.total} claims: ${c.passed} passed, ${c.failed} failed, ${c.observed} observed, ${c.skipped} skipped${setupFailures ? `; ${setupFailures} setup steps FAILED` : ""}`;
+}
+
+/** The exit status: 0 only when no claim failed and no setup step broke. SKIP and OBSERVED never fail a run. */
+export const exitCode = (c: Counts, setupFailures = 0): number =>
+  c.failed === 0 && setupFailures === 0 ? 0 : 1;
+
+/** The one table. Returns the exit status: 0 when nothing failed. */
 export function report(
   all: readonly ClaimResult[],
-  opts: { title: string; slow?: number },
+  opts: { title: string; slow?: number; setups?: readonly SetupResult[] },
 ): number {
-  const failed = all.filter((r) => !r.ok);
+  const counts = countStatuses(all);
+  const badSetups = (opts.setups ?? []).filter((s) => !s.ok);
   const lines: string[] = ["", `${opts.title}`, "=".repeat(Math.max(opts.title.length, 20))];
   for (const r of all) {
     const e = r.evidence;
-    lines.push(`${r.ok ? "PASS" : "FAIL"}  ${r.id.padEnd(14)} ${r.sentence}`);
+    lines.push(`${r.status.padEnd(8)}  ${r.id.padEnd(14)} ${r.sentence}`);
     const extra = [
       e.ledger ? `ledger ${e.ledger}` : "",
       e.proposal ? `proposal ${e.proposal.slice(0, 12)}` : "",
     ].filter(Boolean);
     const note = clip(e.note, 200);
+    const label = r.status === "SKIP" ? "skipped because" : "evidence";
     if (note || extra.length > 0)
-      lines.push(`      evidence: ${[note, ...extra].filter(Boolean).join("; ")}`);
-    for (const tx of e.txs) lines.push(`      tx ${EXPLORER}${tx}`);
+      lines.push(`          ${label}: ${[note, ...extra].filter(Boolean).join("; ")}`);
+    for (const tx of e.txs) lines.push(`          tx ${EXPLORER}${tx}`);
   }
   const total = all.reduce((s, r) => s + r.ms, 0);
+  const setupCount = opts.setups?.length ?? 0;
   lines.push(
     "",
-    `${all.length - failed.length} of ${all.length} claims passed${failed.length ? `, ${failed.length} FAILED` : ""} (${(total / 1000).toFixed(0)} s of checks)`,
+    `${summaryLine(counts, badSetups.length)} (${(total / 1000).toFixed(0)} s of checks${setupCount ? `, ${setupCount} setup step${setupCount === 1 ? "" : "s"} not counted as claims` : ""})`,
   );
-  if (failed.length > 0) {
+  if (counts.failed > 0 || badSetups.length > 0) {
     lines.push(
       "Failed:",
-      ...failed.map((r) => `  ${r.id} ${r.sentence}: ${clip(r.evidence.note, 160)}`),
+      ...badSetups.map((s) => `  setup ${s.title}: ${clip(s.note, 160)}`),
+      ...all
+        .filter((r) => r.status === "FAIL")
+        .map((r) => `  ${r.id} ${r.sentence}: ${clip(r.evidence.note, 160)}`),
+    );
+  }
+  const skipped = all.filter((r) => r.status === "SKIP");
+  if (skipped.length > 0) {
+    lines.push(
+      "Skipped (not run, not passed):",
+      ...skipped.map((r) => `  ${r.id} ${clip(r.sentence, 80)}: ${clip(r.evidence.note, 100)}`),
     );
   }
   const slow = [...all].sort((a, b) => b.ms - a.ms).slice(0, opts.slow ?? 0);
@@ -122,5 +194,5 @@ export function report(
     );
   }
   console.log(lines.join("\n"));
-  return failed.length === 0 ? 0 : 1;
+  return exitCode(counts, badSetups.length);
 }

@@ -36,7 +36,9 @@ export type ProofStatus =
   | "unproven"
   | "unchecked"
   /** The treasury issued this asset: it has no balance of it, only an amount in circulation. */
-  | "issuer";
+  | "issuer"
+  /** A token contract that is not a Stellar Asset Contract and not on the list this pool proves. */
+  | "unverified";
 
 export interface Proof {
   readonly status: ProofStatus;
@@ -101,6 +103,8 @@ export interface AssetStatement {
   };
   readonly closing: string;
   readonly proof: Proof;
+  /** Set for a token contract the books list but do not prove (see ProofStatus "unverified"). */
+  readonly unverified?: true;
 }
 
 export interface Statement extends BooksTarget {
@@ -123,6 +127,13 @@ export interface StatementInput extends BooksTarget {
   readonly builtAt: number;
   /** Decimals of token contracts, when read; classic assets are always seven. */
   readonly decimals?: Readonly<Record<AssetKey, number>>;
+  /**
+   * The chain list covers every asset the treasury holds (a classic account's balances), so an asset
+   * missing from it is a balance of zero, not an unread one (a closed trustline).
+   */
+  readonly chainComplete?: boolean;
+  /** Token contracts, other than Stellar Asset Contracts, whose balances this statement proves. */
+  readonly verifiedTokens?: ReadonlySet<string>;
   /** Dust is an incoming transfer of at most this many units of the asset (default 0.001). */
   readonly dustAtMost?: (asset: AssetKey, decimals: number) => bigint;
   readonly notes?: readonly string[];
@@ -156,6 +167,15 @@ export function buildStatement(input: StatementInput): Statement {
   for (const k of Object.keys(open.balances)) keys.add(k);
   for (const c of input.chain) keys.add(c.asset);
   const chainOf = new Map(input.chain.map((c) => [c.asset, c]));
+  if (input.chainComplete) {
+    const readAt = Math.max(0, ...input.chain.map((c) => c.ledger));
+    const source = input.chain[0]?.source ?? "the chain";
+    for (const k of keys) {
+      if (!chainOf.has(k) && k !== "native") {
+        chainOf.set(k, { asset: k, balance: "0", ledger: readAt, source, stableSince: 0 });
+      }
+    }
+  }
   const notes: string[] = [...(input.notes ?? [])];
 
   const assets: AssetStatement[] = [];
@@ -176,29 +196,45 @@ export function buildStatement(input: StatementInput): Statement {
     let dustTotal = 0n;
     let dustCount = 0;
     const senders = new Map<string, { count: number; total: bigint }>();
+    // A token contract that is not an asset's own contract can be anything: any contract may emit
+    // a transfer event that names the treasury. It is listed, never proved, never part of the dust guard.
+    const unverified =
+      asset.startsWith("contract:") && !input.verifiedTokens?.has(asset.slice("contract:".length));
     const lines: StatementLine[] = within.map((m) => {
       running += m.delta;
-      const dust = m.kind === "transfer" && m.delta > 0n && m.delta <= threshold;
+      const dust =
+        !unverified &&
+        m.kind === "transfer" &&
+        m.delta > 0n &&
+        (m.folded !== undefined || m.delta <= threshold);
       if (m.kind === "fee") fees += -m.delta;
       else if (m.delta > 0n) received += m.delta;
       else sent += -m.delta;
       if (dust) {
+        const n = m.folded ?? 1;
         dustTotal += m.delta;
-        dustCount += 1;
+        dustCount += n;
         const who = m.counterparty ?? "unknown";
         const s = senders.get(who) ?? { count: 0, total: 0n };
-        senders.set(who, { count: s.count + 1, total: s.total + m.delta });
+        senders.set(who, { count: s.count + n, total: s.total + m.delta });
       }
       return { movement: movementToJson(m), balanceAfter: running.toString(), dust };
     });
-    const proof = proveAsset({
-      treasury: input.treasury,
-      asset,
-      opening: open,
-      computed: running,
-      coverage: input.coverage,
-      ...(chain ? { chain } : {}),
-    });
+    const proof: Proof = unverified
+      ? {
+          status: "unverified",
+          text: "This token contract is not a Stellar Asset Contract and is not on the list of tokens this statement proves. Its movements are listed, but anyone can deploy a contract that reports transfers to this treasury, so they are not counted as proved.",
+          computed: running.toString(),
+          ...(chain ? { chain } : {}),
+        }
+      : proveAsset({
+          treasury: input.treasury,
+          asset,
+          opening: open,
+          computed: running,
+          coverage: input.coverage,
+          ...(chain ? { chain } : {}),
+        });
     assets.push({
       asset,
       meta,
@@ -220,7 +256,20 @@ export function buildStatement(input: StatementInput): Statement {
       },
       closing: running.toString(),
       proof,
+      ...(unverified ? { unverified: true as const } : {}),
     });
+  }
+  const counted = assets.filter((a) => a.unverified !== true);
+  const skipped = assets.length - counted.length;
+  if (skipped > 0) {
+    notes.push(
+      `${skipped} token contract${skipped === 1 ? " is" : "s are"} listed but not proved: anyone can deploy a contract that reports transfers to this treasury, so only Stellar Asset Contracts and tokens on this pool's list are proved.`,
+    );
+  }
+  if (open.kind === "unknown") {
+    notes.push(
+      "The opening balance is not known: the treasury's creation was not shown to the books. State the balances at a ledger (a checkpoint) to prove what happened after it.",
+    );
   }
   if (open.kind === "stated") {
     notes.push(
@@ -231,9 +280,15 @@ export function buildStatement(input: StatementInput): Statement {
     notes.push(`Not covered: ${gapText(g)}. Movements in them are unknown.`);
   }
   const proven =
-    assets.length > 0 &&
-    assets.every((a) => a.proof.status === "holds" || a.proof.status === "issuer") &&
+    counted.length > 0 &&
+    open.kind !== "unknown" &&
+    counted.every((a) => a.proof.status === "holds" || a.proof.status === "issuer") &&
     !input.coverage.gaps.some((g) => overlaps(g, open.ledger + 1, input.coverage.throughLedger));
+  if (proven) {
+    notes.push(
+      "Only assets that have moved, or that a stated opening names, are listed: a token the treasury holds that has never moved is not shown and is not part of this proof.",
+    );
+  }
   return {
     network: input.network,
     treasury: input.treasury,
@@ -276,7 +331,10 @@ export function dustOnlySendersOfMovements(
   const other = new Set<string>();
   for (const m of movements) {
     if (!m.counterparty) continue;
-    const isDust = m.kind === "transfer" && m.delta > 0n && m.delta <= dustAt(m.asset, 7);
+    const isDust =
+      m.kind === "transfer" &&
+      m.delta > 0n &&
+      (m.folded !== undefined || m.delta <= dustAt(m.asset, 7));
     (isDust ? dust : other).add(m.counterparty);
   }
   return [...dust].filter((x) => !other.has(x)).sort();

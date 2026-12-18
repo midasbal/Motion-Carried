@@ -301,6 +301,7 @@ test("execution hints have their own limits, per address and per proposal", asyn
   const elsewhere = await pool.handle(
     new Request(`http://pool.test${path}`, {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ chunk: 0, txHash: "ab".repeat(32) }),
     }),
     { ip: "10.0.0.2" },
@@ -309,11 +310,67 @@ test("execution hints have their own limits, per address and per proposal", asyn
   const capped = await pool.handle(
     new Request(`http://pool.test${path}`, {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ chunk: 0, txHash: "ab".repeat(32) }),
     }),
     { ip: "10.0.0.3" },
   );
-  assert.equal(capped.status, 429, "the proposal's own budget is spent for everyone");
+  assert.equal(capped.status, 202, "asking about a hash already asked about spends nothing more");
+});
+
+test("a stranger cannot spend the budget that records a real execution, and the pool finds a consumed chunk by itself", async () => {
+  const { world, pool } = setup({
+    refreshSeconds: 0,
+    hintsPerIpPerMinute: 1000,
+    hintsPerProposalPerHour: 5,
+  });
+  const [a, b, c] = world.keys;
+  assert.ok(a && b && c);
+  const { proposal, draft } = world.smartDraft();
+  await call(pool, "POST", "/v1/proposals", { draft, proof: world.proof(proposal, a) });
+  for (const k of [b, c])
+    await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, {
+      session: world.smartSession(proposal, k),
+    });
+  const path = `/v1/proposals/${proposal.id}/executions`;
+  const send = (ip: string, txHash: string) =>
+    pool.handle(
+      new Request(`http://pool.test${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chunk: 0, txHash }),
+      }),
+      { ip },
+    );
+  // The review's trigger: junk hashes from one address, far more than a proposal's budget.
+  const codes = new Set<number>();
+  for (let i = 0; i < 70; i++) {
+    codes.add((await send("198.51.100.9", i.toString(16).padStart(64, "0"))).status);
+  }
+  assert.ok(codes.has(429), "the stranger runs out of their own budget");
+  const good = "ef".repeat(32);
+  world.chain.outcomes.set(good, { state: "executed", ledger: 123 });
+  assert.equal((await send("203.0.113.5", good)).status, 200, "the real hint is still recorded");
+
+  // And with no hint at all the pool finds the transaction from the used authorization.
+  const second = world.smartDraft(T0 + 9);
+  await call(pool, "POST", "/v1/proposals", {
+    draft: second.draft,
+    proof: world.proof(second.proposal, a),
+  });
+  await call(pool, "POST", `/v1/proposals/${second.proposal.id}/approvals`, {
+    session: world.smartSession(second.proposal, b),
+  });
+  const digest = (second.proposal.chunks[0] as unknown as { signable: { digest: string } }).signable
+    .digest;
+  const found = "12".repeat(32);
+  world.chain.used.add(digest);
+  world.chain.found.set(digest, found);
+  world.chain.outcomes.set(found, { state: "executed", ledger: 321, wrapped: true });
+  await pool.sweep();
+  const viaPool = await call(pool, "GET", `/v1/proposals/${second.proposal.id}`);
+  assert.equal(viaPool.json.proposal.chunks[0].state, "executed");
+  assert.equal(viaPool.json.proposal.chunks[0].txHash, found);
 });
 
 test("the sweep finds a classic transaction that someone else sent, and an authorization used on chain is consumed, not paid", async () => {

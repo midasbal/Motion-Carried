@@ -89,8 +89,39 @@ async function discover(ctx: PoolContext, p0: Proposal, t: number): Promise<Prop
   // shown as paid, and a verified hash (a hint, or a lookup) turns it into executed.
   if (p.approvals.length === 0) return p;
   for (const c of p.chunks) {
-    if (c.state !== "pending" || !isSmartChunk(c.signable)) continue;
-    if (await chainCall(() => ctx.chain.nonceUsed(c))) p = markConsumed(p, c.index, t);
+    if (!isSmartChunk(c.signable)) continue;
+    if (c.state === "pending" && (await chainCall(() => ctx.chain.nonceUsed(c)))) {
+      p = markConsumed(p, c.index, t);
+    }
+    if (p.chunks[c.index]?.state === "consumed") p = await locate(ctx, p, c.index, t);
   }
   return p;
+}
+
+/** How often the pool searches the chain for a consumed chunk's transaction, per chunk, in seconds. */
+const LOCATE_EVERY = 60;
+
+/**
+ * A consumed chunk has no hash until someone says one. The pool looks for it itself, so a
+ * stranger who keeps the hint budget spent cannot keep a paid chunk from being recorded. Only
+ * what the chain confirms is recorded; whatever fails here (the transaction is older than the
+ * RPC keeps, the network hiccups) leaves the chunk consumed, which a hint can still settle.
+ */
+async function locate(ctx: PoolContext, p: Proposal, index: number, t: number): Promise<Proposal> {
+  const chunk = p.chunks[index];
+  if (!chunk) return p;
+  const key = `${p.id}:${index}`;
+  if (t - (ctx.located.get(key) ?? 0) < LOCATE_EVERY) return p;
+  ctx.located.set(key, t);
+  if (ctx.located.size > 5000)
+    for (const [k, v] of ctx.located) if (t - v > 3600) ctx.located.delete(k);
+  try {
+    const hash = await ctx.chain.findExecution(chunk);
+    if (!hash) return p;
+    const conf = await ctx.chain.confirm(chunk, hash);
+    if (conf.state !== "executed") return p;
+    return settleChunk(p, index, { ok: true, txHash: hash, ledger: conf.ledger }, t);
+  } catch {
+    return p;
+  }
 }

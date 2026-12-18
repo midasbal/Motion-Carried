@@ -20,7 +20,7 @@ import {
   verifyProposal,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { explorer, finish, funded, network, step, submitClassic } from "./support.js";
+import { explorer, finish, funded, network, setup, step, submitClassic } from "./support.js";
 
 /**
  * The same proposal model on a classic multisig account: payments in chunks on consecutive
@@ -69,7 +69,7 @@ async function runAll(p: Proposal): Promise<Proposal> {
 
 const payment = (to: string, amount: string) => classicPaymentOperations([{ to, amount }]);
 
-await step(
+await setup(
   "make the treasury a 2 of 3 classic multisig (its own key and two more, weight 1 each)",
   async () => {
     const info = await loadClassicAccount(horizon, account);

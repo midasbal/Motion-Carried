@@ -19,7 +19,14 @@ import {
   scanClassicAccount,
   scanTreasuryEvents,
 } from "./read.js";
-import type { ApproverSummary, ProposalLink, Statement, StatementLine } from "./statement.js";
+import {
+  type ApproverSummary,
+  buildStatement,
+  type ChainBalance,
+  type ProposalLink,
+  type Statement,
+  type StatementLine,
+} from "./statement.js";
 import { type Movement, type MovementJson, movementFromJson } from "./types.js";
 
 export const AUDIT_FORMAT = "motion-carried-audit";
@@ -43,7 +50,11 @@ export interface AuditBody {
   readonly limits: readonly string[];
 }
 
-/** The pack: the body and a digest of the body. The digest shows the file was not edited; it is not a signature. */
+/**
+ * The pack: the body and a digest of the body. The digest only shows that the file is internally
+ * consistent (nobody changed a part without the digest). It is not a signature: anyone can make a
+ * pack with a matching digest. What a pack proves comes from the checks against the chain.
+ */
 export interface AuditPack extends AuditBody {
   readonly digest: string;
 }
@@ -68,6 +79,60 @@ export function buildAuditPack(input: {
   return { ...body, digest: digestOf(body) };
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
+const isUnits = (v: unknown): v is string => isStr(v) && /^-?\d+$/.test(v);
+
+/** The shape every later check reads. A file that is not this shape is refused here, not crashed on later. */
+function shapeProblem(p: Record<string, unknown>): string | undefined {
+  const st = p.statement;
+  if (!isObj(st)) return "it has no statement";
+  if (!isStr(st.treasury) || !isStr(st.network) || (st.kind !== "smart" && st.kind !== "classic")) {
+    return "its statement does not say which treasury it is for";
+  }
+  if (!isObj(st.coverage) || !isInt(st.coverage.fromLedger) || !isInt(st.coverage.throughLedger)) {
+    return "its coverage is not ledger numbers";
+  }
+  if (!Array.isArray(st.coverage.gaps)) return "its coverage has no list of gaps";
+  if (!isObj(st.opening) || !isInt(st.opening.ledger) || !isObj(st.opening.balances)) {
+    return "its opening is malformed";
+  }
+  if (!Array.isArray(st.assets)) return "it lists no assets";
+  for (const a of st.assets) {
+    if (!isObj(a) || !isStr(a.asset) || !isUnits(a.opening) || !isUnits(a.closing)) {
+      return "an asset in it has no usable balances";
+    }
+    if (!isObj(a.totals) || !isUnits(a.totals.received) || !isUnits(a.totals.sent)) {
+      return `the totals of ${String(a.asset)} are malformed`;
+    }
+    if (!isObj(a.dust) || !isInt(a.dust.count) || !isUnits(a.dust.total)) {
+      return `the dust of ${String(a.asset)} is malformed`;
+    }
+    if (!isObj(a.proof) || !isStr(a.proof.status))
+      return `the proof of ${String(a.asset)} is malformed`;
+    if (!Array.isArray(a.lines)) return `${String(a.asset)} has no list of movements`;
+    for (const l of a.lines) {
+      const m = isObj(l) ? l.movement : undefined;
+      if (
+        !isObj(l) ||
+        !isStr(l.balanceAfter) ||
+        !isObj(m) ||
+        !isStr(m.id) ||
+        !isUnits(m.delta) ||
+        !isInt(m.ledger) ||
+        !isStr(m.txHash)
+      ) {
+        return `a movement of ${String(a.asset)} is malformed`;
+      }
+    }
+  }
+  if (!Array.isArray(p.provenance)) return "it has no list of approvers";
+  if (!Array.isArray(p.proposals)) return "it has no list of proposals";
+  return undefined;
+}
+
 export function parseAuditPack(text: string): AuditPack {
   let raw: unknown;
   try {
@@ -75,11 +140,12 @@ export function parseAuditPack(text: string): AuditPack {
   } catch {
     throw new Error("This file is not JSON, so it is not an audit pack.");
   }
-  const p = raw as Partial<AuditPack>;
-  if (!p || p.format !== AUDIT_FORMAT || p.version !== 1 || !p.statement || !p.digest) {
+  if (!isObj(raw) || raw.format !== AUDIT_FORMAT || raw.version !== 1 || !isStr(raw.digest)) {
     throw new Error("This file is not an audit pack this program can read.");
   }
-  return p as AuditPack;
+  const problem = shapeProblem(raw);
+  if (problem) throw new Error(`This file is not a usable audit pack: ${problem}.`);
+  return raw as unknown as AuditPack;
 }
 
 export interface ProposalIndex {
@@ -89,15 +155,18 @@ export interface ProposalIndex {
 
 /**
  * Put approvers and proposal links on the statement's lines, by transaction hash. An outgoing
- * movement with no proposal is labelled as made outside Motion Carried: that label is only
- * truthful when the proposals were really looked up, which is why this is a separate step.
+ * movement with no proposal found says only that: no proposal was found in the pool that was asked.
+ * It does not say who made the payment or how. The note is only made when the proposals were
+ * really looked up, which is why this is a separate step.
  */
 export function annotateStatement(
   st: Statement,
   provenance: readonly Provenance[],
   links: ReadonlyMap<string, ProposalLink>,
-  /** False when the pool could not be asked: then "made outside" is not claimed, because nobody looked. */
+  /** False when the pool could not be asked: then nothing is claimed about proposals, because nobody looked. */
   proposalsLookedUp = true,
+  /** Which pool was asked, so the note says what was searched. */
+  poolName = "the pool",
 ): Statement {
   const prov = new Map(provenance.map((p) => [p.txHash, p]));
   return {
@@ -119,7 +188,7 @@ export function annotateStatement(
           ...(approvers && approvers.length > 0 ? { approvers } : {}),
           ...(link ? { proposal: link } : {}),
           ...(out && !link && proposalsLookedUp
-            ? { approversNote: "made outside Motion Carried" }
+            ? { approversNote: `no proposal found in ${poolName}` }
             : {}),
         };
       }),
@@ -141,6 +210,11 @@ export interface AuditVerification {
   readonly checks: readonly AuditCheck[];
   /** True only when nothing failed (some things may be impossible to check, and are listed). */
   readonly ok: boolean;
+  /**
+   * False when not one check against the chain held: the chain could not be read, or nothing in the
+   * pack could be compared with it. Such a result is not a pass, whatever else holds.
+   */
+  readonly checkedAgainstChain: boolean;
 }
 
 export interface AuditDeps {
@@ -178,8 +252,8 @@ export async function verifyAuditPack(
     "pack-unchanged",
     digestOf(rest as AuditBody) === digest ? "holds" : "failed",
     digestOf(rest as AuditBody) === digest
-      ? "The file is as it was made: its digest matches its content."
-      : "The file's content does not match its digest: it was changed after it was made.",
+      ? "The file is internally consistent: its digest matches its content. This shows no part was changed on its own; it is not a signature, and anyone can make a file that matches its own digest."
+      : "The file's content does not match its digest: part of it was changed after it was made.",
   );
 
   // Arithmetic: every running balance and every total follows from the opening and the movements.
@@ -210,6 +284,19 @@ export async function verifyAuditPack(
     arithmetic
       ? "Every running balance and closing balance follows from the opening balance and the movements in the pack."
       : `The pack's own arithmetic is wrong: ${why.join("; ")}.`,
+  );
+
+  // Every field of the statement is derived again from the movements, the opening and the balances
+  // the pack itself records, with the same rules that made it, and compared with what the pack says.
+  const rebuilt = rebuild(st);
+  add(
+    "rederived",
+    rebuilt === undefined ? "failed" : rebuilt.length === 0 ? "holds" : "failed",
+    rebuilt === undefined
+      ? "The statement could not be built again from the pack's own movements."
+      : rebuilt.length === 0
+        ? "Building the statement again from the pack's movements, opening and recorded balances gives the same totals, dust, running balances, proof results and verdict."
+        : `Building the statement again gives different results from the pack's: ${rebuilt.slice(0, 6).join("; ")}.`,
   );
 
   // Proposals: each bundle verifies on its own (id, digests, every approval), and its transactions match the pack.
@@ -425,7 +512,76 @@ export async function verifyAuditPack(
       `The chain could not be read: ${e instanceof Error ? e.message : String(e)}.`,
     );
   }
-  return { checks, ok: !checks.some((c) => c.status === "failed") };
+  const checkedAgainstChain = checks.some(
+    (c) => c.status === "holds" && ["movements", "balance-now", "provenance"].includes(c.id),
+  );
+  return { checks, ok: !checks.some((c) => c.status === "failed"), checkedAgainstChain };
+}
+
+/** Build the statement again from the pack's own data, and list every field that differs. */
+function rebuild(st: Statement): string[] | undefined {
+  try {
+    const movements = st.assets.flatMap((a) =>
+      a.lines.map((l) => movementFromJson(l.movement as MovementJson)),
+    );
+    const chain: ChainBalance[] = st.assets.flatMap((a) => (a.proof.chain ? [a.proof.chain] : []));
+    const decimals: Record<string, number> = {};
+    const threshold = new Map<string, bigint>();
+    for (const a of st.assets) {
+      decimals[a.asset] = a.meta.decimals;
+      threshold.set(a.asset, BigInt(a.dust.threshold));
+    }
+    const verified = new Set(
+      st.assets
+        .filter((a) => a.asset.startsWith("contract:") && a.unverified !== true)
+        .map((a) => a.asset.slice(9)),
+    );
+    const again = buildStatement({
+      network: st.network,
+      treasury: st.treasury,
+      kind: st.kind,
+      movements,
+      opening: st.opening,
+      coverage: st.coverage,
+      chain,
+      builtAt: st.builtAt,
+      decimals,
+      verifiedTokens: verified,
+      dustAtMost: (asset) => threshold.get(asset) ?? 0n,
+    });
+    const diffs: string[] = [];
+    const byAsset = new Map(again.assets.map((a) => [a.asset, a]));
+    for (const a of st.assets) {
+      const b = byAsset.get(a.asset);
+      if (!b) {
+        diffs.push(`${a.asset} is not in the rebuilt statement`);
+        continue;
+      }
+      const same = (name: string, x: unknown, y: unknown): void => {
+        if (canonicalJson(x) !== canonicalJson(y)) diffs.push(`${a.asset} ${name}`);
+      };
+      same("opening", a.opening, b.opening);
+      same("closing", a.closing, b.closing);
+      same("totals", a.totals, b.totals);
+      same(
+        "dust",
+        { c: a.dust.count, t: a.dust.total, th: a.dust.threshold },
+        { c: b.dust.count, t: b.dust.total, th: b.dust.threshold },
+      );
+      same("proof result", a.proof.status, b.proof.status);
+      same(
+        "running balances",
+        a.lines.map((l) => [l.movement.id, l.balanceAfter, l.dust]),
+        b.lines.map((l) => [l.movement.id, l.balanceAfter, l.dust]),
+      );
+    }
+    if (again.assets.length !== st.assets.length) diffs.push("the list of assets");
+    if (again.proven !== st.proven)
+      diffs.push(`the verdict (proven: ${st.proven}, rebuilt: ${again.proven})`);
+    return diffs;
+  } catch {
+    return undefined;
+  }
 }
 
 function signersAtTx(

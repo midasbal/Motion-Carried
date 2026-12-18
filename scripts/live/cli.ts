@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,14 +15,17 @@ import {
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, carriedOk, carriedRefused } from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
 import {
   ed25519Approver,
   explorer,
   finish,
   funded,
   network,
+  Skip,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -37,38 +40,6 @@ const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
 const scratch = mkdtempSync(join(tmpdir(), "carried-live-"));
 const keys = join(scratch, "keys");
 const PASS = "live check passphrase";
-const children: ChildProcess[] = [];
-
-interface Started {
-  proc: ChildProcess;
-  url: string;
-}
-function startPool(): Promise<Started> {
-  return new Promise((resolve, reject) => {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      POOL_DB: join(scratch, "pool.sqlite"),
-      POOL_PORT: "0",
-      POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
-    };
-    delete env.DATABASE_URL;
-    const proc = spawn(
-      process.execPath,
-      ["--disable-warning=ExperimentalWarning", join(repo, "packages", "pool", "dist", "cli.js")],
-      { env, stdio: ["ignore", "pipe", "inherit"] },
-    );
-    children.push(proc);
-    let out = "";
-    proc.stdout?.on("data", (d: Buffer) => {
-      out += d.toString();
-      const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-      if (m) resolve({ proc, url: m[1] as string });
-    });
-    proc.once("exit", (code) => reject(new Error(`the pool exited early (${code})`)));
-    setTimeout(() => reject(new Error("the pool did not start")), 15_000);
-  });
-}
-
 async function onChain(hash: string): Promise<boolean> {
   for (let i = 0; i < 10; i++) {
     const r = await server.getTransaction(hash);
@@ -79,7 +50,7 @@ async function onChain(hash: string): Promise<boolean> {
   return false;
 }
 
-const pool = await startPool();
+const pool = await startPool(scratch);
 const where = ["--pool", pool.url];
 /** Arguments to sign as a keystore key, the passphrase on stdin. */
 const as = (name: string): { args: string[]; stdin: string[] } => ({
@@ -163,7 +134,7 @@ const payer = await funded("standard");
 
 let smart = "";
 let payoutRule = 0;
-await step("setup: a smart treasury whose three signers are the keystore keys", async () => {
+await setup("a smart treasury whose three signers are the keystore keys", async () => {
   const keyList = [signers.ann, signers.ben, signers.cai] as Keypair[];
   const r = await setupSafeTreasury(server, network, {
     template: {
@@ -188,7 +159,7 @@ await step("setup: a smart treasury whose three signers are the keystore keys", 
 });
 
 let classic = "";
-await step("setup: a classic 2 of 3 treasury with the same three signers", async () => {
+await setup("a classic 2 of 3 treasury with the same three signers", async () => {
   const t = await funded("small");
   const horizon = createHorizon(network);
   const info = await loadClassicAccount(horizon, t.publicKey());
@@ -267,9 +238,12 @@ await step(
     if (!r.ok) throw new Error("verify did not pass");
     const ind = r.independent as { available: boolean; checks: unknown[]; failed: number };
     if (ind.failed !== 0) throw new Error("the independent implementation disagrees");
-    return independentHere
-      ? `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`
-      : "verified; the independent Rust check is not built here (npm run digest:build)";
+    // Without the Rust binary the claim's second half cannot be checked: say so, never PASS.
+    if (!independentHere || !ind.available)
+      throw new Skip(
+        "the independent Rust check is not built here (run npm run digest:build); the recomputation itself verified",
+      );
+    return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
   },
 );
 
@@ -370,12 +344,19 @@ await step(
       const rec = await horizon.transactions().transaction(h).call();
       if (!rec.successful) throw new Error(`transaction ${h} failed`);
     }
-    return `signed ${probe.status === 0 ? "inside an empty network namespace" : "without a network (no namespace tool here)"}; proposal ${id.slice(0, 12)}, ${hashes.map(explorer).join(" ")}`;
+    const summary = `proposal ${id.slice(0, 12)}, ${hashes.map(explorer).join(" ")}`;
+    // Without a network namespace nothing stops the sign step from reaching the network, so the
+    // "no network" half of the claim is unchecked: report it as skipped, never as passed.
+    if (probe.status !== 0)
+      throw new Skip(
+        `no network namespace tool here (unshare), so signing without a network was not enforced; the rest ran: ${summary}`,
+      );
+    return `signed inside an empty network namespace; ${summary}`;
   },
 );
 
 await step(
-  "a classic proposal is revoked by a transaction that consumes its sequence number",
+  "a revocation of a classic proposal is drafted as a transaction that consumes its sequence number and posted to the pool",
   async () => {
     const ann = as("ann");
     const made = await carriedOk(
@@ -399,7 +380,9 @@ await step(
       ["revoke", id, ...where, "--expect", id.slice(0, 12), ...as("ann").args],
       { stdin: as("ann").stdin },
     );
-    return `revocation proposed: ${JSON.stringify({ id: rev.id, status: rev.status }).slice(0, 120)}`;
+    if (rev.revokes !== id || typeof rev.id !== "string" || rev.id === id)
+      throw new Error(`the revocation is not a proposal of its own: ${JSON.stringify(rev)}`);
+    return `revocation ${rev.id.slice(0, 12)} of proposal ${id.slice(0, 12)} posted, status ${rev.status}`;
   },
 );
 
@@ -487,6 +470,6 @@ await step("`carried watch --once` prints the treasury's events from the Atom fe
   return `${r.stdout.trim().split("\n").length} events printed`;
 });
 
-for (const ch of children) ch.kill("SIGTERM");
+stopPools();
 rmSync(scratch, { recursive: true, force: true });
 finish("command line");

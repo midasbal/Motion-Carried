@@ -28,6 +28,10 @@ export interface RpcBooksOptions {
   readonly rpcUrl2?: string;
   readonly horizonUrl?: string;
   readonly clock?: () => number;
+  /** Token contracts, besides Stellar Asset Contracts, whose balances the books prove. */
+  readonly verifiedTokens?: readonly string[];
+  /** What one read of one treasury may spend (pages and seconds). */
+  readonly budget?: { readonly pages: number; readonly seconds: number };
 }
 
 /** The testnet RPC the second reading defaults to; it is run by a different operator than the first. */
@@ -44,7 +48,15 @@ export function rpcBooks(opts: RpcBooksOptions): PoolBooks {
   const rpc2: JsonRpc | undefined = second && second !== url ? jsonRpc(second) : undefined;
   const clock = opts.clock ?? (() => Math.floor(Date.now() / 1000));
   return {
-    env: { network, horizon, ...(rpc ? { rpc } : {}), ...(rpc2 ? { rpc2 } : {}), now: clock },
+    env: {
+      network,
+      horizon,
+      ...(rpc ? { rpc } : {}),
+      ...(rpc2 ? { rpc2 } : {}),
+      now: clock,
+      ...(opts.budget ? { budget: opts.budget } : {}),
+      ...(opts.verifiedTokens ? { verifiedTokens: new Set(opts.verifiedTokens) } : {}),
+    },
     async inspect(address, kind) {
       if (kind === "classic") {
         try {

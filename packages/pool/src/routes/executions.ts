@@ -34,9 +34,22 @@ export async function executions(ctx: PoolContext, req: Request, ip: string, id:
       "A different transaction is already recorded as having paid this chunk.",
     );
   }
-  // Each hint costs the pool a read of the chain, so it has its own budget, per address and per proposal.
+  // Each hint costs the pool a read of the chain, so it has a budget per address, and one per
+  // proposal and address that is charged only for a hash this pool has not been asked about yet.
+  // The proposal's budget is never shared between addresses and never spent on a hash already
+  // recorded, so a stranger cannot use it up for the people who really ran the chunk.
   limited(ctx.limiters.hintsByIp.hit(ip), "transaction hints from this address");
-  limited(ctx.limiters.hintsByProposal.hit(id), "transaction hints for this proposal");
+  const t0 = ctx.now();
+  const asked = `${id}:${idx}:${hash}`;
+  if (!ctx.hinted.has(asked)) {
+    limited(
+      ctx.limiters.hintsByProposal.hit(`${id}:${ip}`),
+      "new transaction hints for this proposal from this address",
+    );
+    ctx.hinted.set(asked, t0);
+    if (ctx.hinted.size > 20_000)
+      for (const [k, v] of ctx.hinted) if (t0 - v > 3600) ctx.hinted.delete(k);
+  }
   const conf = await chainCall(() => ctx.chain.confirm(chunk0, hash));
   if (conf.state === "mismatch") {
     return fail(

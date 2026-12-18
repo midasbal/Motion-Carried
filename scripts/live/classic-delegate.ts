@@ -21,14 +21,17 @@ import {
   verifyApproval,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { THRESHOLD_REFUSED } from "./checks.js";
 import {
   explorer,
   finish,
   funded,
   network,
+  observed,
   refusal,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -79,7 +82,7 @@ const keyA = Keypair.random();
 const keyB = Keypair.random();
 
 let classic = "";
-await step(
+await setup(
   "classic 2-of-3 account (master weight 0, three signers of weight 1, thresholds 2)",
   async () => {
     const c = await classicAccount({ low: 2, med: 2, high: 2 }, members);
@@ -102,7 +105,7 @@ const setupApprover = async (p: SmartProposal): Promise<Approval[]> => [
 
 let account = "";
 let payoutRuleId = -1;
-await step(
+await setup(
   "set up a treasury from the safe template: signers are the classic account and two Ed25519 keys",
   async () => {
     const r = await setupSafeTreasury(server, network, {
@@ -125,12 +128,12 @@ await step(
 );
 if (!account) finish("classic delegate");
 
-await step("fund the treasury with 50 XLM", async () =>
+await setup("fund the treasury with 50 XLM", async () =>
   explorer(await sendNative(funder, account, 50n * XLM)),
 );
 
 let proposal: SmartProposal | undefined;
-await step("draft a 5 XLM payout under the payout rule (2 of 3 approvals)", async () => {
+await setup("draft a 5 XLM payout under the payout rule (2 of 3 approvals)", async () => {
   const d = await draftTransferPayout(server, network, {
     account,
     token: C.nativeAsset,
@@ -149,7 +152,7 @@ const oneKey = await classicApproval(p, [members[0] as Keypair]);
 const twoKeys = await classicApproval(p, [members[0] as Keypair, members[2] as Keypair]);
 
 let info: Awaited<ReturnType<typeof loadClassicAccount>> | undefined;
-await step("read the classic account from Horizon, as a pool would", async () => {
+await setup("read the classic account from Horizon, as a pool would", async () => {
   info = await loadClassicAccount(horizon, classic);
   return `${info.signers.length} signers, thresholds ${JSON.stringify(info.thresholds)}`;
 });
@@ -176,7 +179,7 @@ await step(
 await refusal(
   "the payout with ONE classic key plus one Ed25519 signer is refused by the enforcing simulation",
   () => prepareExecution(server, p, [oneKey, edA], { payer: funder.publicKey() }),
-  /authorization|threshold|approved|signer|Auth/i,
+  THRESHOLD_REFUSED,
 );
 
 await step(
@@ -194,7 +197,7 @@ await step(
 // applies, and would fail if high applied.
 const probeMembers = [Keypair.random(), Keypair.random(), Keypair.random()];
 let probeClassic = "";
-await step("threshold probe: classic account with low 1, medium 2, high 3", async () => {
+await setup("threshold probe: classic account with low 1, medium 2, high 3", async () => {
   const c = await classicAccount({ low: 1, med: 2, high: 3 }, probeMembers);
   probeClassic = c.id;
   return `${probeClassic} ${c.tx}`;
@@ -202,7 +205,7 @@ await step("threshold probe: classic account with low 1, medium 2, high 3", asyn
 let probeAccount = "";
 const threshold1: PolicyInstall[] = [{ policy: C.thresholdPolicy, params: thresholdParams(1) }];
 if (probeClassic) {
-  await step("threshold probe: a treasury whose only signer is that account", async () => {
+  await setup("threshold probe: a treasury whose only signer is that account", async () => {
     const d = await deploySmartAccount(server, network, funder, {
       wasmHash: C.accountWasmHash,
       signers: [delegatedSigner(probeClassic)],
@@ -228,15 +231,15 @@ if (probeAccount) {
   const sign = (keys: readonly Keypair[]) =>
     signDelegatedAsClassic(roundTrip(q), probeClassic, keys);
   await refusal(
-    "OBSERVED: one key of weight 1 is refused, so the LOW threshold (1) is not what applies",
+    "one key of weight 1 is refused, so the LOW threshold (1) is not what applies",
     async () =>
       prepareExecution(server, q, [await sign([probeMembers[0] as Keypair])], {
         payer: funder.publicKey(),
       }),
-    /authorization|threshold|approved|signer|Auth/i,
+    THRESHOLD_REFUSED,
   );
   await step(
-    "OBSERVED: two keys (weight 2) are accepted, so the HIGH threshold (3) is not what applies: MEDIUM (2) does",
+    "two keys (weight 2) are accepted, so the HIGH threshold (3) is not what applies: MEDIUM (2) does",
     async () => {
       const ready = await prepareExecution(
         server,
@@ -261,8 +264,8 @@ if (probeAccount) {
     sourceAccount: funder.publicKey(),
   });
   const q2 = roundTrip(draft2.proposal);
-  await step(
-    "OBSERVED: two valid keys plus one key that is not a signer of the account",
+  await observed(
+    "two valid keys plus one key that is not a signer of the account: what the host does with it",
     async () => {
       const stranger = Keypair.random();
       const approval = await signDelegatedAsClassic(roundTrip(q2), probeClassic, [

@@ -14,11 +14,24 @@ export interface BookRegistration {
   /** The first ledger the books cover. For a treasury registered at creation, a ledger before it existed. */
   readonly fromLedger: number;
   /**
-   * Whether the treasury held nothing at `fromLedger` (it was created then). A statement opens at zero
-   * only when this is true; otherwise it needs a stated checkpoint before it can be proved.
+   * Whether the treasury held nothing at `fromLedger`: true only when the pool read the creation
+   * transaction (`creationTx`) and it was this treasury's. A statement opens at zero only when this
+   * is true; otherwise it needs a stated checkpoint before it can be proved.
    */
   readonly atCreation: boolean;
+  /** The verified creation transaction `atCreation` rests on. */
+  readonly creationTx?: string;
   readonly registeredAt: number;
+  /** A keyed hash of the address that registered it, to count books per address. Never the address. */
+  readonly registrant?: string;
+}
+
+/** A change to a registration that exists, already authorized by the caller (proof or creation). */
+export interface BookRevision {
+  /** The new start. Only an earlier one than the current changes the start; the scan then restarts. */
+  readonly fromLedger: number;
+  readonly atCreation: boolean;
+  readonly creationTx?: string;
 }
 
 export interface CrossCheck {
@@ -52,6 +65,12 @@ export interface BookState {
 }
 
 export interface SyncUpdate {
+  /**
+   * Where the book stood when the read began. If the registration moved meanwhile (a widening), the
+   * position of this update is not applied: it was measured against a start that no longer holds, so
+   * applying it would leave a hole between the new start and the old one.
+   */
+  readonly basedOn?: { readonly throughLedger: number; readonly fromLedger: number };
   readonly movements: readonly MovementJson[];
   readonly throughLedger: number;
   readonly cursors?: { readonly effects?: string; readonly transactions?: string };
@@ -73,10 +92,17 @@ export interface MovementQuery {
 
 /** What the indexer needs from the pool's database. The pool's two stores implement it. */
 export interface BooksStore {
-  /** Add a treasury, or return the one already registered (the first registration stands). */
+  /** Add a treasury, or return the one already registered, unchanged (the first registration stands). */
   registerBook(
     reg: BookRegistration,
   ): Promise<{ readonly state: BookState; readonly created: boolean }>;
+  /**
+   * Change a registration that exists: an earlier start (the scan restarts; movements already kept
+   * are not kept twice) and a verified creation. The caller has checked who may ask.
+   */
+  reviseBook(network: NetworkName, treasury: string, rev: BookRevision): Promise<BookState>;
+  /** How many books were registered by this registrant. */
+  countBooksBy(registrant: string): Promise<number>;
   getBook(network: NetworkName, treasury: string): Promise<BookState | undefined>;
   /** Treasuries least recently synced first. */
   listBooks(limit: number): Promise<readonly BookState[]>;
@@ -94,3 +120,8 @@ export type { Opening };
 
 /** Most movements one treasury may store; past it the books are marked incomplete from there. */
 export const MAX_MOVEMENTS_PER_BOOK = 100_000;
+/**
+ * Of those, the most that may be dust (tiny incoming transfers anyone can send). Past it dust is folded
+ * into one row per asset and day, so a flood of it can never push real movements out of the book.
+ */
+export const MAX_DUST_ROWS_PER_BOOK = 20_000;

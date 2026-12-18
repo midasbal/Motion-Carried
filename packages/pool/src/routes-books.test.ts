@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type ChainRecording, replayHorizon } from "@motion-carried/core";
+import {
+  bookMessage,
+  type ChainRecording,
+  type JsonRpc,
+  replayHorizon,
+  signMessage,
+} from "@motion-carried/core";
 import { loadFixture } from "@motion-carried/core/fixtures";
 import type { PoolBooks } from "./books.js";
 import { makeWorld, T0 } from "./fixtures.js";
@@ -17,13 +23,14 @@ const idOf = (label: string): string => {
   return hit[0];
 };
 
-function booksPool(limits = {}, inspect?: PoolBooks["inspect"]) {
+function booksPool(limits = {}, inspect?: PoolBooks["inspect"], rpc?: JsonRpc) {
   const world = makeWorld();
   const clock = { t: T0 };
   const books: PoolBooks = {
     env: {
       network: world.chain.network,
       horizon: replayHorizon(rec),
+      ...(rpc ? { rpc } : {}),
       now: () => clock.t,
     },
     inspect:
@@ -39,7 +46,7 @@ function booksPool(limits = {}, inspect?: PoolBooks["inspect"]) {
     limits,
     autoDeliver: false,
   });
-  return { pool, store, clock };
+  return { pool, store, clock, world };
 }
 
 test("registering a classic treasury keeps its books, and a second registration changes nothing", async () => {
@@ -144,4 +151,85 @@ test("an unregistered treasury has no books to read, and a pool without a chain 
   const bare = createPool({ store: new SqliteStore(":memory:"), chain: world.chain });
   const r = await call(bare, "POST", "/v1/treasuries", { treasury: id });
   assert.equal(r.status, 404);
+});
+
+test("a stranger cannot claim an opening for a smart treasury, rewrite how it is kept, or widen it", async () => {
+  const { pool, world, clock } = booksPool({ registrationsPerIpPerHour: 100 }, async () => ({
+    ok: true,
+  }));
+  world.chain.oldest = 500;
+  const treasury = world.smartDraft().proposal.treasury;
+  // The review's trigger: a start of zero and an opening at creation, on word alone.
+  const first = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    fromLedger: 0,
+    atCreation: true,
+  });
+  assert.equal(first.status, 201);
+  assert.equal(first.json.atCreation, false, "an opening claimed without proof is not taken");
+  assert.equal(first.json.fromLedger, 500, "the start is never earlier than the RPC keeps");
+  // Asking again for an earlier start, as a stranger, is refused and changes nothing.
+  world.chain.oldest = 100;
+  const widen = await call(pool, "POST", "/v1/treasuries", { treasury, fromLedger: 150 });
+  assert.equal(widen.status, 401);
+  assert.equal(widen.json.error.code, "proof_required");
+  const stillThere = await call(pool, "GET", `/v1/treasuries/${treasury}/books`);
+  assert.equal(stillThere.json.fromLedger, 500);
+  assert.equal(stillThere.json.atCreation, false);
+  // A proof by someone who is not a signer is refused too.
+  const stranger = world.keys[0];
+  assert.ok(stranger);
+  const outsider = (await import("@stellar/stellar-sdk")).Keypair.random();
+  const at = clock.t;
+  const sign = (k: typeof outsider, from: number) =>
+    signMessage(
+      bookMessage({ network: "testnet", treasury, fromLedger: from, creationTx: undefined, at }),
+      k,
+    );
+  const bad = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    fromLedger: 150,
+    at,
+    proof: sign(outsider, 150),
+  });
+  assert.equal(bad.status, 403);
+  // A current signer's proof widens the books once; the same proof does not work twice.
+  const good = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    fromLedger: 150,
+    at,
+    proof: sign(stranger, 150),
+  });
+  assert.equal(good.status, 200, JSON.stringify(good.json));
+  assert.equal(good.json.fromLedger, 150);
+  assert.equal(good.json.atCreation, false, "widening never grants an opening");
+  world.chain.oldest = 50;
+  const replay = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    fromLedger: 120,
+    at,
+    proof: sign(stranger, 150),
+  });
+  assert.notEqual(replay.status, 200);
+});
+
+test("an opening is accepted only with a creation transaction the pool reads, and a statement without one is not proved", async () => {
+  const world0 = (await import("./fixtures.js")).makeWorld();
+  const treasury = world0.smartDraft().proposal.treasury;
+  const { pool } = booksPool({ registrationsPerIpPerHour: 100 }, async () => ({ ok: true }));
+  // No RPC to read it from: the claim is refused with the reason, nothing is registered.
+  const claimed = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    creationTx: "ab".repeat(32),
+  });
+  assert.equal(claimed.status, 422);
+  assert.equal((await call(pool, "GET", `/v1/treasuries/${treasury}/books`)).status, 404);
+});
+
+test("one address cannot keep more books than its share", async () => {
+  const { pool } = booksPool({ registrationsPerIpPerHour: 100, booksPerAddress: 1 });
+  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 201);
+  const second = await call(pool, "POST", "/v1/treasuries", { treasury: idOf("B") });
+  assert.equal(second.status, 413);
+  assert.match(second.json.error.message, /at most 1 books/);
 });

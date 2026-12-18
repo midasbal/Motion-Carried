@@ -252,7 +252,7 @@ export type WebhookAction = "register" | "remove";
 /**
  * What a signer signs to register or remove a webhook. It names the action, the network, the
  * treasury, the full digest of the URL (so the proof cannot be reused for another URL) and the time
- * it was made (so an old proof cannot be replayed later). The URL itself is not in the message. A removal names the webhook's id, not its URL, so any current signer can remove a hook without ever having seen the URL.
+ * it was made (so a proof goes stale; the pool also accepts each proof only once within that window). The URL itself is not in the message. A removal names the webhook's id, not its URL, so any current signer can remove a hook without ever having seen the URL.
  */
 export function webhookMessage(
   action: WebhookAction,
@@ -274,4 +274,21 @@ export function webhookMessage(
  */
 export function webhookUrlDigest(url: string): string {
   return toHex(sha256(utf8(new URL(url).toString())));
+}
+
+// ---------------------------------------------------------------- books
+
+/**
+ * What a signer signs to change a treasury's books registration: where the books start and which
+ * creation transaction (or none) is named. A proof is good once and goes stale like a webhook proof.
+ */
+export function bookMessage(p: {
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly fromLedger: number;
+  readonly creationTx: string | undefined;
+  /** Unix seconds. */
+  readonly at: number;
+}): string {
+  return `Motion Carried keep books for ${p.treasury} on ${p.network} from ledger ${p.fromLedger} creation ${p.creationTx ?? "none"} at ${p.at}`;
 }

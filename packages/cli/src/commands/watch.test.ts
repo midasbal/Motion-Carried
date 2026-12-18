@@ -1,25 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseFeed } from "./watch.js";
+import type { PoolEvent } from "@motion-carried/core";
+import { describeEvent } from "./watch.js";
 
-const FEED = `<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title>
-<entry><id>urn:event:2</id><title>Proposal 3f9a ready &amp; waiting</title><updated>2026-12-18T10:00:00Z</updated><category term="proposal.ready"/><link rel="alternate" href="https://example.test/p/2"/></entry>
-<entry><id>urn:event:1</id><title>Proposal 3f9a created</title><updated>2026-12-18T09:00:00Z</updated><category term="proposal.created"/></entry>
-<entry><id>urn:event:0</id><title>no category, ignored</title><updated>2026-12-18T08:00:00Z</updated></entry>
-</feed>`;
+const base = {
+  seq: 1,
+  id: "a".repeat(32),
+  network: "testnet",
+  treasury: "C".padEnd(56, "A"),
+  proposal: "b".repeat(64),
+  short: "bbbbbbbb",
+  at: 1_800_000_000,
+} as const;
 
-test("the feed's entries are read in order, with entities decoded and incomplete entries skipped", () => {
-  const entries = parseFeed(FEED);
-  assert.deepEqual(
-    entries.map((e) => [e.id, e.type]),
-    [
-      ["urn:event:2", "proposal.ready"],
-      ["urn:event:1", "proposal.created"],
-    ],
+test("an event is described from its numbers, including a withdrawn approval", () => {
+  const ev = (e: Partial<PoolEvent> & Pick<PoolEvent, "type">): PoolEvent => ({ ...base, ...e });
+  assert.equal(describeEvent(ev({ type: "proposal.created" })), "Proposal bbbbbbbb created");
+  assert.equal(
+    describeEvent(ev({ type: "approval.added", approvals: { have: 1, need: 2 } })),
+    "Proposal bbbbbbbb: 1 of 2 approvals",
   );
-  assert.equal(entries[0]?.title, "Proposal 3f9a ready & waiting");
-  assert.equal(entries[0]?.link, "https://example.test/p/2");
-  assert.equal(entries[1]?.link, undefined);
-  assert.deepEqual(parseFeed("not a feed"), []);
+  assert.equal(
+    describeEvent(ev({ type: "approval.withdrawn", approvals: { have: 1, need: 2 } })),
+    "Proposal bbbbbbbb: an approval was withdrawn (1 of 2 approvals left)",
+  );
+  assert.equal(
+    describeEvent(
+      ev({ type: "proposal.stopped", chunks: { done: 1, total: 3 }, reason: "expired" }),
+    ),
+    "Proposal bbbbbbbb stopped after 1 of 3 payments (expired)",
+  );
 });

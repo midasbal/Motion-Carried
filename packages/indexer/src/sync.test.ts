@@ -144,5 +144,10 @@ test("a treasury registered after it was created needs a stated checkpoint and s
   const out = await bookStatement(envOf({ rpc }), store, "testnet", id);
   assert.ok(out);
   assert.equal(out.statement.proven, false);
+  assert.equal(
+    out.statement.opening.kind,
+    "unknown",
+    "an opening nobody showed is not called creation",
+  );
   assert.ok(out.statement.notes.some((n) => /checkpoint/.test(n)));
 });

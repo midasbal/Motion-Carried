@@ -13,6 +13,7 @@
  *   POST /v1/proposals/{id}/withdraw         WithdrawRequest      -> PoolProposal
  *   GET  /v1/transactions/{hash}             -> PoolList          (proposals with a chunk behind this transaction)
  *   GET  /v1/treasuries/{address}/feed.atom  Atom 1.0 feed of the treasury's recent events (ETag), numbers only
+ *   GET  /v1/treasuries/{address}/events?after=&limit=   -> PoolEvents  (numbers only; `after` is a seq)
  *   GET  /v1/treasuries/{address}/webhooks   -> WebhookList       (never a URL or a secret)
  *   POST /v1/treasuries/{address}/webhooks   WebhookRegisterRequest -> WebhookRegistered (201; the secret once)
  *   DELETE /v1/treasuries/{address}/webhooks/{id}   WebhookRemoveRequest -> {removed}
@@ -170,6 +171,16 @@ export interface PoolProposal {
   readonly number?: number;
   readonly serverTime: number;
   readonly ledger?: number;
+  /**
+   * Set by the client, never by the pool: executed chunks that could not be checked against the
+   * chain (older than the RPC keeps, or the network could not be read). They are not confirmed.
+   */
+  readonly unverified?: readonly UnverifiedChunk[];
+}
+
+export interface UnverifiedChunk {
+  readonly chunk: number;
+  readonly reason: string;
 }
 
 export interface PoolListItem {
@@ -296,6 +307,8 @@ export const OPEN_STATUSES: readonly ProposalStatus[] = [
  * no payee, amount or label is ever part of an event.
  * - proposal.created: a new proposal was stored.
  * - approval.added: another signer approved (`approvals` says how many of how many).
+ * - approval.withdrawn: a signer took their approvals out of this pool's record (a copy already
+ *   shared still works until the proposal expires; this is not a revocation).
  * - proposal.ready: every chunk has the approvals it needs.
  * - chunk.executed: one chunk of several was paid (the last chunk is `proposal.executed`).
  * - proposal.executed: everything was paid.
@@ -308,6 +321,7 @@ export const OPEN_STATUSES: readonly ProposalStatus[] = [
 export const EVENT_TYPES = [
   "proposal.created",
   "approval.added",
+  "approval.withdrawn",
   "proposal.ready",
   "chunk.executed",
   "proposal.executed",
@@ -343,10 +357,17 @@ export interface PoolEvent {
   readonly reason?: string;
 }
 
+/**
+ * GET /v1/treasuries/{address}/events?after=&limit=. Without `after`, the newest `limit` events,
+ * newest first. With `after` (a `seq`), the events after it, oldest first, so a reader that keeps
+ * the last `seq` it saw never misses one however many arrived in between.
+ */
 export interface PoolEvents {
-  /** Newest first. */
   readonly items: readonly PoolEvent[];
 }
+
+/** Most events one events request returns. */
+export const EVENTS_PAGE_MAX = 100;
 
 export type WebhookFormat = "discord" | "slack" | "json";
 export const WEBHOOK_FORMATS: readonly WebhookFormat[] = ["discord", "slack", "json"];
@@ -375,7 +396,7 @@ export type WebhookStatus = "active" | "disabled";
 /** What a webhook looks like on the wire. The URL is never part of it. */
 export interface WebhookInfo {
   readonly id: string;
-  /** Host and the first characters of the URL's digest: enough to tell hooks apart, never the URL. */
+  /** The host and a random tag chosen when the hook was stored: enough to tell hooks apart, never the URL. */
   readonly fingerprint: string;
   readonly format: WebhookFormat;
   readonly events: readonly EventType[];
@@ -397,16 +418,30 @@ export interface WebhookList {
   readonly items: readonly WebhookInfo[];
 }
 
-/** Keep the books of a treasury. Open to anyone, because it only asks the pool to read public data. */
+/**
+ * Keep the books of a treasury. Open to anyone for a treasury the pool does not keep yet, because it
+ * only asks the pool to read public data. What the books open at is never taken on anyone's word:
+ * `creationTx` is the transaction that created the treasury, which the pool reads and checks, and
+ * its ledger becomes the opening (zero, at creation). Without it the books have no verified
+ * opening and a statement asks for a stated checkpoint.
+ */
 export interface BookRegisterRequest {
   readonly treasury: string;
   /**
-   * The ledger the books begin at. For a treasury just created, a ledger before it existed, with
-   * `atCreation` true so the statement opens at zero. Smart treasuries only: a classic account's
-   * history is read from its creation. The pool keeps the earliest ledger it was ever given.
+   * The ledger the books begin at, for a smart treasury; never earlier than the RPC keeps (the
+   * pool moves an earlier start up to it). Ignored when `creationTx` is given: the creation ledger
+   * is used.
    */
   readonly fromLedger?: number;
-  readonly atCreation?: boolean;
+  /** The hash of the transaction that created the treasury. */
+  readonly creationTx?: string;
+  /**
+   * Changing a registration that exists (an earlier start, or a verified creation) takes either a
+   * `creationTx` the pool can verify, or a proof by a current signer of the treasury over
+   * `bookMessage`, with the time it was made in `at`.
+   */
+  readonly proof?: ActionProof;
+  readonly at?: number;
 }
 
 export interface BookCrossCheck {
@@ -423,7 +458,10 @@ export interface BookStatus {
   readonly treasury: string;
   readonly kind: "smart" | "classic";
   readonly fromLedger: number;
+  /** True only when the pool read the creation transaction and it checked out (see `creationTx`). */
   readonly atCreation: boolean;
+  /** The creation transaction the opening rests on, when one was verified. */
+  readonly creationTx?: string;
   readonly registeredAt: number;
   /** The last ledger the pool has read completely; 0 before the first read. */
   readonly throughLedger: number;

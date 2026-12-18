@@ -367,3 +367,60 @@ test("the client refuses a pool that goes back to an older version, and a paymen
   });
   await assert.rejects(() => lying.fetch(proposal.id), PoolTampered);
 });
+
+test("an executed chunk the chain has never seen is refused; one the RPC cannot look up is shown as unverified", async () => {
+  const world = makeWorld();
+  const pool = createPool({
+    store: new SqliteStore(":memory:"),
+    chain: world.chain,
+    now: () => T0,
+  });
+  const { proposal, draft } = world.smartDraft();
+  const [a] = world.keys;
+  assert.ok(a);
+  await new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool), chain: false }).create(
+    draft,
+    world.proof(proposal, a),
+  );
+  /** A pool that calls chunk 1 paid at `ledger` with a made-up hash, read through an RPC that answers `rpc`. */
+  const through = (rpc: unknown, ledger: number) =>
+    new PoolClient({
+      baseUrl: "http://pool.test",
+      chain: { network: world.chain.network, readers: { rpc: rpc as never } },
+      fetch: async (input, init) => {
+        const r = await pool.handle(new Request(String(input), init as RequestInit));
+        const j = (await r.json()) as Loose;
+        if (j.proposal) {
+          j.proposal.chunks[0].state = "executed";
+          j.proposal.chunks[0].txHash = "cd".repeat(32);
+          j.proposal.chunks[0].ledger = ledger;
+          j.proposal.status = "executed";
+          j.unverified = [{ chunk: 0, reason: "the pool says it is fine" }];
+        }
+        return new Response(JSON.stringify(j), { status: r.status });
+      },
+    });
+  const notFound = (oldestLedger: number) => ({
+    getTransaction: async () => ({ status: "NOT_FOUND", oldestLedger, oldestLedgerCloseTime: 1 }),
+  });
+  // Inside what the RPC remembers, an unknown hash is a made-up payment.
+  await assert.rejects(() => through(notFound(100), 5_000).fetch(proposal.id), PoolTampered);
+  // Older than what it remembers: shown, but unverified, and the pool's own note about it is dropped.
+  const old = await through(notFound(10_000), 5_000).fetch(proposal.id);
+  assert.equal(old.unverified?.length, 1);
+  assert.match(old.unverified?.[0]?.reason ?? "", /older than what the Soroban RPC keeps/);
+  // A network that cannot be read never counts as confirmation.
+  const down = await through(
+    {
+      getTransaction: async () => {
+        throw new Error("connection refused");
+      },
+    },
+    5_000,
+  ).fetch(proposal.id);
+  assert.equal(down.unverified?.length, 1);
+  assert.match(down.unverified?.[0]?.reason ?? "", /could not be read/);
+  // A pool that never says anything about unchecked chunks shows none.
+  const plain = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool), chain: false });
+  assert.equal((await plain.fetch(proposal.id)).unverified, undefined);
+});

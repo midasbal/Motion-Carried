@@ -2,6 +2,7 @@ import type { MovementJson, NetworkName } from "@motion-carried/core";
 import { applyUpdate, emptyState } from "./state.js";
 import type {
   BookRegistration,
+  BookRevision,
   BookState,
   BooksStore,
   MovementQuery,
@@ -22,6 +23,31 @@ export class MemoryBooks implements BooksStore {
     this.books.set(k, state);
     this.rows.set(k, new Map());
     return { state, created: true };
+  }
+
+  async reviseBook(network: NetworkName, treasury: string, rev: BookRevision): Promise<BookState> {
+    const k = this.key(network, treasury);
+    const state = this.books.get(k);
+    if (!state) throw new Error("This treasury is not registered.");
+    const widen =
+      state.registration.kind === "smart" && rev.fromLedger < state.registration.fromLedger;
+    const next: BookState = {
+      ...state,
+      registration: {
+        ...state.registration,
+        fromLedger: widen ? rev.fromLedger : state.registration.fromLedger,
+        atCreation: rev.atCreation || state.registration.atCreation,
+        ...(rev.creationTx ? { creationTx: rev.creationTx } : {}),
+      },
+      ...(widen ? { throughLedger: 0, gaps: [] } : {}),
+      version: state.version + 1,
+    };
+    this.books.set(k, next);
+    return next;
+  }
+
+  async countBooksBy(registrant: string): Promise<number> {
+    return [...this.books.values()].filter((b) => b.registration.registrant === registrant).length;
   }
 
   async getBook(network: NetworkName, treasury: string): Promise<BookState | undefined> {

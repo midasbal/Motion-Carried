@@ -2,9 +2,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   AUDIT_LIMITS,
+  bookMessage,
   buildAuditPack,
   PoolError,
   parseAuditPack,
+  signMessage,
   statementCsv,
   TESTNET_CONTRACTS,
   verifyAuditPack,
@@ -20,6 +22,7 @@ import {
   treasuryAddress,
 } from "../books.js";
 import { renderStatement } from "../render-books.js";
+import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit } from "./shared.js";
 
@@ -38,7 +41,7 @@ export const books: Command = {
   summary: "A treasury's statement, proved against the chain: movements, balances, dust, approvers",
   usage: "carried books <treasury> [--opening-file FILE] [--direct] [--rpc URL] [--all]",
   description:
-    "Every movement of every asset the treasury holds, with a running balance, and a proof: the opening balance plus every movement must equal the balance the chain reports, at the same ledger. A treasury registered at its creation opens at zero; one registered later needs a stated checkpoint (--opening-file) and then proves only what happened after it. Small incoming transfers are shown as dust, never dropped and always counted. Each payment shows who approved it, read from the transaction itself, and which proposal it came from; a payment with no proposal is called out as made outside Motion Carried. The proof is recomputed on this computer; the pool only supplies the movements it stored. Whatever cannot be proved is said, with the exact ledgers or reason. Mainnet is read only and uses no pool: a classic account is read from Horizon in full; a smart account needs --rpc.",
+    'Every movement of every asset the treasury holds, with a running balance, and a proof: the opening balance plus every movement must equal the balance the chain reports, at the same ledger. A treasury registered at its creation opens at zero; one registered later needs a stated checkpoint (--opening-file) and then proves only what happened after it. Small incoming transfers are shown as dust, never dropped and always counted. Each payment shows who approved it, read from the transaction itself, and which proposal it came from; a payment for which no proposal is found in the pool that was asked is marked "no proposal found" (it does not say who made it). The proof is recomputed on this computer; the pool only supplies the movements it stored. Whatever cannot be proved is said, with the exact ledgers or reason. Mainnet is read only and uses no pool: a classic account is read from Horizon in full; a smart account needs --rpc.',
   positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
   options: { ...BOOKS_OPTIONS, ...LINES },
   examples: [
@@ -177,7 +180,7 @@ export const auditVerify: Command = {
     "Re-check an audit pack against the chain: what still holds, what can no longer be checked",
   usage: "carried audit verify <file> [--rpc URL] [--network testnet|mainnet]",
   description:
-    "Does not trust the pack's own results. It checks the file was not edited, redoes every running balance, verifies each proposal and approval inside it, reads the movements from the chain again, recovers the approvers again from the transactions, and checks that the balance on the chain now is the pack's closing balance plus whatever moved since. Each check is reported as holds, failed, or cannot-check with the reason (for example a smart treasury's movements older than the RPC's retention window). Exit status 0 only when nothing failed.",
+    "Does not trust the pack's own results. It checks the file is internally consistent (its digest matches; that is not a signature), redoes every running balance, builds the statement again from the pack's own movements and compares every total, dust figure, proof result and verdict, verifies each proposal and approval inside it, reads the movements from the chain again, recovers the approvers again from the transactions, and checks that the balance on the chain now is the pack's closing balance plus whatever moved since. Each check is reported as holds, failed, or cannot-check with the reason (for example a smart treasury's movements older than the RPC's retention window). Exit status 0 only when nothing failed and at least one check against the chain held; 1 when something failed; 3 when nothing failed but nothing could be compared with the chain (for example no network): then the pack is neither confirmed nor refuted.",
   positionals: [{ name: "file", help: "the audit pack" }],
   options: {
     rpc: {
@@ -232,52 +235,85 @@ export const auditVerify: Command = {
       "",
       ...result.checks.map((c) => `${mark[c.status]} ${c.text}`),
       "",
-      result.ok
-        ? "Nothing failed. Anything marked CANNOT CHECK is not covered by this check."
-        : "Something failed: do not rely on this pack.",
+      !result.ok
+        ? "Something failed: do not rely on this pack."
+        : result.checkedAgainstChain
+          ? "Nothing failed. Anything marked CANNOT CHECK is not covered by this check."
+          : "Nothing failed, but nothing could be compared with the chain, so this pack is neither confirmed nor refuted.",
       "",
       "What no pack can establish:",
       ...AUDIT_LIMITS.map((l) => `  ${l}`),
     ].join("\n");
-    emit(ctx, human, { ok: result.ok, checks: result.checks });
-    return result.ok ? 0 : 1;
+    emit(ctx, human, {
+      ok: result.ok,
+      checkedAgainstChain: result.checkedAgainstChain,
+      checks: result.checks,
+    });
+    return !result.ok ? 1 : result.checkedAgainstChain ? 0 : 3;
   },
 };
 
 export const treasuryRegister: Command = {
   name: "treasury register",
   summary: "Ask the pool to keep a treasury's books from now on",
-  usage: "carried treasury register <address> [--from-ledger N] [--at-creation]",
+  usage: "carried treasury register <address> [--creation-tx HASH] [--from-ledger N] [--key NAME]",
   description:
-    "Anyone may ask: the pool only reads public chain data. A classic account is read from its creation, so nothing else is needed. For a smart treasury give the ledger it begins at: --from-ledger N is a ledger before it existed and --at-creation says it held nothing then, which lets its statement open at zero and be proved. Without them the pool starts at the latest ledger and the statement will ask for a stated checkpoint. A smart treasury's history is only available for about 7 days on the public RPC, so register one as soon as it is created (the setup commands do it for you). Registering again with an earlier ledger widens the books; a later one changes nothing.",
+    "Anyone may ask for a treasury the pool does not keep yet: the pool only reads public chain data. What the books open at is never taken on your word. Give the hash of the transaction that created the treasury (--creation-tx) and the pool reads it from the chain, checks that it created this treasury, and opens the books at zero from that ledger, so the statement can be proved. Without it the books have no verified opening and the statement asks for a stated checkpoint. A smart treasury's creation can only be shown for about 7 days on the public RPC, so register one as soon as it is created (the setup commands do it for you). Changing a registration the pool already keeps (an earlier start, or adding the creation proof later) takes the creation transaction, or a proof by a current signer of the treasury: add --key NAME.",
   positionals: [{ name: "address", help: "the treasury address (C or G)" }],
   options: {
-    "from-ledger": { type: "number", value: "N", help: "smart treasury: the first ledger to keep" },
-    "at-creation": {
-      type: "boolean",
-      help: "smart treasury: it was created at that ledger and held nothing before",
+    "from-ledger": {
+      type: "number",
+      value: "N",
+      help: "smart treasury: the first ledger to keep (never earlier than the RPC keeps)",
     },
+    "creation-tx": {
+      type: "string",
+      value: "HASH",
+      help: "the transaction that created the treasury, so the pool can verify the opening",
+    },
+    ...KEY_OPTIONS,
   },
-  examples: ["carried treasury register CABC... --from-ledger 123456 --at-creation"],
+  examples: [
+    "carried treasury register CABC... --creation-tx 3fa9...",
+    "carried treasury register CABC... --from-ledger 123456 --key alice",
+  ],
   async run(args, ctx) {
     const address = treasuryAddress(args.positionals[0]);
     const from = args.options["from-ledger"] as number | undefined;
-    if (
-      StrKey.isValidEd25519PublicKey(address) &&
-      (from !== undefined || args.options["at-creation"])
-    ) {
+    const creationTx = args.options["creation-tx"] as string | undefined;
+    if (StrKey.isValidEd25519PublicKey(address) && from !== undefined) {
       throw new UsageError(
-        "A classic account is read from its creation; --from-ledger and --at-creation are for smart treasuries.",
+        "A classic account is read from its creation; --from-ledger is for smart treasuries.",
+      );
+    }
+    const signed = args.options.key !== undefined || args.options["key-stdin"] === true;
+    let proof: ReturnType<typeof signMessage> | undefined;
+    const at = ctx.now();
+    if (signed) {
+      const signer = await loadSigner(args.options, ctx.network, ctx.io);
+      proof = signMessage(
+        bookMessage({
+          network: ctx.network.name,
+          treasury: address,
+          fromLedger: from ?? 0,
+          creationTx,
+          at,
+        }),
+        signer.keypair,
       );
     }
     const { status, created } = await ctx.client(false).registerBook({
       treasury: address,
       ...(from === undefined ? {} : { fromLedger: from }),
-      ...(args.options["at-creation"] ? { atCreation: true } : {}),
+      ...(creationTx ? { creationTx } : {}),
+      ...(proof ? { proof, at } : {}),
     });
+    const opening = status.atCreation
+      ? "opening at zero, verified from its creation"
+      : "no verified opening yet (a statement will ask for a checkpoint)";
     emit(
       ctx,
-      `${created ? "Registered" : "Already registered"}: the pool keeps books for ${address} (${status.kind}) from ledger ${status.fromLedger || "its creation"}${status.atCreation ? ", opening at zero" : ""}. It has read through ledger ${status.throughLedger || "(not yet)"} and holds ${status.movements} movements.\nRead them with: carried books ${address}`,
+      `${created ? "Registered" : "Already registered"}: the pool keeps books for ${address} (${status.kind}) from ledger ${status.fromLedger || "the start of its history"}, ${opening}. It has read through ledger ${status.throughLedger || "none yet"} and holds ${status.movements} movements.\nRead them with: carried books ${address}`,
       { status, created },
     );
     return 0;

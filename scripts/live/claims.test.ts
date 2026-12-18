@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  countStatuses,
+  exitCode,
+  record,
+  recordSetup,
+  setupResults,
+  summaryLine,
+} from "./claims.js";
+
+test("each status is counted apart and only FAIL (or a broken setup) fails the run", () => {
+  const set = "unit";
+  const rows = [
+    record(set, "a claim that held", "PASS", "ledger 10", 5),
+    record(set, "a claim that did not", "FAIL", "boom", 5),
+    record(set, "an experiment", "OBSERVED", "RESULT accepted", 5),
+    record(set, "a check without its tool", "SKIP", "no cargo here", 5),
+    record(set, "another claim that held", "PASS", "ledger 11", 5),
+  ];
+  const c = countStatuses(rows);
+  assert.deepEqual(c, { total: 5, passed: 2, failed: 1, observed: 1, skipped: 1 });
+  assert.equal(summaryLine(c), "5 claims: 2 passed, 1 failed, 1 observed, 1 skipped");
+  assert.equal(exitCode(c), 1);
+  const calm = countStatuses(rows.filter((r) => r.status !== "FAIL"));
+  assert.equal(exitCode(calm), 0, "observed and skipped claims do not fail a run");
+  assert.equal(exitCode(calm, 1), 1, "a broken setup step fails a run");
+});
+
+test("a setup step is not a claim but keeps the numbering of the claims after it", () => {
+  const before = record("numbering", "first", "PASS", "", 0);
+  const s = recordSetup("numbering", "fund the account", true, "ok");
+  const after = record("numbering", "second", "PASS", "", 0);
+  assert.equal(before.id, "numbering.01");
+  assert.equal(after.id, "numbering.03");
+  assert.ok(setupResults().includes(s));
+});

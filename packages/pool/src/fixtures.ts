@@ -60,6 +60,14 @@ export class FixedChain implements PoolChain {
     return this.ledgerNow;
   }
 
+  /** The oldest ledger this fake chain still holds. */
+  oldest = 1;
+
+  async oldestLedger(): Promise<number> {
+    if (this.failReads) throw new Error("network down");
+    return this.oldest;
+  }
+
   async state(kind: ProposalKind, _treasury: string): Promise<TreasuryState> {
     if (this.failReads) throw new Error("network down");
     return kind === "smart" ? { ...this.smart, ledger: this.ledgerNow } : this.classic;
@@ -74,6 +82,14 @@ export class FixedChain implements PoolChain {
   async nonceUsed(chunk: ChunkRecord): Promise<boolean> {
     if (this.failReads) throw new Error("network down");
     return this.used.has((chunk.signable as { digest?: string }).digest ?? "");
+  }
+
+  /** Hashes the fake chain can find by themselves, by chunk digest (tests that exercise discovery). */
+  readonly found = new Map<string, string>();
+
+  async findExecution(chunk: ChunkRecord): Promise<string | undefined> {
+    if (this.failReads) throw new Error("network down");
+    return this.found.get((chunk.signable as { digest?: string }).digest ?? "");
   }
 }
 

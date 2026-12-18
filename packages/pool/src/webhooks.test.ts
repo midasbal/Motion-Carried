@@ -376,6 +376,7 @@ test("a treasury has a few webhooks at most, and a registration budget that stra
   const third = await register(pool, treasury, a, "https://h3.example.com/x", clock.t);
   assert.equal(third.status, 409);
   assert.match(third.json.error.message, /already has 2 webhooks/);
+  clock.t += 1; // a proof works once, so the next one is made a second later
   assert.equal(
     (await register(pool, treasury, a, "https://h2.example.com/x", clock.t)).status,
     201,

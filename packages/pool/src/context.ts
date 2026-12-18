@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   canonicalJson,
   POOL_LIMITS,
@@ -20,9 +21,15 @@ export interface RuntimeLimits {
   /** New proposals one creator may add per hour, across treasuries. */
   readonly createsPerCreatorPerHour: number;
   readonly openPerTreasury: number;
+  /** New proposals one address may add per hour, across treasuries and signers. */
+  readonly createsPerIpPerHour: number;
+  /** New proposals the whole pool accepts per hour. */
+  readonly createsGlobalPerHour: number;
+  /** Proposals the pool keeps in total; past it creation is refused until the sweep clears old ones. */
+  readonly maxProposals: number;
   /** Execution hints one address may send per minute. */
   readonly hintsPerIpPerMinute: number;
-  /** Execution hints one proposal accepts per hour, from anyone. */
+  /** New execution hints one address may send for one proposal per hour. */
   readonly hintsPerProposalPerHour: number;
   /** How far a draft's createdAt may differ from the pool's clock, in seconds. */
   readonly clockSkewSeconds: number;
@@ -38,6 +45,8 @@ export interface RuntimeLimits {
   readonly deliveryConcurrency: number;
   /** Treasuries this pool keeps books for; past it new registrations are refused. */
   readonly maxTreasuries: number;
+  /** Books one address may have registered at the same time. */
+  readonly booksPerAddress: number;
   /** New treasuries one address may register per hour. */
   readonly registrationsPerIpPerHour: number;
   /** How long a built statement is reused, in seconds. */
@@ -54,6 +63,9 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   createsPerTreasuryPerHour: 20,
   createsPerCreatorPerHour: 20,
   openPerTreasury: POOL_LIMITS.openPerTreasury,
+  createsPerIpPerHour: 60,
+  createsGlobalPerHour: 3000,
+  maxProposals: 50_000,
   hintsPerIpPerMinute: 20,
   hintsPerProposalPerHour: 60,
   clockSkewSeconds: 600,
@@ -63,6 +75,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   webhookProofSkewSeconds: 600,
   deliveryConcurrency: 4,
   maxTreasuries: 500,
+  booksPerAddress: 25,
   registrationsPerIpPerHour: 20,
   statementCacheSeconds: 10,
   syncBatch: 5,
@@ -111,6 +124,11 @@ export interface PoolOptions {
   readonly publicUrl?: string;
   /** A proposal that ended without any approval is deleted this long after its last change. */
   readonly retentionSeconds?: number;
+  /**
+   * A secret that keys the hash of the address a book was registered from (never stored in clear), so
+   * books per address can be counted across restarts. Random per process when not given.
+   */
+  readonly registrantSalt?: string;
 }
 
 export interface RequestContext {
@@ -134,6 +152,9 @@ export interface PoolContext {
   readonly webhookIo: WebhookIo | undefined;
   readonly linkTemplate: string;
   readonly publicUrl: string;
+  readonly registrantSalt: string;
+  /** The latest ledger health last read, so the free health route does not reach the RPC every time. */
+  healthLedger?: { ledger: number; at: number };
   /** Ask for the delivery queue to be looked at soon. Set by createPool; does nothing before. */
   kick: () => void;
   /** Ask for the indexer to run soon (after a registration). Set by createPool. */
@@ -145,6 +166,8 @@ export interface PoolContext {
     readonly reads: RateLimiter;
     readonly createsByTreasury: RateLimiter;
     readonly createsByCreator: RateLimiter;
+    readonly createsByIp: RateLimiter;
+    readonly createsGlobal: RateLimiter;
     readonly hintsByIp: RateLimiter;
     readonly hintsByProposal: RateLimiter;
     readonly webhookChanges: RateLimiter;
@@ -152,6 +175,10 @@ export interface PoolContext {
   };
   /** When each proposal was last checked against the chain, for the refresh throttle. */
   readonly refreshed: Map<string, number>;
+  /** When the pool last searched the chain for a consumed chunk's transaction, by proposal and chunk. */
+  readonly located: Map<string, number>;
+  /** Hashes already given as hints, by proposal, chunk and hash, so asking again does not spend the proposal's budget. */
+  readonly hinted: Map<string, number>;
 }
 
 export function makeContext(opts: PoolOptions): PoolContext {
@@ -172,6 +199,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
     webhookIo: opts.webhookIo,
     linkTemplate: opts.linkTemplate ?? "",
     publicUrl: (opts.publicUrl ?? "").replace(/\/+$/, ""),
+    registrantSalt: opts.registrantSalt ?? randomBytes(16).toString("hex"),
     kick: () => {},
     wake: () => {},
     statements: new Map(),
@@ -180,12 +208,16 @@ export function makeContext(opts: PoolOptions): PoolContext {
       reads: new RateLimiter(lim.readsPerIpPerMinute, 60, now),
       createsByTreasury: new RateLimiter(lim.createsPerTreasuryPerHour, 3600, now),
       createsByCreator: new RateLimiter(lim.createsPerCreatorPerHour, 3600, now),
+      createsByIp: new RateLimiter(lim.createsPerIpPerHour, 3600, now),
+      createsGlobal: new RateLimiter(lim.createsGlobalPerHour, 3600, now),
       hintsByIp: new RateLimiter(lim.hintsPerIpPerMinute, 60, now),
       hintsByProposal: new RateLimiter(lim.hintsPerProposalPerHour, 3600, now),
       webhookChanges: new RateLimiter(lim.webhookChangesPerTreasuryPerHour, 3600, now),
       registrations: new RateLimiter(lim.registrationsPerIpPerHour, 3600, now),
     },
     refreshed: new Map(),
+    located: new Map(),
+    hinted: new Map(),
   };
 }
 
@@ -207,7 +239,6 @@ export async function chainCall<T>(fn: () => Promise<T>): Promise<T> {
     throw new PoolError(
       "chain_unavailable",
       "The network could not be read just now, so nothing was changed. Try again in a moment.",
-      { cause: e instanceof Error ? e.message : String(e) },
     );
   }
 }

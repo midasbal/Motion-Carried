@@ -19,15 +19,47 @@ import type { PoolStore } from "./store.js";
  * default), POOL_PUBLIC_URL (the pool's own address, for the feed's self link) and
  * POOL_RPC_URL and POOL_HORIZON_URL (where the books read from), POOL_RPC_URL_2 (a second RPC to compare
  * with; a different operator's testnet RPC by default, none on mainnet), POOL_MAX_TREASURIES (how many
- * treasuries the pool keeps books for, default 500) and POOL_ALLOW_LOOPBACK_WEBHOOKS=1 (live checks only: lets a webhook point at a receiver on this
+ * treasuries the pool keeps books for, default 500), POOL_REGISTRANT_SALT (keys the hash of the address a
+ * book was registered from; random per process when unset), POOL_VERIFIED_TOKENS (comma separated token
+ * contract ids, besides Stellar Asset Contracts, whose balances the books prove) and POOL_ALLOW_LOOPBACK_WEBHOOKS=1 (live checks only: lets a webhook point at a receiver on this
  * machine; the pool refuses to start with it on a hosted setup).
  */
+// After an exception nobody caught the pool's state is unknown: log it and stop, so the host
+// restarts a clean process, instead of serving on from a half-finished one.
 process.on("uncaughtException", (e) => {
-  console.error("uncaught exception, still serving:", e instanceof Error ? e.message : String(e));
+  console.error("uncaught exception, stopping:", e instanceof Error ? e.message : String(e));
+  setTimeout(() => process.exit(1), 100).unref();
 });
 process.on("unhandledRejection", (e) => {
   console.error("unhandled rejection, still serving:", e instanceof Error ? e.message : String(e));
 });
+
+/** A setting that must be a whole number of at least `min`; a typo stops the start instead of removing a cap. */
+function wholeNumber(name: string, value: string, min: number): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`${name} must be a whole number of at least ${min} (it is "${value}").`);
+  }
+  return n;
+}
+
+/** The database may come up after the pool (a rolling deploy): try for a while before giving up. */
+async function reachable(store: PoolStore): Promise<void> {
+  let last: unknown;
+  for (let i = 0; i < 15; i++) {
+    try {
+      await store.stats();
+      return;
+    } catch (e) {
+      last = e;
+      console.error(
+        `the database is not ready yet (${e instanceof Error ? e.message : String(e)})`,
+      );
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  throw last instanceof Error ? last : new Error("the database cannot be reached");
+}
 
 async function main(): Promise<void> {
   const env = process.env;
@@ -49,6 +81,7 @@ async function main(): Promise<void> {
       "POOL_ALLOW_LOOPBACK_WEBHOOKS is for live checks on one machine and cannot be used on a hosted pool.",
     );
   }
+  await reachable(store);
   const pool = createPool({
     store,
     chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
@@ -57,9 +90,19 @@ async function main(): Promise<void> {
       ...(env.POOL_RPC_URL ? { rpcUrl: env.POOL_RPC_URL } : {}),
       ...(env.POOL_RPC_URL_2 ? { rpcUrl2: env.POOL_RPC_URL_2 } : {}),
       ...(env.POOL_HORIZON_URL ? { horizonUrl: env.POOL_HORIZON_URL } : {}),
+      ...(env.POOL_VERIFIED_TOKENS
+        ? {
+            verifiedTokens: env.POOL_VERIFIED_TOKENS.split(",")
+              .map((x) => x.trim())
+              .filter((x) => x.length > 0),
+          }
+        : {}),
     }),
+    ...(env.POOL_REGISTRANT_SALT ? { registrantSalt: env.POOL_REGISTRANT_SALT } : {}),
     limits: {
-      ...(env.POOL_MAX_TREASURIES ? { maxTreasuries: Number(env.POOL_MAX_TREASURIES) } : {}),
+      ...(env.POOL_MAX_TREASURIES
+        ? { maxTreasuries: wholeNumber("POOL_MAX_TREASURIES", env.POOL_MAX_TREASURIES, 1) }
+        : {}),
     },
     trustedProxyHops: Number(env.POOL_TRUSTED_HOPS ?? 0) || 0,
     ...(env.POOL_CLIENT_IP_HEADER ? { clientIpHeader: env.POOL_CLIENT_IP_HEADER } : {}),

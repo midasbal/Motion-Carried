@@ -45,9 +45,10 @@ import {
   finish,
   funded,
   network,
+  observed,
   sendNative,
   server,
-  step,
+  setup,
   submitClassic,
   XLM,
 } from "./support.js";
@@ -61,8 +62,8 @@ import {
 const horizon = createHorizon(network);
 
 // ---------------------------------------------------------------- an unused entry
-await step(
-  "unused entry: a transaction carrying a valid but unused authorization entry",
+await observed(
+  "unused entry: what the host does with a transaction that carries a valid but unused authorization entry",
   async () => {
     const payer = await funded();
     const victim = Keypair.random();
@@ -125,8 +126,8 @@ await step(
 );
 
 // ---------------------------------------------------------------- bumpSequence
-await step(
-  "sequence bump: a low-threshold bumpSequence revokes an approved classic payment",
+await observed(
+  "sequence bump: whether a low-threshold bumpSequence revokes an approved classic payment",
   async () => {
     const master = await funded();
     const payee = await funded();
@@ -213,7 +214,7 @@ const govern = async (call: { contract: string; function: string; args: xdr.ScVa
   if (out.status !== "SUCCESS") throw new Error(`governance call failed ${out.hash}`);
 };
 
-await step("approve: set up an account with a limited and an unlimited native rule", async () => {
+await setup("approve: set up an account with a limited and an unlimited native rule", async () => {
   const dep = await deploySmartAccount(server, network, funder, {
     wasmHash: C.accountWasmHash,
     signers,
@@ -274,7 +275,7 @@ if (treasury) {
     ["unlimited payout rule", ids.unlimited],
     ["Default rule", ids.default],
   ] as const) {
-    await step(`approve under the ${label}`, async () => {
+    await observed(`approve under the ${label}: what the rule does with it`, async () => {
       try {
         return `RESULT ${await tryApprove(id)}`;
       } catch (e) {
@@ -282,8 +283,8 @@ if (treasury) {
       }
     });
   }
-  await step(
-    "transfer_from by the spender after an approve under the unlimited rule exceeds the limit",
+  await observed(
+    "transfer_from by the spender after an approve under the unlimited rule: whether it gets past the limit",
     async () => {
       const out = await invokeAsSource(server, network, spender, {
         contract: C.nativeAsset,

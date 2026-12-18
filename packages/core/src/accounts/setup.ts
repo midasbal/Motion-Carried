@@ -203,7 +203,12 @@ export interface SetupParams {
    * register it with a pool. A failure here is noted and never stops the setup: a treasury that
    * exists is more important than a registration that can be repeated.
    */
-  readonly onDeployed?: (info: { account: string; startLedger: number }) => Promise<void>;
+  readonly onDeployed?: (info: {
+    account: string;
+    startLedger: number;
+    /** The transaction that deployed the account: the proof of its creation. */
+    creationTx: string;
+  }) => Promise<void>;
 }
 
 /**
@@ -252,8 +257,11 @@ export async function setupSafeTreasury(
   });
   if (params.onDeployed) {
     try {
-      await params.onDeployed({ account, startLedger });
-      note({ step: "registered the treasury for books", detail: `from ledger ${startLedger}` });
+      await params.onDeployed({ account, startLedger, creationTx: deployed.outcome.hash });
+      note({
+        step: "registered the treasury for books",
+        detail: `from its creation (transaction ${deployed.outcome.hash})`,
+      });
     } catch (e) {
       note({
         step: "could not register the treasury for books (it can be registered later)",

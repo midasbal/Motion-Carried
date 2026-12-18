@@ -20,6 +20,7 @@ import {
   readSmartBalances,
   type Statement,
   TESTNET_CONTRACTS,
+  verifyCreation,
 } from "@motion-carried/core";
 import { type BooksEnv, bookStatement, MemoryBooks, syncBook } from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -47,9 +48,10 @@ export const BOOKS_OPTIONS = {
     value: "N",
     help: "with --direct on a smart treasury: the first ledger to read (default: the oldest the RPC keeps)",
   },
-  "at-creation": {
-    type: "boolean",
-    help: "with --direct and --from-ledger: the treasury was created at that ledger, so it opened at zero",
+  "creation-tx": {
+    type: "string",
+    value: "HASH",
+    help: "with --direct on a smart treasury: the transaction that created it; it is read from the chain and checked, and the books open at zero from its ledger",
   },
   "no-approvers": {
     type: "boolean",
@@ -165,7 +167,7 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
     } catch (e) {
       if (e instanceof PoolError && e.code === "not_found") {
         throw new UsageError(
-          `The pool keeps no books for this treasury yet. Ask it to with: carried treasury register ${treasury}${smart ? " (add --from-ledger N --at-creation if it was just created)" : ""}`,
+          `The pool keeps no books for this treasury yet. Ask it to with: carried treasury register ${treasury}${smart ? " (add --creation-tx HASH if it was just created, so its opening can be verified)" : ""}`,
         );
       }
       throw e;
@@ -178,6 +180,7 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
       kind: status.kind,
       fromLedger: status.fromLedger,
       atCreation: status.atCreation,
+      ...(status.creationTx ? { creationTx: status.creationTx } : {}),
       registeredAt: status.registeredAt,
     });
     await store.applySync(network, treasury, {
@@ -195,19 +198,32 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
     source = `the pool at ${ctx.poolUrl()}, which has read the chain through ledger ${status.throughLedger} (its own cross-checks are in the notes)`;
   } else {
     let fromLedger = 0;
+    let verifiedCreation: { tx: string; ledger: number } | undefined;
     if (smart) {
       const rpc = env.rpc as NonNullable<typeof env.rpc>;
       const health = await rpc.call<{ oldestLedger: number }>("getHealth");
-      fromLedger =
-        (o["from-ledger"] as number | undefined) ??
-        (checkpoint ? checkpoint.ledger + 1 : health.oldestLedger);
+      const tx = o["creation-tx"] as string | undefined;
+      if (tx) {
+        // The opening is never taken on word: the creation is read from the chain and checked.
+        const check = await verifyCreation(env, "smart", treasury, tx);
+        if (!check.ok) throw new UsageError(check.message);
+        verifiedCreation = { tx, ledger: check.ledger };
+      }
+      fromLedger = Math.max(
+        health.oldestLedger,
+        verifiedCreation?.ledger ??
+          (o["from-ledger"] as number | undefined) ??
+          (checkpoint ? checkpoint.ledger + 1 : health.oldestLedger),
+      );
+      if (verifiedCreation) fromLedger = verifiedCreation.ledger;
     }
     const { state } = await store.registerBook({
       network,
       treasury,
       kind: smart ? "smart" : "classic",
       fromLedger,
-      atCreation: smart && o["at-creation"] === true,
+      atCreation: verifiedCreation !== undefined,
+      ...(verifiedCreation ? { creationTx: verifiedCreation.tx } : {}),
       registeredAt: ctx.now(),
     });
     const synced = await syncBook(env, store, state);

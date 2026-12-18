@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   address,
@@ -50,8 +50,10 @@ import {
   funded,
   network,
   refusal,
+  Skip,
   sendNative,
   server,
+  setup,
   step,
   XLM,
 } from "./support.js";
@@ -60,12 +62,13 @@ import {
  * A treasury set up from the safe template, then attacked: the claims that make
  * its spending limit a real limit, checked against testnet.
  */
-const wasmPath = fileURLToPath(
-  new URL(
-    "../../../contracts/target/wasm32v1-none/release/motion_carried_batch.wasm",
-    import.meta.url,
-  ),
-);
+/** The built contract, or the copy kept in the repository for a clone that has no Rust toolchain. */
+const wasmPath = [
+  "../../../contracts/target/wasm32v1-none/release/motion_carried_batch.wasm",
+  "../../../contracts/artifacts/motion_carried_batch.wasm",
+]
+  .map((p) => fileURLToPath(new URL(p, import.meta.url)))
+  .find((p) => existsSync(p)) as string;
 const XLM_UNIT = { symbol: "XLM", decimals: 7 } as const;
 const LIMIT = 200n * XLM;
 
@@ -75,7 +78,7 @@ const signers = keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey(
 const approveWith = (count: number) => ed25519Approver(keys, C.ed25519Verifier, count);
 
 let batch = "";
-await step("deploy the batch payout contract", async () => {
+await setup("deploy the batch payout contract", async () => {
   const up = await uploadWasm(server, network, funder, readFileSync(wasmPath));
   const dep = await deployContract(server, network, funder, up.wasmHash);
   batch = dep.contract;
@@ -90,7 +93,7 @@ const template = {
 
 let account = "";
 const startLedger = (await server.getLatestLedger()).sequence;
-await step("set up the treasury from the safe template (no Default rule at the end)", async () => {
+await setup("set up the treasury from the safe template (no Default rule at the end)", async () => {
   const r = await setupSafeTreasury(server, network, {
     template,
     deployer: funder,
@@ -131,13 +134,13 @@ const govId = idOf("governance");
 const payoutId = idOf("payout XLM");
 const batchId = idOf("batch");
 
-await step("fund the treasury with 1000 XLM", async () =>
+await setup("fund the treasury with 1000 XLM", async () =>
   explorer(await sendNative(funder, account, 1000n * XLM)),
 );
 
 // Recipients: seven existing accounts, an M address over the first, a W address over a contract that is not ours.
 const gs = Array.from({ length: 7 }, () => Keypair.random());
-await step("create recipient accounts", async () => explorer(await createAccounts(funder, gs)));
+await setup("create recipient accounts", async () => explorer(await createAccounts(funder, gs)));
 const idBytes = (n: bigint): Buffer => {
   const b = Buffer.alloc(8);
   b.writeBigUInt64BE(n);
@@ -379,7 +382,9 @@ await step(
     } catch (e) {
       // The node holds too little history to cross-check; the policy's own view above is the answer.
       if (e instanceof SpendingHistoryIncomplete) {
-        return `limit ${h.limit / XLM} XLM, spent ${h.spent / XLM} XLM, remaining ${h.remaining / XLM} XLM (${h.source}); event cross-check skipped: ${e.message}`;
+        throw new Skip(
+          `the policy view says ${h.spent / XLM} XLM spent, but the node holds too little history for the event cross-check: ${e.message}`,
+        );
       }
       throw e;
     }

@@ -36,6 +36,7 @@ import {
   network,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -104,8 +105,8 @@ const missing = Keypair.random();
 
 let classic = "";
 let adoptedId = "";
-await step(
-  "setup: an issuer that must approve every holder, five payees in five states, and a classic 2 of 3 treasury holding the asset",
+await setup(
+  "an issuer that must approve every holder, five payees in five states, and a classic 2 of 3 treasury holding the asset",
   async () => {
     const hashes: string[] = [];
     hashes.push(await classicTx(issuer, [Operation.setOptions({ setFlags: 1 | 2 }) as never]));
@@ -236,8 +237,6 @@ await step(
       { stdin: as("ann").stdin },
     );
     if (made.code === 0) throw new Error("the broken list was accepted");
-    const open = await carriedOk(["watch", "--help"]).catch(() => ({}));
-    void open;
     if (!/Treasury: |BLOCKED/.test(text.stdout + text.stderr))
       throw new Error("no readable verdicts");
     return `lines 3 to 6 blocked (no account, no trustline, frozen, memo required), line 7 a warning (the issuer); propose exited ${made.code} and posted nothing. ${text.stdout
@@ -349,8 +348,7 @@ await step(
       const rec = await horizon.transactions().transaction(h).call();
       if (!rec.successful) throw new Error(`transaction ${h} failed`);
     }
-    const created = await horizon.loadAccount(missing.publicKey());
-    void created;
+    await horizon.loadAccount(missing.publicKey());
     return `proposal ${classicId.slice(0, 12)}, ${made.chunkCount} chunks (grouped by memo), the missing account created; trustline ${explorer(noTrustHash)} ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -378,9 +376,9 @@ await step(
 );
 
 await step(
-  "a new payee whose address starts and ends like a known payee raises a critical warning that needs the typed id",
+  "a new payee whose address starts and ends like a known payee raises a critical warning that needs the typed id (the check runs with a narrowed window of 2 first and 2 last characters; a real twin needs 40 bits of mining)",
   async () => {
-    // Real look-alikes need 40 bits of mining; the window is narrowed here so one can be found in a moment.
+    // A real look-alike needs 40 bits of mining; the window is narrowed here (and in the claim title) so one can be found in a moment.
     const head = 2;
     const tail = 2;
     let twin = Keypair.random();
@@ -433,7 +431,7 @@ await step(
     );
     if (noId.code === 0 || !/--yes is not accepted/.test(noId.stderr + noId.stdout))
       throw new Error(`--yes was not refused: ${noId.stderr.slice(0, 300)}`);
-    return `critical look-alike of ${known.slice(0, 8)}...: ${twin.publicKey().slice(0, 8)}...${twin.publicKey().slice(-6)}; --yes refused, the short id must be typed`;
+    return `critical look-alike (window ${head} first and ${tail} last characters) of ${known.slice(0, 8)}...: ${twin.publicKey().slice(0, 8)}...${twin.publicKey().slice(-6)}; --yes refused, the short id must be typed`;
   },
 );
 
@@ -461,7 +459,7 @@ const sameChunkXdr = async (id: string): Promise<string> => {
 };
 
 await step(
-  "a transaction signed in a wallet or Lab is taken in as approvals; a changed transaction, a stranger's signature and a forged one are not",
+  "a transaction signed in a wallet or Lab (here a local key signs the XDR the way the wallet would) is taken in as approvals; a changed transaction, a stranger's signature and a forged one are not",
   async () => {
     const ann = as("ann");
     const made = await carriedOk(
@@ -733,7 +731,7 @@ const payer = await funded();
 const smartPayee = await funded();
 let smart = "";
 let payoutRule = 0;
-await step("setup: a smart treasury with a spending limit of 100 XLM", async () => {
+await setup("a smart treasury with a spending limit of 100 XLM", async () => {
   const keyList = Object.values(signers);
   const r = await setupSafeTreasury(server, network, {
     template: {
@@ -861,11 +859,11 @@ let feeRule = 0;
 const feeCollector = await funded("small");
 const feePayee = await funded("small");
 const feeAnn = as("ann");
-await step(
-  "setup: a test-only token that takes a fee on every transfer, and a smart treasury that holds it",
+await setup(
+  "a test-only token that takes a fee on every transfer, and a smart treasury that holds it",
   async () => {
     const wasm = readFileSync(
-      join(repo, "contracts", "artifacts", "motion_carried_test_token_fee.wasm"),
+      join(repo, "contracts", "test-artifacts", "motion_carried_test_token_fee.wasm"),
     );
     const up = await uploadWasm(server, network, funder, wasm);
     const dep = await deployContract(server, network, funder, up.wasmHash);

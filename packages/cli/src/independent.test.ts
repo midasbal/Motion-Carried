@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -26,25 +25,16 @@ import {
 
 /**
  * The differential test: the Rust program and the TypeScript library must give identical answers on
- * every recorded proposal and on generated cases. The binary is built on first use when a Rust
- * toolchain is present; without one the test says so and stops (it never passes silently).
+ * every recorded proposal and on generated cases. It uses the checker only if it is already built
+ * (`npm run digest:build`); `npm test` never builds Rust, so a missing or old toolchain cannot fail
+ * the suite. Without the binary each test is reported as skipped with the reason, never as passed.
+ * `cargo test` in contracts/ proves the same agreement on a recorded vector with no TypeScript.
  */
-function binary(): string | undefined {
-  const found = digestBinaryPath();
-  if (found) return found;
-  const probe = spawnSync("cargo", ["--version"], { encoding: "utf8" });
-  if (probe.status !== 0) return undefined;
-  const build = spawnSync(
-    "cargo",
-    ["build", "--release", "--locked", "-p", "motion-carried-digest-check"],
-    { cwd: `${repositoryRoot}/contracts`, encoding: "utf8", timeout: 240_000 },
-  );
-  assert.equal(build.status, 0, `the digest checker did not build:\n${build.stderr}`);
-  return digestBinaryPath();
-}
-
-const bin = binary();
-const skip = bin ? false : "no Rust toolchain: run `npm run digest:build` where cargo is installed";
+const bin = digestBinaryPath();
+const skip = bin
+  ? false
+  : "the Rust digest checker is not built: run `npm run digest:build` to enable the differential tests";
+if (!bin) console.log(`SKIP independent.test.ts: ${skip}`);
 const pass = TESTNET.passphrase;
 
 const randomAccount = (): string =>
@@ -230,4 +220,27 @@ test("the checker refuses what it cannot read and does not stop", { skip }, asyn
   ]);
   assert.ok(answers.slice(0, 4).every((a) => a.startsWith("error: ")));
   assert.match(answers[4] ?? "", /^[0-9a-f]{64}$/);
+});
+
+test("TypeScript computes the recorded vectors that the Rust tests also assert", () => {
+  // The same literals are in contracts/digest-check/src/lib.rs (`cargo test` asserts them there).
+  const p = JSON.parse(
+    readFileSync(`${repositoryRoot}/packages/core/test-data/smart-ed25519.json`, "utf8"),
+  ) as { account: string; accountEntry: string; expiryLedger: number };
+  const e = xdr.SorobanAuthorizationEntry.fromXDR(p.accountEntry, "base64");
+  const payload = signaturePayload(e, p.expiryLedger, pass);
+  assert.equal(p.account, "CANE2KKRBAG3B7GDOXKTZ7NQLQWFQWXRTKS7FRXGZ63Z6GNXI2XKEP63");
+  assert.equal(toHex(payload), "f710d1b8de705fe5942903125dcb93a9068861f5ef7c2dba17bf1e8c93d6ed8b");
+  assert.equal(
+    toHex(authDigest("preimage-v1", p.account, [0], payload)),
+    "55cb7cf71898a3f997c36dcaf8558c4c15ab82f2245de21ec3fee4657c174a30",
+  );
+  const classic = JSON.parse(
+    readFileSync(`${repositoryRoot}/packages/core/test-data/classic.json`, "utf8"),
+  ) as { passphrase: string; proposals: { xdr: string }[] };
+  const tx = TransactionBuilder.fromXDR(classic.proposals[0]?.xdr as string, classic.passphrase);
+  assert.equal(
+    toHex(tx.hash()),
+    "74910a2106461ecd3acf588fdc0e16bc03addf9b863d5c99bd37c54a02dac5f8",
+  );
 });

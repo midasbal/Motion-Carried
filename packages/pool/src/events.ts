@@ -99,6 +99,11 @@ export function deriveEvents(
     if (i < prev.history.length) return;
     const key = `h${i}`;
     const approvals = { have: distinctSigners(next).length, need };
+    // A withdrawal keeps the status, so it is told apart by its event name, not by where it went.
+    if (h.event === "withdraw") {
+      push("approval.withdrawn", key, { approvals });
+      return;
+    }
     switch (h.to) {
       case "ready":
         push("proposal.ready", key, { approvals });

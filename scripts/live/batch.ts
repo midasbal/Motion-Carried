@@ -19,6 +19,7 @@ import {
   uploadWasm,
 } from "@motion-carried/core";
 import { Keypair, StrKey, type xdr } from "@stellar/stellar-sdk";
+import { withRetry } from "./checks.js";
 import {
   createAccounts,
   ed25519Approver,
@@ -26,8 +27,10 @@ import {
   finish,
   funded,
   network,
+  observed,
   sendNative,
   server,
+  setup,
   step,
   XLM,
 } from "./support.js";
@@ -55,7 +58,7 @@ const approve3 = ed25519Approver(keys, C.ed25519Verifier, 3);
 const sourceAccount = funder.publicKey();
 
 let batch = "";
-await step("upload and deploy the batch contract (no constructor, no admin)", async () => {
+await setup("upload and deploy the batch contract (no constructor, no admin)", async () => {
   const wasm = readFileSync(wasmPath);
   const up = await uploadWasm(server, network, funder, wasm);
   const dep = await deployContract(server, network, funder, up.wasmHash);
@@ -74,7 +77,7 @@ const treasuries: Treasury[] = [
   { label: "B plain", account: "", batchRule: 0, payoutRule: 0 },
 ];
 for (const t of treasuries) {
-  await step(
+  await setup(
     `set up treasury ${t.label} from the safe template and fund it with ${t.label === "A limit" ? 1250 : 300} XLM`,
     async () => {
       const r = await setupSafeTreasury(server, network, {
@@ -115,7 +118,7 @@ if (treasuries.some((t) => !t.account)) finish("batch payouts");
 
 // Recipients: existing accounts, plus an M address over one of them and a W address over a contract that is not ours.
 const gs = Array.from({ length: 20 }, () => Keypair.random());
-await step("create 20 recipient accounts in one classic transaction", async () =>
+await setup("create 20 recipient accounts in one classic transaction", async () =>
   explorer(await createAccounts(funder, gs)),
 );
 const muxId = (id: bigint): Buffer => {
@@ -164,48 +167,48 @@ async function measure(
   n: number,
   submit: boolean,
   amount: bigint = PAYEE_AMOUNT,
-  retry = true,
 ): Promise<Row> {
   const row: Row = { rule: t.label, n, ok: false };
   try {
-    const { proposal } = await draftBatchPayout(server, network, {
-      account: t.account,
-      token: C.nativeAsset,
-      batch,
-      lines: lines(n, amount),
-      batchRuleId: t.batchRule,
-      payoutRuleId: t.payoutRule,
-      sourceAccount,
-    });
-    const ready = await prepareExecution(server, proposal, await approve2(proposal), {
-      payer: sourceAccount,
-    });
-    Object.assign(row, {
-      ok: true,
-      instructions: ready.cost.instructions,
-      readEntries: ready.cost.readEntries,
-      writeEntries: ready.cost.writeEntries,
-      writeBytes: ready.cost.writeBytes,
-      eventBytes: ready.cost.eventBytes,
-      fee: ready.minResourceFee,
-    });
-    if (submit) {
-      const out = await submitExecution(server, ready, funder);
-      row.tx = out.hash;
-      const chain = await server.getTransaction(out.hash);
-      const flat = "events" in chain ? (chain.events?.contractEventsXdr ?? []).flat() : [];
-      row.chainEventBytes = flat.reduce(
-        (sum: number, ev: xdr.ContractEvent) => sum + ev.toXDR().length,
-        0,
-      );
-      if (out.status !== "SUCCESS") {
-        row.ok = false;
-        row.why = `submitted but failed on chain (${out.hash})`;
+    await withRetry(async () => {
+      const { proposal } = await draftBatchPayout(server, network, {
+        account: t.account,
+        token: C.nativeAsset,
+        batch,
+        lines: lines(n, amount),
+        batchRuleId: t.batchRule,
+        payoutRuleId: t.payoutRule,
+        sourceAccount,
+      });
+      const ready = await prepareExecution(server, proposal, await approve2(proposal), {
+        payer: sourceAccount,
+      });
+      Object.assign(row, {
+        ok: true,
+        instructions: ready.cost.instructions,
+        readEntries: ready.cost.readEntries,
+        writeEntries: ready.cost.writeEntries,
+        writeBytes: ready.cost.writeBytes,
+        eventBytes: ready.cost.eventBytes,
+        fee: ready.minResourceFee,
+      });
+      if (submit) {
+        const out = await submitExecution(server, ready, funder);
+        row.tx = out.hash;
+        const chain = await server.getTransaction(out.hash);
+        const flat = "events" in chain ? (chain.events?.contractEventsXdr ?? []).flat() : [];
+        row.chainEventBytes = flat.reduce(
+          (sum: number, ev: xdr.ContractEvent) => sum + ev.toXDR().length,
+          0,
+        );
+        if (out.status !== "SUCCESS") {
+          row.ok = false;
+          row.why = `submitted but failed on chain (${out.hash})`;
+        }
       }
-    }
+    });
   } catch (e) {
     const err = e as ExecutionRefused;
-    if (/fetch failed/.test(err.message) && retry) return measure(t, n, submit, amount, false);
     row.why = `${err.message}${err.detail ? ` | ${err.detail}` : ""}`.slice(0, 400);
   }
   rows.push(row);
@@ -215,7 +218,7 @@ async function measure(
   return row;
 }
 
-await step("measurement sweep (simulation of the exact signed transaction)", async () => {
+await observed("measurement sweep (simulation of the exact signed transaction)", async () => {
   for (const t of treasuries) for (const n of SIZES) await measure(t, n, false);
   return `${rows.length} measurements`;
 });

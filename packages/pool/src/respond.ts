@@ -31,9 +31,12 @@ const CORS_COMMON = {
  * Cross-origin rules. Reads are open to every origin: everything a pool serves is public data that a
  * client verifies itself, a read carries no credentials, and CORS is not an access control (any
  * server-side program can read the same answers), so restricting reads would only break other
- * front ends and self-hosted copies of the web app. Writes (POST) are answered for the allowed
- * origins only: they need a signature anyway, and refusing the preflight stops a random web page
- * from using a visitor's browser to send writes from their address.
+ * front ends and self-hosted copies of the web app. Writes (POST, DELETE) are answered for the allowed
+ * origins only. Refusing the preflight alone is not enough: a "simple" request (a form or a
+ * text/plain POST) is sent without any preflight. So a write must also be sent as application/json
+ * (which a cross-site page cannot do without a preflight) and one carrying an Origin that is not
+ * listed is refused outright (see readBody and the dispatch in handlers.ts). Every write also needs
+ * a signature or a creation proof, so this guards the visitor's address and limits, not the data.
  */
 export function corsHeaders(
   origin: string | null,
@@ -99,8 +102,15 @@ export const etagMatches = (req: Request, etag: string): boolean =>
 export const notModified = (etag: string): Response =>
   new Response(null, { status: 304, headers: { ...BASE_HEADERS, etag } });
 
-/** Read a JSON object body of at most POOL_LIMITS.bodyBytes. */
+/**
+ * Read a JSON object body of at most POOL_LIMITS.bodyBytes. The body must be declared as JSON: a
+ * browser sends text/plain across origins without asking first (a "simple request"), so a body
+ * that is not declared as JSON is refused rather than parsed.
+ */
 export async function readBody(req: Request): Promise<Json> {
+  if (!/^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "")) {
+    fail("bad_request", "Send the request body as application/json.");
+  }
   const declared = Number(req.headers.get("content-length") ?? 0);
   if (declared > POOL_LIMITS.bodyBytes)
     fail("too_large", `A request may be at most ${POOL_LIMITS.bodyBytes} bytes.`);
@@ -123,7 +133,37 @@ export async function readBody(req: Request): Promise<Json> {
  * of X-Forwarded-For, then the peer. Entries to the left of the trusted ones can be forged by the
  * client, so they are never used.
  */
+/**
+ * What a limiter counts as one client. An IPv6 address is a whole /64 to its owner (a home or a VPS
+ * hands out the entire range), so a client that rotates addresses inside it stays one client. IPv4
+ * and anything else is kept as it is. IPv4-mapped IPv6 is read as the IPv4 address.
+ */
+export function limiterKey(address: string): string {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  if (mapped?.[1]) return mapped[1];
+  if (!address.includes(":") || address.includes(".")) return address;
+  const [head, tail = ""] = address.toLowerCase().split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const groups = address.includes("::")
+    ? [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back]
+    : front;
+  return `${groups
+    .slice(0, 4)
+    .map((g) => (g || "0").replace(/^0+(?=.)/, ""))
+    .join(":")}::/64`;
+}
+
 export function clientAddress(
+  req: Request,
+  peer: string | undefined,
+  trustedHops: number,
+  clientIpHeader?: string,
+): string {
+  return limiterKey(rawClientAddress(req, peer, trustedHops, clientIpHeader));
+}
+
+function rawClientAddress(
   req: Request,
   peer: string | undefined,
   trustedHops: number,

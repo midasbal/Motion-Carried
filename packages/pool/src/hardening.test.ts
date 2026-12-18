@@ -504,3 +504,77 @@ test("a body sent with DELETE reaches the handler over a real connection", async
     server.close();
   }
 });
+
+test("a write needs a JSON content type, and one from an unlisted browser origin is refused", async () => {
+  const { world, pool } = setup();
+  const a = world.keys[0];
+  assert.ok(a);
+  const d = world.smartDraft();
+  const body = JSON.stringify({ draft: d.draft, proof: world.proof(d.proposal, a) });
+  // The review's trigger: a "simple" cross-site form post, which a browser sends with no preflight.
+  const simple = await pool.handle(
+    new Request("http://pool.test/v1/proposals", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body,
+    }),
+    { ip: "10.0.0.1" },
+  );
+  assert.equal(simple.status, 400);
+  const foreign = await pool.handle(
+    new Request("http://pool.test/v1/proposals", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body,
+    }),
+    { ip: "10.0.0.1" },
+  );
+  assert.equal(foreign.status, 400);
+  assert.equal((await call(pool, "POST", "/v1/proposals", JSON.parse(body))).status, 201);
+});
+
+test("creation has a pool-wide hourly ceiling and a ceiling on stored proposals, charged only after a signer is shown", async () => {
+  const { world, pool } = setup({
+    createsPerTreasuryPerHour: 100,
+    createsPerCreatorPerHour: 100,
+    createsPerIpPerHour: 100,
+    createsGlobalPerHour: 2,
+    maxProposals: 100,
+  });
+  const a = world.keys[0];
+  assert.ok(a);
+  const make = (i: number) => {
+    const d = world.smartDraft(T0 + i);
+    return call(pool, "POST", "/v1/proposals", {
+      draft: d.draft,
+      proof: world.proof(d.proposal, a),
+    });
+  };
+  assert.equal((await make(0)).status, 201);
+  assert.equal((await make(1)).status, 201);
+  assert.equal((await make(2)).status, 429, "the third creation in the hour is refused");
+  const { world: w2, pool: p2 } = setup({ maxProposals: 1 });
+  const b = w2.keys[0];
+  assert.ok(b);
+  const first = w2.smartDraft(T0);
+  assert.equal(
+    (
+      await call(p2, "POST", "/v1/proposals", {
+        draft: first.draft,
+        proof: w2.proof(first.proposal, b),
+      })
+    ).status,
+    201,
+  );
+  const second = w2.smartDraft(T0 + 1);
+  assert.equal(
+    (
+      await call(p2, "POST", "/v1/proposals", {
+        draft: second.draft,
+        proof: w2.proof(second.proposal, b),
+      })
+    ).status,
+    429,
+    "a full store takes no more",
+  );
+});

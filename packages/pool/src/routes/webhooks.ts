@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   checkMessageProof,
   EVENT_TYPES,
@@ -17,6 +17,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { chainCall, limited, type PoolContext } from "../context.js";
+import { newFingerprintTag } from "../hostkey.js";
 import { fail, isRecord, readBody, reply } from "../respond.js";
 import {
   fingerprintOf,
@@ -26,8 +27,11 @@ import {
   vetHost,
   WebhookRefused,
 } from "../ssrf.js";
-import type { WebhookRow } from "../store.js";
+import { WebhookCapReached, type WebhookRow } from "../store.js";
 import { actionProof } from "./actions.js";
+
+/** Active hooks one receiver may have across all treasuries, so the pool cannot be aimed at one host from many treasuries. */
+export const WEBHOOKS_PER_HOST = 5;
 
 export const infoOf = (w: WebhookRow): WebhookInfo => ({
   id: w.id,
@@ -98,6 +102,35 @@ async function requireSigner(
   return signer;
 }
 
+/**
+ * A proof is good once: record it as used, or refuse it when it already was. Called right before
+ * the change it authorizes, and only after a current signer's proof checked out, so a stranger
+ * cannot fill the record and a refusal for another reason does not spend the proof.
+ */
+async function spendProof(
+  ctx: PoolContext,
+  action: "register" | "remove",
+  t: { kind: ProposalKind; address: string },
+  digest: string,
+  at: number,
+  signer: string,
+): Promise<void> {
+  const key = createHash("sha256")
+    .update(`${action}|${ctx.chain.network.name}|${t.address}|${digest}|${at}|${signer}`)
+    .digest("hex");
+  const fresh = await ctx.store.useWebhookProof(
+    key,
+    ctx.now(),
+    at + ctx.lim.webhookProofSkewSeconds + 1,
+  );
+  if (!fresh) {
+    fail(
+      "proof_invalid",
+      "This proof was already used. Sign again with the current time; a proof works once.",
+    );
+  }
+}
+
 function eventsOf(raw: unknown): EventType[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.length > EVENT_TYPES.length) {
@@ -136,7 +169,7 @@ export async function register(ctx: PoolContext, req: Request, address: string):
   }
   const digest = urlDigest(url.toString());
   // Proof and membership first: a stranger costs the treasury none of its budget.
-  await requireSigner(ctx, "register", t, digest, at, raw.proof);
+  const signer = await requireSigner(ctx, "register", t, digest, at, raw.proof);
   limited(ctx.limiters.webhookChanges.hit(t.address), "webhook changes for this treasury");
   try {
     await vetHost(url, ctx.webhookIo ?? realIo, rules);
@@ -144,34 +177,40 @@ export async function register(ctx: PoolContext, req: Request, address: string):
     if (e instanceof WebhookRefused) return fail("invalid_webhook", e.message);
     throw e;
   }
+  await spendProof(ctx, "register", t, digest, at, signer);
   const network = ctx.chain.network.name;
-  const existing = await ctx.store.webhooksOf(network, t.address);
-  if (
-    !existing.some((w) => w.digest === digest) &&
-    existing.length >= ctx.lim.webhooksPerTreasury
-  ) {
-    return fail(
-      "wrong_state",
-      `This treasury already has ${ctx.lim.webhooksPerTreasury} webhooks. Remove one first.`,
-    );
-  }
   // A new secret every time a hook is registered, so registering again always yields a working one.
   const secret = format === "json" ? toHex(randomBytes(32)) : null;
-  const row = await ctx.store.upsertWebhook(
-    {
-      id: toHex(randomBytes(16)),
-      network,
-      treasury: t.address,
-      url: url.toString(),
-      digest,
-      fingerprint: fingerprintOf(url, digest),
-      format: format as WebhookFormat,
-      events,
-      labels: raw.includeLabels === true,
-      secret,
-    },
-    ctx.now(),
-  );
+  let row: WebhookRow;
+  try {
+    // The caps are counted by the store in the same transaction that writes the hook.
+    row = await ctx.store.upsertWebhook(
+      {
+        id: toHex(randomBytes(16)),
+        network,
+        treasury: t.address,
+        url: url.toString(),
+        digest,
+        fingerprint: fingerprintOf(url, newFingerprintTag()),
+        format: format as WebhookFormat,
+        events,
+        labels: raw.includeLabels === true,
+        secret,
+      },
+      ctx.now(),
+      { perTreasury: ctx.lim.webhooksPerTreasury, perHost: WEBHOOKS_PER_HOST },
+    );
+  } catch (e) {
+    if (e instanceof WebhookCapReached) {
+      return fail(
+        "wrong_state",
+        e.scope === "treasury"
+          ? `This treasury already has ${e.limit} webhooks. Remove one first.`
+          : `This pool already sends to ${e.limit} webhooks at that host. Use another receiver, or ask whoever owns the other ones to remove one.`,
+      );
+    }
+    throw e;
+  }
   const out: WebhookRegistered = { webhook: infoOf(row), ...(secret ? { secret } : {}) };
   return reply(201, out);
 }
@@ -189,8 +228,9 @@ export async function remove(
   if (!hook || hook.treasury !== t.address || hook.network !== ctx.chain.network.name) {
     return fail("not_found", "This treasury has no webhook with this id.");
   }
-  await requireSigner(ctx, "remove", t, hook.id, at, raw.proof);
+  const signer = await requireSigner(ctx, "remove", t, hook.id, at, raw.proof);
   limited(ctx.limiters.webhookChanges.hit(t.address), "webhook changes for this treasury");
+  await spendProof(ctx, "remove", t, hook.id, at, signer);
   await ctx.store.removeWebhook(id);
   return reply(200, { removed: id });
 }

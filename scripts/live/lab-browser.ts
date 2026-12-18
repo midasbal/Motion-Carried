@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { finish, step } from "./support.js";
+import { finish, setup, step } from "./support.js";
 
 /**
  * Drives the built web app in a real Chromium with a virtual authenticator (the
@@ -280,17 +280,17 @@ const authenticator = await page<{ authenticatorId: string }>("WebAuthn.addVirtu
 async function quickRun(): Promise<void> {
   await openLab();
   for (let i = 1; i <= 3; i++) {
-    await step(`browser: register passkey signer-${i}`, async () =>
+    await setup(`browser: register passkey signer-${i}`, async () =>
       (await act("#btn-register", `register ${i}`)).slice(0, 200),
     );
   }
-  await step("browser: create and fund the payer", async () =>
+  await setup("browser: create and fund the payer", async () =>
     (await act("#btn-payer", "payer")).slice(0, 160),
   );
-  await step("browser: deploy the treasury with three passkey signers (2 approvals)", async () =>
+  await setup("browser: deploy the treasury with three passkey signers (2 approvals)", async () =>
     (await act("#btn-deploy-quick", "deploy")).slice(0, 220),
   );
-  await step("browser: fund the treasury", async () =>
+  await setup("browser: fund the treasury", async () =>
     (await act("#btn-fund", "fund")).slice(0, 200),
   );
   await step("browser: draft a transfer and show the decode", async () => {
@@ -314,11 +314,11 @@ async function safeRun(): Promise<void> {
   await page("WebAuthn.clearCredentials", { authenticatorId: authenticator.authenticatorId });
   await openLab();
   for (let i = 1; i <= 3; i++) {
-    await step(`browser (safe): register passkey signer-${i}`, async () =>
+    await setup(`browser (safe): register passkey signer-${i}`, async () =>
       (await act("#btn-register", `register ${i}`)).slice(0, 120),
     );
   }
-  await step("browser (safe): create and fund the payer", async () =>
+  await setup("browser (safe): create and fund the payer", async () =>
     (await act("#btn-payer", "payer")).slice(0, 120),
   );
   await step(

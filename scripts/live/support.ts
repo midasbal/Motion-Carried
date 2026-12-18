@@ -15,10 +15,22 @@ import {
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { activeSet, claimResults, record, report } from "./claims.js";
+import { describeError, judgeRefusal, withRetry } from "./checks.js";
+import {
+  activeSet,
+  claimResults,
+  record,
+  recordSetup,
+  report,
+  type Status,
+  setupResults,
+} from "./claims.js";
+import { type Plan, planCount, SIZE_XLM, type Size, submitInHalves } from "./plan.js";
 
 export const network: NetworkConfig = TESTNET;
 export const server = createRpc(network);
+
+export { describeError };
 
 export const explorer = (hash: string): string =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`;
@@ -30,66 +42,118 @@ export class ScriptEnded extends Error {
   }
 }
 
+/**
+ * Throw this from a step when a tool or condition the check needs is missing: the claim is then
+ * recorded as SKIP with the reason, and never as PASS.
+ */
+export class Skip extends Error {}
+
 /** True while `npm run demo` runs the scripts as one run; each then ends by returning, not by exiting. */
 export const mode = { demo: false };
 
 const setName = (): string => activeSet() || basename(process.argv[1] ?? "run", ".js");
 
-function note(sentence: string, ok: boolean, detail: string, ms: number): void {
-  record(setName(), sentence, ok, detail, ms);
-  console.log(`${ok ? "PASS" : "FAIL"} ${sentence}  ${detail}`);
+function note(sentence: string, status: Status, detail: string, ms: number): void {
+  record(setName(), sentence, status, detail, ms);
+  console.log(`${status.padEnd(8)} ${sentence}  ${detail}`);
 }
 
 export function pass(claim: string, detail: string, ms = 0): void {
-  note(claim, true, detail, ms);
+  note(claim, "PASS", detail, ms);
 }
 
 export function fail(claim: string, detail: string, ms = 0): void {
-  note(claim, false, detail, ms);
+  note(claim, "FAIL", detail, ms);
 }
 
-/** A thrown value as text. The RPC client rejects with plain objects at times; they must not read "[object Object]". */
-export function describeError(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
+/** An experiment that records what happened and asserts nothing about it. */
+export function observe(claim: string, detail: string, ms = 0): void {
+  note(claim, "OBSERVED", detail, ms);
 }
 
-/** Run a step (a claim and its check), turning a thrown error into a FAIL instead of stopping the script. */
-export async function step(claim: string, fn: () => Promise<string>): Promise<void> {
+export function skip(claim: string, reason: string, ms = 0): void {
+  note(claim, "SKIP", reason, ms);
+}
+
+/**
+ * Run a check and record how it ended: the result string is the evidence. A thrown Skip is a SKIP,
+ * any other throw a FAIL. The public RPC drops a request now and then, so a network error is
+ * retried once; anything else is a real failure.
+ */
+async function run(claim: string, fn: () => Promise<string>, onDone: Status): Promise<void> {
   const t0 = Date.now();
   try {
-    try {
-      pass(claim, await fn(), Date.now() - t0);
-    } catch (e) {
-      // The public RPC drops a request now and then; one more try is fair, anything else is a real failure.
-      if (!/fetch failed/.test(describeError(e))) throw e;
-      pass(claim, await fn(), Date.now() - t0);
-    }
+    const detail = await withRetry(fn);
+    note(claim, onDone, detail, Date.now() - t0);
   } catch (e) {
-    fail(claim, describeError(e), Date.now() - t0);
+    if (e instanceof Skip) skip(claim, e.message, Date.now() - t0);
+    else fail(claim, describeError(e), Date.now() - t0);
   }
 }
 
-/** A step that is expected to be refused; the refusal is the pass. */
+/** A claim and the check behind it: the check must assert the outcome, and throws when it does not hold. */
+export const step = (claim: string, fn: () => Promise<string>): Promise<void> =>
+  run(claim, fn, "PASS");
+
+/** An experiment: it must run to its end, but what the network answered is only recorded (OBSERVED). */
+export const observed = (claim: string, fn: () => Promise<string>): Promise<void> =>
+  run(claim, fn, "OBSERVED");
+
+/**
+ * A setup step: it makes the world a claim needs (an account, a deployment) and asserts nothing
+ * about the product, so it is not a claim and not in the counts. It still takes an id number so
+ * the claims after it keep theirs. A setup that throws fails the run. Returns false when it failed.
+ */
+export async function setup(title: string, fn: () => Promise<string>): Promise<boolean> {
+  try {
+    const detail = await withRetry(fn);
+    recordSetup(setName(), title, true, detail);
+    console.log(`setup    ${title}  ${detail}`);
+    return true;
+  } catch (e) {
+    const text = describeError(e);
+    recordSetup(setName(), title, false, text);
+    console.log(`SETUP FAILED ${title}  ${text}`);
+    return false;
+  }
+}
+
+/**
+ * A step that is expected to be refused; the refusal is the pass. `expect` must match the
+ * product's own plain error text or a specific error code, not a word that unrelated failures
+ * share. A network failure (fetch failed, a timeout) is retried once and is never a refusal.
+ */
 export async function refusal(
   claim: string,
   fn: () => Promise<unknown>,
   expect: RegExp,
 ): Promise<void> {
   const t0 = Date.now();
+  const once = async (): Promise<string | undefined> => {
+    try {
+      await fn();
+      return undefined;
+    } catch (e) {
+      const v = judgeRefusal(e, expect);
+      if (v.kind === "network") throw e;
+      return `${v.kind}:${v.kind === "refused" ? describeError(e) : v.text}`;
+    }
+  };
   try {
-    await fn();
-    fail(claim, "the call was accepted but should have been refused", Date.now() - t0);
+    const out = await withRetry(once);
+    if (out === undefined) {
+      fail(claim, "the call was accepted but should have been refused", Date.now() - t0);
+    } else if (out.startsWith("refused:")) {
+      pass(claim, `refused: ${out.slice(8)}`, Date.now() - t0);
+    } else {
+      fail(claim, `refused for another reason: ${out.slice(6)}`, Date.now() - t0);
+    }
   } catch (e) {
-    const text =
-      e instanceof Error ? `${e.message} ${(e as { detail?: string }).detail ?? ""}` : String(e);
-    if (expect.test(text)) pass(claim, `refused: ${(e as Error).message}`, Date.now() - t0);
-    else fail(claim, `refused for another reason: ${text}`, Date.now() - t0);
+    fail(
+      claim,
+      `the network failed, so the refusal was not checked: ${describeError(e)}`,
+      Date.now() - t0,
+    );
   }
 }
 
@@ -100,21 +164,17 @@ export async function refusal(
 export function finish(title: string): never {
   if (mode.demo) throw new ScriptEnded(title);
   const mine = claimResults().filter((r) => r.set === setName());
-  process.exit(report(mine, { title: `${title}: claims` }));
+  const mySetups = setupResults().filter((r) => r.set === setName());
+  process.exit(report(mine, { title: `${title}: claims`, setups: mySetups }));
 }
 
 /**
- * Test accounts come in four sizes (XLM). On its own a script takes each one from the faucet, which
- * gives 10,000 whatever the size. In the demo they are all made up front from one faucet-funded root
- * account in a single transaction (see demo.ts), and handed out from here.
+ * Test accounts come in four sizes (XLM, in plan.ts). On its own a script takes each one from the
+ * faucet, which gives 10,000 whatever the size. In the demo they are made up front from one
+ * faucet-funded root account (see demo.ts), and handed out from here.
  */
-export type Size = "small" | "standard" | "medium" | "large";
-export const SIZE_XLM: Record<Size, number> = {
-  small: 80,
-  standard: 250,
-  medium: 600,
-  large: 1700,
-};
+export type { Size };
+
 const prefunded: Record<Size, Keypair[]> = { small: [], standard: [], medium: [], large: [] };
 let faucetFallbacks = 0;
 
@@ -130,32 +190,59 @@ export async function funded(size: Size = "small"): Promise<Keypair> {
 
 export const faucetCallsAfterPrefund = (): number => faucetFallbacks;
 
-/** Create every account of the plan from the root key in one transaction, and keep them for funded(). */
-export async function prefund(root: Keypair, plan: Record<Size, number>): Promise<string> {
+const MAX_OPS = 100;
+
+/**
+ * Create the accounts of the plan from the root key and keep them for funded(). It never throws
+ * for underfunding or a rejected transaction: a rejected batch is split in halves and tried again,
+ * a single account that still cannot be made is dropped, and funded() takes the faucet for
+ * whatever is missing. Returns what was made.
+ */
+export async function prefund(
+  root: Keypair,
+  plan: Plan,
+): Promise<{ hashes: string[]; created: number; wanted: number }> {
   const accounts: { kp: Keypair; size: Size }[] = [];
-  for (const size of Object.keys(plan) as Size[]) {
+  // Largest first: if the root runs short, it is the small accounts that fall back to the faucet.
+  for (const size of ["large", "medium", "standard", "small"] as const) {
     for (let i = 0; i < plan[size]; i++) accounts.push({ kp: Keypair.random(), size });
   }
-  if (accounts.length > 100) throw new Error("A transaction holds at most 100 operations");
   const horizon = createHorizon(network);
-  const info = await loadClassicAccount(horizon, root.publicKey());
-  const b = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
-    fee: String(1000 * accounts.length),
-    networkPassphrase: network.passphrase,
-  });
-  for (const a of accounts) {
-    b.addOperation(
-      Operation.createAccount({
-        destination: a.kp.publicKey(),
-        startingBalance: String(SIZE_XLM[a.size]),
-      }),
+  const hashes: string[] = [];
+  const submit = async (batch: readonly (typeof accounts)[number][]): Promise<void> => {
+    const info = await loadClassicAccount(horizon, root.publicKey());
+    const b = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
+      fee: String(1000 * batch.length),
+      networkPassphrase: network.passphrase,
+    });
+    for (const a of batch) {
+      b.addOperation(
+        Operation.createAccount({
+          destination: a.kp.publicKey(),
+          startingBalance: String(SIZE_XLM[a.size]),
+        }),
+      );
+    }
+    const tx = b.setTimeout(120).build();
+    tx.sign(root);
+    const sent = await submitClassic(horizon, tx);
+    hashes.push(sent.hash);
+  };
+  for (let i = 0; i < accounts.length; i += MAX_OPS) {
+    const made = await submitInHalves(accounts.slice(i, i + MAX_OPS), submit, {
+      budget: 12,
+      onReject: (size, e) =>
+        console.log(`Creating ${size} planned accounts was rejected (${describeError(e)}).`),
+    });
+    for (const a of made) prefunded[a.size].push(a.kp);
+  }
+  const created = (Object.keys(prefunded) as Size[]).reduce((n, k) => n + prefunded[k].length, 0);
+  if (created < planCount(plan)) {
+    console.log(
+      `Only ${created} of ${planCount(plan)} planned accounts were created; the rest come from the faucet one by one.`,
     );
   }
-  const tx = b.setTimeout(120).build();
-  tx.sign(root);
-  const sent = await submitClassic(horizon, tx);
-  for (const a of accounts) prefunded[a.size].push(a.kp);
-  return sent.hash;
+  return { hashes, created, wanted: planCount(plan) };
 }
 
 /** Move native tokens from a funded key to any address through the native asset contract. */

@@ -16,6 +16,7 @@ import {
   type WalletAuthEntrySigner,
 } from "@motion-carried/core";
 import { hash, Keypair } from "@stellar/stellar-sdk";
+import { THRESHOLD_REFUSED } from "./checks.js";
 import {
   explorer,
   finish,
@@ -24,6 +25,7 @@ import {
   refusal,
   sendNative,
   server,
+  setup,
   step,
   XLM,
 } from "./support.js";
@@ -46,7 +48,7 @@ const wallet: WalletAuthEntrySigner = async (preimageXdr) => ({
 });
 
 let account = "";
-await step("deploy: a wallet G address (delegated) plus an Ed25519 key, 2 approvals", async () => {
+await setup("deploy: a wallet G address (delegated) plus an Ed25519 key, 2 approvals", async () => {
   const d = await deploySmartAccount(server, network, funder, {
     wasmHash: C.accountWasmHash,
     signers: [
@@ -81,7 +83,7 @@ await step("the decode states the payment before anything is signed", async () =
 });
 
 await step(
-  "wallet-signed nested entry plus Ed25519 approval: simulate with both, submit",
+  "wallet-signed nested entry (a local key stands in for the wallet) plus Ed25519 approval: simulate with both, submit",
   async () => {
     const ed = signEd25519(proposal, edKey, C.ed25519Verifier);
     const delegated = await signDelegatedWithWallet(proposal, walletKey.publicKey(), wallet);
@@ -109,6 +111,6 @@ await refusal(
     const delegated = await signDelegatedWithWallet(proposal, walletKey.publicKey(), wallet);
     return prepareExecution(server, proposal, [delegated], { payer: funder.publicKey() });
   },
-  /Not enough signers|replay|nonce|already/i,
+  THRESHOLD_REFUSED,
 );
 finish("wallet signing");

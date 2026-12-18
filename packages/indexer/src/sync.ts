@@ -1,8 +1,10 @@
 import {
+  type AssetKey,
   type BooksTarget,
   buildStatement,
   type ChainBalance,
   type CoverageGap,
+  foldToFit,
   type JsonGet,
   type JsonRpc,
   movementFromJson,
@@ -29,7 +31,20 @@ export interface BooksEnv {
   readonly rpc?: JsonRpc;
   readonly rpc2?: JsonRpc;
   readonly now: () => number;
+  /** What one read of one treasury may spend; a read that runs out stops cleanly and the next one resumes. */
+  readonly budget?: { readonly pages: number; readonly seconds: number };
+  /**
+   * Token contracts (other than Stellar Asset Contracts, which are recognised by themselves) whose
+   * balances are proved. Any other contract that reports transfers to a treasury is listed as
+   * unverified, because anyone can deploy one.
+   */
+  readonly verifiedTokens?: ReadonlySet<string>;
+  readonly dustAt?: (asset: AssetKey, decimals: number) => bigint;
 }
+
+const DEFAULT_BUDGET = { pages: 150, seconds: 25 } as const;
+/** Most distinct unverified token contracts one read keeps movements of. */
+const MAX_UNVERIFIED_TOKENS = 10;
 
 const WINDOW_CHECK = 17_280; // about one day of ledgers
 
@@ -48,25 +63,34 @@ export async function syncBook(
   const now = env.now();
   try {
     if (reg.kind === "classic") {
-      const scan = await scanClassicAccount(env.horizon, reg.treasury, state.cursors);
+      const b = env.budget ?? DEFAULT_BUDGET;
+      const scan = await scanClassicAccount(env.horizon, reg.treasury, state.cursors, {
+        maxPages: b.pages,
+        deadline: Date.now() + b.seconds * 1000,
+        priorThrough: state.throughLedger,
+      });
       let startsAtCreation = state.startsAtCreation;
       if (state.cursors.effects === undefined && scan.startsAtCreation !== undefined) {
         startsAtCreation = scan.startsAtCreation;
       }
       const room = Math.max(0, MAX_MOVEMENTS_PER_BOOK - state.movements);
-      const fit = scan.movements.slice(0, room);
+      const fitted = foldToFit(scan.movements, {
+        room,
+        scanFrom: `${state.cursors.effects ?? ""}|${state.cursors.transactions ?? ""}`,
+        ...(env.dustAt ? { dustAt: env.dustAt } : {}),
+      });
       const gaps: CoverageGap[] = [...scan.gaps];
-      if (fit.length < scan.movements.length) {
+      if (fitted.droppedFrom !== undefined) {
         gaps.push({
-          from: 0,
+          from: fitted.droppedFrom,
           to: scan.throughLedger,
           reason: `this treasury has more than ${MAX_MOVEMENTS_PER_BOOK} movements; the rest are not kept`,
         });
       }
       const next = await store.applySync(reg.network, reg.treasury, {
-        movements: fit.map(movementToJson),
-        throughLedger:
-          fit.length < scan.movements.length ? state.throughLedger : scan.throughLedger,
+        basedOn: { throughLedger: state.throughLedger, fromLedger: reg.fromLedger },
+        movements: fitted.movements.map(movementToJson),
+        throughLedger: scan.throughLedger,
         cursors: scan.cursors,
         gaps,
         authority: scan.authority,
@@ -74,28 +98,58 @@ export async function syncBook(
         ...(startsAtCreation === undefined ? {} : { startsAtCreation }),
         now,
       });
-      return await crossCheckClassic(env, store, next, fit.length > 0);
+      return await crossCheckClassic(env, store, next, fitted.movements.length > 0);
     }
     if (!env.rpc) throw new Error("This pool has no Soroban RPC to read a smart treasury from.");
     const from = state.throughLedger > 0 ? state.throughLedger + 1 : reg.fromLedger;
-    const scan = await scanTreasuryEvents(env.rpc, reg.treasury, env.network.passphrase, from);
+    const b = env.budget ?? DEFAULT_BUDGET;
+    const scan = await scanTreasuryEvents(env.rpc, reg.treasury, env.network.passphrase, from, {
+      maxPages: b.pages,
+      deadline: Date.now() + b.seconds * 1000,
+    });
+    // Any contract can report a transfer to this treasury. Only so many such token contracts are kept,
+    // and none at all once the book is half full, so they cannot crowd out the real movements.
+    const unverified = new Set<string>();
+    let ignored = 0;
+    const real = scan.movements.filter((m) => {
+      if (!m.asset.startsWith("contract:") || env.verifiedTokens?.has(m.asset.slice(9)))
+        return true;
+      unverified.add(m.asset);
+      if (state.movements > MAX_MOVEMENTS_PER_BOOK / 2 || unverified.size > MAX_UNVERIFIED_TOKENS) {
+        ignored += 1;
+        return false;
+      }
+      return true;
+    });
     const room = Math.max(0, MAX_MOVEMENTS_PER_BOOK - state.movements);
-    const fit = scan.movements.slice(0, room);
+    const fitted = foldToFit(real, {
+      room,
+      scanFrom: from,
+      ...(env.dustAt ? { dustAt: env.dustAt } : {}),
+    });
     const gaps = [...scan.gaps];
-    if (fit.length < scan.movements.length) {
+    if (fitted.droppedFrom !== undefined) {
       gaps.push({
-        from,
+        from: fitted.droppedFrom,
         to: scan.throughLedger,
         reason: `this treasury has more than ${MAX_MOVEMENTS_PER_BOOK} movements; the rest are not kept`,
       });
     }
     const next = await store.applySync(reg.network, reg.treasury, {
-      movements: fit.map(movementToJson),
+      basedOn: { throughLedger: state.throughLedger, fromLedger: reg.fromLedger },
+      movements: fitted.movements.map(movementToJson),
       throughLedger: scan.throughLedger,
       gaps,
+      ...(ignored > 0
+        ? {
+            unknownEffects: [
+              `ignored: ${ignored} transfer${ignored === 1 ? "" : "s"} of token contracts that are not proved (only ${MAX_UNVERIFIED_TOKENS} are kept per read)`,
+            ],
+          }
+        : {}),
       now,
     });
-    return await crossCheckSecondRpc(env, store, next, fit.length > 0);
+    return await crossCheckSecondRpc(env, store, next, fitted.movements.length > 0);
   } catch (e) {
     return store.applySync(reg.network, reg.treasury, {
       movements: [],
@@ -134,6 +188,7 @@ async function crossCheckClassic(
       ? (scan.gaps[0]?.to ?? 0) + 1
       : Math.max(1, state.throughLedger - WINDOW_CHECK);
   const hi = Math.min(scan.throughLedger, state.throughLedger);
+  if (lo > hi) return state; // the RPC holds nothing inside the range the books cover: nothing to compare
   const stored = (
     await store.movementsOf(reg.network, reg.treasury, { limit: MAX_MOVEMENTS_PER_BOOK })
   )
@@ -200,6 +255,7 @@ async function crossCheckSecondRpc(
     const scan = await scanTreasuryEvents(env.rpc2, reg.treasury, env.network.passphrase, start);
     const lo = scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : start;
     const hi = Math.min(scan.throughLedger, state.throughLedger);
+    if (lo > hi) return state; // the second RPC holds nothing inside the range the books cover
     const mine = (
       await store.movementsOf(reg.network, reg.treasury, { limit: MAX_MOVEMENTS_PER_BOOK })
     )
@@ -266,6 +322,7 @@ export async function bookStatement(
   const notes: string[] = [];
   let balances: ChainBalance[] = [];
   let decimals: Record<string, number> = {};
+  let loaded: Awaited<ReturnType<BooksStore["movementsOf"]>> | undefined;
   if (reg.kind === "classic") {
     balances = (await readClassicBalances(env.horizon, reg.treasury)).balances;
     const readAt = Math.max(0, ...balances.map((b) => b.ledger));
@@ -277,21 +334,25 @@ export async function bookStatement(
     }
     if (env.rpc) {
       // Every smart treasury holds XLM; other tokens are the ones that moved or that a checkpoint names.
+      // A token contract that is not an asset's own contract is not read: it cannot be proved, and
+      // each read is a simulation that a stranger's fake token would make the pool pay for.
+      const provable = (a: AssetKey): boolean =>
+        !a.startsWith("contract:") || env.verifiedTokens?.has(a.slice(9)) === true;
+      loaded ??= await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK });
       const assets = [
         ...new Set([
           "native",
           ...Object.keys(opts.checkpoint?.balances ?? {}),
-          ...(await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK })).map(
-            (m) => m.asset,
-          ),
+          ...loaded.map((m) => m.asset),
         ]),
-      ];
+      ].filter(provable);
       const read = await readSmartBalances(env.rpc, env.network.passphrase, treasury, assets);
       balances = read.balances;
       decimals = read.decimals;
       const readAt = Math.max(0, ...balances.map((b) => (b.error ? 0 : b.ledger)));
       if (state.throughLedger < readAt && opts.sync !== false) {
         state = await syncBook(env, store, state);
+        loaded = undefined; // the catch-up may have stored more
       }
       if (env.rpc2) {
         try {
@@ -318,13 +379,16 @@ export async function bookStatement(
       }
     }
   }
+  // Loaded once: reused from the smart branch when nothing was stored after it read them.
   const movements = (
-    await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK })
+    loaded ?? (await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK }))
   ).map(movementFromJson);
   for (const c of state.crossChecks) notes.push(c.text);
   for (const u of state.unknownEffects.slice(0, 5)) {
     notes.push(
-      `An effect this program does not read touched the account: ${u}. The books may be missing a movement.`,
+      u.startsWith("ignored: ")
+        ? `Left out of the books: ${u.slice(9)}.`
+        : `An effect this program does not read touched the account: ${u}. The books may be missing a movement.`,
     );
   }
   if (state.lastError) notes.push(`The last sync failed: ${state.lastError}`);
@@ -333,7 +397,7 @@ export async function bookStatement(
   const startLedger = reg.kind === "classic" ? 0 : Math.max(0, reg.fromLedger - 1);
   if (needsCheckpoint) {
     notes.push(
-      "This treasury was registered after it was created, so its opening balance is not known. State the balances at a ledger (a checkpoint) to prove what happened after it.",
+      "This treasury's creation was not shown to the pool, so its opening balance is not known. State the balances at a ledger (a checkpoint) to prove what happened after it.",
     );
   }
   const statement = buildStatement({
@@ -341,7 +405,11 @@ export async function bookStatement(
     treasury,
     kind: reg.kind,
     movements,
-    opening: opts.checkpoint ?? { ledger: startLedger, balances: {}, kind: "creation" },
+    opening:
+      opts.checkpoint ??
+      (needsCheckpoint
+        ? { ledger: startLedger, balances: {}, kind: "unknown" }
+        : { ledger: startLedger, balances: {}, kind: "creation" }),
     coverage: {
       fromLedger: reg.kind === "classic" ? 1 : reg.fromLedger,
       throughLedger: state.throughLedger,
@@ -353,7 +421,7 @@ export async function bookStatement(
                 from: 1,
                 to: Math.max(1, reg.fromLedger - 1),
                 reason:
-                  "the treasury existed before it was registered; its opening balance is unknown",
+                  "the treasury's creation was not shown to the pool, so its opening balance is unknown",
               },
             ]
           : []),
@@ -361,6 +429,8 @@ export async function bookStatement(
     },
     chain: balances,
     builtAt: env.now(),
+    ...(reg.kind === "classic" ? { chainComplete: true } : {}),
+    ...(env.verifiedTokens ? { verifiedTokens: env.verifiedTokens } : {}),
     ...(Object.keys(decimals).length > 0 ? { decimals } : {}),
     ...(opts.dustAtMost ? { dustAtMost: opts.dustAtMost } : {}),
     notes,

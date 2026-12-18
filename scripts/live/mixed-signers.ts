@@ -30,7 +30,18 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
-import { explorer, finish, funded, network, sendNative, server, step, XLM } from "./support.js";
+import {
+  explorer,
+  finish,
+  funded,
+  network,
+  observed,
+  sendNative,
+  server,
+  setup,
+  step,
+  XLM,
+} from "./support.js";
 
 /**
  * Mixed signer kinds: one rule with External Ed25519 and Delegated G signers.
@@ -47,7 +58,7 @@ const refs = [
 ];
 
 let account = "";
-await step(
+await setup(
   "mixed rule: deploy an account with two External and two Delegated signers, threshold 2",
   async () => {
     const d = await deploySmartAccount(server, network, funder, {
@@ -60,7 +71,7 @@ await step(
   },
 );
 if (!account) finish("mixed signers");
-await step("mixed rule: fund the account", async () =>
+await setup("mixed rule: fund the account", async () =>
   explorer(await sendNative(funder, account, 20n * XLM)),
 );
 
@@ -195,7 +206,7 @@ const results: [string, string][] = [
     await orderOutcome([passkeyLike, E(longFirst)]),
   ],
 ];
-await step(
+await observed(
   "ordering experiment: how the network treats each map order (garbage signatures)",
   async () => results.map(([k, v]) => `${k}: ${v}`).join("; "),
 );

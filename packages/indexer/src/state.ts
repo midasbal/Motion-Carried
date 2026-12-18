@@ -8,6 +8,8 @@ export interface BookRow {
   readonly kind: string;
   readonly from_ledger: number | string;
   readonly at_creation: number;
+  readonly creation_tx?: string | null;
+  readonly registrant?: string | null;
   readonly registered_at: number | string;
   readonly through_ledger: number | string;
   readonly cursors: string;
@@ -29,8 +31,11 @@ export function stateFromRow(r: BookRow): BookState {
       treasury: r.treasury,
       kind: r.kind as "smart" | "classic",
       fromLedger: Number(r.from_ledger),
-      atCreation: Number(r.at_creation) === 1,
+      // A flag stored without a verified creation transaction was only ever a claim: it does not count.
+      atCreation: Number(r.at_creation) === 1 && typeof r.creation_tx === "string",
+      ...(typeof r.creation_tx === "string" ? { creationTx: r.creation_tx } : {}),
       registeredAt: Number(r.registered_at),
+      ...(typeof r.registrant === "string" ? { registrant: r.registrant } : {}),
     },
     throughLedger: Number(r.through_ledger),
     cursors: JSON.parse(r.cursors) as BookState["cursors"],
@@ -61,8 +66,24 @@ export const emptyState = (reg: BookRegistration): BookState => ({
   version: 1,
 });
 
-const sameGap = (a: CoverageGap, b: CoverageGap): boolean =>
-  a.from === b.from && a.to === b.to && a.reason === b.reason;
+/**
+ * Add gaps to a list, joining a new one into an old one with the same reason that it overlaps or
+ * touches, so a capped or retried read cannot make the list grow without end.
+ */
+export function mergeGaps(
+  have: readonly CoverageGap[],
+  added: readonly CoverageGap[],
+): CoverageGap[] {
+  const out = have.map((g) => ({ ...g }));
+  for (const g of added) {
+    const same = out.find((x) => x.reason === g.reason && g.from <= x.to + 1 && g.to >= x.from - 1);
+    if (same) {
+      same.from = Math.min(same.from, g.from);
+      same.to = Math.max(same.to, g.to);
+    } else out.push({ ...g });
+  }
+  return out;
+}
 
 /**
  * The state after an update, as a pure step. The position only moves forward and only on a read
@@ -71,8 +92,12 @@ const sameGap = (a: CoverageGap, b: CoverageGap): boolean =>
  */
 export function applyUpdate(s: BookState, u: SyncUpdate, movementsNow: number): BookState {
   const failed = u.error !== undefined;
-  const gaps = [...s.gaps];
-  for (const g of u.gaps ?? []) if (!gaps.some((x) => sameGap(x, g))) gaps.push(g);
+  // A read that began before the registration was widened was measured against the old start.
+  const stale =
+    u.basedOn !== undefined &&
+    (u.basedOn.throughLedger !== s.throughLedger ||
+      u.basedOn.fromLedger !== s.registration.fromLedger);
+  const gaps = stale ? [...s.gaps] : mergeGaps(s.gaps, u.gaps ?? []);
   const seen = new Set(s.authority.map((a) => a.id));
   const authority = [...s.authority, ...(u.authority ?? []).filter((a) => !seen.has(a.id))];
   const unknown = [...new Set([...s.unknownEffects, ...(u.unknownEffects ?? [])])].slice(0, 20);
@@ -82,8 +107,8 @@ export function applyUpdate(s: BookState, u: SyncUpdate, movementsNow: number): 
   ];
   return {
     registration: s.registration,
-    throughLedger: failed ? s.throughLedger : Math.max(s.throughLedger, u.throughLedger),
-    cursors: failed ? s.cursors : { ...s.cursors, ...(u.cursors ?? {}) },
+    throughLedger: failed || stale ? s.throughLedger : Math.max(s.throughLedger, u.throughLedger),
+    cursors: failed || stale ? s.cursors : { ...s.cursors, ...(u.cursors ?? {}) },
     gaps,
     authority,
     unknownEffects: unknown,

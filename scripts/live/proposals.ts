@@ -39,6 +39,7 @@ import {
   refusal,
   sendNative,
   server,
+  setup,
   step,
   XLM,
 } from "./support.js";
@@ -114,7 +115,7 @@ async function govern(
 }
 
 let account = "";
-await step(
+await setup(
   "deploy a treasury with signers A, B, C and two approvals needed, then fund it",
   async () => {
     const d = await deploySmartAccount(server, network, funder, {
@@ -318,7 +319,7 @@ const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
 const approveAll = ed25519Approver(keys, C.ed25519Verifier, 3);
 let limited = "";
 let payoutRule = 0;
-await step("a treasury from the safe template with a 100 XLM limit, funded", async () => {
+await setup("a treasury from the safe template with a 100 XLM limit, funded", async () => {
   const r = await setupSafeTreasury(server, network, {
     template: {
       signers: keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
@@ -370,7 +371,7 @@ const approveWith = async (q: Proposal, who: Keypair[]): Promise<Proposal> => {
 await refusal(
   "creation refuses a payout of 120 XLM against a 100 XLM limit, naming the limit",
   () => payout(2, 60n, "too big"),
-  /limit|free right now/,
+  /limit is free right now/,
 );
 let big!: Proposal;
 await step("creation accepts 80 XLM in two chunks and records the headroom it saw", async () => {

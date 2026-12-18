@@ -27,7 +27,7 @@ export const webhookAdd: Command = {
   summary: "Register a webhook (Discord, Slack or signed JSON) for a treasury's events",
   usage: "carried webhook add <treasury> --format discord|slack|json --key NAME [--url-file FILE]",
   description:
-    "A current signer of the treasury registers a URL that the pool will post events to: a proposal needs approval, is ready, ran. The URL is a bearer secret (whoever has it can post into your channel), so it is never taken from the command line: it is asked without echo, or read from --url-file. The signature covers the treasury, a digest of the URL and the time. The pool never shows the URL again, only its host and a short digest. A json webhook is signed: the secret is printed once, here.",
+    "A current signer of the treasury registers a URL that the pool will post events to: a proposal needs approval, is ready, ran. The URL is a bearer secret (whoever has it can post into your channel), so it is never taken from the command line: it is asked without echo, or read from --url-file. The signature covers the treasury, a digest of the URL and the time. The pool never shows the URL again, only its host and a random tag. A json webhook is signed: the secret is printed once, here, and a receiver can check each delivery with verifyWebhookSignature from @motion-carried/core.",
   positionals: [{ name: "treasury", help: "the treasury address" }],
   options: {
     format: { type: "string", value: "discord|slack|json", help: "the body format (required)" },
@@ -123,7 +123,8 @@ export const webhookList: Command = {
   name: "webhook list",
   summary: "List a treasury's webhooks: id, host, format, status, last delivery",
   usage: "carried webhook list <treasury>",
-  description: "Never shows a URL or a secret, only the host and a short digest of the URL.",
+  description:
+    "Never shows a URL or a secret, only the host and a random tag the pool chose when the webhook was stored.",
   positionals: [{ name: "treasury", help: "the treasury address" }],
   options: {},
   examples: ["carried webhook list CABC..."],

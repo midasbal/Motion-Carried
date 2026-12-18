@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -26,6 +26,7 @@ import {
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, type Json } from "./carried-driver.js";
+import { children, type StartedPool, startPool, stopPool, stopPools } from "./localpool.js";
 import {
   ed25519Approver,
   explorer,
@@ -34,6 +35,7 @@ import {
   network,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -46,54 +48,8 @@ import {
  * Friendbot-funded key held by the executor process, not by the SDF relayer proxy.
  */
 const scratch = mkdtempSync(join(tmpdir(), "pool-live-"));
-const here = new URL(".", import.meta.url).pathname;
-const repo = join(here, "..", "..", "..");
-const children: ChildProcess[] = [];
 /** Stops the Postgres engine this script started (LIVE_POSTGRES=1), if any. */
 let stopDatabase: () => Promise<void> = async () => {};
-
-interface Started {
-  proc: ChildProcess;
-  url: string;
-  port: number;
-}
-
-function startPool(db: string, port = 0, ownDatabase = false): Promise<Started> {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    POOL_DB: db,
-    POOL_PORT: String(port),
-    // Lets the receiver below, on this machine, be a webhook target. Never set on a hosted pool.
-    POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
-  };
-  // A pool that must start empty (the second one of the import step) never shares the Postgres engine.
-  if (ownDatabase) delete env.DATABASE_URL;
-  return new Promise((resolve, reject) => {
-    const proc = spawn(
-      process.execPath,
-      ["--disable-warning=ExperimentalWarning", join(repo, "packages", "pool", "dist", "cli.js")],
-      {
-        env,
-        stdio: ["ignore", "pipe", "inherit"],
-      },
-    );
-    children.push(proc);
-    let out = "";
-    proc.stdout?.on("data", (d: Buffer) => {
-      out += d.toString();
-      const m = /listening on (http:\/\/127\.0\.0\.1:(\d+))/.exec(out);
-      if (m) resolve({ proc, url: m[1] as string, port: Number(m[2]) });
-    });
-    proc.once("exit", (code) => reject(new Error(`the pool exited early (${code})`)));
-    setTimeout(() => reject(new Error("the pool did not start")), 15_000);
-  });
-}
-
-const stopPool = (s: Started): Promise<void> =>
-  new Promise((resolve) => {
-    s.proc.once("exit", () => resolve());
-    s.proc.kill("SIGTERM");
-  });
 
 /** What a party prints; each command fills the fields it has. */
 interface Result {
@@ -239,7 +195,7 @@ const lines = (xlm: bigint[]): { to: string; amount: string }[] =>
 
 let smart = "";
 let payoutRule = 0;
-await step("setup: a safe-template smart treasury with three Ed25519 signers, funded", async () => {
+await setup("a safe-template smart treasury with three Ed25519 signers, funded", async () => {
   const keys = [a, b, c];
   const r = await setupSafeTreasury(server, network, {
     template: {
@@ -264,8 +220,8 @@ await step("setup: a safe-template smart treasury with three Ed25519 signers, fu
 });
 
 let classic = "";
-await step(
-  "setup: a classic 2 of 3 treasury (A, B and C each weight 1, master key weight 0)",
+await setup(
+  "a classic 2 of 3 treasury (A, B and C each weight 1, master key weight 0)",
   async () => {
     const t = await funded();
     const horizon = createHorizon(network);
@@ -320,7 +276,7 @@ if (process.env.LIVE_POSTGRES === "1" && !hosted) {
     await engine.close();
   };
 }
-let pool!: Started;
+let pool!: StartedPool;
 const db1 = join(scratch, "pool-one.sqlite");
 await step(
   hosted
@@ -332,7 +288,7 @@ await step(
       children.push(dummy);
       pool = { proc: dummy, url: hosted, port: 0 };
     } else {
-      pool = await startPool(db1);
+      pool = await startPool(scratch, { file: db1, inheritDatabase: true });
     }
     const h = await new PoolClient({ baseUrl: pool.url }).health();
     if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
@@ -426,7 +382,7 @@ if (!hosted) {
 
 let id = "";
 await step(
-  "1. A creates a chunked payout (3 transfers) and authenticates as its creator",
+  "A creates a chunked payout (3 transfers) and authenticates as its creator",
   async () => {
     const r = ok(
       await agent(
@@ -447,7 +403,7 @@ await step(
   },
 );
 
-await step("3a. a non-signer cannot post a proposal", async () => {
+await step("a non-signer cannot post a proposal", async () => {
   const r = await agent(
     "propose",
     {
@@ -464,7 +420,7 @@ await step("3a. a non-signer cannot post a proposal", async () => {
 });
 
 await step(
-  "1. B fetches, recomputes and shows the decode, then posts an approval session",
+  "B fetches, recomputes and shows the decode, then posts an approval session",
   async () => {
     const r = ok(await agent("approve", { pool: pool.url, id }, secret(b)));
     return `status ${r.status}; B saw: ${r.lines.join(" | ")}`;
@@ -476,19 +432,23 @@ if (!hosted)
     "restart: the pool is stopped and started again on its database, nothing is lost",
     async () => {
       await stopPool(pool);
-      pool = await startPool(db1, pool.port);
+      pool = await startPool(scratch, {
+        file: db1,
+        port: pool.port,
+        inheritDatabase: true,
+      });
       const r = ok(await agent("inspect", { pool: pool.url, id }));
       if (r.approvers !== 1) throw new Error(`expected 1 approver, found ${r.approvers}`);
       return `proposal ${short(id)} still there with ${r.approvers} approval, status ${r.status}`;
     },
   );
 
-await step("3b. a forged approval is refused at input", async () => {
+await step("a forged approval is refused at input", async () => {
   const r = await forgedApproval(pool.url, id, c);
   return refused(r, "invalid_approval", /does not verify/);
 });
 
-await step("1. C posts a genuine approval and the proposal becomes ready", async () => {
+await step("C posts a genuine approval and the proposal becomes ready", async () => {
   const r = ok(await agent("approve", { pool: pool.url, id }, secret(c)));
   if (r.status !== "ready") throw new Error(`status ${r.status}`);
   return `status ${r.status}`;
@@ -529,7 +489,7 @@ await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
 const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
 
 const tamper = (m: string, pattern: RegExp, what: string) =>
-  step(`2. a pool that serves ${what} is refused by the signer's client`, async () => {
+  step(`a pool that serves ${what} is refused by the signer's client`, async () => {
     mode = m;
     try {
       const r = await agent("inspect", { pool: proxyUrl, id });
@@ -542,7 +502,7 @@ await tamper("amount", /stated call differs|does not verify/, "a changed amount"
 await tamper("recipient", /stated call differs|does not verify/, "a changed recipient");
 await tamper("digest", /digest does not match/, "a changed digest");
 await step(
-  "2. a pool that serves a different proposal in place of the one asked for is refused",
+  "a pool that serves a different proposal in place of the one asked for is refused",
   async () => {
     const other = ok(
       await agent(
@@ -573,7 +533,7 @@ await step(
   },
 );
 await step(
-  "2. through an honest path the same proposal is read fine (the proxy changes nothing when off)",
+  "through an honest path the same proposal is read fine (the proxy changes nothing when off)",
   async () => {
     const r = ok(await agent("inspect", { pool: proxyUrl, id }));
     return `status ${r.status}, ready ${r.ready}`;
@@ -581,7 +541,7 @@ await step(
 );
 
 await step(
-  "1. the executor fetches the ready proposal and runs it chunk by chunk; the pool confirms on chain",
+  "the executor fetches the ready proposal and runs it chunk by chunk; the pool confirms on chain",
   async () => {
     const r = ok(await agent("execute", { pool: pool.url, id }, { key: payer.secret() }));
     if (r.status !== "executed")
@@ -599,7 +559,7 @@ await step(
 // ------------------------------------------------------------------ classic flow
 
 await step(
-  "4. classic 2 of 3: A creates, B and C approve, an executor runs the chunks, the pool confirms",
+  "classic 2 of 3: A creates, B and C approve, an executor runs the chunks, the pool confirms",
   async () => {
     const made = ok(
       await agent(
@@ -633,7 +593,7 @@ await step(
   },
 );
 
-await step("4. a classic non-signer cannot post a proposal either", async () => {
+await step("a classic non-signer cannot post a proposal either", async () => {
   const r = await agent(
     "propose",
     {
@@ -650,9 +610,9 @@ await step("4. a classic non-signer cannot post a proposal either", async () => 
 
 // ------------------------------------------------------------------ export and import
 
-let second!: Started;
+let second!: StartedPool;
 await step(
-  "5. export a collecting proposal, import it into a second empty pool, finish and execute there",
+  "export a collecting proposal, import it into a second empty pool, finish and execute there",
   async () => {
     const made = ok(
       await agent(
@@ -671,7 +631,7 @@ await step(
     ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
     const file = join(scratch, "proposal.mcproposal.json");
     const ex = ok(await agent("export", { pool: pool.url, id: made.id, out: file }));
-    second = await startPool(join(scratch, "pool-two.sqlite"), 0, true);
+    second = await startPool(scratch, { file: join(scratch, "pool-two.sqlite") });
     const empty = await new PoolClient({ baseUrl: second.url }).health();
     if (empty.proposals !== 0) throw new Error("the second pool is not empty");
     const imp = ok(await agent("import", { pool: second.url, file }));
@@ -760,12 +720,51 @@ await step(
     return `${url}: ${entries} entries (${[...new Set(types)].join(", ")}), ETag ${etag}, 304 on repeat`;
   },
 );
+await step(
+  "the events route pages with a cursor: oldest first after a position, and nothing is repeated",
+  async () => {
+    const url = `${pool.url}/v1/treasuries/${smart}/events`;
+    const first = (await (await fetch(`${url}?after=0&limit=3`)).json()) as {
+      items: { seq: number }[];
+    };
+    if (first.items.length !== 3) throw new Error(JSON.stringify(first));
+    const seqs = first.items.map((e) => e.seq);
+    if (seqs.some((n, i) => i > 0 && n <= (seqs[i - 1] as number))) throw new Error("not in order");
+    const second = (await (await fetch(`${url}?after=${seqs[2]}&limit=50`)).json()) as {
+      items: { seq: number }[];
+    };
+    if (second.items.some((e) => seqs.includes(e.seq))) throw new Error("an event came twice");
+    return `${seqs.length} events, then ${second.items.length} more after seq ${seqs[2]}, none twice`;
+  },
+);
+
+await step(
+  "a write without a JSON content type, or from a browser origin the pool does not list, is refused",
+  async () => {
+    const body = JSON.stringify({ treasury: smart });
+    const plain = await fetch(`${pool.url}/v1/treasuries`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body,
+    });
+    const foreign = await fetch(`${pool.url}/v1/treasuries`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body,
+    });
+    if (plain.status !== 400 || foreign.status !== 400) {
+      throw new Error(`text/plain ${plain.status}, foreign origin ${foreign.status}`);
+    }
+    return `text/plain: HTTP ${plain.status}; origin https://evil.example: HTTP ${foreign.status}`;
+  },
+);
+
 receiver.close();
 
 // ------------------------------------------------------------------ done
 
 proxy.close();
-for (const ch of children) ch.kill("SIGTERM");
+stopPools();
 await stopDatabase();
 rmSync(scratch, { recursive: true, force: true });
 finish("pool");

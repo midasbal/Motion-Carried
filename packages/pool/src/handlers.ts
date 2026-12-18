@@ -14,7 +14,7 @@ import { approvals } from "./routes/approvals.js";
 import { bookStatus, movements, registerBook, statement } from "./routes/books.js";
 import { create } from "./routes/create.js";
 import { executions } from "./routes/executions.js";
-import { feed } from "./routes/feed.js";
+import { events, feed } from "./routes/feed.js";
 import { byTransaction, getOne, health, list } from "./routes/read.js";
 import { listHooks, register, remove } from "./routes/webhooks.js";
 import { StoreConflict } from "./store.js";
@@ -53,6 +53,12 @@ export function createPool(opts: PoolOptions): Pool {
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     const ip = clientAddress(req, peer, ctx.trustedHops, ctx.clientIpHeader);
     const write = req.method === "POST" || req.method === "DELETE";
+    // A browser always names the page a write comes from. One that is not an allowed page is not
+    // answered, even when the request needed no preflight. Programs send no Origin.
+    const origin = req.headers.get("origin");
+    if (write && origin !== null && !ctx.allowedOrigins.includes(origin)) {
+      fail("bad_request", "Writes from a web page are accepted from this pool's own web app only.");
+    }
     limited(
       write ? ctx.limiters.writes.hit(ip) : ctx.limiters.reads.hit(ip),
       write ? "writes from this address" : "requests from this address",
@@ -60,7 +66,7 @@ export function createPool(opts: PoolOptions): Pool {
     const path = url.pathname.replace(/\/+$/, "");
     if (req.method === "GET" && path === "/v1/health") return health(ctx, req, ip);
     if (path === "/v1/proposals") {
-      if (req.method === "POST") return create(ctx, req);
+      if (req.method === "POST") return create(ctx, req, ip);
       if (req.method === "GET") return list(ctx, req, url);
     }
     if (path === "/v1/treasuries" && req.method === "POST") return registerBook(ctx, req, ip);
@@ -71,10 +77,13 @@ export function createPool(opts: PoolOptions): Pool {
       if (bk[2] === "movements") return movements(ctx, req, address, url);
       return statement(ctx, req, address);
     }
-    const tr = /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
+    const tr =
+      /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|events|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
     if (tr) {
       const address = tr[1] ?? "";
       if (tr[2] === "feed.atom" && !tr[3] && req.method === "GET") return feed(ctx, req, address);
+      if (tr[2] === "events" && !tr[3] && req.method === "GET")
+        return events(ctx, req, address, url);
       if (tr[2] === "webhooks") {
         if (!tr[3] && req.method === "POST") return register(ctx, req, address);
         if (!tr[3] && req.method === "GET") return listHooks(ctx, address);

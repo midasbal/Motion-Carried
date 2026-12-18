@@ -4,18 +4,16 @@ import postgres from "postgres";
  * A real Postgres for tests. By default the Postgres engine compiled to WebAssembly (PGlite) is
  * started in this process behind a TCP socket, so the same `postgres` driver the pool uses in
  * production connects to it: no system install, nothing to configure. `POOL_TEST_DATABASE_URL` may
- * point the tests at an external scratch database instead; its tables are dropped between cases, so
- * it must never be a database a pool uses.
+ * point the tests at an external scratch database instead; every table in its public schema is
+ * dropped between cases, so it must never be a database a pool uses.
  */
 export interface TestPostgres {
   readonly url: string;
   readonly external: boolean;
-  /** Drop every pool table, so the next case starts on an empty database. */
+  /** Drop every table, so the next case starts on an empty database. */
   reset(): Promise<void>;
   stop(): Promise<void>;
 }
-
-const TABLES = ["deliveries", "webhooks", "events", "proposals"];
 
 export async function startTestPostgres(): Promise<TestPostgres> {
   const external = process.env.POOL_TEST_DATABASE_URL;
@@ -44,7 +42,11 @@ export async function startTestPostgres(): Promise<TestPostgres> {
   const reset = async (): Promise<void> => {
     const sql = postgres(url, { max: 1, onnotice: () => {} });
     try {
-      for (const t of TABLES) await sql.unsafe(`drop table if exists ${t}`);
+      // Every table the pool made, found from the database itself, so a table added to the schema
+      // later (the books tables, say) is reset without anyone editing a list here.
+      const tables = await sql<{ tablename: string }[]>`
+        select tablename from pg_tables where schemaname = 'public'`;
+      for (const t of tables) await sql.unsafe(`drop table if exists "${t.tablename}" cascade`);
     } finally {
       await sql.end({ timeout: 5 });
     }

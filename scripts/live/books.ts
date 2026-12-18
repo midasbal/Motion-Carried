@@ -36,6 +36,7 @@ import {
   network,
   sendNative,
   server,
+  setup,
   step,
   submitClassic,
   XLM,
@@ -43,7 +44,7 @@ import {
 
 /**
  * Books, end to end through the real `carried` program and a real pool: a smart treasury registered
- * at creation and a classic one, payouts through proposals, a payment made outside the product,
+ * at creation and a classic one, payouts through proposals, a payment made outside the product (marked only "no proposal found"),
  * incoming money and dust, then statements whose proof holds against the chain, approvers recovered
  * from the transactions, lines linked to their proposals, a CSV, and an audit pack that
  * `carried audit verify` re-checks and that refuses an edited copy.
@@ -106,10 +107,11 @@ const smartRecipients = [Keypair.random(), Keypair.random(), Keypair.random()];
 let smart = "";
 let startLedger = 0;
 let payoutRule = 0;
+let deployTx = "";
 const smartTxs: string[] = [];
 
 await step(
-  "a smart treasury is registered with the pool the moment it is created, from the ledger just before it existed",
+  "a smart treasury is registered with its creation transaction, which the pool reads from the chain, so the books open at zero from the creation ledger",
   async () => {
     const keyList = Object.values(signers);
     const r = await setupSafeTreasury(server, network, {
@@ -125,13 +127,15 @@ await step(
     startLedger = r.startLedger;
     const registered = r.steps.some((s) => /registered the treasury for books/.test(s.step));
     const status = await client.bookStatus(smart);
+    deployTx = r.steps.find((s) => /deploy account/.test(s.step))?.txHash ?? "";
     if (
       !registered ||
       status.kind !== "smart" ||
       !status.atCreation ||
-      status.fromLedger !== startLedger
+      status.creationTx !== deployTx ||
+      status.fromLedger <= startLedger
     ) {
-      throw new Error(`registration: ${JSON.stringify(status)}`);
+      throw new Error(`registration: ${JSON.stringify(status)} deploy ${deployTx}`);
     }
     const state = await readSmartState(
       server,
@@ -143,11 +147,42 @@ await step(
     );
     payoutRule = (state.rules.find((x) => x.name === "payout XLM") as { id: number }).id;
     const deploy = r.steps.find((s) => /deploy account/.test(s.step))?.txHash ?? "";
-    return `treasury ${smart}, books from ledger ${startLedger}, opening at zero; ${explorer(deploy)}`;
+    return `treasury ${smart}, books from its creation ledger ${status.fromLedger} (read from the deploy transaction), opening at zero; ${explorer(deploy)}`;
   },
 );
 
-await step("incoming money and dust reach the smart treasury", async () => {
+const post = (base: string, body: unknown): Promise<Response> =>
+  fetch(`${base}/v1/treasuries`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+await step(
+  "a stranger cannot rewrite a registered treasury's start or claim an opening for it, and a creation hash that is not a creation is refused",
+  async () => {
+    const before = await client.bookStatus(smart);
+    // The review's attack: widen the books to ledger 0 and claim the treasury was created there.
+    const attack = await post(pool.url, { treasury: smart, fromLedger: 0, atCreation: true });
+    const body = (await attack.json()) as { error?: { code?: string } };
+    if (attack.status !== 401 || body.error?.code !== "proof_required") {
+      throw new Error(`${attack.status} ${JSON.stringify(body)}`);
+    }
+    // A real transaction that is not this treasury's creation does not pass as one.
+    const notCreation = await post(pool.url, {
+      treasury: smart,
+      creationTx: smartTxs[0] ?? "ab".repeat(32),
+    });
+    if (notCreation.status !== 422)
+      throw new Error(`a payment passed as a creation: ${notCreation.status}`);
+    const after = await client.bookStatus(smart);
+    if (JSON.stringify(after) !== JSON.stringify(before))
+      throw new Error("the registration changed");
+    return `a stranger's request to start at ledger 0 and open at creation: HTTP ${attack.status} ${body.error?.code}; a payment passed as the creation: HTTP ${notCreation.status}; the registration is unchanged (from ledger ${after.fromLedger}, creation ${after.creationTx?.slice(0, 12)})`;
+  },
+);
+
+await setup("incoming money and dust reach the smart treasury", async () => {
   const fund = await sendNative(funder, smart, 40n * XLM);
   const dust = await sendNative(dustSmart, smart, 1n);
   smartTxs.push(fund, dust);
@@ -401,10 +436,42 @@ await step(
   },
 );
 
+await step(
+  "adding the creation transaction to a book registered late gives it a verified opening, and its statement proves from zero without a checkpoint",
+  async () => {
+    // A bogus claim first: a stranger's atCreation with no transaction changes nothing.
+    const claim = await post(pool2.url, { treasury: smart, atCreation: true });
+    const claimed = (await claim.json()) as { atCreation?: boolean };
+    if (claimed.atCreation) throw new Error("an opening was granted on word");
+    const reg = await carriedOk([
+      "treasury",
+      "register",
+      smart,
+      "--creation-tx",
+      deployTx,
+      ...where2,
+    ]);
+    if (!reg.status.atCreation || reg.status.creationTx !== deployTx) {
+      throw new Error(JSON.stringify(reg.status));
+    }
+    await fetch(`${pool2.url}/v1/treasuries/${smart}/statement`);
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      await fetch(`${pool2.url}/v1/treasuries/${smart}/statement`);
+    }
+    const r = await carriedOk(["books", smart, ...where2, "--all"]);
+    const st = r.statement as St;
+    if (!st.proven || st.opening.kind !== "creation") {
+      throw new Error(`${st.opening.kind} ${st.notes.join(" | ")}`);
+    }
+    return `creation ${explorer(deployTx)} read by the pool; ledger ${reg.status.fromLedger}; the statement is proven from a verified opening at zero`;
+  },
+);
+
 const pool3dir = mkdtempSync(join(tmpdir(), "carried-books-3-"));
 const pool3 = await startPool(pool3dir);
 await step(
-  "a start older than the RPC keeps becomes a recorded gap with exact ledgers, and the statement refuses to prove across it",
+  "a start older than the RPC keeps is moved up to what the RPC keeps, with no verified opening, and the statement refuses to prove",
   async () => {
     const latest = (await server.getLatestLedger()).sequence;
     const from = latest - 130_000;
@@ -416,22 +483,20 @@ await step(
       pool3.url,
       "--from-ledger",
       String(from),
-      "--at-creation",
     ]);
+    const s = await new PoolClient({ baseUrl: pool3.url, chain: false }).bookStatus(smart);
+    const oldest = (await server.getHealth()).oldestLedger;
+    if (s.atCreation || s.fromLedger < oldest || s.fromLedger <= from) {
+      throw new Error(
+        `asked ${from}, kept from ${s.fromLedger}, oldest ${oldest}, ${s.atCreation}`,
+      );
+    }
     await fetch(`${pool3.url}/v1/treasuries/${smart}/statement`);
     await new Promise((r) => setTimeout(r, 1500));
-    const s = await new PoolClient({ baseUrl: pool3.url, chain: false }).bookStatus(smart);
-    const gap = s.gaps[0];
-    if (!gap || gap.from !== from || gap.to < from + 1000) throw new Error(JSON.stringify(s.gaps));
     const r = await carried(["books", smart, "--pool", pool3.url, "--json"]);
     const st = r.json.statement as St;
-    if (
-      st.proven ||
-      !(st.notes as string[]).some((n) => n.includes(`ledgers ${gap.from} to ${gap.to}`))
-    ) {
-      throw new Error(`proven ${st?.proven}`);
-    }
-    return `asked from ledger ${from}; the RPC's oldest is ${gap.to + 1}; recorded: ledgers ${gap.from} to ${gap.to} not covered, never filled in`;
+    if (st.proven || st.opening.kind !== "unknown") throw new Error(`proven ${st?.proven}`);
+    return `asked from ledger ${from}; the RPC's oldest is ${oldest}; the books start at ${s.fromLedger}, the opening is not verified, so the statement is not proven (exit ${r.code})`;
   },
 );
 
@@ -462,7 +527,7 @@ async function classicTx(
   return (await submitClassic(horizon, tx)).hash;
 }
 
-await step("a classic 2 of 3 treasury is registered and takes in money and dust", async () => {
+await setup("a classic 2 of 3 treasury is registered and takes in money and dust", async () => {
   classicTxs.push(
     await classicTx(classicKey, [
       ...Object.values(signers).map(
@@ -587,12 +652,12 @@ await step(
     const names = ((o.approvers ?? []) as St[]).map((a) => a.signer).sort();
     const want = [signers.ben?.publicKey(), signers.cai?.publicKey()].sort();
     if (
-      o.approversNote !== "made outside Motion Carried" ||
+      !/^no proposal found in /.test(o.approversNote ?? "") ||
       JSON.stringify(names) !== JSON.stringify(want)
     ) {
       throw new Error(JSON.stringify(o));
     }
-    return `2 payments linked to proposal #${classicNumber}; the third, signed by ben and cai, is marked "made outside Motion Carried"; ${classicTxs.slice(-2).map(explorer).join(" ")}`;
+    return `2 payments linked to proposal #${classicNumber}; the third, signed by ben and cai, is marked "no proposal found"; ${classicTxs.slice(-2).map(explorer).join(" ")}`;
   },
 );
 
@@ -634,6 +699,34 @@ await step(
 );
 
 // ------------------------------------------------------------------ balance deltas
+
+await step(
+  "a classic treasury's creation transaction is read from Horizon and checked: the right one is accepted, a payment passed as a creation is refused",
+  async () => {
+    const first = await horizon.operations().forAccount(classic).order("asc").limit(1).call();
+    const creationHash = (first.records[0] as unknown as { transaction_hash: string })
+      .transaction_hash;
+    const wrong = await post(pool.url, { treasury: classic, creationTx: classicTxs[1] });
+    if (wrong.status !== 422) throw new Error(`a payment passed as a creation: ${wrong.status}`);
+    const reg = await carriedOk([
+      "treasury",
+      "register",
+      classic,
+      "--creation-tx",
+      creationHash,
+      ...where,
+    ]);
+    if (!reg.status.atCreation || reg.status.creationTx !== creationHash) {
+      throw new Error(JSON.stringify(reg.status));
+    }
+    await settle(classic);
+    const r = await carriedOk(["books", classic, ...where, "--all"]);
+    if (!r.statement.proven || r.statement.opening.kind !== "creation") {
+      throw new Error(`${r.statement.opening.kind} ${r.statement.notes.join(" | ")}`);
+    }
+    return `creation ${explorer(creationHash)} checked on Horizon; a payment as the creation: HTTP ${wrong.status}; the statement is proven from a verified opening`;
+  },
+);
 
 await step(
   "the balance layer of the simulation check: a decode that disagrees with the simulated balance change is refused",

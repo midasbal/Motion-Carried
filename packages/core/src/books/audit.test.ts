@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Networks } from "@stellar/stellar-sdk";
 import { loadFixture } from "../fixtures.js";
-import { annotateStatement, buildAuditPack, parseAuditPack, verifyAuditPack } from "./audit.js";
+import {
+  annotateStatement,
+  buildAuditPack,
+  digestOf,
+  parseAuditPack,
+  verifyAuditPack,
+} from "./audit.js";
 import { CSV_COLUMNS, csvField, inertCell, statementCsv } from "./csv.js";
 import { readClassicBalances, scanClassicAccount } from "./read.js";
 import { type ChainRecording, replayHorizon } from "./replay.js";
@@ -52,7 +58,7 @@ test("the statement CSV has stable columns, one row per movement, and an injecte
   assert.equal(lines[0], CSV_COLUMNS.join(","));
   const moves = st.assets.reduce((n, a) => n + a.lines.length, 0);
   assert.equal(lines.length, moves + 1);
-  assert.ok(lines.some((l) => l.endsWith("made outside Motion Carried")));
+  assert.ok(lines.some((l) => l.endsWith("no proposal found in the pool")));
   // An approver note an attacker could influence must not become a formula.
   const evil: Statement = {
     ...annotated,
@@ -131,4 +137,69 @@ test("an audit pack round trips, is re-checked against the chain, and fails when
 test("a file that is not a pack is refused plainly", () => {
   assert.throws(() => parseAuditPack("nope"), /not JSON/);
   assert.throws(() => parseAuditPack("{}"), /not an audit pack/);
+});
+
+test("a pack whose figures were edited and whose digest was made again is still caught, from its own numbers", async () => {
+  const st = await statementOf("B");
+  const pack = buildAuditPack({
+    statement: annotateStatement(st, [], new Map()),
+    provenance: [],
+    proposals: [],
+    createdAt: 1_800_000_000,
+  });
+  const forged = JSON.parse(JSON.stringify(pack)) as typeof pack & {
+    statement: { assets: { totals: { received: string }; dust: { total: string } }[] };
+  };
+  // The forger changes a total and fixes the digest so the file looks untouched.
+  const a = forged.statement.assets[0];
+  assert.ok(a);
+  a.totals.received = String(BigInt(a.totals.received) + 1n);
+  const { digest: _old, ...body } = forged;
+  const remade = { ...body, digest: digestOf(body as never) };
+  const deps = {
+    horizon: replayHorizon(rec),
+    passphrase: PASS,
+    verifiers: { ed25519: [], webauthn: [] },
+  };
+  const out = await verifyAuditPack(remade as never, deps);
+  const by = (id: string) => out.checks.find((c) => c.id === id)?.status;
+  assert.equal(by("pack-unchanged"), "holds", "the digest alone cannot tell");
+  assert.equal(by("rederived"), "failed");
+  assert.equal(out.ok, false);
+  assert.match(
+    out.checks.find((c) => c.id === "pack-unchanged")?.text ?? "",
+    /internally consistent.*not a signature/,
+  );
+});
+
+test("a pack that could not be compared with the chain is neither a pass nor a failure", async () => {
+  const st = await statementOf("B");
+  const pack = buildAuditPack({
+    statement: annotateStatement(st, [], new Map()),
+    provenance: [],
+    proposals: [],
+    createdAt: 1_800_000_000,
+  });
+  const down = {
+    async get() {
+      throw new Error("network down");
+    },
+  };
+  const out = await verifyAuditPack(pack, {
+    horizon: down as never,
+    passphrase: PASS,
+    verifiers: { ed25519: [], webauthn: [] },
+  });
+  assert.equal(out.ok, true);
+  assert.equal(out.checkedAgainstChain, false, "nothing was checked against the chain");
+});
+
+test("a file with the right name but the wrong shape is refused before anything reads it", () => {
+  const good = JSON.stringify({
+    format: "motion-carried-audit",
+    version: 1,
+    digest: "x",
+    statement: { assets: "nope" },
+  });
+  assert.throws(() => parseAuditPack(good), /not a usable audit pack/);
 });

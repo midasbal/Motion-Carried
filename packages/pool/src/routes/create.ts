@@ -22,7 +22,10 @@ import { sessionOf } from "./session.js";
 
 const MAX_CLASSIC_LIFETIME = 60 * 24 * 3600;
 
-export async function create(ctx: PoolContext, req: Request): Promise<Response> {
+/** Most characters the free-form headroom list of one proposal may take, in its JSON form. */
+const MAX_HEADROOM_JSON = 20_000;
+
+export async function create(ctx: PoolContext, req: Request, ip: string): Promise<Response> {
   const raw = await readBody(req);
   const { draft, proof, session } = raw as unknown as Partial<CreateRequest>;
   if (!isRecord(draft)) return fail("bad_request", "The request needs a draft proposal.");
@@ -46,6 +49,12 @@ export async function create(ctx: PoolContext, req: Request): Promise<Response> 
     (typeof d.label !== "string" || d.label.length > POOL_LIMITS.label)
   ) {
     return fail("too_large", `A label is at most ${POOL_LIMITS.label} characters.`);
+  }
+  if (d.headroom !== undefined) {
+    const size = Array.isArray(d.headroom) ? JSON.stringify(d.headroom).length : Infinity;
+    if (size > MAX_HEADROOM_JSON) {
+      return fail("too_large", "The headroom list of a proposal is too long.");
+    }
   }
   if (typeof d.creator !== "string" || d.creator.length === 0 || d.creator.length > 400) {
     return fail("bad_request", "The draft needs a creator.");
@@ -166,6 +175,17 @@ export async function create(ctx: PoolContext, req: Request): Promise<Response> 
     ctx.limiters.createsByCreator.hit(`${built.network}:${signer}`),
     "new proposals from this signer",
   );
+  // A signer of any treasury (on a test network anyone can make one) is still bounded as a whole:
+  // by the address the request comes from, by the pool as a whole, and by the rows it keeps.
+  limited(ctx.limiters.createsByIp.hit(ip), "new proposals from this address");
+  limited(ctx.limiters.createsGlobal.hit("all"), "new proposals to this pool");
+  if ((await ctx.store.stats()).proposals >= ctx.lim.maxProposals) {
+    return fail(
+      "rate_limited",
+      "This pool keeps as many proposals as it is set to hold. Try again after old ones are cleared, or run your own pool.",
+      { retryAfter: 3600 },
+    );
+  }
   let p = openProposal(built, t);
   if (pr.kind === "approval") {
     if (!isRecord(session))
