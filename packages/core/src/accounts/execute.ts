@@ -199,12 +199,15 @@ export async function submitExecution(
   server: rpc.Server,
   ready: ReadyToSubmit,
   payer: Keypair,
+  /** Called with the transaction hash after signing and before sending, so it can be recorded first. */
+  beforeSend?: (hash: string) => void,
 ): Promise<TxOutcome> {
   if (!isReadyToSubmit(ready)) throw new Error("Only a prepared execution can be submitted");
   assertSigningAllowed(ready.network);
   let tx = ready.transaction;
   for (let attempt = 0; attempt < 2; attempt++) {
     tx.sign(payer);
+    beforeSend?.(toHex(tx.hash()));
     const sent = await server.sendTransaction(tx);
     if (sent.status !== "ERROR") return waitForTransaction(server, sent.hash);
     const text = sent.errorResult?.toXDR("base64") ?? "";

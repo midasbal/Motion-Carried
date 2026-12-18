@@ -1,0 +1,400 @@
+import type { Approval } from "../accounts/approvals.js";
+import { approvalSigner, verifyApproval } from "../accounts/approvals.js";
+import { type SmartProposal, verifySmartProposal } from "../accounts/proposal.js";
+import type { RuleView } from "../accounts/rules.js";
+import { signerId } from "../accounts/signers.js";
+import {
+  type ClassicProposal,
+  type ClassicSignature,
+  parseClassicProposal,
+  verifyClassicSignature,
+} from "../classic/proposal.js";
+import type { NetworkName } from "../network.js";
+import { canonicalHash, canonicalJson } from "./canonical.js";
+
+export type ProposalKind = "classic" | "smart";
+
+export type ProposalStatus =
+  | "draft"
+  | "collecting"
+  | "ready"
+  | "executing"
+  | "executed"
+  | "partially-executed"
+  | "expired"
+  | "invalidated"
+  | "refused";
+
+export const PROPOSAL_STATUSES: readonly ProposalStatus[] = [
+  "draft",
+  "collecting",
+  "ready",
+  "executing",
+  "executed",
+  "partially-executed",
+  "expired",
+  "invalidated",
+  "refused",
+];
+
+/** Where a chunk stands. `submitted` means the transaction hash is recorded and the outcome is not. */
+export type ChunkState = "pending" | "submitted" | "executed" | "failed";
+
+export type Signable = SmartProposal | ClassicProposal;
+
+export interface Expiry {
+  /** Smart proposals expire by ledger, classic ones by the time bound of the transaction. */
+  readonly unit: "ledger" | "time";
+  /** Ledger sequence or unix seconds; 0 with unit "time" means no expiry. */
+  readonly value: number;
+}
+
+export interface ChunkRecord {
+  readonly index: number;
+  readonly signable: Signable;
+  readonly state: ChunkState;
+  readonly txHash?: string;
+  readonly ledger?: number;
+  readonly failure?: string;
+  /** Unix seconds when the transaction was sent. */
+  readonly submittedAt?: number;
+  /** Unix seconds after which the sent transaction can no longer land. */
+  readonly validUntil?: number;
+}
+
+export type ApprovalData =
+  | { readonly scheme: "smart"; readonly approval: Approval }
+  | { readonly scheme: "classic"; readonly signature: ClassicSignature };
+
+export interface ApprovalRecord {
+  readonly chunk: number;
+  /** Smart: the signer id (kind, verifier, key bytes). Classic: the G address. */
+  readonly signer: string;
+  readonly data: ApprovalData;
+  readonly createdAt: number;
+  /** Ledger at which the approval was added, when known. */
+  readonly seenLedger?: number;
+  /** Registry id the signer had in each rule used by the chunk when it approved (rule id to id). */
+  readonly seenSignerIds?: Readonly<Record<string, number>>;
+  /**
+   * Set the first time a check finds that this approval did not count (the signer had left).
+   * It never clears, so an approval that counts again is always shown as revived.
+   * Smart: a ledger. Classic: unix seconds.
+   */
+  readonly lapsedAt?: number;
+}
+
+export interface HistoryEntry {
+  readonly at: number;
+  readonly from: ProposalStatus;
+  readonly to: ProposalStatus;
+  readonly event: string;
+  readonly note: string;
+}
+
+/** The spending check recorded when the proposal was created. Amounts are base units as text. */
+export interface HeadroomRecord {
+  readonly ruleId: number;
+  readonly token: string;
+  readonly limit: string;
+  readonly remaining: string;
+  /** What the whole proposal spends under this rule. */
+  readonly total: string;
+  readonly ledger: number;
+}
+
+export interface Proposal {
+  readonly version: 1;
+  /** Hex SHA-256 over the canonical form of the immutable part (see `immutablePart`). */
+  readonly id: string;
+  readonly kind: ProposalKind;
+  readonly network: NetworkName;
+  readonly treasury: string;
+  /** G address that drafted the proposal. A claim, not an authenticated fact. */
+  readonly creator: string;
+  /** Unix seconds. */
+  readonly createdAt: number;
+  readonly expiry: Expiry;
+  /** Free text from the drafter. Never used for decoding and not part of the id. */
+  readonly label?: string;
+  readonly chunks: readonly ChunkRecord[];
+  readonly approvals: readonly ApprovalRecord[];
+  readonly status: ProposalStatus;
+  readonly history: readonly HistoryEntry[];
+  readonly headroom?: readonly HeadroomRecord[];
+}
+
+/** What the id covers: everything fixed when the proposal is created. */
+export function immutablePart(
+  p: Pick<
+    Proposal,
+    "version" | "kind" | "network" | "treasury" | "creator" | "createdAt" | "expiry" | "chunks"
+  >,
+): unknown {
+  return {
+    version: p.version,
+    kind: p.kind,
+    network: p.network,
+    treasury: p.treasury,
+    creator: p.creator,
+    createdAt: p.createdAt,
+    expiry: p.expiry,
+    chunks: p.chunks.map((c) => c.signable),
+  };
+}
+
+export const proposalId = (p: Parameters<typeof immutablePart>[0]): string =>
+  canonicalHash(immutablePart(p));
+
+export const isSmartChunk = (s: Signable): s is SmartProposal => "accountEntry" in s;
+export const isClassicChunk = (s: Signable): s is ClassicProposal => "txXdr" in s;
+
+/** Identity of one signable: the digest every signer approves, or the transaction hash. */
+export const signableId = (s: Signable): string => (isSmartChunk(s) ? s.digest : s.txHash);
+
+export const TERMINAL: readonly ProposalStatus[] = [
+  "executed",
+  "expired",
+  "invalidated",
+  "refused",
+];
+
+export const chunksExecuted = (p: Proposal): number =>
+  p.chunks.filter((c) => c.state === "executed").length;
+
+export interface NewProposal {
+  readonly kind: ProposalKind;
+  readonly network: NetworkName;
+  readonly creator: string;
+  readonly createdAt: number;
+  readonly chunks: readonly Signable[];
+  readonly label?: string;
+  readonly headroom?: readonly HeadroomRecord[];
+}
+
+function expiryOf(kind: ProposalKind, chunks: readonly Signable[]): Expiry {
+  if (kind === "smart") {
+    return {
+      unit: "ledger",
+      value: Math.min(...chunks.map((c) => (c as SmartProposal).expiryLedger)),
+    };
+  }
+  const times = chunks.map((c) => (c as ClassicProposal).maxTime).filter((t) => t > 0);
+  return { unit: "time", value: times.length === 0 ? 0 : Math.min(...times) };
+}
+
+/** Create a proposal in the draft state. Every signable is verified first. */
+export function newProposal(input: NewProposal): Proposal {
+  if (input.chunks.length === 0) throw new Error("A proposal needs at least one chunk");
+  const treasuries = new Set<string>();
+  for (const s of input.chunks) {
+    if (input.kind === "smart") {
+      if (!isSmartChunk(s)) throw new Error("A smart proposal holds smart authorizations only");
+      verifySmartProposal(s);
+      if (s.network !== input.network) throw new Error("A chunk is for another network");
+      treasuries.add(s.account);
+    } else {
+      if (!isClassicChunk(s)) throw new Error("A classic proposal holds transactions only");
+      parseClassicProposal(s);
+      treasuries.add(s.account);
+    }
+  }
+  if (treasuries.size !== 1) throw new Error("Every chunk must be for the same treasury");
+  const treasury = [...treasuries][0] as string;
+  const chunks: ChunkRecord[] = input.chunks.map((signable, index) => ({
+    index,
+    signable,
+    state: "pending",
+  }));
+  const expiry = expiryOf(input.kind, input.chunks);
+  const base = {
+    version: 1 as const,
+    kind: input.kind,
+    network: input.network,
+    treasury,
+    creator: input.creator,
+    createdAt: input.createdAt,
+    expiry,
+    chunks,
+  };
+  return {
+    ...base,
+    id: proposalId(base),
+    ...(input.label === undefined ? {} : { label: input.label }),
+    approvals: [],
+    status: "draft",
+    history: [],
+    ...(input.headroom === undefined ? {} : { headroom: input.headroom }),
+  };
+}
+
+const SECRET_KEY_PATTERN = /\bS[A-Z2-7]{55}\b/;
+
+/**
+ * Check a proposal as received from anywhere: the id must be the one its signables give, every
+ * signable must verify, and nothing in it may look like a secret key. Throws a plain error.
+ */
+export function verifyProposal(p: Proposal): void {
+  if (p.version !== 1) throw new Error(`Unknown proposal version ${String(p.version)}`);
+  if (SECRET_KEY_PATTERN.test(canonicalJson(p))) {
+    throw new Error("This proposal contains something that looks like a secret key and is refused");
+  }
+  if (!PROPOSAL_STATUSES.includes(p.status)) throw new Error(`Unknown status ${String(p.status)}`);
+  if (p.chunks.length === 0) throw new Error("A proposal needs at least one chunk");
+  p.chunks.forEach((c, i) => {
+    if (c.index !== i) throw new Error("Chunks are out of order");
+    if (p.kind === "smart") {
+      if (!isSmartChunk(c.signable))
+        throw new Error("A smart proposal holds smart authorizations only");
+      verifySmartProposal(c.signable);
+      if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
+    } else {
+      if (!isClassicChunk(c.signable))
+        throw new Error("A classic proposal holds transactions only");
+      parseClassicProposal(c.signable);
+      if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
+    }
+  });
+  if (proposalId(p) !== p.id) throw new Error("The id does not match the proposal's contents");
+  const expected = expiryOf(
+    p.kind,
+    p.chunks.map((c) => c.signable),
+  );
+  if (expected.unit !== p.expiry.unit || expected.value !== p.expiry.value) {
+    throw new Error("The expiry does not match the chunks");
+  }
+  for (const a of p.approvals) {
+    if (a.chunk < 0 || a.chunk >= p.chunks.length)
+      throw new Error("An approval names a missing chunk");
+  }
+  // A signer approves every chunk or none.
+  const bySigner = new Map<string, Set<number>>();
+  for (const a of p.approvals) {
+    const set = bySigner.get(a.signer) ?? new Set<number>();
+    if (set.has(a.chunk)) throw new Error(`The signer ${a.signer} approved a chunk twice`);
+    set.add(a.chunk);
+    bySigner.set(a.signer, set);
+  }
+  for (const [signer, set] of bySigner) {
+    if (set.size !== p.chunks.length) {
+      throw new Error(
+        `The signer ${signer} approved only some chunks; a session covers all of them`,
+      );
+    }
+  }
+}
+
+/** The full proposal as canonical text, for storing or sending. */
+export const serializeProposal = (p: Proposal): string => canonicalJson(p);
+
+/** Parse and verify a proposal from text. */
+export function parseProposal(text: string): Proposal {
+  const p = JSON.parse(text) as Proposal;
+  verifyProposal(p);
+  return p;
+}
+
+/**
+ * One signer's approvals for every chunk, in chunk order. A chunk that has already executed
+ * needs none and is given as null; every other chunk needs one.
+ */
+export interface ApprovalSession {
+  readonly signer: string;
+  readonly approvals: readonly (ApprovalData | null)[];
+}
+
+/** The signer id an approval stands for. */
+export function approvalSignerId(d: ApprovalData): string {
+  return d.scheme === "smart" ? signerId(approvalSigner(d.approval)) : d.signature.publicKey;
+}
+
+export interface SessionContext {
+  /** Unix seconds. */
+  readonly now: number;
+  readonly ledger?: number;
+  /** Current rules, to record each signer's registry id at the time of approving. */
+  readonly rules?: readonly RuleView[];
+}
+
+const OPEN_FOR_APPROVALS: readonly ProposalStatus[] = [
+  "collecting",
+  "ready",
+  "executing",
+  "partially-executed",
+];
+
+/**
+ * Add one signer's complete session. Every approval is verified against its own chunk, the
+ * signer must be the same throughout, and a signer cannot approve twice.
+ */
+export async function addApprovalSession(
+  p: Proposal,
+  session: ApprovalSession,
+  ctx: SessionContext,
+): Promise<Proposal> {
+  if (p.status === "draft") throw new Error("Open the proposal for approvals first");
+  if (!OPEN_FOR_APPROVALS.includes(p.status)) {
+    throw new Error(`A proposal that is ${p.status} takes no more approvals`);
+  }
+  if (session.approvals.length !== p.chunks.length) {
+    throw new Error(
+      `This proposal has ${p.chunks.length} chunks and a session must approve all of them, but it holds ${session.approvals.length}`,
+    );
+  }
+  if (p.approvals.some((a) => a.signer === session.signer)) {
+    throw new Error(`The signer ${session.signer} has already approved this proposal`);
+  }
+  const records: ApprovalRecord[] = [];
+  for (let i = 0; i < p.chunks.length; i++) {
+    const chunk = p.chunks[i] as ChunkRecord;
+    const data = session.approvals[i] as ApprovalData;
+    if (approvalSignerId(data) !== session.signer) {
+      throw new Error("A session must be signed by one signer throughout");
+    }
+    if (chunk.state === "executed") {
+      throw new Error(
+        "Approvals are not added once a chunk has executed; the signer must approve all chunks together",
+      );
+    }
+    if (data.scheme === "smart") {
+      if (!isSmartChunk(chunk.signable))
+        throw new Error("A smart approval does not fit a classic chunk");
+      const check = await verifyApproval(chunk.signable, data.approval);
+      if (!check.valid)
+        throw new Error(`Chunk ${i + 1}: ${check.reason ?? "the approval is invalid"}`);
+    } else {
+      if (!isClassicChunk(chunk.signable))
+        throw new Error("A classic signature does not fit a smart chunk");
+      if (!verifyClassicSignature(chunk.signable, data.signature)) {
+        throw new Error(`Chunk ${i + 1}: the signature does not verify`);
+      }
+    }
+    const seen = seenIds(chunk, data, ctx.rules);
+    records.push({
+      chunk: i,
+      signer: session.signer,
+      data,
+      createdAt: ctx.now,
+      ...(ctx.ledger === undefined ? {} : { seenLedger: ctx.ledger }),
+      ...(seen === undefined ? {} : { seenSignerIds: seen }),
+    });
+  }
+  return { ...p, approvals: [...p.approvals, ...records] };
+}
+
+function seenIds(
+  chunk: ChunkRecord,
+  data: ApprovalData,
+  rules: readonly RuleView[] | undefined,
+): Record<string, number> | undefined {
+  if (data.scheme !== "smart" || !rules || !isSmartChunk(chunk.signable)) return undefined;
+  const id = signerId(approvalSigner(data.approval));
+  const out: Record<string, number> = {};
+  for (const ruleId of new Set(chunk.signable.ruleIds)) {
+    const rule = rules.find((r) => r.id === ruleId);
+    const at = rule?.signers.findIndex((s) => signerId(s) === id) ?? -1;
+    const registry = at >= 0 ? rule?.signerIds?.[at] : undefined;
+    if (registry !== undefined) out[String(ruleId)] = registry;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}

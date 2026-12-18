@@ -229,7 +229,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
           "governance-equal-to-payout",
           "warning",
           [g.id, p.id],
-          `The rule that changes the account ${ruleLabel(g)} needs the same ${gA} approvals as the payout rule ${ruleLabel(p)}. Governance should need more.`,
+          `The rule that changes the account ${ruleLabel(g)} needs the same ${gA} approvals as the payout rule ${ruleLabel(p)}. The same signers who approve payouts can therefore approve a call to the account's execute function, which moves any amount with no spending limit, so the spending limit only advises: it stops mistakes, not the signers. Governance should need more approvals than payouts.`,
         );
       }
     }
@@ -250,7 +250,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
         "governance-needs-everyone",
         "info",
         [g.id],
-        `Rule ${ruleLabel(g)} needs all ${need} of its signers. If one key is lost, no signer can be replaced; payouts are not affected.`,
+        `Rule ${ruleLabel(g)} needs all ${need} of its signers (strict governance, the default for three or four signers). Trade-off: if one key is lost, no signer can be replaced and no rule can change, while payouts continue under their own threshold. A smaller governance group would avoid that, but it would also let fewer people replace signers or move funds with no spending limit through execute.`,
       );
     }
   }

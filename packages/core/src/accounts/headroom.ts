@@ -253,3 +253,38 @@ export function checkPayoutFits(
     message: `This payout is ${fmt(total)} but only ${fmt(remaining)} of the ${fmt(headroom.limit)} limit is free right now, so it would stop partway.${wait}`,
   };
 }
+
+/** What a proposal spends under one rule, from the transfers its contexts authorize. */
+export interface RuleSpend {
+  readonly ruleId: number;
+  readonly token: string;
+  readonly amount: bigint;
+}
+
+/**
+ * Add up the token transfers out of the treasury that each rule authorizes, in tree
+ * order of the contexts. Only `transfer` from the treasury counts: that is what a
+ * spending limit policy meters.
+ */
+export function spendUnderRules(
+  contexts: readonly { contract: string; function: string; args: readonly xdr.ScVal[] }[],
+  ruleIds: readonly number[],
+  account: string,
+): RuleSpend[] {
+  const out = new Map<string, RuleSpend>();
+  contexts.forEach((c, i) => {
+    const ruleId = ruleIds[i];
+    if (ruleId === undefined || c.function !== "transfer" || c.args.length !== 3) return;
+    const from = c.args[0] ? scValToNative(c.args[0]) : undefined;
+    const amount = c.args[2] ? scValToNative(c.args[2]) : undefined;
+    if (from !== account || typeof amount !== "bigint") return;
+    const key = `${ruleId}:${c.contract}`;
+    const prior = out.get(key);
+    out.set(key, {
+      ruleId,
+      token: c.contract,
+      amount: (prior?.amount ?? 0n) + amount,
+    });
+  });
+  return [...out.values()];
+}

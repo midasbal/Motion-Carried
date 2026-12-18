@@ -125,6 +125,11 @@ test("governance must need more approvals than payouts, and payouts without a li
   assert.ok(
     codes(lintRules([equal, payout], ctx), "warning").includes("governance-equal-to-payout"),
   );
+  const equalText = lintRules([equal, payout], ctx).find(
+    (x) => x.code === "governance-equal-to-payout",
+  )?.message;
+  assert.match(equalText ?? "", /execute/);
+  assert.match(equalText ?? "", /spending limit only advises/);
   const unlimited = rule(2, "payout XLM", { kind: "call", contract: TOKEN }, [threshold(2)]);
   const f = lintRules([gov, unlimited], ctx);
   assert.deepEqual(codes(f, "error"), []);
@@ -222,6 +227,9 @@ test("governance that needs every signer is noted, and 4 signers get 3 and 4 by 
   const everyone = rule(1, "governance", { kind: "call", contract: ACCOUNT }, [threshold(4)]);
   const f = lintRules([everyone, payout], ctx);
   assert.ok(codes(f, "info").includes("governance-needs-everyone"));
+  const everyoneText = f.find((x) => x.code === "governance-needs-everyone")?.message ?? "";
+  assert.match(everyoneText, /one key is lost, no signer can be replaced and no rule can change/);
+  assert.match(everyoneText, /payouts continue/);
   assert.deepEqual(defaultThresholds(4), { payout: 3, governance: 4 });
   assert.deepEqual(defaultThresholds(5), { payout: 3, governance: 4 });
   assert.deepEqual(defaultThresholds(2), { payout: 2, governance: 2 });

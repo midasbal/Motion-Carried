@@ -32,6 +32,11 @@ export interface RuleView {
   /** Last ledger the rule is valid for, or null when it never expires. */
   readonly validUntil: number | null;
   readonly signers: readonly SignerRef[];
+  /**
+   * Registry ids of the signers, aligned with `signers`, as the account reports them. A signer
+   * that is removed and added again gets a new id, which is how a revived approval is noticed.
+   */
+  readonly signerIds?: readonly number[];
   readonly policies: readonly PolicyView[];
 }
 
@@ -146,6 +151,7 @@ export function decodeContextRule(value: xdr.ScVal, directory: PolicyDirectory):
     validUntil:
       n.valid_until === undefined || n.valid_until === null ? null : Number(n.valid_until),
     signers: (n.signers as unknown[]).map(decodeSigner),
+    ...(Array.isArray(n.signer_ids) ? { signerIds: (n.signer_ids as unknown[]).map(Number) } : {}),
     policies,
   };
 }

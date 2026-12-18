@@ -72,9 +72,10 @@ export class TemplateRefused extends Error {
  * - Governance (rules, signers, upgrades): one more than payouts, never more than N.
  *
  * N: payout / governance. 1: 1/1, 2: 2/2, 3: 2/3, 4: 3/4, 5: 3/4, 6: 4/5, 7: 4/5.
- * With one or two signers the two are equal and the linter warns. With three or four,
- * governance needs everyone, so one lost key freezes rule changes (payouts go on); the
- * linter says so as a note. Callers can set either threshold explicitly.
+ * With one or two signers the two are equal and the linter warns: the same signers can bypass
+ * the spending limit through the account's execute call, so the limit only advises. With three
+ * or four, governance needs everyone, so one lost key freezes rule changes while payouts go on;
+ * the linter states that trade-off as a note. Callers can set either threshold explicitly.
  */
 export function defaultThresholds(signerCount: number): { payout: number; governance: number } {
   const payout = Math.floor(signerCount / 2) + 1;
