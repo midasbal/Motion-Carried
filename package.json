@@ -22,6 +22,7 @@
     "format": "biome format --write .",
     "live:transfers": "tsc -b && node scripts/dist/live/transfers.js",
     "live:mixed": "tsc -b && node scripts/dist/live/mixed-signers.js",
+    "live:safe": "tsc -b && node scripts/dist/live/safe-treasury.js",
     "live:batch": "tsc -b && node scripts/dist/live/batch.js",
     "contracts:test": "cd contracts && cargo test",
     "fmt:contracts": "cd contracts && cargo fmt --check",

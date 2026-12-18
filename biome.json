@@ -1,7 +1,14 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!**/node_modules", "!contracts/**/target", "!**/*.tsbuildinfo"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/node_modules",
+      "!contracts/**/target",
+      "!contracts/**/test_snapshots",
+      "!**/*.tsbuildinfo"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

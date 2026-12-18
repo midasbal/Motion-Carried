@@ -21,6 +21,7 @@ Checks against the live Stellar testnet are separate scripts that fund throwaway
 ```
 npm run live:transfers # 2-of-3 payments: Ed25519 signers, delegated G signers, classic multisig
 npm run live:mixed     # one rule with both Ed25519 and delegated signers
+npm run live:safe      # safe treasury template: no Default rule, bypass attempts refused, headroom and recipient checks
 npm run live:batch     # batch payout contract measured through a real smart account
 ```
 

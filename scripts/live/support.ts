@@ -1,14 +1,19 @@
 import {
+  type Approval,
   address,
+  createHorizon,
   createRpc,
   i128,
   invokeAsSource,
+  loadClassicAccount,
   type NetworkConfig,
   newFundedKeypair,
+  type SmartProposal,
+  signEd25519,
   TESTNET,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
-import type { Keypair } from "@stellar/stellar-sdk";
+import { Account, type Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
 export const network: NetworkConfig = TESTNET;
 export const server = createRpc(network);
@@ -31,7 +36,13 @@ export function fail(claim: string, detail: string): void {
 /** Run a step, turning a thrown error into a FAIL line instead of stopping the script. */
 export async function step(claim: string, fn: () => Promise<string>): Promise<void> {
   try {
-    pass(claim, await fn());
+    try {
+      pass(claim, await fn());
+    } catch (e) {
+      // The public RPC drops a request now and then; one more try is fair, anything else is a real failure.
+      if (!/fetch failed/.test(String(e))) throw e;
+      pass(claim, await fn());
+    }
   } catch (e) {
     fail(claim, e instanceof Error ? e.message : String(e));
   }
@@ -89,4 +100,33 @@ export async function submitClassic(
       `rejected by the network: ${codes ? JSON.stringify(codes) : e instanceof Error ? e.message : String(e)}`,
     );
   }
+}
+
+/** An approver that signs every proposal with the first `count` keys, as separate parties would. */
+export function ed25519Approver(
+  keys: readonly Keypair[],
+  verifier: string,
+  count: number,
+): (proposal: SmartProposal) => Promise<Approval[]> {
+  return async (proposal) =>
+    keys.slice(0, count).map((k) => signEd25519(JSON.parse(JSON.stringify(proposal)), k, verifier));
+}
+
+/** Create plain accounts in one classic transaction so they can receive native tokens. */
+export async function createAccounts(
+  funder: Keypair,
+  accounts: readonly Keypair[],
+): Promise<string> {
+  const horizon = createHorizon(network);
+  const info = await loadClassicAccount(horizon, funder.publicKey());
+  const b = new TransactionBuilder(new Account(funder.publicKey(), info.sequence), {
+    fee: "10000",
+    networkPassphrase: network.passphrase,
+  });
+  for (const a of accounts) {
+    b.addOperation(Operation.createAccount({ destination: a.publicKey(), startingBalance: "2" }));
+  }
+  const tx = b.setTimeout(120).build();
+  tx.sign(funder);
+  return (await submitClassic(horizon, tx)).hash;
 }

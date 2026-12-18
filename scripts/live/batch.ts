@@ -1,41 +1,27 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  type Approval,
-  address,
+  batchRuleIds,
+  batchTransferCall,
   TESTNET_CONTRACTS as C,
-  createHorizon,
   deployContract,
-  deploySmartAccount,
+  draftBatchPayout,
   draftSmartProposal,
   type ExecutionRefused,
   ed25519Signer,
-  i128,
-  loadClassicAccount,
-  policiesMap,
+  type PayoutLine,
   prepareExecution,
-  type SignerRef,
-  scStruct,
-  signEd25519,
-  signerScVal,
-  spendingLimitParams,
+  type RuleView,
+  readAccountRules,
+  setupSafeTreasury,
   submitExecution,
-  sym,
-  thresholdParams,
+  TESTNET_POLICIES,
   uploadWasm,
-  vec,
-  voidVal,
 } from "@motion-carried/core";
+import { Keypair, StrKey, type xdr } from "@stellar/stellar-sdk";
 import {
-  Account,
-  Address,
-  Keypair,
-  Operation,
-  StrKey,
-  TransactionBuilder,
-  xdr,
-} from "@stellar/stellar-sdk";
-import {
+  createAccounts,
+  ed25519Approver,
   explorer,
   finish,
   funded,
@@ -43,13 +29,13 @@ import {
   sendNative,
   server,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
 
 /**
- * Batch payouts: a stateless batch contract paying many recipients, measured through a
- * real smart account with threshold-only and threshold-plus-spending-limit rules.
+ * Batch payouts: a stateless batch contract paying many recipients, measured through
+ * real smart accounts built from the safe template (no Default rule): one with a
+ * spending limit on the token rule, one with the threshold only.
  */
 const wasmPath = fileURLToPath(
   new URL(
@@ -57,28 +43,17 @@ const wasmPath = fileURLToPath(
     import.meta.url,
   ),
 );
-const SIZES = [1, 5, 8, 10, 11, 12, 13, 15, 16, 20];
+const SIZES = [1, 5, 8, 10, 11, 12, 13, 15, 16];
 const PAYEE_AMOUNT = XLM / 2n;
 
 const funder = await funded();
-const signers = [Keypair.random(), Keypair.random(), Keypair.random()];
-const refs: SignerRef[] = signers.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
+const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
+const signers = keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
+const approve2 = ed25519Approver(keys, C.ed25519Verifier, 2);
+const approve3 = ed25519Approver(keys, C.ed25519Verifier, 3);
+const sourceAccount = funder.publicKey();
 
-let account = "";
 let batch = "";
-await step("deploy the treasury account (2-of-3, threshold on the Default rule)", async () => {
-  const d = await deploySmartAccount(server, network, funder, {
-    wasmHash: C.accountWasmHash,
-    signers: refs,
-    policies: [{ policy: C.thresholdPolicy, params: thresholdParams(2) }],
-  });
-  account = d.account;
-  return `${account} ${explorer(d.outcome.hash)}`;
-});
-await step("fund the account with 3000 XLM", async () =>
-  explorer(await sendNative(funder, account, 3000n * XLM)),
-);
-
 await step("upload and deploy the batch contract (no constructor, no admin)", async () => {
   const wasm = readFileSync(wasmPath);
   const up = await uploadWasm(server, network, funder, wasm);
@@ -87,107 +62,81 @@ await step("upload and deploy the batch contract (no constructor, no admin)", as
   return `${batch} wasm ${up.wasmHash.slice(0, 16)} (${wasm.length} bytes) ${explorer(dep.outcome.hash)}`;
 });
 
-const sign2 = (p: Parameters<typeof signEd25519>[0]): Approval[] => [
-  signEd25519(p, signers[0] as Keypair, C.ed25519Verifier),
-  signEd25519(p, signers[1] as Keypair, C.ed25519Verifier),
-];
-
-/** Self-authorized rule creation, signed by two signers under the Default rule. */
-async function addRule(
-  name: string,
-  policies: { policy: string; params: xdr.ScVal }[],
-): Promise<number> {
-  const args = [
-    vec([sym("CallContract"), address(C.nativeAsset)]),
-    xdr.ScVal.scvString(name),
-    voidVal(),
-    vec(refs.map(signerScVal)),
-    policiesMap(policies),
-  ];
-  const { proposal } = await draftSmartProposal(server, network, {
-    account,
-    call: { contract: account, function: "add_context_rule", args },
-    ruleIds: 0,
-    sourceAccount: funder.publicKey(),
-  });
-  const ready = await prepareExecution(server, proposal, sign2(proposal), {
-    payer: funder.publicKey(),
-  });
-  const out = await submitExecution(server, ready, funder);
-  if (out.status !== "SUCCESS") throw new Error(`rule creation failed ${out.hash}`);
-  const rv = out.returnValue;
-  const entry =
-    rv?.type === "scvMap"
-      ? rv.map?.find(
-          (kv) => kv.key.type === "scvSymbol" && Buffer.from(kv.key.sym.bytes).toString() === "id",
-        )
-      : undefined;
-  if (entry?.val.type !== "scvU32") throw new Error("the rule creation returned no id");
-  console.log(`     ${name}: rule id ${entry.val.u32} ${explorer(out.hash)}`);
-  return entry.val.u32;
+interface Treasury {
+  readonly label: string;
+  account: string;
+  batchRule: number;
+  payoutRule: number;
 }
+const treasuries: Treasury[] = [
+  { label: "A limit", account: "", batchRule: 0, payoutRule: 0 },
+  { label: "B plain", account: "", batchRule: 0, payoutRule: 0 },
+];
+for (const t of treasuries) {
+  await step(
+    `set up treasury ${t.label} from the safe template and fund it with 3000 XLM`,
+    async () => {
+      const r = await setupSafeTreasury(server, network, {
+        template: {
+          signers,
+          tokens: [
+            {
+              contract: C.nativeAsset,
+              label: "XLM",
+              limit: t.label === "A limit" ? 1000n * XLM : null,
+            },
+          ],
+          batchContract: batch,
+        },
+        deployer: funder,
+        approve: approve3,
+      });
+      t.account = r.account;
+      const rules: RuleView[] = await readAccountRules(
+        server,
+        network,
+        TESTNET_POLICIES,
+        t.account,
+        sourceAccount,
+      );
+      t.batchRule = (rules.find((x) => x.name === "batch") as RuleView).id;
+      t.payoutRule = (rules.find((x) => x.name === "payout XLM") as RuleView).id;
+      const fundTx = await sendNative(funder, t.account, 3000n * XLM);
+      return `${t.account} rules: batch ${t.batchRule}, payout ${t.payoutRule}, no Default; funded ${explorer(fundTx)}`;
+    },
+  );
+}
+if (treasuries.some((t) => !t.account)) finish("batch payouts");
 
-let limitRule = 0;
-let plainRule = 0;
-await step(
-  "add rule A (token transfers: threshold 2 plus spending limit 1000 XLM per day)",
-  async () => {
-    limitRule = await addRule("payouts limited", [
-      { policy: C.thresholdPolicy, params: thresholdParams(2) },
-      { policy: C.spendingLimitPolicy, params: spendingLimitParams(1000n * XLM, 17_280) },
-    ]);
-    return `id ${limitRule}`;
-  },
-);
-await step("add rule B (token transfers: threshold 2 only)", async () => {
-  plainRule = await addRule("payouts plain", [
-    { policy: C.thresholdPolicy, params: thresholdParams(2) },
-  ]);
-  return `id ${plainRule}`;
-});
-
-// Recipients: 20 existing G accounts, then M and W variants of existing addresses.
-const horizon = createHorizon(network);
+// Recipients: existing accounts, plus an M address over one of them and a W address over a contract that is not ours.
 const gs = Array.from({ length: 20 }, () => Keypair.random());
-const gAt = (i: number): Keypair => gs[i % gs.length] as Keypair;
-await step("create 20 recipient accounts in one classic transaction", async () => {
-  const info = await loadClassicAccount(horizon, funder.publicKey());
-  const b = new TransactionBuilder(new Account(funder.publicKey(), info.sequence), {
-    fee: "10000",
-    networkPassphrase: network.passphrase,
-  });
-  for (const g of gs)
-    b.addOperation(Operation.createAccount({ destination: g.publicKey(), startingBalance: "2" }));
-  const tx = b.setTimeout(120).build();
-  tx.sign(funder);
-  return explorer((await submitClassic(horizon, tx)).hash);
-});
-
-const muxId = (id: bigint) => {
+await step("create 20 recipient accounts in one classic transaction", async () =>
+  explorer(await createAccounts(funder, gs)),
+);
+const muxId = (id: bigint): Buffer => {
   const b = Buffer.alloc(8);
   b.writeBigUInt64BE(id);
   return b;
 };
-const m = Address.fromString(
-  StrKey.encodeMed25519PublicKey(Buffer.concat([gs[0]?.rawPublicKey() as Buffer, muxId(4242n)])),
+const m = StrKey.encodeMed25519PublicKey(
+  Buffer.concat([gs[0]?.rawPublicKey() as Buffer, muxId(4242n)]),
 );
-const w = Address.fromString(
-  StrKey.encodeMuxedContract(Buffer.concat([StrKey.decodeContract(batch), muxId(77n)])),
+const w = StrKey.encodeMuxedContract(
+  Buffer.concat([StrKey.decodeContract(C.ed25519Verifier), muxId(77n)]),
 );
-const c = Address.fromString(batch);
-const recipientVals = (n: number): xdr.ScVal[] =>
-  Array.from({ length: n }, (_, i) => {
-    if (i === 0) return m.toScVal(); // M: muxed account
-    if (i === 1) return w.toScVal(); // W: muxed contract
-    if (i === 2) return c.toScVal(); // C: contract
-    return address(gAt(i).publicKey()); // G (reused past 20, which does not change the cost model)
-  });
-console.log(
-  `     recipients include M ${m.toString().slice(0, 12)}..., W ${w.toString().slice(0, 12)}..., C ${c.toString().slice(0, 12)}...`,
-);
-
-const payments = (n: number, amount = PAYEE_AMOUNT): xdr.ScVal =>
-  vec(recipientVals(n).map((to) => scStruct({ to, amount: i128(amount) })));
+const lines = (n: number, amount: bigint = PAYEE_AMOUNT): PayoutLine[] =>
+  Array.from({ length: n }, (_, i) => ({
+    to:
+      i === 0
+        ? m
+        : i === 1
+          ? w
+          : i === 2
+            ? C.ed25519Verifier
+            : (gs[i % gs.length] as Keypair).publicKey(),
+    amount,
+  }));
+console.log("     recipients include an M, a W and a C address (a contract that is not ours)");
 
 interface Row {
   rule: string;
@@ -206,27 +155,25 @@ interface Row {
 const rows: Row[] = [];
 
 async function measure(
-  label: string,
-  rule: number,
+  t: Treasury,
   n: number,
   submit: boolean,
-  amount = PAYEE_AMOUNT,
+  amount: bigint = PAYEE_AMOUNT,
   retry = true,
 ): Promise<Row> {
-  const row: Row = { rule: label, n, ok: false };
+  const row: Row = { rule: t.label, n, ok: false };
   try {
-    const { proposal } = await draftSmartProposal(server, network, {
-      account,
-      call: {
-        contract: batch,
-        function: "batch_transfer",
-        args: [address(C.nativeAsset), address(account), payments(n, amount)],
-      },
-      ruleIds: [0, ...Array<number>(n).fill(rule)],
-      sourceAccount: funder.publicKey(),
+    const { proposal } = await draftBatchPayout(server, network, {
+      account: t.account,
+      token: C.nativeAsset,
+      batch,
+      lines: lines(n, amount),
+      batchRuleId: t.batchRule,
+      payoutRuleId: t.payoutRule,
+      sourceAccount,
     });
-    const ready = await prepareExecution(server, proposal, sign2(proposal), {
-      payer: funder.publicKey(),
+    const ready = await prepareExecution(server, proposal, await approve2(proposal), {
+      payer: sourceAccount,
     });
     Object.assign(row, {
       ok: true,
@@ -253,74 +200,78 @@ async function measure(
     }
   } catch (e) {
     const err = e as ExecutionRefused;
-    if (/fetch failed/.test(err.message) && retry)
-      return measure(label, rule, n, submit, amount, false);
-    const where = err.detail ? "" : ` @ ${String(err.stack).split("\n")[1]?.trim()}`;
-    row.why = `${err.message}${err.detail ? ` | ${err.detail}` : where}`.slice(0, 400);
+    if (/fetch failed/.test(err.message) && retry) return measure(t, n, submit, amount, false);
+    row.why = `${err.message}${err.detail ? ` | ${err.detail}` : ""}`.slice(0, 400);
   }
   rows.push(row);
   console.log(
-    `     ${label} N=${n}: ${row.ok ? `ok instr ${row.instructions} entries ${row.readEntries}/${row.writeEntries} writeBytes ${row.writeBytes} events ${row.eventBytes}${row.chainEventBytes !== undefined ? ` (chain ${row.chainEventBytes})` : ""} fee ${row.fee}${row.tx ? ` ${explorer(row.tx)}` : ""}` : `FAILED ${row.why}`}`,
+    `     ${t.label} N=${n}: ${row.ok ? `ok instr ${row.instructions} entries ${row.readEntries}/${row.writeEntries} writeBytes ${row.writeBytes} events ${row.eventBytes}${row.chainEventBytes !== undefined ? ` (chain ${row.chainEventBytes})` : ""} fee ${row.fee}${row.tx ? ` ${explorer(row.tx)}` : ""}` : `FAILED ${row.why}`}`,
   );
   return row;
 }
 
 await step("measurement sweep (simulation of the exact signed transaction)", async () => {
-  for (const [label, rule] of [
-    ["A limit", limitRule],
-    ["B plain", plainRule],
-  ] as const) {
-    for (const n of SIZES) await measure(label, rule, n, false);
-  }
+  for (const t of treasuries) for (const n of SIZES) await measure(t, n, false);
   return `${rows.length} measurements`;
 });
 
-await step("on chain: N=5 with each rule, and the largest passing N for each", async () => {
+await step("on chain: N=5 with each treasury, and the largest passing N for each", async () => {
   const hashes: string[] = [];
-  for (const [label, rule] of [
-    ["A limit", limitRule],
-    ["B plain", plainRule],
-  ] as const) {
-    const passing = rows.filter((r) => r.rule === label && r.ok).map((r) => r.n);
-    const targets = [...new Set([5, Math.max(...passing)])];
-    for (const n of targets) {
-      const r = await measure(label, rule, n, true);
-      if (!r.ok) throw new Error(`${label} N=${n} did not succeed: ${r.why}`);
-      hashes.push(`${label} N=${n} ${explorer(r.tx ?? "")}`);
+  for (const t of treasuries) {
+    const passing = rows.filter((r) => r.rule === t.label && r.ok).map((r) => r.n);
+    for (const n of [...new Set([5, Math.max(...passing)])]) {
+      const r = await measure(t, n, true);
+      if (!r.ok) throw new Error(`${t.label} N=${n} did not succeed: ${r.why}`);
+      hashes.push(`${t.label} N=${n} ${explorer(r.tx ?? "")}`);
     }
   }
   return hashes.join("; ");
 });
 
 await step(
-  "an over-limit payment in the middle of a batch is refused by the spending limit (3221)",
+  "an over-limit batch is refused by the spending limit (3 x 400 XLM against 1000 XLM)",
   async () => {
-    const r = await measure("A limit over", limitRule, 3, false, 400n * XLM);
+    const t = treasuries[0] as Treasury;
+    const r = await measure(t, 3, false, 400n * XLM);
     if (r.ok) throw new Error("the over-limit batch was accepted");
     if (!/spending limit/i.test(r.why ?? ""))
       throw new Error(`refused for another reason: ${r.why}`);
-    return r.why?.slice(0, 160) ?? "";
+    return r.why?.slice(0, 120) ?? "";
   },
 );
 
 await step("an empty batch and an oversized batch are refused by the contract", async () => {
+  const t = treasuries[0] as Treasury;
   const outcomes: string[] = [];
   for (const n of [0, 51]) {
-    const r = await measure("A limit edge", limitRule, n, false);
-    outcomes.push(`N=${n}: ${r.ok ? "accepted" : "refused"}`);
-    if (r.ok) throw new Error(`N=${n} was accepted`);
+    try {
+      const { proposal } = await draftSmartProposal(server, network, {
+        account: t.account,
+        call: batchTransferCall(batch, C.nativeAsset, t.account, lines(n)),
+        ruleIds: batchRuleIds(t.batchRule, t.payoutRule, n),
+        sourceAccount,
+      });
+      await prepareExecution(server, proposal, await approve2(proposal), { payer: sourceAccount });
+      throw new Error(`N=${n} was accepted`);
+    } catch (e) {
+      const text = String((e as Error).message);
+      if (/was accepted/.test(text)) throw e;
+      outcomes.push(
+        `N=${n}: refused (${/Contract error (\d+)/.exec(text)?.[0] ?? text.slice(0, 60)})`,
+      );
+    }
   }
   return outcomes.join(", ");
 });
 
 console.log("\nTABLE");
 console.log(
-  "| rule | N | instructions | footprint (read/write entries) | write bytes | event bytes | resource fee (stroops) | result |",
+  "| treasury | N | instructions | footprint (read/write entries) | write bytes | event bytes | resource fee (stroops) | result |",
 );
 console.log("|---|---|---|---|---|---|---|---|");
 for (const r of rows) {
   console.log(
-    `| ${r.rule} | ${r.n} | ${r.instructions ?? "-"} | ${r.ok ? `${r.readEntries}/${r.writeEntries}` : "-"} | ${r.writeBytes ?? "-"} | ${r.eventBytes ?? "-"} | ${r.fee ?? "-"} | ${r.ok ? `ok${r.tx ? ` ${r.tx}` : ""}` : `fails: ${r.why?.slice(0, 140)}`} |`,
+    `| ${r.rule} | ${r.n} | ${r.instructions ?? "-"} | ${r.ok ? `${r.readEntries}/${r.writeEntries}` : "-"} | ${r.writeBytes ?? "-"} | ${r.eventBytes ?? "-"} | ${r.fee ?? "-"} | ${r.ok ? `ok${r.tx ? ` ${r.tx}` : ""}` : `fails: ${r.why?.slice(0, 100)}`} |`,
   );
 }
 finish("batch payouts");
