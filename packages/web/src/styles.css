@@ -1,0 +1,81 @@
+:root {
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #111;
+  background: #fff;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+}
+h1 {
+  margin: 0 0 0.5rem;
+}
+h2 {
+  margin: 2rem 0 0.5rem;
+  font-size: 1.2rem;
+}
+button {
+  font: inherit;
+  padding: 0.4rem 0.8rem;
+  margin: 0.2rem 0.4rem 0.2rem 0;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+code,
+pre {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: #f4f4f4;
+  padding: 0.5rem;
+  margin: 0.3rem 0;
+}
+.note {
+  color: #555;
+}
+.banner {
+  background: #fff3cd;
+  border: 1px solid #e0c36a;
+  padding: 0.6rem 0.8rem;
+  margin-bottom: 1rem;
+}
+.warn {
+  background: #fde8e8;
+  border: 1px solid #d99;
+  padding: 0.5rem 0.8rem;
+  margin: 0.5rem 0;
+}
+.step {
+  border-top: 1px solid #ddd;
+  margin-top: 1rem;
+}
+.card {
+  border: 1px solid #ccc;
+  padding: 0.5rem 0.8rem;
+  margin: 0.5rem 0;
+}
+.log {
+  margin: 0.2rem 0;
+  font-size: 0.9rem;
+}
+.pass {
+  color: #0a6b1f;
+}
+.fail {
+  color: #a11;
+}
+.prompt {
+  border: 2px solid #335;
+  padding: 0.6rem 0.8rem;
+  margin: 0.8rem 0;
+}

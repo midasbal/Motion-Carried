@@ -10,7 +10,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.12 <25"
   },
   "workspaces": [
     "packages/*"
@@ -18,12 +18,16 @@
   "scripts": {
     "build": "tsc -b",
     "test": "tsc -b && node --test \"packages/*/dist/**/*.test.js\"",
+    "dev:web": "tsc -b && npm run dev -w @motion-carried/web",
+    "build:web": "tsc -b && npm run build -w @motion-carried/web",
     "lint": "biome check .",
     "format": "biome format --write .",
     "live:transfers": "tsc -b && node scripts/dist/live/transfers.js",
     "live:mixed": "tsc -b && node scripts/dist/live/mixed-signers.js",
     "live:safe": "tsc -b && node scripts/dist/live/safe-treasury.js",
+    "live:wallet": "tsc -b && node scripts/dist/live/wallet-signing.js",
     "live:batch": "tsc -b && node scripts/dist/live/batch.js",
+    "live:browser": "tsc -b && node scripts/dist/live/lab-browser.js",
     "contracts:test": "cd contracts && cargo test",
     "fmt:contracts": "cd contracts && cargo fmt --check",
     "contracts:build": "cd contracts && stellar contract build"

@@ -16,6 +16,9 @@ target/
 contracts/**/target/
 contracts/**/test_snapshots/
 
+# hosting
+.vercel/
+
 # editors and OS
 .DS_Store
 .idea/

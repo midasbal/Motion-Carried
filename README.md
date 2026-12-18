@@ -25,8 +25,17 @@ npm run live:safe      # safe treasury template: no Default rule, bypass attempt
 npm run live:batch     # batch payout contract measured through a real smart account
 ```
 
+The web app (Vite and React) is in `packages/web`:
+
+```
+npm run dev:web        # local dev server on http://localhost:5173
+npm run build:web      # typecheck and production build into packages/web/dist
+```
+
+It deploys to Vercel from the repository root using `vercel.json`. Two developer pages under `/lab` verify passkey and wallet signing in real browsers; build with `VITE_LAB=off` to leave them out. `npm run live:browser` runs the passkey page in headless Chromium with a virtual authenticator (set `CHROME_PATH`).
+
 Layout: `packages/core` (signing library), `packages/cli`, `packages/pool`, `packages/indexer`, `packages/web`, `contracts/batch`, `scripts/live`.
 
 ## Mocks
 
-The product code contains none. Unit tests use data recorded from real testnet transactions, with two stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). Everything that needs the network is a live script, not a test.
+The product code contains none. Unit tests use data recorded from real testnet transactions, with stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), the browser check script drives Chromium's virtual authenticator (a software key store, because a headless machine has no platform authenticator), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). Everything that needs the network is a live script, not a test.

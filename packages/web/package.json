@@ -2,5 +2,24 @@
   "name": "@motion-carried/web",
   "version": "0.0.0",
   "private": true,
-  "description": "Web app (not built yet)."
+  "type": "module",
+  "description": "Web app for Motion Carried.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -p . --noEmit",
+    "build": "tsc -p . --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@motion-carried/core": "0.0.0",
+    "@stellar/varial-sdk": "7.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "vite": "8.4.4"
+  }
 }
