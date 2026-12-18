@@ -356,6 +356,39 @@ export async function verifyApproval(
 }
 
 /**
+ * For a delegated approval of a classic account (a G address), whether the keys that signed reach
+ * that account's MEDIUM threshold as of the given account record. Returns a plain sentence when
+ * they do not, and undefined when they do or when the approval is not a classic multisig delegate.
+ * Used at revalidation, where the account may have changed since the approval was made.
+ */
+export function classicDelegateShortfall(
+  a: DelegatedApproval,
+  account: ClassicAccountInfo,
+): string | undefined {
+  if (!a.address.startsWith("G")) return undefined;
+  if (account.id !== a.address) return "The classic account record is for another account";
+  let sigs: { publicKey: Uint8Array; signature: Uint8Array }[];
+  try {
+    const cred = addressCredentials(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry)));
+    if (!cred) return undefined;
+    sigs = readKeySignatures(cred.signature);
+  } catch {
+    return undefined;
+  }
+  let weight = 0;
+  for (const s of sigs) {
+    const key = keypairFromRaw(s.publicKey).publicKey();
+    const signer = account.signers.find((x) => x.key === key && x.type === "ed25519_public_key");
+    if (!signer) return `The key ${key} is no longer a signer of ${a.address}`;
+    weight += signer.weight;
+  }
+  if (weight < account.thresholds.medium) {
+    return `The keys carry a weight of ${weight}, below the medium threshold of ${account.thresholds.medium} that ${a.address} needs now`;
+  }
+  return undefined;
+}
+
+/**
  * Account entry (signed with the AuthPayload) plus one nested entry per delegated
  * approval. Throws if two approvals belong to the same signer or any approval is invalid.
  */

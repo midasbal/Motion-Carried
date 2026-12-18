@@ -105,3 +105,14 @@ test("a contract error code is matched exactly", () => {
   assert.equal(contractCodeOf("Error(Contract, #3000)"), 3000);
   assert.equal(contractCodeOf("some other failure #3000"), undefined);
 });
+
+test("a refusal from a classic signer account with no contract named reads as too few signatures", () => {
+  const e = explainError("HostError: Error(Auth, InvalidAction)\n\nError(Contract, #5)");
+  assert.equal(e.name, "ClassicSignaturesTooLight");
+  assert.match(e.message, /medium threshold/);
+  // Raised by a named contract, the same number is not claimed to be this.
+  const other = explainError(
+    "Error(Contract, #5) raised by CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F",
+  );
+  assert.equal(other.name, "Unknown");
+});

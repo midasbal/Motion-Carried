@@ -210,14 +210,27 @@ await step(
   },
 );
 
+/** With POOL_URL set, the script talks to a pool that is already running (a hosted one) instead of starting its own. */
+const hosted = process.env.POOL_URL?.replace(/\/+$/, "");
 let pool!: Started;
 const db1 = join(scratch, "pool-one.sqlite");
-await step("the pool starts with no configuration beyond a database file and a port", async () => {
-  pool = await startPool(db1);
-  const h = await new PoolClient({ baseUrl: pool.url }).health();
-  if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
-  return `${pool.url}, store ${h.store}, ledger ${h.ledger}, ${h.proposals} proposals`;
-});
+await step(
+  hosted
+    ? "the hosted pool answers health on testnet"
+    : "the pool starts with no configuration beyond a database file and a port",
+  async () => {
+    if (hosted) {
+      const dummy = spawn(process.execPath, ["-e", "setInterval(()=>{},1e6)"], { stdio: "ignore" });
+      children.push(dummy);
+      pool = { proc: dummy, url: hosted, port: 0 };
+    } else {
+      pool = await startPool(db1);
+    }
+    const h = await new PoolClient({ baseUrl: pool.url }).health();
+    if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
+    return `${pool.url}, store ${h.store}, ledger ${h.ledger}, ${h.proposals} proposals`;
+  },
+);
 
 // ------------------------------------------------------------------ smart flow
 
@@ -268,16 +281,17 @@ await step(
   },
 );
 
-await step(
-  "restart: the pool is stopped and started again on its database, nothing is lost",
-  async () => {
-    await stopPool(pool);
-    pool = await startPool(db1, pool.port);
-    const r = ok(await agent("inspect", { pool: pool.url, id }));
-    if (r.approvers !== 1) throw new Error(`expected 1 approver, found ${r.approvers}`);
-    return `proposal ${short(id)} still there with ${r.approvers} approval, status ${r.status}`;
-  },
-);
+if (!hosted)
+  await step(
+    "restart: the pool is stopped and started again on its database, nothing is lost",
+    async () => {
+      await stopPool(pool);
+      pool = await startPool(db1, pool.port);
+      const r = ok(await agent("inspect", { pool: pool.url, id }));
+      if (r.approvers !== 1) throw new Error(`expected 1 approver, found ${r.approvers}`);
+      return `proposal ${short(id)} still there with ${r.approvers} approval, status ${r.status}`;
+    },
+  );
 
 await step("3b. a forged approval is refused at input", async () => {
   const r = await agent("approve", { pool: pool.url, id, forge: true }, secret(c));

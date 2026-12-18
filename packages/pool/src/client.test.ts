@@ -41,7 +41,11 @@ function boot(
   return {
     world,
     pool,
-    client: new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool, mutate) }),
+    client: new PoolClient({
+      baseUrl: "http://pool.test",
+      fetch: wire(pool, mutate),
+      chain: false,
+    }),
   };
 }
 
@@ -318,7 +322,7 @@ test("the client refuses a pool that goes back to an older version, and a paymen
   const { proposal, draft } = world.smartDraft();
   const [a, b, c] = world.keys;
   assert.ok(a && b && c);
-  const plain = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool) });
+  const plain = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool), chain: false });
   await plain.create(draft, world.proof(proposal, a));
   const second = await plain.postApprovals(proposal.id, world.smartSession(proposal, b));
 

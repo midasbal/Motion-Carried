@@ -321,6 +321,28 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
     }
   }
 
+  // A rule with no limit that can call a token contract can call approve there. The spending limit
+  // policy only watches transfers, so an approved spender then moves funds with transfer_from and no limit.
+  for (const r of active) {
+    if (hasLimit(r)) continue;
+    const reachesToken =
+      r.scope.kind === "default" ||
+      (r.scope.kind === "call" &&
+        r.scope.contract !== ctx.account &&
+        !batches.has(r.scope.contract));
+    if (!reachesToken) continue;
+    add(
+      "unlimited-rule-can-approve",
+      "warning",
+      [r.id],
+      `Rule ${ruleLabel(r)} has no spending limit and ${
+        r.scope.kind === "default"
+          ? "can call any contract, including a token"
+          : "can call a token contract"
+      }, so its signers can approve a spender, which bypasses every spending limit: the spender then moves funds with transfer_from and the limit never sees it.`,
+    );
+  }
+
   // Payout rules without a limit.
   for (const p of payouts) {
     if (!hasLimit(p)) {

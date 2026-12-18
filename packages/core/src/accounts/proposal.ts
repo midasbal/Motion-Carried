@@ -127,6 +127,8 @@ export interface DraftParams {
   readonly sourceAccount: string;
   /** Skip the ledger lookup when the caller already knows the account code. */
   readonly wasmHash?: string;
+  /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
+  readonly batchContracts?: readonly string[];
 }
 
 export interface DraftResult {
@@ -168,7 +170,9 @@ export async function draftSmartProposal(
     .build();
   const sim = await server.simulateTransaction(tx, undefined, "record", true);
   if ("error" in sim) {
-    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
+    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error, {
+      batchContracts: params.batchContracts ?? [],
+    });
     throw new Error(`The call cannot be simulated: ${why.message}`);
   }
   const mine = (sim.result?.auth ?? []).filter((e) => {

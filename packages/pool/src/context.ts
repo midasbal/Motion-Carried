@@ -7,7 +7,7 @@ import {
 } from "@motion-carried/core";
 import type { PoolChain } from "./chain.js";
 import { RateLimiter } from "./limits.js";
-import { fail } from "./respond.js";
+import { DEFAULT_ALLOWED_ORIGINS, fail } from "./respond.js";
 import { type PoolStore, StoreConflict, type StoredProposal } from "./store.js";
 
 export interface RuntimeLimits {
@@ -50,6 +50,15 @@ export interface PoolOptions {
    * entries a client forges on the left are never believed.
    */
   readonly trustedProxyHops?: number;
+  /**
+   * Name of a header the hosting edge sets to the one client address (x-real-ip on Railway). It is
+   * used before X-Forwarded-For. Set it only where the edge overwrites any copy a client sends.
+   */
+  readonly clientIpHeader?: string;
+  /** Origins that may send writes from a browser. Reads are open to every origin. */
+  readonly allowedOrigins?: readonly string[];
+  /** Include the forwarding headers the pool received in the health answer (for checking a proxy setup). */
+  readonly debugHeaders?: boolean;
   readonly limits?: Partial<RuntimeLimits>;
   /** A proposal that ended without any approval is deleted this long after its last change. */
   readonly retentionSeconds?: number;
@@ -68,6 +77,9 @@ export interface PoolContext {
   readonly lim: RuntimeLimits;
   readonly retention: number;
   readonly trustedHops: number;
+  readonly clientIpHeader: string | undefined;
+  readonly allowedOrigins: readonly string[];
+  readonly debugHeaders: boolean;
   readonly limiters: {
     readonly writes: RateLimiter;
     readonly reads: RateLimiter;
@@ -90,6 +102,9 @@ export function makeContext(opts: PoolOptions): PoolContext {
     lim,
     retention: opts.retentionSeconds ?? 30 * 24 * 3600,
     trustedHops: opts.trustedProxyHops ?? 0,
+    clientIpHeader: opts.clientIpHeader?.toLowerCase(),
+    allowedOrigins: opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS,
+    debugHeaders: opts.debugHeaders ?? false,
     limiters: {
       writes: new RateLimiter(lim.writesPerIpPerMinute, 60, now),
       reads: new RateLimiter(lim.readsPerIpPerMinute, 60, now),

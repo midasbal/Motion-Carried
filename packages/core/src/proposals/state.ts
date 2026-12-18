@@ -3,6 +3,7 @@ import { type Headroom, readHeadroom, type UnitFormat } from "../accounts/headro
 import { hasLimit, type PolicyDirectory, readAccountRules } from "../accounts/rules.js";
 import { fetchContractWasmHash } from "../chain.js";
 import { loadClassicAccount } from "../classic/account.js";
+import type { ClassicAccountInfo } from "../classic/threshold.js";
 import type { NetworkConfig } from "../network.js";
 import type { ClassicState, SmartState } from "./revalidate.js";
 
@@ -16,7 +17,11 @@ export async function readSmartState(
   account: string,
   source: string,
   directory: PolicyDirectory,
-  opts: { readonly units?: Readonly<Record<string, UnitFormat>> },
+  opts: {
+    readonly units?: Readonly<Record<string, UnitFormat>>;
+    /** With Horizon, classic accounts used as Delegated signers are read too, so their thresholds can be rechecked. */
+    readonly horizon?: Horizon.Server;
+  },
 ): Promise<SmartState> {
   const [ledger, wasmHash, rules] = await Promise.all([
     server.getLatestLedger().then((l) => l.sequence),
@@ -35,7 +40,28 @@ export async function readSmartState(
       source,
     });
   }
-  return { ledger, wasmHash, rules, headroom, ...(opts.units ? { units: opts.units } : {}) };
+  const delegateAccounts: Record<string, ClassicAccountInfo> = {};
+  if (opts.horizon) {
+    const addresses = new Set<string>();
+    for (const rule of rules)
+      for (const s of rule.signers)
+        if (s.kind === "delegated" && s.address.startsWith("G")) addresses.add(s.address);
+    for (const address of addresses) {
+      try {
+        delegateAccounts[address] = await loadClassicAccount(opts.horizon, address);
+      } catch {
+        // An account that cannot be read is simply not rechecked; the enforcing simulation still decides.
+      }
+    }
+  }
+  return {
+    ledger,
+    wasmHash,
+    rules,
+    headroom,
+    ...(opts.units ? { units: opts.units } : {}),
+    ...(Object.keys(delegateAccounts).length > 0 ? { delegateAccounts } : {}),
+  };
 }
 
 /** Read a classic treasury's current state. */

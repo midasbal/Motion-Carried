@@ -35,7 +35,7 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
   version: s.version,
 });
 
-export async function health(ctx: PoolContext): Promise<Response> {
+export async function health(ctx: PoolContext, req: Request, client: string): Promise<Response> {
   const stats = await ctx.store.stats();
   let ledger: number | undefined;
   try {
@@ -51,6 +51,15 @@ export async function health(ctx: PoolContext): Promise<Response> {
     proposals: stats.proposals,
     open: stats.open,
     serverTime: ctx.now(),
+    client,
+    ...(ctx.debugHeaders
+      ? {
+          forwarded: {
+            "x-forwarded-for": req.headers.get("x-forwarded-for") ?? "",
+            "x-real-ip": req.headers.get("x-real-ip") ?? "",
+          },
+        }
+      : {}),
   };
   return reply(200, out);
 }

@@ -376,6 +376,12 @@ export function contractCodeOf(text: string): number | undefined {
   return c?.[1] === undefined ? undefined : Number(c[1]);
 }
 
+/**
+ * The code the network's built-in account check reports, with no contract named, when a classic
+ * account used as a Delegated signer is not satisfied (observed: an under-threshold set of keys).
+ */
+const HOST_ACCOUNT_AUTH_CODE = 5;
+
 export interface ExplainOptions {
   /** Batch payout contracts of the treasury; codes 1 to 3 raised by one of them are named as batch codes. */
   readonly batchContracts?: readonly string[];
@@ -416,6 +422,16 @@ export function explainError(text: string, opts: ExplainOptions = {}): Explained
           message: `Contract error ${code} raised by ${raisedBy}. The batch payout contract uses this code for "${batch.name}": ${batch.message} Check that the contract is the treasury's batch contract; other contracts use this code for other errors.`,
         };
       }
+    }
+    if (code === HOST_ACCOUNT_AUTH_CODE && raisedBy === undefined) {
+      return {
+        kind: "contract",
+        code,
+        name: "ClassicSignaturesTooLight",
+        origin: "network",
+        message:
+          "A classic account used as a signer was refused: the keys that signed for it do not reach its medium threshold, or a key is not one of its signers. Collect enough signatures for that account, or check its signers and thresholds.",
+      };
     }
     return {
       kind: "contract",

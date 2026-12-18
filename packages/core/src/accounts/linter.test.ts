@@ -377,3 +377,31 @@ test("a setup that stops after deployment names the account and keeps the cause"
   );
   assert.doesNotMatch(late.message, /still in place/);
 });
+
+test("a rule without a limit that can call a token is flagged for approve, and the safe template makes none", () => {
+  const plain = rule(4, "payout plain", { kind: "call", contract: TOKEN }, [threshold(2)]);
+  const f = lintRules([gov, plain], ctx);
+  const hit = f.find((x) => x.code === "unlimited-rule-can-approve");
+  assert.deepEqual(hit?.ruleIds, [4]);
+  assert.match(hit?.message ?? "", /can approve a spender, which bypasses every spending limit/);
+  const def = rule(0, "multisig", { kind: "default" }, [threshold(3)]);
+  const viaDefault = lintRules([def, gov, payout, batch], ctx).find(
+    (x) => x.code === "unlimited-rule-can-approve",
+  );
+  assert.match(viaDefault?.message ?? "", /any contract, including a token/);
+  // Limited rules, the governance rule and the batch rule do not trip it.
+  assert.ok(
+    !lintRules([gov, payout, batch], ctx).some((x) => x.code === "unlimited-rule-can-approve"),
+  );
+  // Every rule the safe template creates, for one token with a limit and a batch contract.
+  const made = templateRules(
+    {
+      signers: team,
+      tokens: [{ contract: TOKEN, label: "XLM", limit: 100n }],
+      batchContract: BATCH,
+    },
+    ACCOUNT,
+  );
+  const rules = made.map((spec, i) => specView(spec, i + 1, TESTNET_POLICIES));
+  assert.ok(!lintRules(rules, ctx).some((x) => x.code === "unlimited-rule-can-approve"));
+});

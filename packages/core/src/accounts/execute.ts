@@ -154,6 +154,8 @@ function hostFunctionFor(p: SmartProposal): xdr.HostFunction {
 export interface PrepareOptions {
   /** The funded account that pays the fee and submits. It does not have to be a signer. */
   readonly payer: string;
+  /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
+  readonly batchContracts?: readonly string[];
 }
 
 /**
@@ -192,7 +194,9 @@ export async function prepareExecution(
   const probe = build(await freshAccount(server, options.payer), 10_000_000n);
   const sim = await server.simulateTransaction(probe, undefined, "enforce");
   if ("error" in sim) {
-    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
+    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error, {
+      batchContracts: options.batchContracts ?? [],
+    });
     throw new ExecutionRefused(why.message, sim.error);
   }
   if ("restorePreamble" in sim && sim.restorePreamble?.transactionData) {

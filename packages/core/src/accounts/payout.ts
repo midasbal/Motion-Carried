@@ -248,6 +248,7 @@ export async function draftBatchPayout(
     call: batchTransferCall(p.batch, p.token, p.account, p.lines),
     ruleIds: batchRuleIds(p.batchRuleId, p.payoutRuleId, p.lines.length),
     sourceAccount: p.sourceAccount,
+    batchContracts: [p.batch],
   });
   return { ...draft, notes: check.notes };
 }
@@ -277,6 +278,7 @@ export async function draftTransferPayout(
     call: transferCall(p.token, p.account, p.line),
     ruleIds: p.payoutRuleId,
     sourceAccount: p.sourceAccount,
+    batchContracts: p.batchContracts ?? [],
   });
   return { ...draft, notes: check.notes };
 }

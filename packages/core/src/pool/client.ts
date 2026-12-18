@@ -1,5 +1,6 @@
-import type { NetworkConfig } from "../network.js";
+import { createRpc, type NetworkConfig, type NetworkName, networkByName } from "../network.js";
 import type { ApprovalSession, ChunkRecord, ProposalStatus } from "../proposals/model.js";
+import { createHorizon } from "../testnet.js";
 import { type ChunkConfirmation, confirmChunk } from "./confirm.js";
 import { verifyPoolProposal } from "./verify.js";
 import {
@@ -23,11 +24,13 @@ export interface PoolClientOptions {
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
   /**
-   * Check the chain before believing that a chunk the pool calls executed was. With it, a pool that
-   * records a payment the chain does not show is refused as tampered. Without it the pool's word is
-   * taken for that one fact (everything else is verified from the data itself).
+   * How a chunk the pool calls executed is checked against the chain, so a pool that shows a payment
+   * the chain does not show is refused as tampered. On by default, using the public endpoints of the
+   * proposal's own network. Pass a ChainCheck to use other endpoints, or false to skip the check
+   * (offline tools and tests); then the pool's word is taken for that one fact, and everything else
+   * is still verified from the data itself.
    */
-  readonly chain?: ChainCheck;
+  readonly chain?: ChainCheck | false;
 }
 
 /** How a client reads the chain to check an executed chunk. */
@@ -48,7 +51,8 @@ const isRecord = (v: unknown): v is Json =>
 export class PoolClient {
   private readonly base: string;
   private readonly doFetch: typeof fetch;
-  private readonly chain: ChainCheck | undefined;
+  private readonly chain: ChainCheck | false | undefined;
+  private readonly defaults = new Map<string, ChainCheck>();
   /** Highest version seen per proposal: a pool that goes backwards is refused. */
   private readonly seen = new Map<string, number>();
   /** Executed chunks already checked against the chain, by proposal id, chunk and transaction. */
@@ -70,15 +74,32 @@ export class PoolClient {
         `The pool sent version ${view.version} of this proposal after version ${before}. It went backwards, so it was refused.`,
       );
     }
-    if (this.chain) await this.checkExecuted(view.proposal.chunks, id);
+    if (this.chain !== false) {
+      await this.checkExecuted(view.proposal.chunks, id, view.proposal.network);
+    }
     if (this.seen.size > 500) this.seen.clear();
     this.seen.set(id, view.version);
     return view;
   }
 
-  private async checkExecuted(chunks: readonly ChunkRecord[], id: string): Promise<void> {
-    const chain = this.chain;
-    if (!chain) return;
+  private async checkExecuted(
+    chunks: readonly ChunkRecord[],
+    id: string,
+    network: NetworkName,
+  ): Promise<void> {
+    if (!chunks.some((c) => c.state === "executed" && c.txHash)) return;
+    let chain = this.chain || undefined;
+    if (!chain) {
+      chain = this.defaults.get(network);
+      if (!chain) {
+        const config = networkByName(network);
+        chain = {
+          network: config,
+          readers: { rpc: createRpc(config), horizon: createHorizon(config) },
+        };
+        this.defaults.set(network, chain);
+      }
+    }
     for (const c of chunks) {
       if (c.state !== "executed" || !c.txHash) continue;
       const key = `${id}:${c.index}:${c.txHash}`;

@@ -6,7 +6,7 @@ import {
   type PoolOptions,
   type RequestContext,
 } from "./context.js";
-import { CORS, clientAddress, fail, reply } from "./respond.js";
+import { clientAddress, fail, reply, withCors } from "./respond.js";
 import { cancel, withdraw } from "./routes/actions.js";
 import { approvals } from "./routes/approvals.js";
 import { create } from "./routes/create.js";
@@ -39,15 +39,15 @@ export function createPool(opts: PoolOptions): Pool {
 
   async function dispatch(req: Request, peer: string | undefined): Promise<Response> {
     const url = new URL(req.url);
-    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-    const ip = clientAddress(req, peer, ctx.trustedHops);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204 });
+    const ip = clientAddress(req, peer, ctx.trustedHops, ctx.clientIpHeader);
     const write = req.method === "POST";
     limited(
       write ? ctx.limiters.writes.hit(ip) : ctx.limiters.reads.hit(ip),
       write ? "writes from this address" : "requests from this address",
     );
     const path = url.pathname.replace(/\/+$/, "");
-    if (req.method === "GET" && path === "/v1/health") return health(ctx);
+    if (req.method === "GET" && path === "/v1/health") return health(ctx, req, ip);
     if (path === "/v1/proposals") {
       if (req.method === "POST") return create(ctx, req);
       if (req.method === "GET") return list(ctx, req, url);
@@ -71,6 +71,10 @@ export function createPool(opts: PoolOptions): Pool {
   }
 
   async function handle(req: Request, rc: RequestContext = {}): Promise<Response> {
+    return withCors(req, await handleInner(req, rc), ctx.allowedOrigins);
+  }
+
+  async function handleInner(req: Request, rc: RequestContext): Promise<Response> {
     try {
       return await dispatch(req, rc.ip);
     } catch (e) {

@@ -38,6 +38,7 @@ export const T0 = 1_800_000_000;
 export class FixedChain implements PoolChain {
   readonly network: NetworkConfig = TESTNET;
   readonly ed25519Verifiers = [TESTNET_CONTRACTS.ed25519Verifier];
+  readonly webauthnVerifiers = [TESTNET_CONTRACTS.webauthnVerifier];
   ledgerNow: number;
   smart: SmartState;
   classic: ClassicState;

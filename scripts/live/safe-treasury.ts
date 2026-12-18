@@ -24,6 +24,7 @@ import {
   type RuleView,
   readAccountRules,
   readHeadroom,
+  SpendingHistoryIncomplete,
   scopeScVal,
   setupSafeTreasury,
   signerScVal,
@@ -366,14 +367,23 @@ await step(
       ruleId: payoutId,
       source: sourceAccount,
     });
-    const spends = await fetchEnforcedSpends(server, {
-      policy: C.spendingLimitPolicy,
-      account,
-      ruleId: payoutId,
-      startLedger,
-    });
-    const viaEvents = headroomFromEvents(spends, h.limit, h.periodLedgers, h.ledger);
     if (h.spent !== 80n * XLM) throw new Error(`policy view says ${h.spent} spent`);
+    let spends: Awaited<ReturnType<typeof fetchEnforcedSpends>>;
+    try {
+      spends = await fetchEnforcedSpends(server, {
+        policy: C.spendingLimitPolicy,
+        account,
+        ruleId: payoutId,
+        startLedger,
+      });
+    } catch (e) {
+      // The node holds too little history to cross-check; the policy's own view above is the answer.
+      if (e instanceof SpendingHistoryIncomplete) {
+        return `limit ${h.limit / XLM} XLM, spent ${h.spent / XLM} XLM, remaining ${h.remaining / XLM} XLM (${h.source}); event cross-check skipped: ${e.message}`;
+      }
+      throw e;
+    }
+    const viaEvents = headroomFromEvents(spends, h.limit, h.periodLedgers, h.ledger);
     if (viaEvents.spent !== h.spent)
       throw new Error(`events say ${viaEvents.spent}, the policy view says ${h.spent}`);
     return `limit ${h.limit / XLM} XLM, spent ${h.spent / XLM} XLM, remaining ${h.remaining / XLM} XLM (${h.source}); events agree (${spends.length} events)`;

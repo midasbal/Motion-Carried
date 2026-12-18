@@ -48,6 +48,8 @@ export interface SmartCreateParams {
   readonly expiryAheadLedgers?: number;
   readonly directory: PolicyDirectory;
   readonly units?: Readonly<Record<string, { symbol?: string; decimals?: number }>>;
+  /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
+  readonly batchContracts?: readonly string[];
 }
 
 /**
@@ -74,6 +76,7 @@ export async function createSmartProposal(
       ruleIds: p.ruleIds[i] as number | readonly number[],
       sourceAccount: p.sourceAccount,
       wasmHash,
+      ...(p.batchContracts ? { batchContracts: p.batchContracts } : {}),
       ...(p.expiryAheadLedgers === undefined ? {} : { expiryAheadLedgers: p.expiryAheadLedgers }),
     });
     const s = draft.proposal;
@@ -168,6 +171,7 @@ export async function createSmartPayout(
     ...(p.label === undefined ? {} : { label: p.label }),
     ...(p.expiryAheadLedgers === undefined ? {} : { expiryAheadLedgers: p.expiryAheadLedgers }),
     ...(p.units === undefined ? {} : { units: p.units }),
+    ...(p.batch ? { batchContracts: [p.batch.contract] } : {}),
   });
 }
 

@@ -71,6 +71,10 @@ export interface SmartRunParams {
   readonly directory: PolicyDirectory;
   /** Funded key that pays the fee and submits. It does not have to be a signer. */
   readonly payer: Keypair;
+  /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
+  readonly batchContracts?: readonly string[];
+  /** With Horizon, a classic account used as a delegated signer is re-read so its threshold is rechecked. */
+  readonly horizon?: Horizon.Server;
   /** Token units for amounts in messages; without them amounts show as base units. */
   readonly units?: Readonly<Record<string, { symbol?: string; decimals?: number }>>;
 }
@@ -112,7 +116,10 @@ export async function executeNextSmartChunk(
     p.treasury,
     run.payer.publicKey(),
     run.directory,
-    run.units ? { units: run.units } : {},
+    {
+      ...(run.units ? { units: run.units } : {}),
+      ...(run.horizon ? { horizon: run.horizon } : {}),
+    },
   );
   const rv = revalidateProposal(p, state);
   if (p.status !== "draft") await publish(applyRevalidation(p, rv, clock()));
@@ -139,6 +146,7 @@ export async function executeNextSmartChunk(
   }
   const ready = await prepareExecution(run.server, signable, approvals, {
     payer: run.payer.publicKey(),
+    ...(run.batchContracts ? { batchContracts: run.batchContracts } : {}),
   });
   try {
     const out = await submitExecution(run.server, ready, run.payer, async (hash) => {

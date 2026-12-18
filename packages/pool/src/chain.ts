@@ -27,6 +27,8 @@ export interface PoolChain {
   readonly network: NetworkConfig;
   /** Verifiers whose 32 byte key data is an Ed25519 public key. */
   readonly ed25519Verifiers: readonly string[];
+  /** Verifiers that check WebAuthn (passkey) signatures, the only ones whose proofs the pool verifies. */
+  readonly webauthnVerifiers: readonly string[];
   ledger(): Promise<number>;
   /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
   state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
@@ -75,6 +77,7 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
   return {
     network,
     ed25519Verifiers: [TESTNET_CONTRACTS.ed25519Verifier],
+    webauthnVerifiers: [TESTNET_CONTRACTS.webauthnVerifier],
     ledger: async () => (await retried(() => rpc.getLatestLedger())).sequence,
     state(kind, treasury) {
       const key = `${kind}:${treasury}`;
@@ -82,7 +85,7 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
       if (hit && clock() - hit.at < ttl) return hit.value;
       const value: Promise<TreasuryState> =
         kind === "smart"
-          ? readSmartState(rpc, network, treasury, source, directory, {})
+          ? readSmartState(rpc, network, treasury, source, directory, { horizon })
           : readClassicState(horizon, treasury, Math.floor(clock() / 1000));
       cache.set(key, { at: clock(), value });
       value.catch(() => cache.delete(key));

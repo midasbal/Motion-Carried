@@ -11,16 +11,57 @@ export type Json = Record<string, unknown>;
 export const isRecord = (v: unknown): v is Json =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-export const CORS = {
-  "access-control-allow-origin": "*",
+/** Where the web app is served from, and the local dev and preview ports. */
+export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = [
+  "https://motion-carried.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
+];
+
+const CORS_COMMON = {
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "content-type, if-none-match",
   "access-control-expose-headers": "etag, retry-after",
   "access-control-max-age": "600",
 };
 
+/**
+ * Cross-origin rules. Reads are open to every origin: everything a pool serves is public data that a
+ * client verifies itself, a read carries no credentials, and CORS is not an access control (any
+ * server-side program can read the same answers), so restricting reads would only break other
+ * front ends and self-hosted copies of the web app. Writes (POST) are answered for the allowed
+ * origins only: they need a signature anyway, and refusing the preflight stops a random web page
+ * from using a visitor's browser to send writes from their address.
+ */
+export function corsHeaders(
+  origin: string | null,
+  method: string,
+  allowed: readonly string[],
+): Record<string, string> {
+  if (method !== "POST") return { ...CORS_COMMON, "access-control-allow-origin": "*" };
+  if (origin !== null && allowed.includes(origin)) {
+    return { ...CORS_COMMON, "access-control-allow-origin": origin, vary: "origin" };
+  }
+  return { vary: "origin" };
+}
+
+/** Add the cross-origin headers for this request to a finished answer. */
+export function withCors(req: Request, res: Response, allowed: readonly string[]): Response {
+  const asked =
+    req.method === "OPTIONS"
+      ? (req.headers.get("access-control-request-method")?.toUpperCase() ?? "GET")
+      : req.method;
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(corsHeaders(req.headers.get("origin"), asked, allowed))) {
+    headers.set(k, v);
+  }
+  return new Response(res.body, { status: res.status, headers });
+}
+
 export const BASE_HEADERS = {
-  ...CORS,
+  "access-control-expose-headers": CORS_COMMON["access-control-expose-headers"],
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
 };
@@ -74,8 +115,22 @@ export async function readBody(req: Request): Promise<Json> {
   return parsed;
 }
 
-/** The client's address: the peer, or with trusted proxies the entry the nearest trusted proxy appended. */
-export function clientAddress(req: Request, peer: string | undefined, trustedHops: number): string {
+/**
+ * The client's address. In order: a header the platform edge sets to exactly one address
+ * (`clientIpHeader`, for example x-real-ip), then the entry that many trusted proxies from the right
+ * of X-Forwarded-For, then the peer. Entries to the left of the trusted ones can be forged by the
+ * client, so they are never used.
+ */
+export function clientAddress(
+  req: Request,
+  peer: string | undefined,
+  trustedHops: number,
+  clientIpHeader?: string,
+): string {
+  if (clientIpHeader) {
+    const value = req.headers.get(clientIpHeader)?.trim();
+    if (value && value.length <= 64 && !value.includes(",")) return value;
+  }
   if (trustedHops > 0) {
     const list = (req.headers.get("x-forwarded-for") ?? "")
       .split(",")

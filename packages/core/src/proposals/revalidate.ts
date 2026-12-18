@@ -1,5 +1,5 @@
 import { xdr } from "@stellar/stellar-sdk";
-import { type Approval, approvalSigner } from "../accounts/approvals.js";
+import { type Approval, approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
 import {
   checkPayoutFits,
   formatUnits,
@@ -43,6 +43,11 @@ export interface SmartState {
   /** Spending headroom by rule id, for rules that carry a limit. */
   readonly headroom?: Readonly<Record<number, Headroom>>;
   readonly units?: Readonly<Record<string, UnitFormat>>;
+  /**
+   * Current records of classic accounts used as Delegated signers (G address to account), so the
+   * threshold of a multisig delegate is checked again now. Without a record the delegate is not rechecked.
+   */
+  readonly delegateAccounts?: Readonly<Record<string, ClassicAccountInfo>>;
 }
 
 /** What a classic treasury looks like right now. */
@@ -70,6 +75,7 @@ export type ApprovalCode =
   | "weight-zero"
   | "bad-signature"
   | "approval-expired"
+  | "delegate-below-threshold"
   | "chunk-executed";
 
 export interface ApprovalStanding {
@@ -236,6 +242,26 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
         message: `Does not count: this delegate's signed entry stopped being valid at ledger ${lapsedAt}; the network is at ${state.ledger}. The signer has to approve again.`,
       };
       standings.push(gone);
+      return;
+    }
+    const delegateAccount =
+      rec.data.approval.kind === "delegated"
+        ? state.delegateAccounts?.[rec.data.approval.address]
+        : undefined;
+    const shortfall =
+      rec.data.approval.kind === "delegated" && delegateAccount
+        ? classicDelegateShortfall(rec.data.approval, delegateAccount)
+        : undefined;
+    if (shortfall !== undefined) {
+      standings.push({
+        record,
+        chunk: chunk.index,
+        signer: rec.signer,
+        counts: false,
+        code: "delegate-below-threshold",
+        revived: false,
+        message: `Does not count: ${shortfall}. The signer has to approve again.`,
+      });
       return;
     }
     const inRules = usedRules.map((r) => r.signers.some((x) => signerId(x) === id));

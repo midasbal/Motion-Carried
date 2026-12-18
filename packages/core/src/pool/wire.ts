@@ -103,19 +103,38 @@ export interface ExecutionRequest {
   readonly txHash: string;
 }
 
-/** A G key's signature over the cancel or withdraw message (proof.ts). */
-export interface ActionProof {
+/**
+ * Proof that a signer asks for a cancel or a withdraw, over the message of proof.ts:
+ * - a G key's SEP-53 signature (classic signers, Delegated G signers, External Ed25519 signers), or
+ * - a passkey assertion whose challenge is the hash of that message (a passkey signer).
+ */
+export type ActionProof = GKeyActionProof | PasskeyActionProof;
+
+export interface GKeyActionProof {
   readonly publicKey: string;
   readonly signature: string;
 }
 
-/** Cancel: the creator or any current signer, by message signature with a G key. */
+export interface PasskeyActionProof {
+  readonly kind: "webauthn";
+  /** The WebAuthn verifier contract of the signer. */
+  readonly verifier: string;
+  /** Hex of the signer's key data: the 65 byte P-256 key then the credential id. */
+  readonly keyData: string;
+  /** Hex of the encoded assertion (the same encoding an approval uses). */
+  readonly signature: string;
+}
+
+export const isPasskeyProof = (p: ActionProof): p is PasskeyActionProof =>
+  (p as PasskeyActionProof).kind === "webauthn";
+
+/** Cancel: the creator or any current signer, by message signature with a G key or a passkey. */
 export interface CancelRequest {
   readonly proof: ActionProof;
   readonly reason?: string;
 }
 
-/** Withdraw: the approver, by message signature with the G key behind their approval. */
+/** Withdraw: the approver, by message signature with the key behind their approval. */
 export interface WithdrawRequest {
   /** The signer id of the approval to remove. */
   readonly signer: string;
@@ -161,6 +180,10 @@ export interface PoolHealth {
   readonly proposals: number;
   readonly open: number;
   readonly serverTime: number;
+  /** The address the pool counts this caller as for its limits (what its proxy setup resolves to). */
+  readonly client?: string;
+  /** Only when the pool runs with POOL_DEBUG_HEADERS=1: the forwarding headers it received. */
+  readonly forwarded?: Readonly<Record<string, string>>;
 }
 
 export interface ExecutionResult {

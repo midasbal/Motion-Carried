@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { test } from "node:test";
-import { signAction } from "@motion-carried/core";
+import {
+  actionChallenge,
+  actionProofFromAssertion,
+  approvalFromAssertion,
+  externalSigner,
+  type SmartProposal,
+  signAction,
+  signerId,
+  TESTNET_CONTRACTS,
+  verifySmartProposal,
+  webAuthnKeyData,
+} from "@motion-carried/core";
 import { type Loose, T0 } from "./fixtures.js";
 import { createPool } from "./handlers.js";
 import { listen } from "./http.js";
@@ -273,4 +285,204 @@ test("a sweep that is already running is not started twice, and every open page 
   const results = [x, y] as Loose[];
   assert.equal(results.filter((r) => r.skipped).length, 1);
   assert.equal(results.find((r) => !r.skipped).checked, 3);
+});
+
+test("cross-origin: reads are open, writes are answered for the allowed origins only, and the list is configurable", async () => {
+  const { world, store } = setup();
+  const pool = createPool({ store, chain: world.chain, allowedOrigins: ["https://app.example"] });
+  const pre = (origin: string, method: string) =>
+    pool.handle(
+      new Request("http://pool.test/v1/proposals", {
+        method: "OPTIONS",
+        headers: { origin, "access-control-request-method": method },
+      }),
+    );
+  const web = await pre("https://motion-carried.vercel.app", "POST");
+  assert.equal(web.headers.get("access-control-allow-origin"), null, "not in this pool's list");
+  const mine = await pre("https://app.example", "POST");
+  assert.equal(mine.status, 204);
+  assert.equal(mine.headers.get("access-control-allow-origin"), "https://app.example");
+  assert.equal(mine.headers.get("vary"), "origin");
+  const anyRead = await pre("https://anywhere.example", "GET");
+  assert.equal(anyRead.headers.get("access-control-allow-origin"), "*");
+  const read = await pool.handle(
+    new Request("http://pool.test/v1/health", { headers: { origin: "https://anywhere.example" } }),
+  );
+  assert.equal(read.headers.get("access-control-allow-origin"), "*");
+  assert.match(read.headers.get("access-control-expose-headers") ?? "", /etag/);
+  const defaults = createPool({ store, chain: world.chain });
+  const d = await defaults.handle(
+    new Request("http://pool.test/v1/proposals", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://motion-carried.vercel.app",
+        "access-control-request-method": "POST",
+      },
+    }),
+  );
+  assert.equal(d.headers.get("access-control-allow-origin"), "https://motion-carried.vercel.app");
+  const local = await defaults.handle(
+    new Request("http://pool.test/v1/proposals", {
+      method: "OPTIONS",
+      headers: { origin: "http://localhost:5173", "access-control-request-method": "POST" },
+    }),
+  );
+  assert.equal(local.headers.get("access-control-allow-origin"), "http://localhost:5173");
+});
+
+test("a configured edge header names the client, a forged copy on the left of the list does not, and health says what the pool sees", async () => {
+  const { world, store } = setup();
+  const pool = createPool({
+    store,
+    chain: world.chain,
+    clientIpHeader: "X-Real-IP",
+    debugHeaders: true,
+  });
+  const res = await pool.handle(
+    new Request("http://pool.test/v1/health", {
+      headers: { "x-real-ip": "198.51.100.4", "x-forwarded-for": "6.6.6.6, 198.51.100.4" },
+    }),
+    { ip: "10.1.1.1" },
+  );
+  const json = (await res.json()) as Loose;
+  assert.equal(json.client, "198.51.100.4");
+  assert.equal(json.forwarded["x-forwarded-for"], "6.6.6.6, 198.51.100.4");
+  const bare = await createPool({ store, chain: world.chain }).handle(
+    new Request("http://pool.test/v1/health", { headers: { "x-real-ip": "198.51.100.4" } }),
+    { ip: "10.1.1.1" },
+  );
+  const b = (await bare.json()) as Loose;
+  assert.equal(b.client, "10.1.1.1", "the header is ignored unless it is configured");
+  assert.equal(b.forwarded, undefined);
+});
+
+// ---------------------------------------------------------------- passkey signers
+
+function makePasskey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const publicKey65 = new Uint8Array(
+    Buffer.concat([
+      Buffer.from([4]),
+      Buffer.from(jwk.x as string, "base64url"),
+      Buffer.from(jwk.y as string, "base64url"),
+    ]),
+  );
+  const credentialId = new Uint8Array(randomBytes(32));
+  const answer = (challenge: Uint8Array) => {
+    const clientDataJson = Buffer.from(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: Buffer.from(challenge).toString("base64url"),
+        origin: "https://motion-carried.vercel.app",
+      }),
+    );
+    const authenticatorData = Buffer.concat([
+      createHash("sha256").update("motion-carried.vercel.app").digest(),
+      Buffer.from([0x1d]),
+      Buffer.from([0, 0, 0, 3]),
+    ]);
+    const msg = Buffer.concat([
+      authenticatorData,
+      createHash("sha256").update(clientDataJson).digest(),
+    ]);
+    return {
+      signature: new Uint8Array(
+        sign("sha256", msg, { key: privateKey, dsaEncoding: "ieee-p1363" }),
+      ),
+      authenticatorData: new Uint8Array(authenticatorData),
+      clientDataJson: new Uint8Array(clientDataJson),
+    };
+  };
+  return { publicKey65, credentialId, answer };
+}
+
+test("a passkey signer can withdraw their approval and cancel with a WebAuthn assertion over the same message", async () => {
+  const { world, pool } = setup();
+  const passkey = makePasskey();
+  const verifier = TESTNET_CONTRACTS.webauthnVerifier;
+  const rule = world.chain.smart.rules[0];
+  assert.ok(rule);
+  const ref = externalSigner(verifier, webAuthnKeyData(passkey.publicKey65, passkey.credentialId));
+  world.chain.smart = {
+    ...world.chain.smart,
+    rules: [
+      { ...rule, signers: [...rule.signers, ref], signerIds: [...(rule.signerIds ?? []), 99] },
+    ],
+  };
+  const [a, b] = world.keys;
+  assert.ok(a && b);
+  const { proposal, draft } = world.smartDraft();
+  await call(pool, "POST", "/v1/proposals", { draft, proof: world.proof(proposal, a) });
+  const passkeyId = signerId(ref);
+  const session = {
+    signer: passkeyId,
+    approvals: await Promise.all(
+      proposal.chunks.map(async (c) => ({
+        scheme: "smart" as const,
+        approval: await approvalFromAssertion(
+          c.signable as SmartProposal,
+          [{ publicKey65: passkey.publicKey65, credentialId: passkey.credentialId }],
+          verifier,
+          {
+            credentialId: passkey.credentialId,
+            ...passkey.answer(verifySmartProposal(c.signable as SmartProposal).digest),
+          },
+          { rpId: "motion-carried.vercel.app", origin: "https://motion-carried.vercel.app" },
+        ),
+      })),
+    ),
+  };
+  const posted = await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, { session });
+  assert.equal(posted.status, 200, JSON.stringify(posted.json));
+  const id = { id: proposal.id, network: "testnet" as const, treasury: proposal.treasury };
+  const proofFor = (kind: "cancel" | "withdraw", p = passkey) =>
+    actionProofFromAssertion(
+      kind,
+      id,
+      { publicKey65: p.publicKey65, credentialId: p.credentialId },
+      verifier,
+      p.answer(actionChallenge(kind, id)),
+    );
+
+  // Someone else's passkey cannot withdraw this approval, a cancel proof is not a withdraw proof.
+  const other = makePasskey();
+  const stranger = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
+    signer: passkeyId,
+    proof: await proofFor("withdraw", other),
+  });
+  assert.equal(stranger.status, 403);
+  const wrong = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
+    signer: passkeyId,
+    proof: await proofFor("cancel"),
+  });
+  assert.equal(wrong.status, 401);
+  const unknownVerifier = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
+    signer: passkeyId,
+    proof: { ...(await proofFor("withdraw")), verifier: world.verifier },
+  });
+  assert.equal(unknownVerifier.status, 401);
+
+  const out = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
+    signer: passkeyId,
+    proof: await proofFor("withdraw"),
+  });
+  assert.equal(out.status, 200, JSON.stringify(out.json));
+  assert.equal(out.json.proposal.approvals.length, 0);
+
+  // A passkey of a signer cancels; a passkey that is not a signer cannot.
+  const noMember = await call(pool, "POST", `/v1/proposals/${proposal.id}/cancel`, {
+    proof: await proofFor("cancel", other),
+  });
+  assert.equal(noMember.status, 403);
+  const cancelled = await call(pool, "POST", `/v1/proposals/${proposal.id}/cancel`, {
+    proof: await proofFor("cancel"),
+    reason: "lost the device",
+  });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.json));
+  assert.equal(cancelled.json.proposal.status, "invalidated");
+  assert.match(
+    cancelled.json.proposal.history.at(-1).note,
+    /Cancelled by passkey [0-9a-f]{8}: lost/,
+  );
 });
