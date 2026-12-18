@@ -24,6 +24,7 @@ export * from "./classic/proposal.js";
 export * from "./classic/threshold.js";
 export * from "./errors.js";
 export * from "./network.js";
+export * from "./pool/index.js";
 export * from "./proposals/index.js";
 export * from "./scval.js";
 export * from "./testnet.js";

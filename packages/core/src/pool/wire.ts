@@ -1,0 +1,190 @@
+import type { NetworkName } from "../network.js";
+import type {
+  ApprovalSession,
+  Expiry,
+  HeadroomRecord,
+  Proposal,
+  ProposalKind,
+  ProposalStatus,
+  Signable,
+} from "../proposals/model.js";
+
+/** Limits both sides know, so a client can refuse before sending what the pool would refuse. */
+export const POOL_LIMITS = {
+  bodyBytes: 256 * 1024,
+  chunks: 50,
+  label: 200,
+  openPerTreasury: 25,
+  sessions: 32,
+  listDefault: 25,
+  listMax: 100,
+} as const;
+
+/** What a creator sends: the fixed part of a proposal. Status, history and approvals are the pool's. */
+export interface ProposalDraft {
+  readonly version: 1;
+  readonly id: string;
+  readonly kind: ProposalKind;
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly creator: string;
+  readonly createdAt: number;
+  readonly expiry: Expiry;
+  readonly label?: string;
+  readonly chunks: readonly Signable[];
+  readonly headroom?: readonly HeadroomRecord[];
+}
+
+/** The fixed part of a proposal, ready to send. */
+export function draftOf(p: Proposal): ProposalDraft {
+  return {
+    version: 1,
+    id: p.id,
+    kind: p.kind,
+    network: p.network,
+    treasury: p.treasury,
+    creator: p.creator,
+    createdAt: p.createdAt,
+    expiry: p.expiry,
+    ...(p.label === undefined ? {} : { label: p.label }),
+    chunks: p.chunks.map((c) => c.signable),
+    ...(p.headroom === undefined ? {} : { headroom: p.headroom }),
+  };
+}
+
+/**
+ * How the creator shows control of a current signer key.
+ * - ed25519: a SEP-53 style message signature by a G key (classic signers, Delegated G signers,
+ *   External Ed25519 signers). A wallet's signMessage produces one.
+ * - approval: the creator's own complete approval session, sent with the request. Works for every
+ *   signer kind, including passkeys, wallets without message signing and contract signers.
+ */
+export type ProposerProof =
+  | { readonly kind: "ed25519"; readonly publicKey: string; readonly signature: string }
+  | { readonly kind: "approval"; readonly signer: string };
+
+export interface CreateRequest {
+  readonly draft: ProposalDraft;
+  readonly proof: ProposerProof;
+  /** Required with an approval proof; the session that is the proof. */
+  readonly session?: ApprovalSession;
+}
+
+export interface ApprovalsRequest {
+  readonly session: ApprovalSession;
+}
+
+export interface ExecutionRequest {
+  readonly chunk: number;
+  readonly txHash: string;
+}
+
+/** A proposal with the server's view of it. Clients verify all of it and trust none of it. */
+export interface PoolProposal {
+  readonly proposal: Proposal;
+  readonly proof: ProposerProof;
+  /** Rises on every change; it is the ETag. */
+  readonly version: number;
+  readonly serverTime: number;
+  readonly ledger?: number;
+}
+
+export interface PoolListItem {
+  readonly id: string;
+  readonly kind: ProposalKind;
+  readonly status: ProposalStatus;
+  readonly treasury: string;
+  readonly network: NetworkName;
+  readonly creator: string;
+  readonly createdAt: number;
+  readonly expiry: Expiry;
+  readonly label?: string;
+  readonly chunks: number;
+  readonly executed: number;
+  readonly approvers: number;
+  readonly version: number;
+}
+
+export interface PoolList {
+  readonly items: readonly PoolListItem[];
+  readonly next?: string;
+}
+
+export interface PoolHealth {
+  readonly ok: boolean;
+  readonly network: NetworkName;
+  readonly store: string;
+  readonly ledger?: number;
+  readonly proposals: number;
+  readonly open: number;
+  readonly serverTime: number;
+}
+
+export interface ExecutionResult {
+  readonly settled: boolean;
+  readonly state: "executed" | "failed" | "pending";
+  readonly view: PoolProposal;
+}
+
+export type PoolErrorCode =
+  | "bad_request"
+  | "proof_required"
+  | "proof_invalid"
+  | "not_a_signer"
+  | "not_found"
+  | "wrong_state"
+  | "too_large"
+  | "invalid_proposal"
+  | "invalid_approval"
+  | "rate_limited"
+  | "chain_unavailable"
+  | "internal";
+
+export const POOL_ERROR_STATUS: Readonly<Record<PoolErrorCode, number>> = {
+  bad_request: 400,
+  proof_required: 401,
+  proof_invalid: 401,
+  not_a_signer: 403,
+  not_found: 404,
+  wrong_state: 409,
+  too_large: 413,
+  invalid_proposal: 422,
+  invalid_approval: 422,
+  rate_limited: 429,
+  chain_unavailable: 503,
+  internal: 500,
+};
+
+/** A refusal from the pool, in the one error format of the API. */
+export class PoolError extends Error {
+  readonly code: PoolErrorCode;
+  readonly details: Readonly<Record<string, unknown>> | undefined;
+  constructor(code: PoolErrorCode, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = "PoolError";
+    this.code = code;
+    this.details = details;
+  }
+  get status(): number {
+    return POOL_ERROR_STATUS[this.code];
+  }
+}
+
+/** The pool sent data that fails verification. Never act on it. */
+export class PoolTampered extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PoolTampered";
+  }
+}
+
+export const PROPOSAL_ID_PATTERN = /^[0-9a-f]{64}$/;
+export const TX_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Statuses with nothing left to do. */
+export const OPEN_STATUSES: readonly ProposalStatus[] = [
+  "collecting",
+  "ready",
+  "executing",
+  "partially-executed",
+];

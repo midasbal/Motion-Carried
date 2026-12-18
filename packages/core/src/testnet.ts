@@ -14,3 +14,9 @@ export async function newFundedKeypair(network: NetworkConfig): Promise<Keypair>
 export function createHorizon(network: NetworkConfig): Horizon.Server {
   return new Horizon.Server(network.horizonUrl);
 }
+
+/**
+ * A public account that exists on testnet. It only supplies the source of read-only simulations
+ * and recording runs, which need an account that exists but never sign anything.
+ */
+export const TESTNET_READ_SOURCE = "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR";
