@@ -9,6 +9,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { fromHex, toBase64, toHex } from "../bytes.js";
 
 /** Protocol limit on operations in one classic transaction. */
 export const MAX_CLASSIC_OPERATIONS = 100;
@@ -69,7 +70,7 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
     account: p.account,
     networkPassphrase: p.networkPassphrase,
     txXdr: tx.toXDR(),
-    txHash: Buffer.from(tx.hash()).toString("hex"),
+    txHash: toHex(tx.hash()),
     sequence: tx.sequence,
     minTime,
     maxTime,
@@ -79,7 +80,7 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
 export function parseClassicProposal(p: ClassicProposal): Transaction {
   const tx = TransactionBuilder.fromXDR(p.txXdr, p.networkPassphrase);
   if (!(tx instanceof Transaction)) throw new Error("A fee-bump envelope cannot be a proposal");
-  if (Buffer.from(tx.hash()).toString("hex") !== p.txHash) {
+  if (toHex(tx.hash()) !== p.txHash) {
     throw new Error("The transaction hash does not match the stored transaction");
   }
   if (tx.source !== p.account)
@@ -99,17 +100,14 @@ export function signClassic(p: ClassicProposal, keypair: Keypair): ClassicSignat
   const tx = parseClassicProposal(p);
   return {
     publicKey: keypair.publicKey(),
-    signature: Buffer.from(keypair.sign(Buffer.from(tx.hash()))).toString("hex"),
+    signature: toHex(keypair.sign(tx.hash())),
   };
 }
 
 export function verifyClassicSignature(p: ClassicProposal, s: ClassicSignature): boolean {
   const tx = parseClassicProposal(p);
   try {
-    return Keypair.fromPublicKey(s.publicKey).verify(
-      Buffer.from(tx.hash()),
-      Buffer.from(s.signature, "hex"),
-    );
+    return Keypair.fromPublicKey(s.publicKey).verify(tx.hash(), fromHex(s.signature));
   } catch {
     return false;
   }
@@ -129,7 +127,7 @@ export function mergeClassicSignatures(
     if (added.has(s.publicKey)) continue;
     if (!verifyClassicSignature(p, s))
       throw new Error(`The signature of ${s.publicKey} does not verify`);
-    tx.addSignature(s.publicKey, Buffer.from(s.signature, "hex").toString("base64"));
+    tx.addSignature(s.publicKey, toBase64(fromHex(s.signature)));
     added.add(s.publicKey);
   }
   return tx;

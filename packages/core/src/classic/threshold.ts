@@ -1,4 +1,5 @@
 import { StrKey, type Transaction, type xdr } from "@stellar/stellar-sdk";
+import { equalBytes, toHex } from "../bytes.js";
 
 export type ThresholdCategory = "low" | "medium" | "high";
 
@@ -95,20 +96,20 @@ export function checkClassicThreshold(
   const unknown: string[] = [];
   const used = new Set<string>();
   for (const sig of tx.signatures) {
-    const hint = Buffer.from(sig.hint.value);
+    const hint = new Uint8Array(sig.hint.value);
     const signature = new Uint8Array(sig.signature.value);
     const match = account.signers.find(
       (s) =>
         s.type === "ed25519_public_key" &&
         !used.has(s.key) &&
-        hintOf(s.key).equals(hint) &&
+        equalBytes(hintOf(s.key), hint) &&
         verify(s.key, signature),
     );
     if (match) {
       used.add(match.key);
       counted.push({ key: match.key, weight: match.weight });
     } else {
-      unknown.push(hint.toString("hex"));
+      unknown.push(toHex(hint));
     }
   }
   const collected = counted.reduce((n, s) => n + s.weight, 0);
@@ -125,6 +126,6 @@ export function checkClassicThreshold(
   };
 }
 
-function hintOf(key: string): Buffer {
-  return Buffer.from(StrKey.decodeEd25519PublicKey(key)).subarray(-4);
+function hintOf(key: string): Uint8Array {
+  return StrKey.decodeEd25519PublicKey(key).subarray(-4);
 }

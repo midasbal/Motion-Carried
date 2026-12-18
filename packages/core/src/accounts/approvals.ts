@@ -1,4 +1,5 @@
 import { authorizeEntry, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import { fromBase64, fromHex, fromUtf8, toHex } from "../bytes.js";
 import { networkByName } from "../network.js";
 import { signaturePayload } from "./digest.js";
 import {
@@ -58,9 +59,8 @@ export interface DelegatedApproval {
 }
 
 const keypairFromRaw = (raw: Uint8Array): Keypair =>
-  Keypair.fromPublicKey(StrKey.encodeEd25519PublicKey(Buffer.from(raw)));
-const hex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
-const fromHex = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "hex"));
+  Keypair.fromPublicKey(StrKey.encodeEd25519PublicKey(raw));
+const hex = toHex;
 
 export function approvalSigner(a: Approval): SignerRef {
   switch (a.kind) {
@@ -84,7 +84,7 @@ export function signEd25519(p: SmartProposal, keypair: Keypair, verifier: string
     kind: "ed25519",
     verifier,
     publicKey: hex(keypair.rawPublicKey()),
-    signature: hex(new Uint8Array(keypair.sign(Buffer.from(v.digest)))),
+    signature: hex(keypair.sign(v.digest)),
   };
 }
 
@@ -112,7 +112,7 @@ export async function signDelegated(
   return {
     kind: "delegated",
     address: keypair.publicKey(),
-    entry: Buffer.from(signed.toXDR()).toString("base64"),
+    entry: signed.toXDR("base64"),
   };
 }
 
@@ -142,8 +142,64 @@ export async function signDelegatedAsClassic(
   return {
     kind: "delegated",
     address: classicAccount,
-    entry: Buffer.from(signed.toXDR()).toString("base64"),
+    entry: signed.toXDR("base64"),
   };
+}
+
+/**
+ * What a wallet extension gives back for an authorization entry: the signature
+ * over the SHA-256 of the preimage it was shown, and the address that signed.
+ */
+export interface WalletSignature {
+  readonly signature: Uint8Array;
+  readonly signerAddress: string;
+}
+
+/** Ask a wallet to sign a preimage, given as base64 XDR. It is the wallet's only view of what is approved. */
+export type WalletAuthEntrySigner = (preimageXdr: string) => Promise<WalletSignature>;
+
+/**
+ * Sign as a Delegated G signer whose key lives in a wallet. The nested entry is built
+ * here, the wallet signs its preimage, and the answer is checked against the
+ * delegate's own public key before it is accepted, so a wallet that signed with
+ * another account or returned the wrong bytes is caught here and not on chain.
+ */
+export async function signDelegatedWithWallet(
+  p: SmartProposal,
+  delegate: string,
+  wallet: WalletAuthEntrySigner,
+  opts: DelegateOptions = {},
+): Promise<DelegatedApproval> {
+  const v = verifySmartProposal(p);
+  const network = networkByName(p.network);
+  const expiry = opts.expiryLedger ?? p.expiryLedger;
+  const entry = buildNestedEntry({
+    delegate,
+    account: p.account,
+    preimage: v.preimage,
+    expiryLedger: expiry,
+  });
+  const signed = await authorizeEntry(
+    entry,
+    async (preimage, payload) => {
+      const answer = await wallet(preimage.toXDR("base64"));
+      if (answer.signerAddress !== delegate) {
+        throw new Error(
+          `The wallet signed with ${answer.signerAddress}, not with ${delegate}. Switch the wallet to the delegate account.`,
+        );
+      }
+      if (!Keypair.fromPublicKey(delegate).verify(payload, answer.signature)) {
+        throw new Error(
+          "The wallet's signature does not verify against the entry it was asked to sign",
+        );
+      }
+      return answer.signature;
+    },
+    expiry,
+    network.passphrase,
+    delegate,
+  );
+  return { kind: "delegated", address: delegate, entry: signed.toXDR("base64") };
 }
 
 export interface ApprovalCheck {
@@ -162,7 +218,7 @@ function readKeySignatures(value: xdr.ScVal): { publicKey: Uint8Array; signature
     let signature: Uint8Array | undefined;
     for (const kv of item.map) {
       if (kv.key.type !== "scvSymbol" || kv.val.type !== "scvBytes") continue;
-      const name = Buffer.from(kv.key.sym.bytes).toString();
+      const name = fromUtf8(kv.key.sym.bytes);
       if (name === "public_key") publicKey = kv.val.bytes.value;
       if (name === "signature") signature = kv.val.bytes.value;
     }
@@ -177,12 +233,12 @@ function readKeySignatures(value: xdr.ScVal): { publicKey: Uint8Array; signature
  * classic multisig account, every signature present is checked, but whether they
  * reach the account's own threshold is decided by the network at execution.
  */
-export function verifyApproval(p: SmartProposal, a: Approval): ApprovalCheck {
+export async function verifyApproval(p: SmartProposal, a: Approval): Promise<ApprovalCheck> {
   const v = verifySmartProposal(p);
   const network = networkByName(p.network);
   if (a.kind === "ed25519") {
     const key = keypairFromRaw(fromHex(a.publicKey));
-    return key.verify(Buffer.from(v.digest), Buffer.from(a.signature, "hex"))
+    return key.verify(v.digest, fromHex(a.signature))
       ? { valid: true }
       : bad("The signature does not match the digest");
   }
@@ -195,13 +251,13 @@ export function verifyApproval(p: SmartProposal, a: Approval): ApprovalCheck {
     } catch (e) {
       return bad(e instanceof Error ? e.message : "The passkey signature is malformed");
     }
-    return verifyWebAuthnAssertion({
+    return await verifyWebAuthnAssertion({
       publicKey65: keyData.slice(0, 65),
       digest: v.digest,
       assertion,
     });
   }
-  const entry = xdr.SorobanAuthorizationEntry.fromXDR(Buffer.from(a.entry, "base64"));
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry));
   const expiry = addressCredentials(entry)?.signatureExpirationLedger;
   if (expiry === undefined) return bad("The nested entry has no address credentials");
   if (
@@ -225,7 +281,7 @@ export function verifyApproval(p: SmartProposal, a: Approval): ApprovalCheck {
   if (sigs.length === 0) return bad("The nested entry carries no signature");
   const payload = signaturePayload(entry, expiry, network.passphrase);
   for (const s of sigs) {
-    const ok = keypairFromRaw(s.publicKey).verify(Buffer.from(payload), Buffer.from(s.signature));
+    const ok = keypairFromRaw(s.publicKey).verify(payload, s.signature);
     if (!ok) return bad("A signature in the nested entry does not verify");
   }
   if (
@@ -251,7 +307,7 @@ export async function assembleAuthEntries(
   const sigs: SignerSignature[] = [];
   const nested: xdr.SorobanAuthorizationEntry[] = [];
   for (const a of approvals) {
-    const check = verifyApproval(p, a);
+    const check = await verifyApproval(p, a);
     if (!check.valid) throw new Error(`Approval refused: ${check.reason ?? "invalid"}`);
     const signer = approvalSigner(a);
     const id = signerId(signer);
@@ -259,7 +315,7 @@ export async function assembleAuthEntries(
     seen.add(id);
     if (a.kind === "delegated") {
       sigs.push({ signer, signature: new Uint8Array(0) });
-      nested.push(xdr.SorobanAuthorizationEntry.fromXDR(Buffer.from(a.entry, "base64")));
+      nested.push(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry)));
     } else {
       sigs.push({ signer, signature: fromHex(a.signature) });
     }
@@ -277,8 +333,5 @@ export async function assembleAuthEntries(
 }
 
 function parseAccountEntryFor(p: SmartProposal): xdr.SorobanAuthorizationEntry {
-  return rebuildEntry(
-    xdr.SorobanAuthorizationEntry.fromXDR(Buffer.from(p.accountEntry, "base64")),
-    {},
-  );
+  return rebuildEntry(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(p.accountEntry)), {});
 }

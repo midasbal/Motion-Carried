@@ -9,6 +9,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { toHex } from "../bytes.js";
 import { address, bytes, scStruct, u32, vec } from "../scval.js";
 import type { DigestScheme } from "./registry.js";
 
@@ -29,7 +30,7 @@ export function authDigestPreimage(
 }
 
 export function sha256(data: Uint8Array): Uint8Array {
-  return new Uint8Array(hash(Buffer.from(data)));
+  return new Uint8Array(hash(data));
 }
 
 export class UnsupportedSchemeError extends Error {
@@ -117,7 +118,7 @@ export async function crossCheckDigest(
   if ("error" in sim) throw new Error(`auth_digest simulation failed: ${sim.error}`);
   const retval = sim.result?.retval;
   if (retval?.type !== "scvBytes") throw new Error("auth_digest returned an unexpected value");
-  const onChain = Buffer.from(retval.bytes.value).toString("hex");
-  const localHex = Buffer.from(local).toString("hex");
+  const onChain = toHex(retval.bytes.value);
+  const localHex = toHex(local);
   return { local: localHex, onChain, matches: onChain === localHex };
 }

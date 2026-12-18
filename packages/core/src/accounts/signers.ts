@@ -1,4 +1,5 @@
 import { Address, type xdr } from "@stellar/stellar-sdk";
+import { toHex } from "../bytes.js";
 import { address, bytes, scMap, scStruct, sym, u32, vec } from "../scval.js";
 
 /**
@@ -31,7 +32,7 @@ export function signerScVal(s: SignerRef): xdr.ScVal {
 export function signerId(s: SignerRef): string {
   return s.kind === "delegated"
     ? `delegated:${s.address}`
-    : `external:${s.verifier}:${Buffer.from(s.keyData).toString("hex")}`;
+    : `external:${s.verifier}:${toHex(s.keyData)}`;
 }
 
 export interface SignerSignature {

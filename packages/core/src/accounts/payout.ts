@@ -1,4 +1,5 @@
 import { Address, type rpc, StrKey } from "@stellar/stellar-sdk";
+import { readUint64BE } from "../bytes.js";
 import type { NetworkConfig } from "../network.js";
 import { address, i128, scStruct, vec } from "../scval.js";
 import { type DraftResult, draftSmartProposal, type SmartCall } from "./proposal.js";
@@ -35,21 +36,21 @@ export function describeRecipient(input: string): RecipientInfo {
   if (StrKey.isValidEd25519PublicKey(input)) return { input, kind: "account", base: input };
   if (StrKey.isValidContract(input)) return { input, kind: "contract", base: input };
   if (StrKey.isValidMed25519PublicKey(input)) {
-    const raw = Buffer.from(StrKey.decodeMed25519PublicKey(input));
+    const raw = StrKey.decodeMed25519PublicKey(input);
     return {
       input,
       kind: "muxed-account",
       base: StrKey.encodeEd25519PublicKey(raw.subarray(0, 32)),
-      muxId: raw.readBigUInt64BE(32),
+      muxId: readUint64BE(raw.subarray(32)),
     };
   }
   if (StrKey.isValidMuxedContract(input)) {
-    const raw = Buffer.from(StrKey.decodeMuxedContract(input));
+    const raw = StrKey.decodeMuxedContract(input);
     return {
       input,
       kind: "muxed-contract",
       base: StrKey.encodeContract(raw.subarray(0, 32)),
-      muxId: raw.readBigUInt64BE(32),
+      muxId: readUint64BE(raw.subarray(32)),
     };
   }
   throw new Error(`"${input}" is not a Stellar address (expected G, M, C or W)`);

@@ -8,6 +8,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { toHex } from "./bytes.js";
 import { contractErrorFromEvents, explainError } from "./errors.js";
 import type { NetworkConfig } from "./network.js";
 import { assertSigningAllowed } from "./network.js";
@@ -31,7 +32,7 @@ export async function fetchContractWasmHash(
   if (exec?.type !== "contractExecutableWasm") {
     throw new Error(`Contract ${contractId} is not a wasm contract`);
   }
-  return Buffer.from(exec.wasmHash.value).toString("hex");
+  return toHex(exec.wasmHash.value);
 }
 
 export interface TxOutcome {

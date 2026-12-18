@@ -1,4 +1,5 @@
 import { Address, Operation, type rpc, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { fromBase64, fromUtf8, toBase64, toHex } from "../bytes.js";
 import { fetchContractWasmHash, freshAccount } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkName } from "../network.js";
@@ -94,7 +95,7 @@ function walkContexts(
     out.push({
       depth,
       contract: Address.fromScAddress(fn.contractAddress).toString(),
-      function: Buffer.from(fn.functionName.bytes).toString(),
+      function: fromUtf8(fn.functionName.bytes),
       args: fn.args,
     });
   } else {
@@ -110,11 +111,10 @@ export function summarizeContexts(entry: xdr.SorobanAuthorizationEntry): Context
   return out;
 }
 
-const b64 = (v: { toXDR(): Uint8Array | Buffer }): string =>
-  Buffer.from(v.toXDR()).toString("base64");
+const b64 = (v: { toXDR(): Uint8Array }): string => toBase64(v.toXDR());
 
 export function parseAccountEntry(p: SmartProposal): xdr.SorobanAuthorizationEntry {
-  return xdr.SorobanAuthorizationEntry.fromXDR(Buffer.from(p.accountEntry, "base64"));
+  return xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(p.accountEntry));
 }
 
 export interface DraftParams {
@@ -191,28 +191,53 @@ export async function draftSmartProposal(
       `The call has ${contexts} authorization contexts but ${ruleIds.length} rule ids were given`,
     );
   }
-  const payload = signaturePayload(entry, expiryLedger, network.passphrase);
-  const scheme = requireSupportedWasm(wasmHash).scheme;
-  const preimage = authDigestPreimage(params.account, ruleIds, payload);
-  const digest = authDigest(scheme, params.account, ruleIds, payload);
-  const proposal: SmartProposal = {
-    version: 1,
-    network: network.name,
+  const proposal = assembleProposal({
+    network,
     account: params.account,
     wasmHash,
-    call: {
-      contract: params.call.contract,
-      function: params.call.function,
-      args: params.call.args.map(b64),
-    },
+    call: params.call,
+    entry,
     ruleIds,
+  });
+  return { proposal, estimate: { minResourceFee: sim.minResourceFee, contexts } };
+}
+
+/**
+ * Put a proposal together from an unsigned account entry that already carries its
+ * expiry. Pure: this is the whole of what drafting does after the simulation, and
+ * verifySmartProposal re-derives every field from the entry afterwards.
+ */
+export function assembleProposal(p: {
+  readonly network: NetworkConfig;
+  readonly account: string;
+  readonly wasmHash: string;
+  readonly call: SmartCall;
+  readonly entry: xdr.SorobanAuthorizationEntry;
+  readonly ruleIds: readonly number[];
+}): SmartProposal {
+  const expiryLedger = addressCredentials(p.entry)?.signatureExpirationLedger;
+  if (expiryLedger === undefined) throw new Error("The entry has no address credentials");
+  const payload = signaturePayload(p.entry, expiryLedger, p.network.passphrase);
+  const scheme = requireSupportedWasm(p.wasmHash).scheme;
+  const preimage = authDigestPreimage(p.account, p.ruleIds, payload);
+  const digest = authDigest(scheme, p.account, p.ruleIds, payload);
+  return {
+    version: 1,
+    network: p.network.name,
+    account: p.account,
+    wasmHash: p.wasmHash,
+    call: {
+      contract: p.call.contract,
+      function: p.call.function,
+      args: p.call.args.map(b64),
+    },
+    ruleIds: [...p.ruleIds],
     expiryLedger,
-    accountEntry: b64(entry),
-    payload: Buffer.from(payload).toString("hex"),
-    digest: Buffer.from(digest).toString("hex"),
+    accountEntry: b64(p.entry),
+    payload: toHex(payload),
+    digest: toHex(digest),
     preimage: b64(preimage),
   };
-  return { proposal, estimate: { minResourceFee: sim.minResourceFee, contexts } };
 }
 
 export interface VerifiedProposal {
@@ -261,10 +286,9 @@ export function verifySmartProposal(p: SmartProposal): VerifiedProposal {
   const payload = signaturePayload(entry, p.expiryLedger, network.passphrase);
   const preimage = authDigestPreimage(p.account, p.ruleIds, payload);
   const digest = authDigest(mapped.scheme, p.account, p.ruleIds, payload);
-  if (Buffer.from(payload).toString("hex") !== p.payload)
+  if (toHex(payload) !== p.payload)
     throw new Error("The signature payload does not match the entry");
-  if (Buffer.from(digest).toString("hex") !== p.digest)
-    throw new Error("The digest does not match the entry");
+  if (toHex(digest) !== p.digest) throw new Error("The digest does not match the entry");
   if (b64(preimage) !== p.preimage) throw new Error("The digest preimage does not match the entry");
   return { proposal: p, digest, payload, preimage, entry, contexts };
 }

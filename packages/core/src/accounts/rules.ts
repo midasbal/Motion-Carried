@@ -1,4 +1,5 @@
 import { Address, type rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { fromHex, toHex } from "../bytes.js";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import { address, sym, u32, vec } from "../scval.js";
@@ -56,7 +57,7 @@ export function scopeScVal(scope: Scope): xdr.ScVal {
     case "call":
       return vec([sym("CallContract"), address(scope.contract)]);
     case "create":
-      return vec([sym("CreateContract"), xdr.ScVal.scvBytes(Buffer.from(scope.wasmHash, "hex"))]);
+      return vec([sym("CreateContract"), xdr.ScVal.scvBytes(fromHex(scope.wasmHash))]);
     case "create-ref":
       return vec([
         sym("CreateContractExternalRef"),
@@ -109,7 +110,7 @@ function decodeSigner(raw: unknown): SignerRef {
     return {
       kind: "external",
       verifier: String(raw[1]),
-      keyData: new Uint8Array(raw[2] as Buffer),
+      keyData: new Uint8Array(raw[2] as Uint8Array),
     };
   }
   throw new Error(`Unknown signer kind ${raw[0]}`);
@@ -123,7 +124,7 @@ function decodeScope(raw: unknown): Scope {
     case "CallContract":
       return { kind: "call", contract: String(raw[1]) };
     case "CreateContract":
-      return { kind: "create", wasmHash: Buffer.from(raw[1] as Buffer).toString("hex") };
+      return { kind: "create", wasmHash: toHex(raw[1] as Uint8Array) };
     case "CreateContractExternalRef":
       return { kind: "create-ref", owner: String(raw[1]), tag: String(raw[2]) };
     default:

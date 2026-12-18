@@ -65,7 +65,17 @@ export class TemplateRefused extends Error {
   }
 }
 
-/** A majority for payouts, and one more approval (up to everyone) for governance. */
+/**
+ * The thresholds the product proposes for a team of N signers.
+ *
+ * - Payouts: a strict majority, floor(N / 2) + 1.
+ * - Governance (rules, signers, upgrades): one more than payouts, never more than N.
+ *
+ * N: payout / governance. 1: 1/1, 2: 2/2, 3: 2/3, 4: 3/4, 5: 3/4, 6: 4/5, 7: 4/5.
+ * With one or two signers the two are equal and the linter warns. With three or four,
+ * governance needs everyone, so one lost key freezes rule changes (payouts go on); the
+ * linter says so as a note. Callers can set either threshold explicitly.
+ */
 export function defaultThresholds(signerCount: number): { payout: number; governance: number } {
   const payout = Math.floor(signerCount / 2) + 1;
   return { payout: Math.min(payout, signerCount), governance: Math.min(payout + 1, signerCount) };

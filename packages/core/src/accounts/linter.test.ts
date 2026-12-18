@@ -217,3 +217,26 @@ test("the rules on chain are compared with the template", () => {
   assert.match(diffRules(changed, specs, TESTNET_POLICIES).join(), /batch/);
   assert.match(diffRules(found.slice(1), specs, TESTNET_POLICIES).join(), /was not found/);
 });
+
+test("governance that needs every signer is noted, and 4 signers get 3 and 4 by default", () => {
+  const everyone = rule(1, "governance", { kind: "call", contract: ACCOUNT }, [threshold(4)]);
+  const f = lintRules([everyone, payout], ctx);
+  assert.ok(codes(f, "info").includes("governance-needs-everyone"));
+  assert.deepEqual(defaultThresholds(4), { payout: 3, governance: 4 });
+  assert.deepEqual(defaultThresholds(5), { payout: 3, governance: 4 });
+  assert.deepEqual(defaultThresholds(2), { payout: 2, governance: 2 });
+  const two = lintRules(
+    [
+      rule(1, "governance", { kind: "call", contract: ACCOUNT }, [threshold(2)], team.slice(0, 2)),
+      rule(
+        2,
+        "payout XLM",
+        { kind: "call", contract: TOKEN },
+        [threshold(2), limit()],
+        team.slice(0, 2),
+      ),
+    ],
+    ctx,
+  );
+  assert.ok(codes(two, "warning").includes("governance-equal-to-payout"));
+});

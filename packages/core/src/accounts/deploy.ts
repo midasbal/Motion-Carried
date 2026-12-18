@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   Address,
   type Keypair,
@@ -7,6 +6,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { fromHex, randomBytes, toHex } from "../bytes.js";
 import { addressOf, freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { address, i128, scMap, scStruct, u32, vec } from "../scval.js";
@@ -81,7 +81,7 @@ export async function deploySmartAccount(
   requireSupportedWasm(params.wasmHash);
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
-    wasmHash: Buffer.from(params.wasmHash, "hex"),
+    wasmHash: fromHex(params.wasmHash),
     salt: randomBytes(32),
     constructorArgs: [vec(params.signers.map(signerScVal)), policiesMap(params.policies)],
   });
@@ -101,12 +101,10 @@ export async function uploadWasm(
     server,
     network,
     funder,
-    Operation.uploadContractWasm({ wasm: Buffer.from(wasm) }),
+    Operation.uploadContractWasm({ wasm }),
   );
   const wasmHash =
-    outcome.returnValue?.type === "scvBytes"
-      ? Buffer.from(outcome.returnValue.bytes.value).toString("hex")
-      : undefined;
+    outcome.returnValue?.type === "scvBytes" ? toHex(outcome.returnValue.bytes.value) : undefined;
   if (!wasmHash) throw new Error("The upload returned no hash");
   return { wasmHash, outcome };
 }
@@ -121,7 +119,7 @@ export async function deployContract(
 ): Promise<{ contract: string; outcome: TxOutcome }> {
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
-    wasmHash: Buffer.from(wasmHash, "hex"),
+    wasmHash: fromHex(wasmHash),
     salt: randomBytes(32),
     constructorArgs: [...constructorArgs],
   });

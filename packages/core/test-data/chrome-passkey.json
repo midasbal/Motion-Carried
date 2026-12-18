@@ -1,0 +1,68 @@
+{
+  "note": "Raw answers of Chromium 159 with a virtual authenticator (software key store) for the site localhost. Public data only.",
+  "rpId": "localhost",
+  "creates": [
+    {
+      "kind": "create",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "Oe6WsxNN19hWtRyhVOOPwrD0pEQMCmfU3en49TnEWtI=",
+      "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIDnulrMTTdfYVrUcoVTjj8Kw9KREDApn1N3p+PU5xFrSpQECAyYgASFYIHt94SyfpqvfLmCgbvS4EzU+arlaXxQtdqxm9nmEJLcUIlggONLy/kFJp2xwvtqa1EjFxxVnBq/qK4hOjd+1Jx4uV1I=",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiVTRMQUdKNUlMbnFjbncydFJBdDVtU2R4X2hHQXJSTG5lbzBrb0xwcU5JZyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEe33hLJ+mq98uYKBu9LgTNT5quVpfFC12rGb2eYQktxQ40vL+QUmnbHC+2prUSMXHFWcGr+oriE6N37UnHi5XUg==",
+      "transports": ["internal"]
+    },
+    {
+      "kind": "create",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "va3IFbh1eqx0BC0KIwGifzxRQ3iOSyW8yUJ5R8SiW0M=",
+      "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIL2tyBW4dXqsdAQtCiMBon88UUN4jkslvMlCeUfEoltDpQECAyYgASFYIPy0YxNzpxHREjkzkQnM6je5QQs7Dm6CB1UIPZDUn/G4Ilggym/X7OG86DzdZpltN2qxmbMaVjZGQYkyM8kv5jGeHqE=",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiaGNmdTVZNHA5emNxSHFMakw1dmFRQ2g2a2U5TFRtZFYzMzNvY1dEb3psdyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/LRjE3OnEdESOTORCczqN7lBCzsOboIHVQg9kNSf8bjKb9fs4bzoPN1mmW03arGZsxpWNkZBiTIzyS/mMZ4eoQ==",
+      "transports": ["internal"]
+    }
+  ],
+  "gets": [
+    {
+      "kind": "get",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "Oe6WsxNN19hWtRyhVOOPwrD0pEQMCmfU3en49TnEWtI=",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2MFAAAAAg==",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQmZRNGtGRU1MN1VicDZCYkRNLVRoSFJLc29WeDhOamo0Y0l3dUFSNURKbyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIA0nrAhs9yoxTa9cqnYGlccL+V5PWHAZT7w0yNZtro/eAiA7KcNwJ3p46SDEjNBy5J30opLN1sy6YkX4UdFGuWM7Xw==",
+      "userHandle": "GELei1lT9bAe/IxwDBIJzw=="
+    },
+    {
+      "kind": "get",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "va3IFbh1eqx0BC0KIwGifzxRQ3iOSyW8yUJ5R8SiW0M=",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2MFAAAAAg==",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQmZRNGtGRU1MN1VicDZCYkRNLVRoSFJLc29WeDhOamo0Y0l3dUFSNURKbyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2UsIm90aGVyX2tleXNfY2FuX2JlX2FkZGVkX2hlcmUiOiJkbyBub3QgY29tcGFyZSBjbGllbnREYXRhSlNPTiBhZ2FpbnN0IGEgdGVtcGxhdGUuIFNlZSBodHRwczovL2dvby5nbC95YWJQZXgifQ==",
+      "signature": "MEUCICihMgntNeAG/UnYJZeNpcWaq6tDPTQFsFNv6IaxyrZdAiEAjASNmjqhYOKD81a6bNXLOHEVp4SrJofDt2N1jdQJzNg=",
+      "userHandle": "H0D/MmkU33ErnTzAJ+Z3FA=="
+    },
+    {
+      "kind": "get",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "Oe6WsxNN19hWtRyhVOOPwrD0pEQMCmfU3en49TnEWtI=",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2MFAAAAAw==",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVW1ESVlzVzJ4NzN1MC1wMncyTm5Bc1JuSGJVQl9HaVB5SFNwYnVKaklRRSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2UsIm90aGVyX2tleXNfY2FuX2JlX2FkZGVkX2hlcmUiOiJkbyBub3QgY29tcGFyZSBjbGllbnREYXRhSlNPTiBhZ2FpbnN0IGEgdGVtcGxhdGUuIFNlZSBodHRwczovL2dvby5nbC95YWJQZXgifQ==",
+      "signature": "MEUCIQCzxZdgQN3Pcvsm+g64wDxkqpsOhpvOEZtzGrTrT6ha7gIgLM61Zq6g1X41Dv16RuWOtSkDLmXoPQvKa0xH0rKxrlo=",
+      "userHandle": "GELei1lT9bAe/IxwDBIJzw=="
+    },
+    {
+      "kind": "get",
+      "rpId": "localhost",
+      "origin": "http://localhost:46659",
+      "credentialId": "va3IFbh1eqx0BC0KIwGifzxRQ3iOSyW8yUJ5R8SiW0M=",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4/krrmihjLHmVzzuoMdl2MFAAAAAw==",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVW1ESVlzVzJ4NzN1MC1wMncyTm5Bc1JuSGJVQl9HaVB5SFNwYnVKaklRRSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDY2NTkiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQCbNABg5OdL2WHQa8ea4Ui1hp9erszuXiJBMuGP+qCNKAIhAKxNCEQeAkOerIbCNGy2y/OJSOmQpVl+OX9pmtnsupZf",
+      "userHandle": "H0D/MmkU33ErnTzAJ+Z3FA=="
+    }
+  ]
+}

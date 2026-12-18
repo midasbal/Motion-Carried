@@ -1,14 +1,18 @@
-import { createHash, createPublicKey, verify as nodeVerify } from "node:crypto";
-import { xdr } from "@stellar/stellar-sdk";
+import { hash, xdr } from "@stellar/stellar-sdk";
+import { concatBytes, equalBytes, fromUtf8, toBase64Url, toHex, utf8 } from "../bytes.js";
 import { bytes, scStruct } from "../scval.js";
 
 /** Order of the P-256 curve. A signature (r, s) and (r, n - s) are both valid; the contract wants the low form. */
 const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 const P256_HALF_N = P256_N >> 1n;
 
-const toBig = (b: Uint8Array): bigint => BigInt(`0x${Buffer.from(b).toString("hex") || "0"}`);
-const toBytes32 = (n: bigint): Uint8Array =>
-  new Uint8Array(Buffer.from(n.toString(16).padStart(64, "0"), "hex"));
+const toBig = (b: Uint8Array): bigint => BigInt(`0x${toHex(b) || "0"}`);
+function toBytes32(n: bigint): Uint8Array {
+  const hex = n.toString(16).padStart(64, "0");
+  return Uint8Array.from({ length: 32 }, (_, i) =>
+    Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16),
+  );
+}
 
 /** Parse an ASN.1 DER ECDSA signature (what WebAuthn authenticators return) into r || s, 64 bytes. */
 export function derToRawP256(der: Uint8Array): Uint8Array {
@@ -84,6 +88,11 @@ export function webAuthnKeyData(publicKey65: Uint8Array, credentialId: Uint8Arra
   if (publicKey65.length !== 65 || publicKey65[0] !== 0x04) {
     throw new Error("A passkey public key is 65 bytes in uncompressed form");
   }
+  if (65 + credentialId.length > 256) {
+    throw new Error(
+      "The key data of a signer is limited to 256 bytes; this credential id is too long",
+    );
+  }
   const out = new Uint8Array(65 + credentialId.length);
   out.set(publicKey65, 0);
   out.set(credentialId, 65);
@@ -92,13 +101,13 @@ export function webAuthnKeyData(publicKey65: Uint8Array, credentialId: Uint8Arra
 
 /** Inverse of encodeWebAuthnSignature. */
 export function decodeWebAuthnSignature(data: Uint8Array): WebAuthnAssertion {
-  const value = xdr.ScVal.fromXDR(Buffer.from(data));
+  const value = xdr.ScVal.fromXDR(data);
   if (value.type !== "scvMap" || !value.map)
     throw new Error("The passkey signature is not a struct");
   const fields = new Map<string, Uint8Array>();
   for (const kv of value.map) {
     if (kv.key.type === "scvSymbol" && kv.val.type === "scvBytes") {
-      fields.set(Buffer.from(kv.key.sym.bytes).toString(), kv.val.bytes.value);
+      fields.set(fromUtf8(kv.key.sym.bytes), kv.val.bytes.value);
     }
   }
   const signature = fields.get("signature");
@@ -117,28 +126,41 @@ export interface WebAuthnCheck {
 
 const refuse = (reason: string): WebAuthnCheck => ({ valid: false, reason });
 
+/** Authenticator data flags (WebAuthn level 2). */
+export const AUTH_FLAG_UP = 0x01;
+export const AUTH_FLAG_UV = 0x04;
+export const AUTH_FLAG_BE = 0x08;
+export const AUTH_FLAG_BS = 0x10;
+export const AUTH_FLAG_AT = 0x40;
+
 /**
  * Verify a passkey assertion for a digest. The on-chain verifier checks the type,
- * the challenge, the presence and verification flags and the signature, but not
- * the relying party id or the origin; pass those here so a wrong site is refused
- * before the assertion is posted.
+ * the challenge, the presence and verification flags, the backup flag relationship
+ * and the signature, but not the relying party id or the origin; pass those here so
+ * a wrong site is refused before the assertion is posted. Uses Web Crypto, so it
+ * runs the same in Node and in a browser.
  */
-export function verifyWebAuthnAssertion(params: {
+export async function verifyWebAuthnAssertion(params: {
   readonly publicKey65: Uint8Array;
   readonly digest: Uint8Array;
   readonly assertion: WebAuthnAssertion;
   readonly expectedRpId?: string;
   readonly expectedOrigin?: string;
-}): WebAuthnCheck {
+}): Promise<WebAuthnCheck> {
   const { assertion } = params;
+  if (assertion.clientDataJson.length > CLIENT_DATA_MAX_BYTES) {
+    return refuse(
+      `The client data is longer than the ${CLIENT_DATA_MAX_BYTES} bytes the verifier accepts`,
+    );
+  }
   let client: { type?: string; challenge?: string; origin?: string };
   try {
-    client = JSON.parse(Buffer.from(assertion.clientDataJson).toString()) as typeof client;
+    client = JSON.parse(fromUtf8(assertion.clientDataJson)) as typeof client;
   } catch {
     return refuse("The client data is not valid JSON");
   }
   if (client.type !== "webauthn.get") return refuse("The assertion is not a get assertion");
-  if (client.challenge !== Buffer.from(params.digest).toString("base64url")) {
+  if (client.challenge !== toBase64Url(params.digest)) {
     return refuse("The challenge is not this digest");
   }
   if (params.expectedOrigin !== undefined && client.origin !== params.expectedOrigin) {
@@ -147,31 +169,38 @@ export function verifyWebAuthnAssertion(params: {
   const auth = assertion.authenticatorData;
   if (auth.length < 37) return refuse("The authenticator data is too short");
   if (params.expectedRpId !== undefined) {
-    const expected = createHash("sha256").update(params.expectedRpId).digest();
-    if (!Buffer.from(auth.slice(0, 32)).equals(expected))
+    if (!equalBytes(auth.slice(0, 32), new Uint8Array(hash(utf8(params.expectedRpId))))) {
       return refuse("The relying party id hash differs");
+    }
   }
   const flags = auth[32] as number;
-  if ((flags & 0x01) === 0) return refuse("User presence is not set");
-  if ((flags & 0x04) === 0) return refuse("User verification is not set");
-  const key = createPublicKey({
-    key: {
-      kty: "EC",
-      crv: "P-256",
-      x: Buffer.from(params.publicKey65.slice(1, 33)).toString("base64url"),
-      y: Buffer.from(params.publicKey65.slice(33, 65)).toString("base64url"),
-    },
-    format: "jwk",
-  });
-  const signed = Buffer.concat([
-    Buffer.from(auth),
-    createHash("sha256").update(assertion.clientDataJson).digest(),
-  ]);
-  const ok = nodeVerify(
-    "sha256",
+  if ((flags & AUTH_FLAG_UP) === 0) return refuse("User presence is not set");
+  if ((flags & AUTH_FLAG_UV) === 0) return refuse("User verification is not set");
+  if ((flags & AUTH_FLAG_BE) === 0 && (flags & AUTH_FLAG_BS) !== 0) {
+    return refuse("The authenticator reports a backed up credential that is not backup eligible");
+  }
+  const signed = concatBytes(auth, new Uint8Array(hash(assertion.clientDataJson)));
+  const subtle = globalThis.crypto.subtle;
+  let key: Awaited<ReturnType<typeof subtle.importKey>>;
+  try {
+    key = await subtle.importKey(
+      "raw",
+      params.publicKey65.slice(),
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+  } catch {
+    return refuse("The passkey public key is not a valid P-256 point");
+  }
+  const ok = await subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    assertion.signature.slice(),
     signed,
-    { key, dsaEncoding: "ieee-p1363" },
-    Buffer.from(assertion.signature),
   );
   return ok ? { valid: true } : refuse("The signature does not verify");
 }
+
+/** The verifier contract rejects client data longer than this. */
+export const CLIENT_DATA_MAX_BYTES = 1024;

@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
 import { Address, authorizeEntry, type Keypair, xdr } from "@stellar/stellar-sdk";
-import { bytes, scStruct, vec } from "../scval.js";
+import { equalBytes, fromUtf8, randomBytes, toHex } from "../bytes.js";
+import { bytes, compareBytes, scStruct, vec } from "../scval.js";
 import { signaturePayload } from "./digest.js";
 
 /**
@@ -14,7 +14,7 @@ import { signaturePayload } from "./digest.js";
 
 /** A random positive 63 bit nonce, unique per entry. */
 export function randomNonce(): bigint {
-  const raw = BigInt(`0x${randomBytes(8).toString("hex")}`);
+  const raw = BigInt(`0x${toHex(randomBytes(8))}`);
   return BigInt.asUintN(63, raw);
 }
 
@@ -65,9 +65,9 @@ export function nestedEntryMatches(
   const fn = root.function.contractFn;
   return (
     Address.fromScAddress(fn.contractAddress).toString() === expected.account &&
-    Buffer.from(fn.functionName.bytes).toString() === "__check_auth" &&
+    fromUtf8(fn.functionName.bytes) === "__check_auth" &&
     fn.args.length === 1 &&
-    Buffer.from((fn.args[0] as xdr.ScVal).toXDR()).equals(Buffer.from(expected.preimage.toXDR()))
+    equalBytes((fn.args[0] as xdr.ScVal).toXDR(), expected.preimage.toXDR())
   );
 }
 
@@ -92,9 +92,7 @@ export interface ClassicKeySignature {
  * thresholds and weights of that account decide whether it is enough.
  */
 export function classicSignatureVector(sigs: readonly ClassicKeySignature[]): xdr.ScVal {
-  const sorted = [...sigs].sort((a, b) =>
-    Buffer.compare(Buffer.from(a.publicKey), Buffer.from(b.publicKey)),
-  );
+  const sorted = [...sigs].sort((a, b) => compareBytes(a.publicKey, b.publicKey));
   return vec(
     sorted.map((s) => scStruct({ public_key: bytes(s.publicKey), signature: bytes(s.signature) })),
   );
@@ -112,7 +110,7 @@ export function signNestedAsClassicAccount(
   const value = classicSignatureVector(
     keypairs.map((k) => ({
       publicKey: k.rawPublicKey(),
-      signature: new Uint8Array(k.sign(Buffer.from(payload))),
+      signature: k.sign(payload),
     })),
   );
   return authorizeEntry(

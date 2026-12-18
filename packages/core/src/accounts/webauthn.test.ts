@@ -52,14 +52,14 @@ function makeAssertion(
 /** A fixed 32 byte value standing in for a digest. */
 const digest = new Uint8Array(createHash("sha256").update("motion carried test digest").digest());
 
-test("an assertion encodes, decodes and verifies", () => {
+test("an assertion encodes, decodes and verifies", async () => {
   const { pub, assertion } = makeAssertion(digest);
   const encoded = encodeWebAuthnSignature(assertion);
   const back = decodeWebAuthnSignature(encoded);
   assert.deepEqual(Buffer.from(back.authenticatorData), Buffer.from(assertion.authenticatorData));
   assert.deepEqual(Buffer.from(back.clientDataJson), Buffer.from(assertion.clientDataJson));
   assert.deepEqual(
-    verifyWebAuthnAssertion({
+    await verifyWebAuthnAssertion({
       publicKey65: pub,
       digest,
       assertion: back,
@@ -70,17 +70,21 @@ test("an assertion encodes, decodes and verifies", () => {
   );
 });
 
-test("a wrong challenge, relying party, origin or missing flag is refused", () => {
+test("a wrong challenge, relying party, origin or missing flag is refused", async () => {
   const ok = makeAssertion(digest);
   const check = (a: ReturnType<typeof makeAssertion>, extra = {}) =>
     verifyWebAuthnAssertion({ publicKey65: a.pub, digest, assertion: a.assertion, ...extra });
-  assert.match(check(makeAssertion(digest, { challenge: "AAAA" })).reason ?? "", /challenge/);
-  assert.match(check(ok, { expectedRpId: "other.test" }).reason ?? "", /relying party/);
-  assert.match(check(ok, { expectedOrigin: "https://other.test" }).reason ?? "", /origin/);
-  assert.match(check(makeAssertion(digest, { flags: 0x04 })).reason ?? "", /presence/);
-  assert.match(check(makeAssertion(digest, { flags: 0x01 })).reason ?? "", /verification/);
+  const why = async (a: ReturnType<typeof makeAssertion>, extra = {}) =>
+    (await check(a, extra)).reason ?? "";
+  assert.match(await why(makeAssertion(digest, { challenge: "AAAA" })), /challenge/);
+  assert.match(await why(ok, { expectedRpId: "other.test" }), /relying party/);
+  assert.match(await why(ok, { expectedOrigin: "https://other.test" }), /origin/);
+  assert.match(await why(makeAssertion(digest, { flags: 0x04 })), /presence/);
+  assert.match(await why(makeAssertion(digest, { flags: 0x01 })), /verification/);
+  assert.match(await why(makeAssertion(digest, { flags: 0x15 })), /backup eligible/);
+  assert.equal((await check(makeAssertion(digest, { flags: 0x1d }))).valid, true);
   const tampered = { ...ok, assertion: { ...ok.assertion, signature: new Uint8Array(64).fill(1) } };
-  assert.equal(check(tampered).valid, false);
+  assert.equal((await check(tampered)).valid, false);
 });
 
 test("a high S value is folded to the low half", () => {

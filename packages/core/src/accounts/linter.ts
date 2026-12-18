@@ -1,3 +1,4 @@
+import { utf8 } from "../bytes.js";
 import {
   approvalsRequired,
   hasLimit,
@@ -49,7 +50,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
   // Per rule checks.
   for (const r of rules) {
     const label = ruleLabel(r);
-    if (Buffer.byteLength(r.name, "utf8") > MAX_RULE_NAME_BYTES) {
+    if (utf8(r.name).length > MAX_RULE_NAME_BYTES) {
       add(
         "name-too-long",
         "error",
@@ -240,6 +241,18 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
       [g.id],
       `Rule ${ruleLabel(g)} can authorize anything the account does itself: changing rules and signers, upgrading the account code, and moving funds through the account's execute call with no spending limit. Give it the strictest threshold.`,
     );
+  }
+
+  for (const g of governance) {
+    const need = approvalsRequired(g);
+    if (need !== null && g.signers.length >= 3 && need === g.signers.length) {
+      add(
+        "governance-needs-everyone",
+        "info",
+        [g.id],
+        `Rule ${ruleLabel(g)} needs all ${need} of its signers. If one key is lost, no signer can be replaced; payouts are not affected.`,
+      );
+    }
   }
 
   // Payout rules without a limit.

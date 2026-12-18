@@ -3,7 +3,7 @@ import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 /** Small, typed constructors for the ScVal shapes the OpenZeppelin account uses. */
 export const sym = (name: string): xdr.ScVal => xdr.ScVal.scvSymbol(name);
 export const u32 = (n: number): xdr.ScVal => xdr.ScVal.scvU32(n);
-export const bytes = (b: Uint8Array): xdr.ScVal => xdr.ScVal.scvBytes(Buffer.from(b));
+export const bytes = (b: Uint8Array): xdr.ScVal => xdr.ScVal.scvBytes(b);
 export const address = (a: string): xdr.ScVal => new Address(a).toScVal();
 export const vec = (items: xdr.ScVal[]): xdr.ScVal => xdr.ScVal.scvVec(items);
 export const i128 = (n: bigint | number | string): xdr.ScVal =>

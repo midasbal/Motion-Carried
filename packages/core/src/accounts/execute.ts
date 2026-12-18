@@ -8,6 +8,7 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
+import { fromBase64, toHex } from "../bytes.js";
 import { freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
@@ -114,7 +115,7 @@ function hostFunctionFor(p: SmartProposal): xdr.HostFunction {
     new xdr.InvokeContractArgs({
       contractAddress: new Address(p.call.contract).toScAddress(),
       functionName: p.call.function,
-      args: p.call.args.map((a) => xdr.ScVal.fromXDR(Buffer.from(a, "base64"))),
+      args: p.call.args.map((a) => xdr.ScVal.fromXDR(fromBase64(a))),
     }),
   );
 }
@@ -178,7 +179,7 @@ export async function prepareExecution(
   const make = (account: Account): Transaction => build(account, total, data);
   return new ReadyToSubmit(ISSUER, {
     network,
-    proposalDigest: Buffer.from(verified.digest).toString("hex"),
+    proposalDigest: toHex(verified.digest),
     minResourceFee: sim.minResourceFee,
     cost: {
       instructions: resources.instructions,
