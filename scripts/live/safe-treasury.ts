@@ -83,9 +83,6 @@ await step("deploy the batch payout contract", async () => {
 
 const template = {
   signers,
-  governanceThreshold: 3,
-  payoutThreshold: 2,
-  batchThreshold: 2,
   tokens: [{ contract: C.nativeAsset, label: "XLM", limit: LIMIT }],
   batchContract: batch,
 };
@@ -96,7 +93,7 @@ await step("set up the treasury from the safe template (no Default rule at the e
   const r = await setupSafeTreasury(server, network, {
     template,
     deployer: funder,
-    approve: approveWith(3),
+    approve: approveWith(4),
     onStep: (s) =>
       console.log(
         `     ${s.step}${s.txHash ? ` ${explorer(s.txHash)}` : ""}${s.detail ? ` ${s.detail}` : ""}`,
@@ -175,7 +172,7 @@ await step(
     const expected = batchRuleIds(batchId, payoutId, 8);
     if (JSON.stringify(p.ruleIds) !== JSON.stringify(expected))
       throw new Error("rule ids are not root=batch, transfers=payout");
-    const ready = await prepareExecution(server, p, await approveWith(2)(p), {
+    const ready = await prepareExecution(server, p, await approveWith(3)(p), {
       payer: sourceAccount,
     });
     const out = await submitExecution(server, ready, funder);
@@ -303,7 +300,7 @@ await step(
       ruleIds: 0,
       sourceAccount,
     });
-    await prepareExecution(server, draft.proposal, await approveWith(2)(draft.proposal), {
+    await prepareExecution(server, draft.proposal, await approveWith(3)(draft.proposal), {
       payer: sourceAccount,
     });
     return `old account ${old.account}: ${bypass.message.slice(0, 110)}... and 150 XLM passes the 100 XLM limit under rule 0`;
@@ -334,20 +331,20 @@ await refusal(
   /No selected rule accepts this call/,
 );
 await refusal(
-  "governance: adding a signer under the governance rule below its threshold (2 of 3) is refused",
+  "governance: adding a signer under the governance rule below its threshold (3 of 4) is refused",
   async () => {
     const { proposal } = await addSignerCall(govId);
-    return prepareExecution(server, proposal, await approveWith(2)(proposal), {
+    return prepareExecution(server, proposal, await approveWith(3)(proposal), {
       payer: sourceAccount,
     });
   },
   /Not enough signers/,
 );
 await step(
-  "governance: adding a signer under the governance rule at its threshold (3) succeeds",
+  "governance: adding a signer under the governance rule at its threshold (4) succeeds",
   async () => {
     const { proposal } = await addSignerCall(govId);
-    const ready = await prepareExecution(server, proposal, await approveWith(3)(proposal), {
+    const ready = await prepareExecution(server, proposal, await approveWith(4)(proposal), {
       payer: sourceAccount,
     });
     const out = await submitExecution(server, ready, funder);
@@ -427,7 +424,7 @@ await step(
         payoutRuleId: payoutId,
         sourceAccount,
       });
-      await prepareExecution(server, d.proposal, await approveWith(2)(d.proposal), {
+      await prepareExecution(server, d.proposal, await approveWith(3)(d.proposal), {
         payer: sourceAccount,
       });
     };
