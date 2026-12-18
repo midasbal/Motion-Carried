@@ -1,0 +1,280 @@
+import { type Keypair, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import type { TxOutcome } from "../chain.js";
+import type { NetworkConfig } from "../network.js";
+import { u32, vec, voidVal, xdrString } from "../scval.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import type { Approval } from "./approvals.js";
+import { deploySmartAccount, policiesMap } from "./deploy.js";
+import { prepareExecution, submitExecution } from "./execute.js";
+import { errorsOf, type Finding, lintRules } from "./linter.js";
+import { draftSmartProposal, type SmartProposal } from "./proposal.js";
+import {
+  approvalsRequired,
+  type PolicyDirectory,
+  type RuleView,
+  readAccountRules,
+  sameScope,
+  scopeScVal,
+} from "./rules.js";
+import { signerId, signerScVal } from "./signers.js";
+import {
+  bootstrapRule,
+  checkTemplate,
+  policyInstalls,
+  type RuleSpec,
+  TESTNET_POLICIES,
+  type TemplateParams,
+  templateRules,
+} from "./template.js";
+
+/** Collects the approvals a proposal needs. The caller decides who signs; the library never holds keys. */
+export type Approver = (proposal: SmartProposal, purpose: string) => Promise<Approval[]>;
+
+export interface SetupStep {
+  readonly step: string;
+  readonly txHash?: string;
+  readonly detail?: string;
+}
+
+export interface SetupResult {
+  readonly account: string;
+  /** The rules read back from the chain after the last step. */
+  readonly rules: readonly RuleView[];
+  readonly findings: readonly Finding[];
+  readonly steps: readonly SetupStep[];
+}
+
+/** Raised when a setup step would leave the account unable to change itself. */
+export class LockoutRefused extends Error {
+  constructor(reason: string) {
+    super(`Refused to remove the bootstrap rule: ${reason}`);
+    this.name = "LockoutRefused";
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
+
+/** Differences between the rules found on chain and the rules the template intends. Empty means they match. */
+export function diffRules(
+  found: readonly RuleView[],
+  intended: readonly RuleSpec[],
+  directory: PolicyDirectory,
+): string[] {
+  const problems: string[] = [];
+  for (const spec of intended) {
+    const rule = found.find((r) => r.name === spec.name && sameScope(r.scope, spec.scope));
+    if (!rule) {
+      problems.push(`rule "${spec.name}" was not found`);
+      continue;
+    }
+    if (rule.validUntil !== null) problems.push(`rule "${spec.name}" has an expiry`);
+    if (!sameSet(rule.signers.map(signerId), spec.signers.map(signerId))) {
+      problems.push(`rule "${spec.name}" has a different signer set`);
+    }
+    if (rule.policies.length !== spec.policies.length) {
+      problems.push(
+        `rule "${spec.name}" has ${rule.policies.length} policies, expected ${spec.policies.length}`,
+      );
+      continue;
+    }
+    for (const p of spec.policies) {
+      const match = rule.policies.find((q) =>
+        p.kind === "threshold"
+          ? q.address === directory.threshold && q.threshold === p.threshold
+          : q.address === directory.spendingLimit &&
+            q.limit === p.limit &&
+            q.periodLedgers === p.periodLedgers,
+      );
+      if (!match) problems.push(`rule "${spec.name}" does not carry the intended ${p.kind} policy`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * The guard in front of removing the bootstrap rule. It throws unless the account
+ * will still have a working way to change itself: a governance rule scoped to the
+ * account, unexpired, with a known threshold that its signers can meet, and proven
+ * by a real governance call that already succeeded under it.
+ */
+export function assertSafeToRemoveBootstrap(
+  rules: readonly RuleView[],
+  account: string,
+  ids: { readonly bootstrap: number; readonly governance: number },
+  provenGovernance: boolean,
+  ledger: number,
+): void {
+  if (ids.bootstrap === ids.governance) {
+    throw new LockoutRefused("the bootstrap rule is the governance rule");
+  }
+  const gov = rules.find((r) => r.id === ids.governance);
+  if (!gov) throw new LockoutRefused("the governance rule does not exist on chain");
+  if (!(gov.scope.kind === "call" && gov.scope.contract === account)) {
+    throw new LockoutRefused("the governance rule is not scoped to the account itself");
+  }
+  if (gov.validUntil !== null && gov.validUntil < ledger + 17_280) {
+    throw new LockoutRefused("the governance rule expires, so the account could lock itself");
+  }
+  const needed = approvalsRequired(gov);
+  if (needed === null) throw new LockoutRefused("the governance threshold cannot be read");
+  if (needed < 1 || needed > gov.signers.length) {
+    throw new LockoutRefused("the governance threshold cannot be met by its signers");
+  }
+  if (!provenGovernance) {
+    throw new LockoutRefused("the governance rule has not yet authorized a real call");
+  }
+}
+
+export interface SetupParams {
+  readonly template: TemplateParams;
+  /** Pays every fee and submits; need not be a signer. */
+  readonly deployer: Keypair;
+  readonly approve: Approver;
+  readonly wasmHash?: string;
+  readonly onStep?: (step: SetupStep) => void;
+}
+
+/**
+ * Create a treasury in the safe shape and leave it with no Default rule.
+ *
+ * Order, and why it cannot lock the account:
+ *  1. Deploy. The constructor makes rule 0 (the bootstrap rule) with the governance
+ *     signers and governance threshold, so while it exists it is no weaker than
+ *     the final governance rule. The account holds no funds yet.
+ *  2. Add the governance, payout and batch rules under rule 0. Nothing is removed.
+ *  3. Read every rule back and compare it to the template. Any difference stops
+ *     the setup with rule 0 still in place.
+ *  4. Prove the governance rule: it authorizes a real call on the account (a rename
+ *     to the same name). If that fails, stop with rule 0 still in place.
+ *  5. Remove rule 0, authorized by the governance rule. The removal itself needs
+ *     governance to work, and the guard refuses unless steps 3 and 4 passed.
+ *  6. Read back again and lint; refuse to report success on any error.
+ * At every point at least one rule can authorize calls to the account.
+ */
+export async function setupSafeTreasury(
+  server: rpc.Server,
+  network: NetworkConfig,
+  params: SetupParams,
+): Promise<SetupResult> {
+  const directory = params.template.policies ?? TESTNET_POLICIES;
+  const warnings = checkTemplate(params.template);
+  const steps: SetupStep[] = [];
+  const note = (s: SetupStep): void => {
+    steps.push(s);
+    params.onStep?.(s);
+  };
+  const payer = params.deployer.publicKey();
+
+  const bootstrap = bootstrapRule(params.template);
+  const deployed = await deploySmartAccount(server, network, params.deployer, {
+    wasmHash: params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash,
+    signers: bootstrap.signers,
+    policies: bootstrap.policies,
+  });
+  const account = deployed.account;
+  note({
+    step: "deploy account with bootstrap rule 0",
+    txHash: deployed.outcome.hash,
+    detail: account,
+  });
+
+  const call = async (
+    fn: string,
+    args: xdr.ScVal[],
+    ruleId: number,
+    purpose: string,
+  ): Promise<TxOutcome> => {
+    const { proposal } = await draftSmartProposal(server, network, {
+      account,
+      call: { contract: account, function: fn, args },
+      ruleIds: ruleId,
+      sourceAccount: payer,
+    });
+    const approvals = await params.approve(proposal, purpose);
+    const ready = await prepareExecution(server, proposal, approvals, { payer });
+    const out = await submitExecution(server, ready, params.deployer);
+    if (out.status !== "SUCCESS") throw new Error(`${purpose} failed on chain (${out.hash})`);
+    return out;
+  };
+
+  const intended = templateRules(params.template, account);
+  const ruleIds = new Map<string, number>();
+  for (const spec of intended) {
+    const out = await call(
+      "add_context_rule",
+      [
+        scopeScVal(spec.scope),
+        xdrString(spec.name),
+        voidVal(),
+        vec(spec.signers.map(signerScVal)),
+        policiesMap(policyInstalls(spec, directory)),
+      ],
+      0,
+      `add rule ${spec.name}`,
+    );
+    const id = out.returnValue ? Number((scValToNative(out.returnValue) as { id: number }).id) : -1;
+    if (id < 0) throw new Error(`The account did not return an id for rule ${spec.name}`);
+    ruleIds.set(spec.name, id);
+    note({ step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
+  }
+
+  const read = (): Promise<RuleView[]> =>
+    readAccountRules(server, network, directory, account, payer);
+  const afterAdd = await read();
+  const problems = diffRules(afterAdd, intended, directory);
+  if (problems.length > 0) {
+    throw new Error(
+      `The rules on chain do not match the template; rule 0 was kept: ${problems.join("; ")}`,
+    );
+  }
+  note({
+    step: "read back and compare every rule with the template",
+    detail: `${afterAdd.length} rules match`,
+  });
+
+  const governance = intended.find((s) => s.role === "governance") as RuleSpec;
+  const governanceId = ruleIds.get(governance.name) as number;
+  const proof = await call(
+    "update_context_rule_name",
+    [u32(governanceId), xdrString(governance.name)],
+    governanceId,
+    "prove the governance rule",
+  );
+  note({ step: "governance rule authorizes a real call", txHash: proof.hash });
+
+  const ledger = (await server.getLatestLedger()).sequence;
+  assertSafeToRemoveBootstrap(
+    afterAdd,
+    account,
+    { bootstrap: 0, governance: governanceId },
+    true,
+    ledger,
+  );
+  const removed = await call(
+    "remove_context_rule",
+    [u32(0)],
+    governanceId,
+    "remove the bootstrap rule",
+  );
+  note({ step: "remove bootstrap rule 0 under the governance rule", txHash: removed.hash });
+
+  const finalRules = await read();
+  const findings = lintRules(finalRules, {
+    account,
+    batchContracts: params.template.batchContract ? [params.template.batchContract] : [],
+  });
+  const bad = errorsOf(findings);
+  if (bad.length > 0)
+    throw new Error(
+      `The finished treasury fails the linter: ${bad.map((f) => f.message).join("; ")}`,
+    );
+  if (finalRules.some((r) => r.scope.kind === "default"))
+    throw new Error("A Default rule is still present");
+  const finalProblems = diffRules(finalRules, intended, directory);
+  if (finalProblems.length > 0)
+    throw new Error(`The final rules differ from the template: ${finalProblems.join("; ")}`);
+  note({ step: "final read back: no Default rule, template rules intact, linter clean" });
+
+  return { account, rules: finalRules, findings: [...warnings, ...findings], steps };
+}

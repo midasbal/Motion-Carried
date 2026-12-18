@@ -1,0 +1,260 @@
+import {
+  approvalsRequired,
+  hasLimit,
+  isGovernanceScope,
+  type RuleView,
+  ruleLabel,
+} from "./rules.js";
+
+/** Limits the account contract enforces (OpenZeppelin stellar-accounts, smart_account/mod.rs). */
+export const MAX_RULE_NAME_BYTES = 20;
+export const MAX_SIGNERS_PER_RULE = 15;
+export const MAX_POLICIES_PER_RULE = 5;
+
+export type Severity = "error" | "warning" | "info";
+
+export interface Finding {
+  /** Stable machine-readable code. */
+  readonly code: string;
+  readonly severity: Severity;
+  readonly ruleIds: readonly number[];
+  /** A sentence a treasurer can act on. */
+  readonly message: string;
+}
+
+export interface LintContext {
+  /** The treasury account itself. */
+  readonly account: string;
+  /** Contracts that batch payouts, whose rule covers only the batch root call. */
+  readonly batchContracts?: readonly string[];
+  /** Current ledger, used to spot rules that have expired. Omit for a template. */
+  readonly ledger?: number;
+}
+
+const expired = (r: RuleView, ledger: number | undefined): boolean =>
+  ledger !== undefined && r.validUntil !== null && r.validUntil < ledger;
+
+/**
+ * Check a rule set for the shapes that make a treasury unsafe. Pure: it reads
+ * nothing from the network. Every finding says what is wrong and what it means.
+ */
+export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding[] {
+  const out: Finding[] = [];
+  const add = (code: string, severity: Severity, ruleIds: number[], message: string): void => {
+    out.push({ code, severity, ruleIds, message });
+  };
+  const batches = new Set(ctx.batchContracts ?? []);
+  const active = rules.filter((r) => !expired(r, ctx.ledger));
+
+  // Per rule checks.
+  for (const r of rules) {
+    const label = ruleLabel(r);
+    if (Buffer.byteLength(r.name, "utf8") > MAX_RULE_NAME_BYTES) {
+      add(
+        "name-too-long",
+        "error",
+        [r.id],
+        `Rule ${label} has a name longer than ${MAX_RULE_NAME_BYTES} bytes, which the account refuses.`,
+      );
+    }
+    if (r.signers.length === 0 && r.policies.length === 0) {
+      add(
+        "rule-empty",
+        "error",
+        [r.id],
+        `Rule ${label} has no signers and no policies, so the account refuses to create it.`,
+      );
+    }
+    if (r.signers.length > MAX_SIGNERS_PER_RULE) {
+      add(
+        "too-many-signers",
+        "error",
+        [r.id],
+        `Rule ${label} has ${r.signers.length} signers; an account rule holds at most ${MAX_SIGNERS_PER_RULE}.`,
+      );
+    }
+    if (r.policies.length > MAX_POLICIES_PER_RULE) {
+      add(
+        "too-many-policies",
+        "error",
+        [r.id],
+        `Rule ${label} has ${r.policies.length} policies; an account rule holds at most ${MAX_POLICIES_PER_RULE}.`,
+      );
+    }
+    for (const p of r.policies) {
+      if (p.kind === "threshold" && p.threshold !== undefined) {
+        if (p.threshold < 1) {
+          add(
+            "threshold-zero",
+            "error",
+            [r.id],
+            `Rule ${label} needs 0 approvals, so anyone could use it.`,
+          );
+        } else if (p.threshold > r.signers.length) {
+          add(
+            "threshold-above-signers",
+            "error",
+            [r.id],
+            `Rule ${label} needs ${p.threshold} approvals but has only ${r.signers.length} signers, so it can never authorize anything.`,
+          );
+        }
+      }
+      if (p.kind === "spending-limit" && r.scope.kind !== "call") {
+        add(
+          "limit-not-call-contract",
+          "error",
+          [r.id],
+          `Rule ${label} has a spending limit but is not tied to one token contract. The limit policy only works on a rule for a single token, and the account refuses to install it here.`,
+        );
+      }
+      if (p.kind === "unknown") {
+        add(
+          "unknown-policy",
+          "warning",
+          [r.id],
+          `Rule ${label} uses a policy contract this product does not know (${p.address.slice(0, 8)}...), so what it enforces cannot be checked.`,
+        );
+      }
+    }
+    if (hasLimit(r) && r.signers.length > 1 && approvalsRequired(r) === 1) {
+      const onlyLimit = !r.policies.some(
+        (p) => p.kind === "threshold" || p.kind === "weighted-threshold",
+      );
+      if (onlyLimit) {
+        add(
+          "limit-without-threshold",
+          "error",
+          [r.id],
+          `Rule ${label} has a spending limit but no approval threshold, so any single one of its ${r.signers.length} signers can spend up to the limit alone.`,
+        );
+      }
+    }
+    if (r.scope.kind === "call" && batches.has(r.scope.contract) && hasLimit(r)) {
+      add(
+        "limit-on-batch-rule",
+        "error",
+        [r.id],
+        `Rule ${label} covers the batch contract and has a spending limit. The limit policy only understands token transfers, so every batch call would be refused.`,
+      );
+    }
+    if (expired(r, ctx.ledger)) {
+      add(
+        "rule-expired",
+        "warning",
+        [r.id],
+        `Rule ${label} has expired and no longer authorizes anything.`,
+      );
+    }
+  }
+
+  // The bypass: a signer picks the rule for each call, so any rule that can authorize
+  // a token transfer without the limit makes the limit optional.
+  const limited = active.filter((r) => r.scope.kind === "call" && hasLimit(r));
+  for (const l of limited) {
+    if (l.scope.kind !== "call") continue;
+    const token = l.scope.contract;
+    const lApprovals = approvalsRequired(l);
+    for (const r of active) {
+      if (r.id === l.id || hasLimit(r)) continue;
+      if (r.scope.kind === "default") {
+        add(
+          "default-bypasses-limit",
+          "error",
+          [r.id, l.id],
+          `The Default rule ${ruleLabel(r)} can authorize any call, including transfers of the token that rule ${l.id} limits. Signers choose which rule applies to each call, so they can pick the Default rule and skip the limit. Remove the Default rule.`,
+        );
+      } else if (r.scope.kind === "call" && r.scope.contract === token) {
+        const rApprovals = approvalsRequired(r);
+        const stricter = rApprovals !== null && lApprovals !== null && rApprovals > lApprovals;
+        if (stricter) {
+          add(
+            "unlimited-path-stricter",
+            "warning",
+            [r.id, l.id],
+            `Rule ${ruleLabel(r)} can move the same token without a limit but needs more approvals (${rApprovals}) than the limited rule ${l.id} (${lApprovals}). That is a deliberate escape from the limit; make sure it is intended.`,
+          );
+        } else {
+          add(
+            "limit-bypass-sibling",
+            "error",
+            [r.id, l.id],
+            `Rule ${ruleLabel(r)} can move the same token as the limited rule ${l.id} with no limit and no more approvals. Signers choose the rule per call, so they can pick this one and skip the limit.`,
+          );
+        }
+      }
+    }
+  }
+  if (limited.length === 0) {
+    for (const r of active) {
+      if (r.scope.kind === "default") {
+        add(
+          "default-rule-present",
+          "warning",
+          [r.id],
+          `The Default rule ${ruleLabel(r)} can authorize any call. Prefer rules scoped to the account, to each token and to the batch contract.`,
+        );
+      }
+    }
+  }
+
+  // Governance: the rule that can change the account's own rules.
+  const governance = active.filter((r) => isGovernanceScope(r.scope, ctx.account));
+  if (governance.length === 0) {
+    add(
+      "no-governance",
+      "error",
+      [],
+      "No active rule can authorize calls to the account itself, so signers, rules and policies can never be changed again. Add a rule scoped to the account.",
+    );
+  }
+  const payouts = active.filter(
+    (r) =>
+      r.scope.kind === "call" && r.scope.contract !== ctx.account && !batches.has(r.scope.contract),
+  );
+  for (const g of governance.filter((r) => r.scope.kind === "call")) {
+    const gA = approvalsRequired(g);
+    for (const p of payouts) {
+      const pA = approvalsRequired(p);
+      if (gA === null || pA === null) continue;
+      if (gA < pA) {
+        add(
+          "governance-weaker-than-payout",
+          "error",
+          [g.id, p.id],
+          `The rule that changes the account ${ruleLabel(g)} needs ${gA} approvals, fewer than the payout rule ${ruleLabel(p)} (${pA}). A smaller group could rewrite the limits.`,
+        );
+      } else if (gA === pA) {
+        add(
+          "governance-equal-to-payout",
+          "warning",
+          [g.id, p.id],
+          `The rule that changes the account ${ruleLabel(g)} needs the same ${gA} approvals as the payout rule ${ruleLabel(p)}. Governance should need more.`,
+        );
+      }
+    }
+  }
+  for (const g of governance) {
+    add(
+      "governance-power",
+      "info",
+      [g.id],
+      `Rule ${ruleLabel(g)} can authorize anything the account does itself: changing rules and signers, upgrading the account code, and moving funds through the account's execute call with no spending limit. Give it the strictest threshold.`,
+    );
+  }
+
+  // Payout rules without a limit.
+  for (const p of payouts) {
+    if (!hasLimit(p)) {
+      add(
+        "payout-without-limit",
+        "warning",
+        [p.id],
+        `Payout rule ${ruleLabel(p)} has no spending limit, so the approvers can move any amount.`,
+      );
+    }
+  }
+  return out;
+}
+
+export const errorsOf = (findings: readonly Finding[]): Finding[] =>
+  findings.filter((f) => f.severity === "error");

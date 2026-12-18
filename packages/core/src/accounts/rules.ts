@@ -1,0 +1,223 @@
+import { Address, type rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { readContract } from "../chain.js";
+import type { NetworkConfig } from "../network.js";
+import { address, sym, u32, vec } from "../scval.js";
+import { type SignerRef, signerId } from "./signers.js";
+
+/** The scope of a rule: which calls it can authorize. */
+export type Scope =
+  | { readonly kind: "default" }
+  | { readonly kind: "call"; readonly contract: string }
+  | { readonly kind: "create"; readonly wasmHash: string }
+  | { readonly kind: "create-ref"; readonly owner: string; readonly tag: string };
+
+export type PolicyKind = "threshold" | "weighted-threshold" | "spending-limit" | "unknown";
+
+export interface PolicyView {
+  readonly address: string;
+  readonly kind: PolicyKind;
+  /** Threshold policies: how many approvals (or how much weight) the rule needs. */
+  readonly threshold?: number;
+  /** Spending limit policies: the cap per period, in token base units. */
+  readonly limit?: bigint;
+  readonly periodLedgers?: number;
+}
+
+/** A rule as stored on the account, or as a template intends to create it. */
+export interface RuleView {
+  readonly id: number;
+  readonly name: string;
+  readonly scope: Scope;
+  /** Last ledger the rule is valid for, or null when it never expires. */
+  readonly validUntil: number | null;
+  readonly signers: readonly SignerRef[];
+  readonly policies: readonly PolicyView[];
+}
+
+/** The policy contracts of a network, so a stored policy address can be told apart by kind. */
+export interface PolicyDirectory {
+  readonly threshold: string;
+  readonly weightedThreshold: string;
+  readonly spendingLimit: string;
+}
+
+export function policyKind(directory: PolicyDirectory, policy: string): PolicyKind {
+  if (policy === directory.threshold) return "threshold";
+  if (policy === directory.weightedThreshold) return "weighted-threshold";
+  if (policy === directory.spendingLimit) return "spending-limit";
+  return "unknown";
+}
+
+/** The rule type as the account's `ContextRuleType` argument. */
+export function scopeScVal(scope: Scope): xdr.ScVal {
+  switch (scope.kind) {
+    case "default":
+      return vec([sym("Default")]);
+    case "call":
+      return vec([sym("CallContract"), address(scope.contract)]);
+    case "create":
+      return vec([sym("CreateContract"), xdr.ScVal.scvBytes(Buffer.from(scope.wasmHash, "hex"))]);
+    case "create-ref":
+      return vec([
+        sym("CreateContractExternalRef"),
+        address(scope.owner),
+        xdr.ScVal.scvString(scope.tag),
+      ]);
+  }
+}
+
+const sameScope = (a: Scope, b: Scope): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export { sameScope };
+
+/** True when `scope` is the account's own address: the rule that governs the account itself. */
+export const isGovernanceScope = (scope: Scope, account: string): boolean =>
+  scope.kind === "default" || (scope.kind === "call" && scope.contract === account);
+
+/**
+ * How many distinct approvals the rule needs, or null when that cannot be known
+ * from the stored data (a weighted threshold, an unknown policy).
+ * - a threshold policy: its threshold;
+ * - no policy at all: every signer of the rule (the account requires all of them);
+ * - only a spending limit: one signer (the policy accepts any single authenticated signer).
+ */
+export function approvalsRequired(rule: RuleView): number | null {
+  const thresholds = rule.policies.filter((p) => p.kind === "threshold");
+  if (rule.policies.some((p) => p.kind === "weighted-threshold" || p.kind === "unknown")) {
+    return null;
+  }
+  if (thresholds.length > 0) {
+    return Math.max(...thresholds.map((p) => p.threshold ?? Number.POSITIVE_INFINITY));
+  }
+  if (rule.policies.length === 0) return rule.signers.length;
+  return 1;
+}
+
+export const hasLimit = (rule: RuleView): boolean =>
+  rule.policies.some((p) => p.kind === "spending-limit");
+
+export const ruleLabel = (r: RuleView): string => `"${r.name}" (rule ${r.id})`;
+
+// ---------------------------------------------------------------- reading
+
+type Native = Record<string, unknown>;
+
+function decodeSigner(raw: unknown): SignerRef {
+  if (!Array.isArray(raw) || typeof raw[0] !== "string") throw new Error("Unreadable signer");
+  if (raw[0] === "Delegated") return { kind: "delegated", address: String(raw[1]) };
+  if (raw[0] === "External") {
+    return {
+      kind: "external",
+      verifier: String(raw[1]),
+      keyData: new Uint8Array(raw[2] as Buffer),
+    };
+  }
+  throw new Error(`Unknown signer kind ${raw[0]}`);
+}
+
+function decodeScope(raw: unknown): Scope {
+  if (!Array.isArray(raw) || typeof raw[0] !== "string") throw new Error("Unreadable rule scope");
+  switch (raw[0]) {
+    case "Default":
+      return { kind: "default" };
+    case "CallContract":
+      return { kind: "call", contract: String(raw[1]) };
+    case "CreateContract":
+      return { kind: "create", wasmHash: Buffer.from(raw[1] as Buffer).toString("hex") };
+    case "CreateContractExternalRef":
+      return { kind: "create-ref", owner: String(raw[1]), tag: String(raw[2]) };
+    default:
+      throw new Error(`Unknown rule scope ${raw[0]}`);
+  }
+}
+
+/** Decode the account's `ContextRule` value. Policy parameters are filled in by `readAccountRules`. */
+export function decodeContextRule(value: xdr.ScVal, directory: PolicyDirectory): RuleView {
+  const n = scValToNative(value) as Native;
+  const policies = (n.policies as unknown[]).map((p) => {
+    const addr = String(p);
+    return { address: addr, kind: policyKind(directory, addr) } satisfies PolicyView;
+  });
+  return {
+    id: Number(n.id),
+    name: String(n.name),
+    scope: decodeScope(n.context_type),
+    validUntil:
+      n.valid_until === undefined || n.valid_until === null ? null : Number(n.valid_until),
+    signers: (n.signers as unknown[]).map(decodeSigner),
+    policies,
+  };
+}
+
+/** Read a rule's policy parameters from the policy contracts. */
+async function withPolicyParams(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  account: string,
+  rule: RuleView,
+): Promise<RuleView> {
+  const policies: PolicyView[] = [];
+  for (const p of rule.policies) {
+    if (p.kind === "threshold") {
+      const t = await readContract(server, network, source, p.address, "get_threshold", [
+        u32(rule.id),
+        address(account),
+      ]);
+      policies.push({ ...p, threshold: Number(scValToNative(t)) });
+    } else if (p.kind === "spending-limit") {
+      const d = (await readContract(server, network, source, p.address, "get_spending_limit_data", [
+        u32(rule.id),
+        address(account),
+      ]).then(scValToNative)) as Native;
+      policies.push({
+        ...p,
+        limit: BigInt(d.spending_limit as bigint),
+        periodLedgers: Number(d.period_ledgers),
+      });
+    } else {
+      policies.push(p);
+    }
+  }
+  return { ...rule, policies };
+}
+
+/**
+ * Every rule of an account, with the parameters of the policies this product knows.
+ * Rule ids are never reused, so removed rules leave gaps; the scan stops once it has
+ * found as many rules as the account counts.
+ */
+export async function readAccountRules(
+  server: rpc.Server,
+  network: NetworkConfig,
+  directory: PolicyDirectory,
+  account: string,
+  source: string,
+): Promise<RuleView[]> {
+  new Address(account);
+  const count = Number(
+    scValToNative(
+      await readContract(server, network, source, account, "get_context_rules_count", []),
+    ),
+  );
+  const rules: RuleView[] = [];
+  const scanLimit = count + 256;
+  for (let id = 0; rules.length < count && id < scanLimit; id++) {
+    let value: xdr.ScVal;
+    try {
+      value = await readContract(server, network, source, account, "get_context_rule", [u32(id)]);
+    } catch (e) {
+      if (/ContextRuleNotFound|#3000/.test(String(e))) continue;
+      throw e;
+    }
+    rules.push(
+      await withPolicyParams(server, network, source, account, decodeContextRule(value, directory)),
+    );
+  }
+  if (rules.length < count) {
+    throw new Error(`The account reports ${count} rules but only ${rules.length} could be read`);
+  }
+  return rules;
+}
+
+export { signerId };

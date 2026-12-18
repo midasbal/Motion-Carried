@@ -8,6 +8,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { contractErrorFromEvents, explainError } from "./errors.js";
 import type { NetworkConfig } from "./network.js";
 import { assertSigningAllowed } from "./network.js";
 
@@ -106,4 +107,33 @@ export async function invokeAsSource(
 export function addressOf(value: xdr.ScVal): string {
   if (value.type !== "scvAddress") throw new Error("Expected an address value");
   return Address.fromScAddress(value.address).toString();
+}
+
+/**
+ * Call a view function through a simulation and return its result. Nothing is
+ * signed or submitted. `source` only has to be an existing account.
+ */
+export async function readContract(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  contract: string,
+  fn: string,
+  args: readonly xdr.ScVal[],
+): Promise<xdr.ScVal> {
+  const account = await freshAccount(server, source);
+  const tx = new TransactionBuilder(account, {
+    fee: "1000000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(Operation.invokeContractFunction({ contract, function: fn, args: [...args] }))
+    .setTimeout(60)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if ("error" in sim) {
+    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
+    throw new Error(`${fn} could not be read: ${why.message} (${why.name})`);
+  }
+  if (!sim.result) throw new Error(`${fn} returned nothing`);
+  return sim.result.retval;
 }

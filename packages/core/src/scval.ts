@@ -8,6 +8,7 @@ export const address = (a: string): xdr.ScVal => new Address(a).toScVal();
 export const vec = (items: xdr.ScVal[]): xdr.ScVal => xdr.ScVal.scvVec(items);
 export const i128 = (n: bigint | number | string): xdr.ScVal =>
   nativeToScVal(BigInt(n), { type: "i128" });
+export const xdrString = (s: string): xdr.ScVal => xdr.ScVal.scvString(s);
 export const voidVal = (): xdr.ScVal => xdr.ScVal.scvVoid();
 
 /** Raw bytes of the wrapper types the SDK uses for symbols, byte strings and ids. */
