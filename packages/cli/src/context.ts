@@ -67,6 +67,7 @@ export function makeContext(
   }
   let r: rpc.Server | undefined;
   let h: Horizon.Server | undefined;
+  let announced = false;
   const poolUrl = (): string => {
     const url =
       g.pool ?? env.CARRIED_POOL ?? (network.name === "testnet" ? DEFAULT_TESTNET_POOL : undefined);
@@ -85,13 +86,20 @@ export function makeContext(
     horizon: overrides.horizon ?? (() => (h ??= createHorizon(network))),
     client:
       overrides.client ??
-      ((check = true) =>
-        new PoolClient({
-          baseUrl: poolUrl(),
+      ((check = true) => {
+        const url = poolUrl();
+        // Every command that talks to a pool says which one, once, on the error stream.
+        if (!announced) {
+          announced = true;
+          io.err(`Pool: ${url} (${network.name})\n`);
+        }
+        return new PoolClient({
+          baseUrl: url,
           ...(check
             ? { chain: { network, readers: { rpc: ctx.rpc(), horizon: ctx.horizon() } } }
             : { chain: false }),
-        })),
+        });
+      }),
   };
   return ctx;
 }

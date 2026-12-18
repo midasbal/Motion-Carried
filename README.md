@@ -14,7 +14,7 @@ npm run build
 npm run demo
 ```
 
-`npm run demo` runs every live check in this repository against the Stellar test network and prints one table: each claim is a plain sentence, PASS or FAIL, and the evidence it saw (transaction links, ledger, proposal id). The exit status is 0 only if every claim passed. It makes one faucet request for a root account and creates every other account from that, so it needs no keys and no setup; the root key lives in memory for the run and is never written or printed. It takes about 18 minutes, most of it waiting for ledgers. `npm run demo -- --list` names the sets, `--only a,b` runs some, `--from NAME` runs one and everything after it. Each set is also a script of its own (`npm run live:pool`, `npm run live:cli`, and the others below) that prints the same table for its own claims.
+`npm run demo` runs every live check in this repository against the Stellar test network and prints one table: each claim is a plain sentence, PASS or FAIL, and the evidence it saw (transaction links, ledger, proposal id). The exit status is 0 only if every claim passed. It makes one faucet request for a root account and creates every other account from that, so it needs no keys and no setup; the root key lives in memory for the run and is never written or printed. It takes about 25 minutes, most of it waiting for ledgers. `npm run demo -- --list` names the sets, `--only a,b` runs some, `--from NAME` runs one and everything after it. Each set is also a script of its own (`npm run live:pool`, `npm run live:cli`, and the others below) that prints the same table for its own claims.
 
 To check a proposal yourself, without trusting the pool or this interface, use the command line:
 
@@ -31,14 +31,42 @@ npm run digest:build                               # optional, needs Rust: build
 `carried` is the command for everything a signer or an operator does with a pool. Run it with `npm run carried -- <command>` from the repository, or `npx carried <command>` after `npm install --ignore-scripts`; `carried help` lists the commands and `carried help <command>` explains one.
 
 ```
-carried verify | inspect     check a proposal, from a pool or a file
-carried propose smart|classic   draft a payout, show it, post it
-carried approve | sign       approve with a key; or sign a file offline and post the signatures later
+carried verify | inspect     check a proposal, from a pool or a file (verify --xdr prints the raw transaction or authorization entry)
+carried xray ADDRESS         who controls an account and what is risky about it (read only, testnet or mainnet)
+carried treasury add | list  remember a treasury on this machine, X-ray first
+carried payee add | list | remove   names for payees, kept only on this machine
+carried preflight smart|classic   check a payee list against the chain, line by line, creating nothing
+carried propose smart|classic   draft a payout from a payee list, show it, post it
+carried rerun ID             draft a new payout from an earlier proposal's payees
+carried adopt XDR            take an unsigned classic transaction made elsewhere into a proposal
+carried approve | sign       approve with a key; or sign a file offline; or take in wallet-signed transactions (--signed-xdr)
+carried slots                sequence slots of a classic treasury's open proposals
 carried execute | export | import | cancel | withdraw | revoke
 carried watch                follow a treasury's Atom feed
 carried webhook add | list | remove
 carried key new | import | list | show | remove
 ```
+
+Every command that talks to a pool prints which one (`Pool: URL (network)`) before it does anything else. The hosted testnet pool is the default on testnet; `--pool URL` or `CARRIED_POOL` names another, and mainnet has no default.
+
+### Payout lists
+
+A payout is a list of payees, read strictly. Give it as a CSV file (`--payees-file payees.csv`), on the command line (`--payee ADDRESS:AMOUNT`, repeated, or one quoted `"address,amount,asset,memo"` per option), or both. The file has one payment per line:
+
+```
+address,amount,asset,memo
+GDJWZJ2QL7CVOY3ENLFMFE7M5VMEIM7ESDIQAOJD5F7WEGK7M2ASTCPO,150.5,,invoice 2041
+GB3BDPP5HOK5U7DGVKBPKKDZ6EWUIUEKFIZAE2ZMCCBJVG6TCBINIZFA,2000,USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN,id:77
+```
+
+- `address`: a `G` account, an `M` muxed account (classic or smart), or a `C` contract (smart only). A `C` or `W` address is refused for a classic treasury.
+- `amount`: a plain positive decimal with at most seven places, such as `12`, `12.5` or `0.0000001`. Exponents, signs, thousands separators and anything past the seventh place are refused; an amount is never rounded.
+- `asset` (optional, default `XLM`): `XLM`, `CODE:ISSUER`, or for a smart treasury a token contract address. `--asset` or `--token` sets the default for lines that name none. A smart payout moves one token (the rule that approves it names the token and its limit); a list of several assets is refused with the way out. A classic payout may mix assets.
+- `memo` (optional, classic only): text up to 28 bytes, `id:NUMBER` or `hash:64HEX`. A transaction has one memo, so lines with different memos go in different transactions of the same proposal (each at most 100 operations). A smart payout takes no memo: pay an `M` address instead.
+- A first line naming the columns (`address,amount,...` in any order) is optional. Blank lines and lines starting with `#` are skipped; a byte order mark is ignored; values may be quoted with `"` (doubled `""` inside).
+- Every problem is reported at once, each with its line number (`Line 7: ...`), before the chain is asked anything. A repeated payment (same address, asset and memo) is flagged as a duplicate, not removed.
+
+`carried preflight` and `carried propose` then ask the chain, in batched reads, whether each line would go through, and say so in plain words: the destination exists (or the line creates it, with `--create-accounts`, for an XLM line of at least 1 XLM on a classic treasury), has a trustline that the issuer has authorized and that has room, asks for a memo (SEP-29), is the asset's issuer, or is a contract that exists; whether the treasury holds enough after its reserve, selling offers and fees (classic) or within its spending limit (smart); whether each payee is new, and whether a new payee's address starts and ends like one already paid (look-alike). A failing line blocks creation until fixed or removed. The answer is advisory until the transaction runs, so it is checked again before execution. Payee names, if you keep any (`carried payee add`), stay on your machine (`~/.config/motion-carried/payees`, or `--payees-dir`); the pool is only ever told addresses. A payee counts as known when an executed proposal of the treasury in the pool paid it, when the treasury's own payment history on the chain shows it (classic), or when it is in that file; `carried execute` adds the addresses it has paid to the file, and checks the whole payout against the chain once more before it sends anything (`--skip-preflight` overrides, for a finding you have checked is wrong).
 
 Keys. A secret key is never taken from an argument (an option named like a secret, or an argument shaped like one, is refused) and never from an environment variable. A key lives in a keystore, one file per key in `~/.config/motion-carried/keys` (or `--keys-dir`, or `CARRIED_KEYS_DIR`), sealed with a passphrase using scrypt and AES-256-GCM, mode 600 in a directory of mode 700 that only you own; a file with looser permissions, a link, a weakened cost setting or any change is refused. You use a key with `--key NAME`, which asks for the passphrase without echo. For automation on the test network only, `--key-stdin` reads a throwaway key from the first line of standard input and `--passphrase-stdin` the passphrase from the next; nothing is saved. The signing guard in the core library refuses any signature on the public network whatever way the key arrived.
 
@@ -74,6 +102,8 @@ npm run live:hardening # observations the safety checks rest on (unused entries,
 npm run live:classic-delegate # a classic multisig account as one delegated signer of a smart treasury
 npm run live:pool      # the signature pool: separate signer processes talking only through its HTTP API
 npm run live:cli       # the command line against a local pool: keystore, payouts, offline signing, webhooks, feed
+npm run live:payouts   # payout lists and preflight on both treasury kinds, a token that takes a fee, wallet-signed transactions, adoption, slots, X-ray
+npm run live:artifacts # the shipped batch contract equals the registry's pinned hash, on chain and from a fresh build
 ```
 
 The signature pool stores and relays proposals and approvals: it holds no key and never signs or pays. The only secrets it keeps are the webhook addresses and signing secrets of the notifications below, which can post into a team's channel and nothing more. Clients re-verify everything a pool returns that can be recomputed (the proposal id, every digest and payload, every signature, the creator's proof), so a pool cannot make a signer approve something other than what they are shown. A pool can still withhold or delay proposals, show a proposal made by someone who is not a signer (the creator proof is checked against the chain by the pool, not by the client), and call a chunk executed; `PoolClient` checks the chain by default and refuses that last one (pass `chain: false` to skip the check in an offline tool, or a `chain` option to name other endpoints). The pool itself records an execution only after reading the transaction from the chain, and a proposal's state is always decided from the chain, never from the pool's word.
@@ -101,8 +131,8 @@ npm run build:web      # typecheck and production build into packages/web/dist
 
 It deploys to Vercel from the repository root using `vercel.json`. Two developer pages under `/lab` verify passkey and wallet signing in real browsers; build with `VITE_LAB=off` to leave them out. `npm run live:browser` runs the passkey page in headless Chromium with a virtual authenticator (set `CHROME_PATH`).
 
-Layout: `packages/core` (signing library), `packages/cli`, `packages/pool`, `packages/indexer`, `packages/web`, `contracts/batch`, `scripts/live`.
+Layout: `packages/core` (signing library), `packages/cli`, `packages/pool`, `packages/indexer`, `packages/web`, `contracts/batch`, `contracts/fee-token` (test only), `scripts/live`.
 
 ## Mocks
 
-The product code contains none. Unit tests use data recorded from real testnet transactions, with stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), the browser check script drives Chromium's virtual authenticator (a software key store, because a headless machine has no platform authenticator), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). The pool tests read the chain through a small set of fixed readings (the same interface the real chain reader implements, so the tests run offline); the live pool script runs the real pool against the real chain, and also receives the signed webhook deliveries of a real smart payout and a real classic payout on a local receiver. The Postgres adapter is exercised by the same storage tests only when `POOL_TEST_DATABASE_URL` points at a throwaway database (the test drops and recreates its table, so never point it at a database a pool uses); the SQLite adapter always is. The command line tests drive the real program with a scripted terminal and standard input (there is no pseudo-terminal in the unit tests; the hidden prompt was checked by hand on one), and one test replaces `fetch` with a function that fails, to show that the offline commands never reach for the network; the live `sign` step goes further and runs inside an empty network namespace. The batch contract's compiled file is kept in `contracts/artifacts` so a clone without a Rust toolchain can run the batch checks; `npm run contracts:build` rebuilds it. Everything that needs the network is a live script, not a test.
+The product code contains none. Unit tests use data recorded from real testnet transactions, with stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), the browser check script drives Chromium's virtual authenticator (a software key store, because a headless machine has no platform authenticator), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). The pool tests read the chain through a small set of fixed readings (the same interface the real chain reader implements, so the tests run offline); the live pool script runs the real pool against the real chain, and also receives the signed webhook deliveries of a real smart payout and a real classic payout on a local receiver. The Postgres adapter is exercised by the same storage tests only when `POOL_TEST_DATABASE_URL` points at a throwaway database (the test drops and recreates its table, so never point it at a database a pool uses); the SQLite adapter always is. The command line tests drive the real program with a scripted terminal and standard input (there is no pseudo-terminal in the unit tests; the hidden prompt was checked by hand on one), and one test replaces `fetch` with a function that fails, to show that the offline commands never reach for the network; the live `sign` step goes further and runs inside an empty network namespace. The batch contract's compiled file is kept in `contracts/artifacts` so a clone without a Rust toolchain can run the batch checks; `npm run contracts:build` rebuilds it. `contracts/fee-token` is a deliberately misbehaving token (it takes one percent of every transfer and announces both movements), kept only so the live checks can show that a payout whose simulation disagrees with its decode is stopped; it is labelled test only in its source, its hash is not trusted by the registry, and no product code deploys it. Everything that needs the network is a live script, not a test.

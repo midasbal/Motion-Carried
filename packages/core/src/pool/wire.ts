@@ -158,6 +158,12 @@ export interface PoolProposal {
   readonly proof: ProposerProof;
   /** Rises on every change; it is the ETag. */
   readonly version: number;
+  /**
+   * The pool's own running number for this treasury ("#12"). Assigned by the pool, not signed, not
+   * part of the id, and different in another pool: show it next to the short id, never instead of it.
+   * Absent from older pools.
+   */
+  readonly number?: number;
   readonly serverTime: number;
   readonly ledger?: number;
 }
@@ -176,6 +182,8 @@ export interface PoolListItem {
   readonly executed: number;
   readonly approvers: number;
   readonly version: number;
+  /** The pool's running number for this treasury; see PoolProposal. */
+  readonly number?: number;
 }
 
 export interface PoolList {

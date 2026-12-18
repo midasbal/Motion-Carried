@@ -1,0 +1,126 @@
+import { describeRecipient } from "../accounts/payout.js";
+import type { PayeeLine } from "./list.js";
+
+/** An address this treasury has paid before, and how that is known. */
+export interface KnownPayee {
+  readonly address: string;
+  /** Where the fact comes from: the pool's executed proposals, the chain, or the person's own book. */
+  readonly source: "pool" | "chain" | "book";
+  /** A name only the person's own book can hold; it never leaves their machine. */
+  readonly name?: string;
+}
+
+export interface PayeeFinding {
+  readonly line: number;
+  readonly address: string;
+  readonly code: "first-payment" | "lookalike" | "lookalike-in-list";
+  readonly severity: "info" | "critical" | "warning";
+  readonly message: string;
+}
+
+/** Leading characters compared, counting the G (the first four after it are the part people read). */
+export const LOOKALIKE_HEAD = 5;
+export const LOOKALIKE_TAIL = 4;
+
+const baseOf = (address: string): string => describeRecipient(address).base;
+
+/** Two different addresses that start and end with the same characters, as address poisoning relies on. */
+export function lookalike(
+  a: string,
+  b: string,
+  head: number = LOOKALIKE_HEAD,
+  tail: number = LOOKALIKE_TAIL,
+): boolean {
+  if (a === b || a.length !== b.length) return false;
+  return a.slice(0, head) === b.slice(0, head) && a.slice(-tail) === b.slice(-tail);
+}
+
+export interface LookalikeWindow {
+  readonly head: number;
+  readonly tail: number;
+}
+
+/**
+ * Compare a payee list with the addresses the treasury has paid before. A payee never paid is "first
+ * payment" (information: it is the common, legitimate case). A new payee that starts and ends like
+ * a known one is critical: the full addresses are named so the person can compare them. Nothing is
+ * refused here; a critical finding needs the person to confirm it.
+ */
+export function checkPayees(
+  lines: readonly PayeeLine[],
+  known: readonly KnownPayee[],
+  window: LookalikeWindow = { head: LOOKALIKE_HEAD, tail: LOOKALIKE_TAIL },
+): PayeeFinding[] {
+  const out: PayeeFinding[] = [];
+  const knownSet = new Set(known.map((k) => k.address));
+  const seen = new Map<string, number>();
+  for (const l of lines) {
+    let base: string;
+    try {
+      base = baseOf(l.to);
+    } catch {
+      continue;
+    }
+    if (seen.has(base)) continue;
+    seen.set(base, l.line);
+    if (knownSet.has(base)) continue;
+    out.push({
+      line: l.line,
+      address: base,
+      code: "first-payment",
+      severity: "info",
+      message: `${base} has not been paid by this treasury before.`,
+    });
+    for (const k of known) {
+      if (lookalike(base, k.address, window.head, window.tail)) {
+        out.push({
+          line: l.line,
+          address: base,
+          code: "lookalike",
+          severity: "critical",
+          message: `${base} starts and ends like ${k.address}${k.name ? ` (${k.name})` : ""}, which this treasury has paid before, but it is a different account. If you meant the earlier payee, the new address may be a look-alike made to be mistaken for it. Compare every character.`,
+        });
+        break;
+      }
+    }
+  }
+  const bases = [...seen.keys()];
+  for (let i = 0; i < bases.length; i++) {
+    for (let j = i + 1; j < bases.length; j++) {
+      const a = bases[i] as string;
+      const b = bases[j] as string;
+      if (knownSet.has(a) && knownSet.has(b)) continue;
+      if (lookalike(a, b, window.head, window.tail)) {
+        out.push({
+          line: seen.get(b) as number,
+          address: b,
+          code: "lookalike-in-list",
+          severity: "warning",
+          message: `${b} (line ${seen.get(b)}) starts and ends like ${a} (line ${seen.get(a)}) in the same list, but they are different accounts. Compare every character.`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Known payees from the executed payments of earlier proposals (the pool's history). */
+export function knownFromPayments(
+  payments: readonly { readonly to: string }[],
+  source: KnownPayee["source"],
+): KnownPayee[] {
+  const seen = new Set<string>();
+  const out: KnownPayee[] = [];
+  for (const p of payments) {
+    let base: string;
+    try {
+      base = baseOf(p.to);
+    } catch {
+      continue;
+    }
+    if (seen.has(base)) continue;
+    seen.add(base);
+    out.push({ address: base, source });
+  }
+  return out;
+}

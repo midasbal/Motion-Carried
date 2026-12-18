@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Account, Asset, Keypair, MuxedAccount, StrKey } from "@stellar/stellar-sdk";
+import { checkPayees, lookalike } from "./book.js";
+import {
+  type AccountFact,
+  BASE_RESERVE,
+  type ChainFacts,
+  type TrustFact,
+  trustKey,
+} from "./facts.js";
+import { type PayeeLine, parsePayeeCsv } from "./list.js";
+import { evaluatePreflight, MIN_NEW_ACCOUNT } from "./preflight.js";
+
+const PASS = "Test SDF Network ; September 2015";
+const G = (): string => Keypair.random().publicKey();
+const C = (): string => StrKey.encodeContract(Keypair.random().rawPublicKey());
+const XLM = 10_000_000n;
+const treasury = G();
+const issuer = G();
+const USD = { kind: "issued", code: "USD", issuer } as const;
+
+const account = (balance = 100n * XLM, extra: Partial<AccountFact> = {}): AccountFact => ({
+  balance,
+  sellingLiabilities: 0n,
+  buyingLiabilities: 0n,
+  numSubEntries: 0,
+  numSponsoring: 0,
+  numSponsored: 0,
+  flags: 0,
+  ...extra,
+});
+const line = (
+  to: string,
+  amount: string,
+  asset: PayeeLine["asset"] = { kind: "native" },
+  extra: Partial<PayeeLine> = {},
+  n = 1,
+): PayeeLine => ({
+  line: n,
+  to,
+  amount,
+  asset,
+  ...extra,
+});
+
+function facts(p: {
+  accounts?: [string, AccountFact | null][];
+  trust?: [string, TrustFact | null][];
+  memo?: string[];
+  contracts?: [string, boolean][];
+  balances?: [string, bigint][];
+  contractBalances?: [string, { authorized: boolean } | null][];
+}): ChainFacts {
+  return {
+    ledger: 100,
+    accounts: new Map(p.accounts ?? []),
+    trust: new Map(p.trust ?? []),
+    memoRequired: new Set(p.memo ?? []),
+    contracts: new Map(p.contracts ?? []),
+    tokenAssets: new Map(),
+    contractBalances: new Map(p.contractBalances ?? []),
+    tokenBalances: new Map(p.balances ?? []),
+  };
+}
+const line0 = { authorized: 1, maintain: 2 };
+const trust = (flags: number, balance = 0n, limit = 1000n * XLM): TrustFact => ({
+  balance,
+  limit,
+  buyingLiabilities: 0n,
+  sellingLiabilities: 0n,
+  flags,
+});
+const base = { kind: "classic" as const, treasury, networkPassphrase: PASS };
+const codes = (r: ReturnType<typeof evaluatePreflight>, i: number): string[] =>
+  (r.lines[i]?.findings ?? []).map((f) => f.code);
+
+test("classic: a missing account fails, unless creation is allowed and the amount covers two reserves", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [d, null],
+    ],
+  });
+  const refuse = evaluatePreflight({ ...base, lines: [line(d, "5")] }, f);
+  assert.deepEqual(codes(refuse, 0), ["no-account"]);
+  assert.match(refuse.lines[0]?.findings[0]?.message ?? "", /op_no_destination/);
+  assert.equal(refuse.ok, false);
+  const small = evaluatePreflight({ ...base, allowCreate: true, lines: [line(d, "0.5")] }, f);
+  assert.deepEqual(codes(small, 0), ["below-minimum"]);
+  assert.match(small.lines[0]?.findings[0]?.message ?? "", /op_low_reserve/);
+  const make = evaluatePreflight({ ...base, allowCreate: true, lines: [line(d, "1")] }, f);
+  assert.equal(make.ok, true);
+  assert.equal(make.lines[0]?.creates, true);
+  assert.ok(make.create.has(d));
+  assert.equal(MIN_NEW_ACCOUNT, 10_000_000n);
+  const m = new MuxedAccount(new Account(d, "0"), "3").accountId();
+  const mux = evaluatePreflight({ ...base, allowCreate: true, lines: [line(m, "5")] }, f);
+  assert.deepEqual(codes(mux, 0).slice(0, 1), ["no-account"]);
+});
+
+test("an issued asset: no account, no trustline, not authorized, maintain-only, line full, issuer", () => {
+  const noAcct = G();
+  const noLine = G();
+  const unauth = G();
+  const maintain = G();
+  const full = G();
+  const ok = G();
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [noAcct, null],
+      [noLine, account()],
+      [unauth, account()],
+      [maintain, account()],
+      [full, account()],
+      [ok, account()],
+      [issuer, account()],
+    ],
+    trust: [
+      [trustKey(treasury, USD), trust(line0.authorized, 500n * XLM)],
+      [trustKey(unauth, USD), trust(0)],
+      [trustKey(maintain, USD), trust(line0.maintain)],
+      [trustKey(full, USD), trust(line0.authorized, 9n * XLM, 10n * XLM)],
+      [trustKey(ok, USD), trust(line0.authorized)],
+    ],
+  });
+  const r = evaluatePreflight(
+    {
+      ...base,
+      lines: [noAcct, noLine, unauth, maintain, full, ok, issuer].map((a, i) =>
+        line(a, "5", USD, {}, i + 1),
+      ),
+    },
+    f,
+  );
+  assert.deepEqual(codes(r, 0), ["no-account"]);
+  assert.deepEqual(codes(r, 1), ["no-trustline"]);
+  assert.deepEqual(codes(r, 2), ["not-authorized"]);
+  assert.match(r.lines[2]?.findings[0]?.message ?? "", /never approved, or it has been frozen/);
+  assert.match(r.lines[3]?.findings[0]?.message ?? "", /maintain liabilities only/);
+  assert.deepEqual(codes(r, 4), ["line-full"]);
+  assert.deepEqual(codes(r, 5), []);
+  assert.deepEqual(codes(r, 6), ["to-issuer"]);
+  assert.equal(r.lines[6]?.status, "warning");
+  assert.equal(r.failures, 5);
+});
+
+test("memo-required: blocked without a memo, accepted with one or with a muxed address", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [d, account()],
+    ],
+    memo: [d],
+  });
+  const without = evaluatePreflight({ ...base, lines: [line(d, "1")] }, f);
+  assert.deepEqual(codes(without, 0), ["memo-required"]);
+  assert.match(
+    without.lines[0]?.findings[0]?.message ?? "",
+    /accept the payment without one \(seen\)/,
+  );
+  const withMemo = evaluatePreflight(
+    { ...base, lines: [line(d, "1", { kind: "native" }, { memo: { type: "id", value: "7" } })] },
+    f,
+  );
+  assert.equal(withMemo.ok, true);
+  const mux = new MuxedAccount(new Account(d, "0"), "7").accountId();
+  const viaMux = evaluatePreflight({ ...base, lines: [line(mux, "1")] }, f);
+  assert.equal(viaMux.ok, true);
+  assert.deepEqual(codes(viaMux, 0), ["muxed"]);
+  const smart = evaluatePreflight({ ...base, kind: "smart", lines: [line(d, "1")] }, f);
+  assert.match(
+    smart.lines[0]?.findings.find((x) => x.code === "memo-required")?.message ?? "",
+    /muxed M address instead/,
+  );
+});
+
+test("treasury funds: reserve, selling liabilities and fees for classic; balance and limit for smart", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account(10n * XLM, { numSubEntries: 3, sellingLiabilities: XLM })],
+      [d, account()],
+    ],
+  });
+  // spendable = 10 - (2+3)*0.5 - 1 - fee = 6.4999
+  const r = evaluatePreflight({ ...base, lines: [line(d, "6.5")] }, f);
+  assert.equal(r.treasury[0]?.code, "treasury-short");
+  assert.match(r.treasury[0]?.message ?? "", /op_underfunded/);
+  const fine = evaluatePreflight({ ...base, lines: [line(d, "6.4")] }, f);
+  assert.equal(fine.ok, true);
+  const noLine = evaluatePreflight(
+    { ...base, lines: [line(d, "1", USD)] },
+    facts({
+      accounts: [
+        [treasury, account()],
+        [d, account()],
+        [issuer, account()],
+      ],
+      trust: [[trustKey(d, USD), trust(1)]],
+    }),
+  );
+  assert.equal(
+    noLine.treasury.some((x) => x.code === "treasury-no-trustline"),
+    true,
+  );
+  const sponsored = evaluatePreflight(
+    { ...base, lines: [line(d, "99.9")] },
+    facts({
+      accounts: [
+        [treasury, account(100n * XLM, { numSponsored: 2 })],
+        [d, account()],
+      ],
+    }),
+  );
+  assert.equal(sponsored.ok, true);
+  const missing = evaluatePreflight(
+    { ...base, lines: [line(d, "1")] },
+    facts({
+      accounts: [
+        [treasury, null],
+        [d, account()],
+      ],
+    }),
+  );
+  assert.equal(missing.treasury[0]?.code, "treasury-missing");
+});
+
+test("smart: a missing contract, an unauthorized contract holder, a missing account paid in XLM, balance and limit", () => {
+  const sacNative = Asset.native().contractId(PASS);
+  const gone = C();
+  const real = C();
+  const nu = G();
+  const authedHolder = C();
+  const f = facts({
+    accounts: [
+      [nu, null],
+      [issuer, account(100n * XLM, { flags: 1 })],
+    ],
+    contracts: [
+      [gone, false],
+      [real, true],
+      [authedHolder, true],
+    ],
+    contractBalances: [[`${authedHolder}|${sacNative}`, { authorized: true }]],
+    balances: [[sacNative, 3n * XLM]],
+  });
+  const r = evaluatePreflight(
+    {
+      ...base,
+      kind: "smart",
+      lines: [
+        line(gone, "1", { kind: "native" }, {}, 1),
+        line(real, "1", { kind: "native" }, {}, 2),
+        line(nu, "2", { kind: "native" }, {}, 3),
+        line(nu, "0.5", { kind: "native" }, {}, 4),
+      ],
+    },
+    f,
+  );
+  assert.deepEqual(codes(r, 0), ["no-contract"]);
+  assert.match(r.lines[0]?.findings[0]?.message ?? "", /credit an address nothing controls/);
+  assert.equal(codes(r, 1).length, 0);
+  assert.deepEqual(codes(r, 2), ["creates-account"]);
+  assert.deepEqual(codes(r, 3), ["below-minimum"]);
+  assert.equal(
+    r.treasury.some((x) => x.severity === "fail"),
+    true,
+  ); // 3.5 XLM against 3
+});
+
+test("smart: the spending limit headroom is applied to the payout total", () => {
+  const d = G();
+  const token = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const f = facts({ accounts: [[d, account()]], balances: [[token, 1000n * XLM]] });
+  const headroom = {
+    limit: 100n * XLM,
+    periodLedgers: 17280,
+    spent: 90n * XLM,
+    remaining: 10n * XLM,
+    ledger: 100,
+    releases: [],
+    source: "policy-history" as const,
+  };
+  const r = evaluatePreflight(
+    {
+      ...base,
+      kind: "smart",
+      lines: [line(d, "20", { kind: "contract", contract: token })],
+      smart: { headroom: { headroom, token } },
+    },
+    f,
+  );
+  assert.equal(r.treasury.find((x) => x.code === "over-limit")?.severity, "fail");
+});
+
+test("payees: first-time payees are information; a look-alike of a known payee is critical, not a refusal", () => {
+  const known = G();
+  // Real look-alikes (the same first five and last four characters) cannot be searched for, so the window is narrowed to find one.
+  const window = { head: 2, tail: 2 };
+  let impostor = G();
+  while (!lookalike(known, impostor, window.head, window.tail)) impostor = G();
+  assert.equal(lookalike(known, known), false);
+  assert.equal(lookalike(known, G()), false);
+  assert.equal(lookalike(known, impostor), false, "the real window is stricter");
+  let other = G();
+  while (
+    lookalike(known, other, window.head, window.tail) ||
+    lookalike(impostor, other, window.head, window.tail)
+  )
+    other = G();
+  const nl = (to: string, n: number): PayeeLine => line(to, "1", { kind: "native" }, {}, n);
+  const findings = checkPayees(
+    [nl(impostor, 1), nl(known, 2), nl(other, 3)],
+    [{ address: known, source: "pool" }],
+    window,
+  );
+  const mine = findings.filter((x) => x.line !== 3 || x.code === "first-payment");
+  assert.deepEqual(
+    mine.filter((x) => x.line === 1).map((x) => [x.code, x.severity]),
+    [
+      ["first-payment", "info"],
+      ["lookalike", "critical"],
+    ],
+  );
+  assert.equal(
+    findings.some((x) => x.line === 2 && x.code !== "lookalike-in-list"),
+    false,
+    "a known payee is not a first payment",
+  );
+  assert.match(findings.find((x) => x.code === "lookalike")?.message ?? "", new RegExp(known));
+  const two = checkPayees([nl(known, 1), nl(impostor, 2)], [], window);
+  assert.equal(
+    two.some((x) => x.code === "lookalike-in-list"),
+    true,
+  );
+  const r = evaluatePreflight(
+    {
+      ...base,
+      lines: [line(impostor, "1")],
+      known: [{ address: known, source: "book" }],
+      lookalike: window,
+    },
+    facts({
+      accounts: [
+        [treasury, account()],
+        [impostor, account()],
+      ],
+    }),
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.needsConfirmation, true);
+});
+
+test("a recipient that loses funds is refused on the smart path; a list parses into the same checks", () => {
+  const batch = C();
+  const r = evaluatePreflight(
+    { ...base, kind: "smart", lines: [line(batch, "1")], smart: { batchContracts: [batch] } },
+    facts({ contracts: [[batch, true]] }),
+  );
+  assert.equal(
+    r.lines[0]?.findings.some((x) => x.code === "refused-destination"),
+    true,
+  );
+  assert.equal(BASE_RESERVE, 5_000_000n);
+  assert.equal(parsePayeeCsv(`${G()},1`, { kind: "classic" }).lines.length, 1);
+});
+
+test("a createAccount whose destination exists by now is blocked, with what the network does", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [d, account()],
+    ],
+  });
+  const r = evaluatePreflight({ ...base, createsAccounts: new Set([d]), lines: [line(d, "2")] }, f);
+  assert.deepEqual(codes(r, 0), ["already-exists"]);
+  assert.match(r.lines[0]?.findings[0]?.message ?? "", /op_already_exists/);
+  assert.equal(evaluatePreflight({ ...base, lines: [line(d, "2")] }, f).ok, true);
+});

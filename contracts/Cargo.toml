@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["batch", "digest-check"]
+members = ["batch", "digest-check", "fee-token"]
 
 [workspace.package]
 edition = "2021"

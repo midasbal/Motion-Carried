@@ -159,6 +159,30 @@ export function mergeClassicSignatures(
   return tx;
 }
 
+/**
+ * The fewest signatures that reach the weight a transaction needs, heaviest first. The network refuses a
+ * transaction that carries a signature it did not need (seen: tx_bad_auth_extra), so when more signers
+ * approved than the threshold asks for, only enough of them go on the envelope. Taking the heaviest first
+ * leaves no signature that could be dropped while the threshold still holds.
+ */
+export function sufficientSignatures(
+  signatures: readonly ClassicSignature[],
+  weightOf: (publicKey: string) => number,
+  required: number,
+): ClassicSignature[] {
+  const ranked = [...signatures].sort((a, b) => weightOf(b.publicKey) - weightOf(a.publicKey));
+  const chosen: ClassicSignature[] = [];
+  let total = 0;
+  for (const s of ranked) {
+    if (total >= required && total > 0) break;
+    const w = weightOf(s.publicKey);
+    if (w <= 0) continue;
+    chosen.push(s);
+    total += w;
+  }
+  return chosen;
+}
+
 /** Wrap a signed transaction so another account pays the fee. The payer signs only the wrapper. */
 export function feeBump(
   inner: Transaction,

@@ -53,6 +53,12 @@ async function proposalsContract(store: PoolStore): Promise<void> {
 
     for (let i = 1; i <= 4; i++) await store.put(entry(world, T0 + i * 10), null);
     const treasury = one.proposal.treasury;
+    // The pool numbers a treasury's proposals 1, 2, 3 in the order it stored them; an update keeps the number.
+    assert.equal((await store.get(one.proposal.id))?.number, 1);
+    const numbers = (await store.list({ network: "testnet", treasury, limit: 10 })).items.map(
+      (s) => s.number,
+    );
+    assert.deepEqual(numbers, [5, 4, 3, 2, 1]);
     const all = await store.list({ network: "testnet", treasury, limit: 10 });
     assert.deepEqual(
       all.items.map((s) => s.proposal.createdAt),

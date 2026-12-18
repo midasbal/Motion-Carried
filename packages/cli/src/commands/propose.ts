@@ -1,25 +1,31 @@
-import { readFileSync } from "node:fs";
 import {
-  TESTNET_CONTRACTS as C,
-  createClassicPayout,
+  composeClassicPayout,
   createClassicRevocation,
   createSmartPayout,
   draftOf,
+  highestOpen,
   isClassicChunk,
   loadClassicAccount,
+  type PayeeLine,
   type PoolProposal,
   PROPOSAL_ID_PATTERN,
   type Proposal,
+  payeeLinesOf,
+  planClassicChunks,
   signProposer,
+  slotCollision,
+  smartPayoutOf,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  totalsOf,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { NATIVE_UNITS } from "../context.js";
+import { listWarnings, openSlots, PAYEE_OPTIONS, preflightPayout, readPayees } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
-import { emit, parseAmount, parsePayees, showAndConfirm } from "./shared.js";
+import { emit, showAndConfirm } from "./shared.js";
 
 export const propose: Command = {
   name: "propose",
@@ -36,20 +42,21 @@ export const propose: Command = {
       value: "ADDRESS",
       help: "the treasury: a C address (smart) or a G address (classic)",
     },
-    payee: { type: "list", value: "ADDRESS:AMOUNT", help: "one payment; repeat for more" },
-    "payees-file": { type: "string", value: "FILE", help: 'a file of "address,amount" lines' },
+    ...PAYEE_OPTIONS,
+    "after-open": {
+      type: "boolean",
+      help: "classic: build on the sequence numbers after the open proposals' (it then waits for them) instead of the next free ones",
+    },
+    from: {
+      type: "string",
+      value: "PROPOSAL",
+      help: "take the payees from an earlier proposal (run it again), then check everything afresh",
+    },
     rule: {
       type: "number",
       value: "ID",
       help: "smart: the context rule id that approves payouts (default 0)",
     },
-    asset: { type: "string", value: "CODE:ISSUER", help: "classic: pay this asset instead of XLM" },
-    token: {
-      type: "string",
-      value: "CONTRACT",
-      help: "smart: pay this token contract instead of XLM",
-    },
-    decimals: { type: "number", value: "N", help: "smart: decimals of --token (default 7)" },
     "batch-contract": {
       type: "string",
       value: "CONTRACT",
@@ -69,34 +76,86 @@ export const propose: Command = {
     "carried propose smart --treasury CABC... --rule 1 --payees-file payees.csv --key ops",
   ],
   async run(args, ctx) {
-    const kind = args.positionals[0];
-    if (kind !== "smart" && kind !== "classic")
-      throw new UsageError(
-        "Say which kind: carried propose smart ... or carried propose classic ...",
-      );
     const o = args.options;
-    const treasury = o.treasury as string | undefined;
+    const from = o.from as string | undefined;
+    let kind = args.positionals[0];
+    let treasury = o.treasury as string | undefined;
+    let lines: readonly PayeeLine[];
+    let duplicates: string[] = [];
+    if (from) {
+      if (!PROPOSAL_ID_PATTERN.test(from))
+        throw new UsageError("Give the full id of the earlier proposal.");
+      const prior = (await ctx.client(true).fetch(from)).proposal;
+      kind = prior.kind;
+      treasury = prior.treasury;
+      lines = payeeLinesOf(prior, (o.decimals as number | undefined) ?? 7);
+      if (lines.length === 0)
+        throw new UsageError("That proposal pays nobody, so there is nothing to run again.");
+      ctx.io.err(
+        `Payees taken from proposal ${prior.id.slice(0, 12)}; the chain is checked again below.\n`,
+      );
+    } else {
+      if (kind !== "smart" && kind !== "classic")
+        throw new UsageError(
+          "Say which kind: carried propose smart ... or carried propose classic ...",
+        );
+      if (!treasury) throw new UsageError("--treasury is required.");
+      lines = readPayees(o, kind);
+      duplicates = listWarnings(o, kind);
+    }
+    if (kind !== "smart" && kind !== "classic") throw new UsageError("Unknown treasury kind.");
     if (!treasury) throw new UsageError("--treasury is required.");
-    const file = o["payees-file"] ? readFileSync(o["payees-file"] as string, "utf8") : undefined;
-    const payees = parsePayees((o.payee as string[] | undefined) ?? [], file);
+    if (kind === "smart" && !treasury.startsWith("C"))
+      throw new UsageError("A smart treasury is a C address.");
+    if (kind === "classic" && !treasury.startsWith("G"))
+      throw new UsageError("A classic treasury is a G address.");
+    const decimals = (o.decimals as number | undefined) ?? 7;
+    const batchContract = o["batch-contract"] as string | undefined;
+    // One token per smart payout: a mixed list is refused before the chain is asked anything.
+    if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, decimals);
+    for (const w of duplicates) ctx.io.err(`NOTE  ${w}\n`);
+    let create = new Set<string>();
+    let reasons: string[] = [];
+    if (!ctx.offline) {
+      const run = await preflightPayout(ctx, {
+        kind,
+        treasury,
+        lines,
+        allowCreate: o["create-accounts"] === true,
+        ...(o.rule !== undefined ? { rule: o.rule as number } : {}),
+        ...(batchContract ? { batchContract } : {}),
+        decimals,
+        ...(o["payees-dir"] ? { payeesDir: o["payees-dir"] as string } : {}),
+        ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
+      });
+      ctx.io.err(`${run.text}\n`);
+      if (!run.report.ok) {
+        throw new Error(
+          `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"}: nothing was created. Fix or remove them and run the same command again.`,
+        );
+      }
+      create = new Set(run.report.create);
+      reasons = run.report.payees.filter((x) => x.severity === "critical").map((x) => x.message);
+    } else {
+      ctx.io.err("Offline: the payout is not checked against the chain.\n");
+    }
     const signer = await loadSigner(o, ctx.network, ctx.io);
     const kp = signer.keypair;
     const now = ctx.now();
     let p: Proposal;
     if (kind === "smart") {
-      const token = (o.token as string | undefined) ?? C.nativeAsset;
-      const decimals = (o.decimals as number | undefined) ?? 7;
+      const smart = smartPayoutOf(lines, ctx.network.passphrase, decimals);
       p = await createSmartPayout(ctx.rpc(), ctx.network, {
         account: treasury,
         creator: kp.publicKey(),
         sourceAccount: TESTNET_READ_SOURCE,
-        token,
-        lines: payees.map((x) => ({ to: x.to, amount: parseAmount(x.amount, decimals) })),
+        token: smart.token,
+        lines: smart.lines,
         payoutRuleId: (o.rule as number | undefined) ?? 0,
-        ...(o["batch-contract"]
+        ...(batchContract
           ? {
               batch: {
-                contract: o["batch-contract"] as string,
+                contract: batchContract,
                 ruleId: (o["batch-rule"] as number | undefined) ?? 0,
               },
             }
@@ -108,32 +167,58 @@ export const propose: Command = {
       });
     } else {
       const acct = await loadClassicAccount(ctx.horizon(), treasury);
-      const [code, issuer] = ((o.asset as string | undefined) ?? "").split(":");
-      p = createClassicPayout({
+      const open = await openSlots(ctx, treasury);
+      let accountSequence = acct.sequence;
+      const needed = planClassicChunks(lines).length;
+      if (o["after-open"] === true) {
+        accountSequence = highestOpen(open.chunks, BigInt(acct.sequence), now).toString();
+        if (accountSequence !== acct.sequence) {
+          ctx.io.err(
+            `NOTE  Built on sequence numbers after the open proposals' (from ${BigInt(accountSequence) + 1n}): it waits for the numbers before, and cannot run if one of those proposals is abandoned (see: carried slots).\n`,
+          );
+        }
+      } else {
+        const clash = slotCollision(open.chunks, BigInt(acct.sequence), needed, now);
+        if (clash) {
+          ctx.io.err(`NOTE  ${clash.message}\n`);
+          reasons.push("it uses a sequence number another open proposal already holds");
+        }
+      }
+      p = composeClassicPayout({
         account: treasury,
         creator: kp.publicKey(),
-        accountSequence: acct.sequence,
-        lines: payees.map((x) => ({ to: x.to, amount: x.amount })),
-        ...(code && issuer ? { asset: { code, issuer } } : {}),
+        accountSequence,
+        lines,
+        create,
         networkPassphrase: ctx.network.passphrase,
         network: ctx.network.name,
         now,
         ...(o.label ? { label: o.label as string } : {}),
-      });
+      }).proposal;
     }
+    ctx.io.err(
+      `Totals: ${totalsOf(lines, decimals)
+        .map((t) => t.text)
+        .join(", ")} to ${lines.length} payee${lines.length === 1 ? "" : "s"}.\n`,
+    );
     const view = await showAndConfirm(
       ctx,
       p,
-      { verb: "propose", question: `Post this proposal to the pool as ${kp.publicKey()}?` },
+      {
+        verb: "propose",
+        question: `Post this proposal to the pool as ${kp.publicKey()}?`,
+        ...(reasons.length > 0 ? { reasons } : {}),
+      },
       o,
     );
     const posted = await ctx.client(false).create(draftOf(p), signProposer(p, kp));
     emit(
       ctx,
-      `Posted proposal ${posted.proposal.id} (${posted.proposal.status}, ${p.chunks.length} chunk${p.chunks.length === 1 ? "" : "s"}).\nShort id ${view.shortId}. Share the id: signers run carried approve ${posted.proposal.id}`,
+      `Posted proposal ${posted.proposal.id}${posted.number === undefined ? "" : ` (#${posted.number} in this pool, which numbers it itself: the number is not signed)`} (${posted.proposal.status}, ${p.chunks.length} chunk${p.chunks.length === 1 ? "" : "s"}).\nShort id ${view.shortId}. Share the id: signers run carried approve ${posted.proposal.id}`,
       {
         id: posted.proposal.id,
         shortId: view.shortId,
+        ...(posted.number === undefined ? {} : { number: posted.number }),
         chunkCount: p.chunks.length,
         status: posted.proposal.status,
       },
@@ -214,4 +299,20 @@ export const revoke: Command = {
     );
     return 0;
   },
+};
+
+export const rerun: Command = {
+  name: "rerun",
+  summary: "Draft a new payout from an earlier proposal's payees",
+  usage: "carried rerun <proposal-id> --key NAME",
+  description:
+    "Takes the payees, amounts, assets and memos from an earlier proposal of this treasury and drafts a new proposal from them. Nothing carries over except the list: the whole preflight runs again against the chain as it is now, so an account that has closed or a trustline that was frozen since is caught.",
+  positionals: [{ name: "proposal", help: "id of the earlier payout" }],
+  options: propose.options,
+  examples: ["carried rerun 3f9a...e1c0 --key ops"],
+  run: (args, ctx) =>
+    propose.run(
+      { ...args, positionals: [], options: { ...args.options, from: args.positionals[0] } },
+      ctx,
+    ),
 };

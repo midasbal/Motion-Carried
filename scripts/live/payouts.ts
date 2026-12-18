@@ -1,0 +1,986 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  address,
+  TESTNET_CONTRACTS as C,
+  createHorizon,
+  deployContract,
+  ed25519Signer,
+  i128,
+  invokeAsSource,
+  loadClassicAccount,
+  readSmartState,
+  setupSafeTreasury,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+  uploadWasm,
+} from "@motion-carried/core";
+import {
+  Account,
+  Asset,
+  Keypair,
+  Memo,
+  nativeToScVal,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import { carried, carriedOk } from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
+import {
+  ed25519Approver,
+  explorer,
+  finish,
+  funded,
+  network,
+  sendNative,
+  server,
+  step,
+  submitClassic,
+  XLM,
+} from "./support.js";
+
+/**
+ * Payout composer and preflight, end to end through the real `carried` program: one payee list with
+ * deliberately broken lines, refused line by line from what the chain says, then fixed and executed
+ * on a classic and a smart treasury.
+ */
+const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
+const scratch = mkdtempSync(join(tmpdir(), "carried-payouts-"));
+const keys = join(scratch, "keys");
+const payeesDir = join(scratch, "payees");
+const PASS = "live check passphrase";
+const pool = await startPool(scratch);
+const where = ["--pool", pool.url];
+const book = ["--payees-dir", payeesDir];
+const as = (name: string): { args: string[]; stdin: string[] } => ({
+  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
+  stdin: [PASS],
+});
+const horizon = createHorizon(network);
+
+const signers: Record<string, Keypair> = {
+  ann: Keypair.random(),
+  ben: Keypair.random(),
+  cai: Keypair.random(),
+};
+for (const [name, kp] of Object.entries(signers)) {
+  await carriedOk(
+    ["key", "import", name, "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+    {
+      stdin: [kp.secret(), PASS],
+    },
+  );
+}
+
+/** Sign and submit a classic transaction built from operations. */
+async function classicTx(
+  from: Keypair,
+  ops: ReturnType<typeof Operation.payment>[],
+  extra: Keypair[] = [],
+) {
+  const info = await loadClassicAccount(horizon, from.publicKey());
+  const b = new TransactionBuilder(new Account(from.publicKey(), info.sequence), {
+    fee: String(1000 * ops.length),
+    networkPassphrase: network.passphrase,
+  });
+  for (const o of ops) b.addOperation(o);
+  const tx = b.setTimeout(120).build();
+  tx.sign(from, ...extra);
+  return (await submitClassic(horizon, tx)).hash;
+}
+
+// ------------------------------------------------------------------ the world
+
+const issuer = await funded("small");
+const USD = new Asset("USD", issuer.publicKey());
+const treasuryKey = await funded("small");
+const authed = await funded("small");
+const frozen = await funded("small");
+const noTrust = await funded("small");
+const memoReq = await funded("small");
+const missing = Keypair.random();
+
+let classic = "";
+let adoptedId = "";
+await step(
+  "setup: an issuer that must approve every holder, five payees in five states, and a classic 2 of 3 treasury holding the asset",
+  async () => {
+    const hashes: string[] = [];
+    hashes.push(await classicTx(issuer, [Operation.setOptions({ setFlags: 1 | 2 }) as never]));
+    for (const k of [treasuryKey, authed, frozen, memoReq]) {
+      hashes.push(await classicTx(k, [Operation.changeTrust({ asset: USD }) as never]));
+    }
+    hashes.push(
+      await classicTx(issuer, [
+        ...[treasuryKey, authed, frozen, memoReq].map(
+          (k) =>
+            Operation.setTrustLineFlags({
+              trustor: k.publicKey(),
+              asset: USD,
+              flags: { authorized: true },
+            }) as never,
+        ),
+        Operation.payment({
+          destination: treasuryKey.publicKey(),
+          asset: USD,
+          amount: "500",
+        }) as never,
+      ]),
+    );
+    hashes.push(
+      await classicTx(issuer, [
+        Operation.setTrustLineFlags({
+          trustor: frozen.publicKey(),
+          asset: USD,
+          flags: { authorized: false },
+        }) as never,
+      ]),
+    );
+    hashes.push(
+      await classicTx(memoReq, [
+        Operation.manageData({ name: "config.memo_required", value: "1" }) as never,
+      ]),
+    );
+    hashes.push(
+      await classicTx(treasuryKey, [
+        ...Object.values(signers).map(
+          (k) =>
+            Operation.setOptions({
+              signer: { ed25519PublicKey: k.publicKey(), weight: 1 },
+            }) as never,
+        ),
+        Operation.setOptions({
+          masterWeight: 0,
+          lowThreshold: 1,
+          medThreshold: 2,
+          highThreshold: 2,
+        }) as never,
+      ]),
+    );
+    classic = treasuryKey.publicKey();
+    return `treasury ${classic}; last setup ${explorer(hashes[hashes.length - 1] as string)}`;
+  },
+);
+
+const csvOf = (rows: string[]): string => {
+  const file = join(scratch, `list-${Math.random().toString(36).slice(2, 8)}.csv`);
+  writeFileSync(file, `address,amount,asset,memo\n${rows.join("\n")}\n`);
+  return file;
+};
+const asset = `USD:${issuer.publicKey()}`;
+const broken = csvOf([
+  `${authed.publicKey()},5,${asset},`, // fine
+  `${missing.publicKey()},5,${asset},`, // account does not exist
+  `${noTrust.publicKey()},5,${asset},`, // no trustline
+  `${frozen.publicKey()},5,${asset},`, // trustline frozen by the issuer
+  `${memoReq.publicKey()},5,${asset},`, // memo required, none given
+  `${issuer.publicKey()},5,${asset},`, // the issuer itself
+]);
+
+await step(
+  "a payee list with broken lines is refused line by line, from what the chain says, and nothing is created",
+  async () => {
+    const r = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payees-file",
+      broken,
+      ...book,
+      "--json",
+    ]);
+    if (r.code !== 1) throw new Error(`exit ${r.code}: ${r.stderr}`);
+    const codes = (r.json.lines as { line: number; findings: { code: string }[] }[]).map((l) => [
+      l.line,
+      l.findings.map((f) => f.code).join("+"),
+    ]);
+    const want: [number, string][] = [
+      [2, ""],
+      [3, "no-account"],
+      [4, "no-trustline"],
+      [5, "not-authorized"],
+      [6, "memo-required"],
+      [7, "to-issuer"],
+    ];
+    for (const [line, code] of want) {
+      const got = codes.find((c) => c[0] === line)?.[1];
+      if (got !== code) throw new Error(`line ${line}: expected "${code}", saw "${got}"`);
+    }
+    const text = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payees-file",
+      broken,
+      ...book,
+    ]);
+    const made = await carried(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        broken,
+        ...book,
+        ...as("ann").args,
+        "--yes",
+      ],
+      { stdin: as("ann").stdin },
+    );
+    if (made.code === 0) throw new Error("the broken list was accepted");
+    const open = await carriedOk(["watch", "--help"]).catch(() => ({}));
+    void open;
+    if (!/Treasury: |BLOCKED/.test(text.stdout + text.stderr))
+      throw new Error("no readable verdicts");
+    return `lines 3 to 6 blocked (no account, no trustline, frozen, memo required), line 7 a warning (the issuer); propose exited ${made.code} and posted nothing. ${text.stdout
+      .split("\n")
+      .filter((l) => /BLOCKED|NOTE/.test(l))
+      .slice(0, 3)
+      .join(" | ")}`;
+  },
+);
+
+await step(
+  "a list with a malformed line names the line, before the chain is asked anything",
+  async () => {
+    const file = csvOf([
+      `${authed.publicKey()},5,${asset},`,
+      `${noTrust.publicKey()},1.12345678,${asset},`,
+      `GNOTANADDRESS,3,${asset},`,
+    ]);
+    const r = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payees-file",
+      file,
+      "--json",
+    ]);
+    const msg = (r.json.error as { message: string }).message;
+    if (r.code !== 2 || !/Line 3: .*never rounded/.test(msg) || !/Line 4: /.test(msg))
+      throw new Error(`${r.code} ${msg}`);
+    return msg.replace(/\n/g, " | ");
+  },
+);
+
+// ------------------------------------------------------------------ fix and execute (classic)
+
+let classicId = "";
+await step(
+  "fixed and run on a classic treasury: trustline added, authorization restored, memo given, issuer line dropped",
+  async () => {
+    const noTrustHash = await classicTx(noTrust, [Operation.changeTrust({ asset: USD }) as never]);
+    await classicTx(issuer, [
+      Operation.setTrustLineFlags({
+        trustor: noTrust.publicKey(),
+        asset: USD,
+        flags: { authorized: true },
+      }) as never,
+      Operation.setTrustLineFlags({
+        trustor: frozen.publicKey(),
+        asset: USD,
+        flags: { authorized: true },
+      }) as never,
+    ]);
+    const fixed = csvOf([
+      `${authed.publicKey()},5,${asset},`,
+      `${noTrust.publicKey()},5,${asset},`,
+      `${frozen.publicKey()},5,${asset},`,
+      `${memoReq.publicKey()},5,${asset},invoice 17`,
+      `${missing.publicKey()},2,,`,
+    ]);
+    // The new account line is XLM: without --create-accounts it is refused, with it the payout creates the account.
+    const refused = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payees-file",
+      fixed,
+      ...book,
+      "--json",
+    ]);
+    if (refused.code !== 1) throw new Error("a payment to a missing account was not blocked");
+    const ann = as("ann");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        fixed,
+        "--create-accounts",
+        ...book,
+        "--label",
+        "payroll",
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    classicId = made.id;
+    for (const k of ["ben", "cai"]) {
+      const a = as(k);
+      await carriedOk(["approve", classicId, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+    }
+    const run = await carriedOk([
+      "execute",
+      classicId,
+      ...where,
+      "--expect",
+      classicId.slice(0, 12),
+    ]);
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
+    for (const h of hashes) {
+      const rec = await horizon.transactions().transaction(h).call();
+      if (!rec.successful) throw new Error(`transaction ${h} failed`);
+    }
+    const created = await horizon.loadAccount(missing.publicKey());
+    void created;
+    return `proposal ${classicId.slice(0, 12)}, ${made.chunkCount} chunks (grouped by memo), the missing account created; trustline ${explorer(noTrustHash)} ${hashes.map(explorer).join(" ")}`;
+  },
+);
+
+// ------------------------------------------------------------------ re-run and look-alikes
+
+await step(
+  "a payout is run again from an earlier proposal; its payees are now known, so nobody is a first-time payee",
+  async () => {
+    const ann = as("ann");
+    const again = await carried(
+      ["rerun", classicId, ...where, ...book, "--create-accounts", ...ann.args, "--yes"],
+      { stdin: ann.stdin },
+    );
+    const text = again.stderr;
+    if (!/Payees taken from proposal/.test(text)) throw new Error(text.slice(0, 300));
+    const id = /Posted proposal ([0-9a-f]{64})/.exec(again.stdout)?.[1];
+    if (!id) throw new Error(`the re-run was not posted (${again.code}): ${text.slice(0, 400)}`);
+    if (/first-time payee/.test(text)) throw new Error("known payees were reported as new");
+    await carriedOk(["cancel", id, ...where, ...as("ann").args, "--yes"], {
+      stdin: as("ann").stdin,
+    }).catch(() => undefined);
+    return `proposal ${id.slice(0, 12)} drafted from ${classicId.slice(0, 12)} and checked again; no first-time payee`;
+  },
+);
+
+await step(
+  "a new payee whose address starts and ends like a known payee raises a critical warning that needs the typed id",
+  async () => {
+    // Real look-alikes need 40 bits of mining; the window is narrowed here so one can be found in a moment.
+    const head = 2;
+    const tail = 2;
+    let twin = Keypair.random();
+    const known = authed.publicKey();
+    while (
+      !(
+        twin.publicKey().slice(0, head) === known.slice(0, head) &&
+        twin.publicKey().slice(-tail) === known.slice(-tail)
+      )
+    ) {
+      twin = Keypair.random();
+    }
+    const file = csvOf([`${twin.publicKey()},1,,`]);
+    const r = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payees-file",
+      file,
+      "--lookalike",
+      `${head},${tail}`,
+      ...book,
+      "--create-accounts",
+      "--json",
+    ]);
+    const finding = (r.json.payees as { code: string; severity: string }[]).find(
+      (p) => p.code === "lookalike",
+    );
+    if (finding?.severity !== "critical") throw new Error(JSON.stringify(r.json.payees));
+    const ann = as("ann");
+    const noId = await carried(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        file,
+        "--lookalike",
+        `${head},${tail}`,
+        "--create-accounts",
+        ...book,
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    if (noId.code === 0 || !/--yes is not accepted/.test(noId.stderr + noId.stdout))
+      throw new Error(`--yes was not refused: ${noId.stderr.slice(0, 300)}`);
+    return `critical look-alike of ${known.slice(0, 8)}...: ${twin.publicKey().slice(0, 8)}...${twin.publicKey().slice(-6)}; --yes refused, the short id must be typed`;
+  },
+);
+
+// ------------------------------------------------------------------ x-ray, wallet-signed intake, adoption, slots
+
+await step(
+  "carried xray reads the treasury and a real mainnet account, read only, and says in plain words who controls them",
+  async () => {
+    const mine = await carriedOk(["xray", classic]);
+    const codes = (mine.findings as { code: string }[]).map((f) => f.code);
+    if (!codes.includes("one-key-can-invalidate")) throw new Error(`findings: ${codes}`);
+    if (codes.includes("master-key-active") || codes.includes("single-key-controls"))
+      throw new Error(`unexpected findings: ${codes}`);
+    const mtl = "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V";
+    const real = await carriedOk(["xray", mtl, "--network", "mainnet"]);
+    if (real.network !== "mainnet" || (real.signers as unknown[]).length < 10)
+      throw new Error("the mainnet account was not read");
+    return `the 2 of 3 treasury: ${codes.join(", ")}; mainnet ${mtl.slice(0, 8)}... has ${(real.signers as unknown[]).length} signers, total weight ${real.totalWeight}, nothing signed or sent`;
+  },
+);
+
+const sameChunkXdr = async (id: string): Promise<string> => {
+  const raw = await carriedOk(["verify", id, ...where, "--xdr"]);
+  return (raw.xdr as { xdr: string }[])[0]?.xdr as string;
+};
+
+await step(
+  "a transaction signed in a wallet or Lab is taken in as approvals; a changed transaction, a stranger's signature and a forged one are not",
+  async () => {
+    const ann = as("ann");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payee",
+        `${authed.publicKey()}:1`,
+        "--label",
+        "wallet signed",
+        ...book,
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const id = made.id as string;
+    const unsigned = await sameChunkXdr(id);
+    const signed = (k: Keypair): string => {
+      const tx = TransactionBuilder.fromXDR(unsigned, network.passphrase) as ReturnType<
+        TransactionBuilder["build"]
+      >;
+      tx.sign(k);
+      return tx.toXDR();
+    };
+    const dir = mkdtempSync(join(scratch, "wallet-"));
+    const files = {
+      ben: join(dir, "ben.xdr"),
+      cai: join(dir, "cai.xdr"),
+      stranger: join(dir, "stranger.xdr"),
+      changed: join(dir, "changed.xdr"),
+    };
+    writeFileSync(files.ben, signed(signers.ben as Keypair));
+    writeFileSync(files.cai, signed(signers.cai as Keypair));
+    writeFileSync(files.stranger, signed(Keypair.random()));
+    const parsed = TransactionBuilder.fromXDR(unsigned, network.passphrase) as ReturnType<
+      TransactionBuilder["build"]
+    >;
+    const changed = new TransactionBuilder(
+      new Account(classic, (BigInt(parsed.sequence) - 1n).toString()),
+      {
+        fee: "100",
+        networkPassphrase: network.passphrase,
+        timebounds: { minTime: 0, maxTime: Number(parsed.timeBounds?.maxTime) },
+      },
+    )
+      .addMemo(Memo.text("added by the wallet"))
+      .addOperation(
+        Operation.payment({ destination: authed.publicKey(), asset: Asset.native(), amount: "1" }),
+      )
+      .build();
+    changed.sign(signers.ben as Keypair);
+    writeFileSync(files.changed, changed.toXDR());
+    const refused = await carried([
+      "approve",
+      id,
+      ...where,
+      "--signed-xdr",
+      files.changed,
+      "--json",
+    ]);
+    const msg = (refused.json.error as { message: string } | undefined)?.message ?? "";
+    if (
+      refused.code === 0 ||
+      !/is not a chunk of this proposal/.test(msg) ||
+      !/same account and sequence number/.test(msg)
+    )
+      throw new Error(`a changed transaction: ${refused.code} ${msg}`);
+    const none = await carried(["approve", id, ...where, "--signed-xdr", files.stranger, "--json"]);
+    if (
+      none.code === 0 ||
+      !/No complete approval/.test((none.json.error as { message: string }).message)
+    )
+      throw new Error("a stranger's signature was taken in");
+    const ok = await carriedOk([
+      "approve",
+      id,
+      ...where,
+      "--signed-xdr",
+      files.ben,
+      "--signed-xdr",
+      files.cai,
+    ]);
+    if (ok.status !== "ready") throw new Error(`status ${ok.status}`);
+    const run = await carriedOk(["execute", id, ...where, "--expect", id.slice(0, 12)]);
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    const hash = (run.chunks as { txHash: string }[])[0]?.txHash as string;
+    const rec = await horizon.transactions().transaction(hash).call();
+    if (!rec.successful) throw new Error("the transaction failed");
+    return `proposal ${id.slice(0, 12)}: two wallet-signed copies became two approvals and the payout ran ${explorer(hash)}; the changed transaction was refused (${msg.slice(0, 90)}...)`;
+  },
+);
+
+await step(
+  "an unsigned transaction made in Lab is adopted into a proposal, and the wrong ones are refused with the reason",
+  async () => {
+    const acct = await loadClassicAccount(horizon, classic);
+    const build = (over: { source?: string; maxTime?: number | "none"; seq?: string } = {}) => {
+      const b = new TransactionBuilder(
+        new Account(over.source ?? classic, over.seq ?? acct.sequence),
+        {
+          fee: "100",
+          networkPassphrase: network.passphrase,
+          ...(over.maxTime === "none"
+            ? {}
+            : {
+                timebounds: {
+                  minTime: 0,
+                  maxTime: over.maxTime ?? Math.floor(Date.now() / 1000) + 3600,
+                },
+              }),
+        },
+      ).addOperation(
+        Operation.payment({ destination: authed.publicKey(), asset: Asset.native(), amount: "1" }),
+      );
+      if (over.maxTime === "none") b.setTimeout(0);
+      return b.build().toXDR();
+    };
+    const dir = mkdtempSync(join(scratch, "lab-"));
+    const put = (name: string, text: string): string => {
+      const f = join(dir, name);
+      writeFileSync(f, text);
+      return f;
+    };
+    const ann = as("ann");
+    const tries: [string, string, RegExp][] = [
+      ["other.xdr", build({ source: authed.publicKey() }), /not the treasury/],
+      ["noexpiry.xdr", build({ maxTime: "none" }), /no expiry/],
+      [
+        "used.xdr",
+        build({ seq: (BigInt(acct.sequence) - 3n).toString() }),
+        /already been used or passed/,
+      ],
+    ];
+    const reasons: string[] = [];
+    for (const [name, xdrText, re] of tries) {
+      const r = await carried(
+        [
+          "adopt",
+          put(name, xdrText),
+          ...where,
+          "--treasury",
+          classic,
+          ...book,
+          ...ann.args,
+          "--yes",
+          "--json",
+        ],
+        { stdin: ann.stdin },
+      );
+      const m = (r.json.error as { message: string } | undefined)?.message ?? "";
+      if (r.code === 0 || !re.test(m)) throw new Error(`${name}: ${r.code} ${m}`);
+      reasons.push(m.slice(0, 70));
+    }
+    const good = await carriedOk(
+      [
+        "adopt",
+        put("good.xdr", build()),
+        ...where,
+        "--treasury",
+        classic,
+        ...book,
+        "--label",
+        "made in Lab",
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    adoptedId = good.id as string;
+    const view = await carriedOk(["verify", adoptedId, ...where]);
+    if (view.ok !== true) throw new Error("the adopted proposal does not verify");
+    return `proposal ${adoptedId.slice(0, 12)} adopted from a transaction built elsewhere, decoded and verified; refused: ${reasons.join(" | ")}`;
+  },
+);
+
+await step(
+  "sequence slots: a second payout on a taken number is named and needs the typed id; --after-open queues it; a cancelled first one is an abandoned slot with two ways out, and a revocation frees the second",
+  async () => {
+    const ann = as("ann");
+    const file = csvOf([`${authed.publicKey()},2,,`]);
+    const clash = await carried(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        file,
+        ...book,
+        ...ann.args,
+        "--yes",
+        "--json",
+      ],
+      { stdin: ann.stdin },
+    );
+    const cm = (clash.json.error as { message: string } | undefined)?.message ?? "";
+    if (clash.code === 0 || !/--yes is not accepted/.test(cm))
+      throw new Error(`the clash was not stopped: ${clash.code} ${cm}`);
+    if (!/only one of the two can ever run/.test(clash.stderr))
+      throw new Error(`no explanation: ${clash.stderr.slice(0, 300)}`);
+    const second = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        file,
+        "--after-open",
+        ...book,
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const before = await carriedOk(["slots", ...where, "--treasury", classic]);
+    const rows = before.slots as { proposal: string; slot: number; status: string }[];
+    const a = rows.find((r) => r.proposal === adoptedId);
+    const b = rows.find((r) => r.proposal === second.id);
+    if (a?.status !== "next" || b?.status !== "waits" || b.slot !== 2)
+      throw new Error(`slots: ${JSON.stringify(rows)}`);
+    await carriedOk(["cancel", adoptedId, ...where, ...as("ann").args, "--yes"], {
+      stdin: as("ann").stdin,
+    });
+    const after = await carriedOk(["slots", ...where, "--treasury", classic]);
+    const stuck = after.stuck as string[];
+    if (stuck.length === 0 || (after.options as string[]).length !== 2)
+      throw new Error(`no way out offered: ${JSON.stringify(after)}`);
+    const rev = await carriedOk(
+      ["revoke", adoptedId, ...where, "--expect", adoptedId.slice(0, 12), ...as("ann").args],
+      { stdin: as("ann").stdin },
+    );
+    for (const who of ["ann", "ben"]) {
+      const k = as(who);
+      await carriedOk(
+        ["approve", rev.id, ...where, ...k.args, "--expect", (rev.id as string).slice(0, 12)],
+        {
+          stdin: k.stdin,
+        },
+      );
+    }
+    const run = await carriedOk([
+      "execute",
+      rev.id,
+      ...where,
+      "--expect",
+      (rev.id as string).slice(0, 12),
+    ]);
+    if (run.status !== "executed") throw new Error(`the revocation: ${run.status}`);
+    const done = await carriedOk(["slots", ...where, "--treasury", classic]);
+    const c = (done.slots as { proposal: string; status: string }[]).find(
+      (r) => r.proposal === second.id,
+    );
+    if (c?.status !== "next") throw new Error(`the proposal behind it is ${c?.status}`);
+    return `proposal ${(second.id as string).slice(0, 12)} waited on slot 2; after the first was cancelled the pool offered a revocation or a rebuild; the revocation ran ${explorer((run.chunks as { txHash: string }[])[0]?.txHash as string)} and the second is now next`;
+  },
+);
+
+// ------------------------------------------------------------------ smart treasury
+
+const funder = await funded("standard");
+const payer = await funded();
+const smartPayee = await funded();
+let smart = "";
+let payoutRule = 0;
+await step("setup: a smart treasury with a spending limit of 100 XLM", async () => {
+  const keyList = Object.values(signers);
+  const r = await setupSafeTreasury(server, network, {
+    template: {
+      signers: keyList.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+      tokens: [{ contract: C.nativeAsset, label: "XLM", limit: 100n * XLM }],
+    },
+    deployer: funder,
+    approve: ed25519Approver(keyList, C.ed25519Verifier, 3),
+  });
+  smart = r.account;
+  const state = await readSmartState(
+    server,
+    network,
+    smart,
+    TESTNET_READ_SOURCE,
+    TESTNET_POLICIES,
+    {},
+  );
+  payoutRule = (state.rules.find((x) => x.name === "payout XLM") as { id: number }).id;
+  const fund = await sendNative(funder, smart, 40n * XLM);
+  return `${smart} payout rule ${payoutRule}, funded ${explorer(fund)}`;
+});
+
+await step(
+  "a smart payout list is checked the same way: no contract at the address, a new account below the minimum, a mixed-asset list, a memo",
+  async () => {
+    const noContract = StrKey.encodeContract(Keypair.random().rawPublicKey());
+    const fresh = Keypair.random();
+    const file = csvOf([
+      `${smartPayee.publicKey()},2,,`,
+      `${noContract},1,,`,
+      `${fresh.publicKey()},0.5,,`,
+      `${memoReq.publicKey()},1,,`,
+    ]);
+    const r = await carried([
+      "preflight",
+      "smart",
+      ...where,
+      "--treasury",
+      smart,
+      "--rule",
+      String(payoutRule),
+      "--payees-file",
+      file,
+      ...book,
+      "--json",
+    ]);
+    const by = new Map(
+      (r.json.lines as { line: number; findings: { code: string }[] }[]).map((l) => [
+        l.line,
+        l.findings.map((f) => f.code),
+      ]),
+    );
+    if (!by.get(3)?.includes("no-contract")) throw new Error(`line 3: ${by.get(3)}`);
+    if (!by.get(4)?.includes("below-minimum")) throw new Error(`line 4: ${by.get(4)}`);
+    if (!by.get(5)?.includes("memo-required")) throw new Error(`line 5: ${by.get(5)}`);
+    const mixed = csvOf([`${smartPayee.publicKey()},2,,`, `${authed.publicKey()},3,${asset},`]);
+    const m = await carried(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        smart,
+        "--rule",
+        String(payoutRule),
+        "--payees-file",
+        mixed,
+        ...book,
+        ...as("ann").args,
+        "--yes",
+      ],
+      { stdin: as("ann").stdin },
+    );
+    if (m.code === 0 || !/moves one token/.test(m.stderr + m.stdout))
+      throw new Error(`mixed list: ${m.stderr.slice(0, 300)}`);
+    return "line 3 no contract, line 4 below the 1 XLM a new account needs, line 5 memo required (pay an M address); a two-asset list is refused with the way out";
+  },
+);
+
+let smartId = "";
+await step("the fixed smart list is proposed, approved and executed through carried", async () => {
+  const fresh = Keypair.random();
+  const file = csvOf([`${smartPayee.publicKey()},2,,`, `${fresh.publicKey()},3,,`]);
+  const ann = as("ann");
+  const made = await carriedOk(
+    [
+      "propose",
+      "smart",
+      ...where,
+      "--treasury",
+      smart,
+      "--rule",
+      String(payoutRule),
+      "--payees-file",
+      file,
+      ...book,
+      ...ann.args,
+      "--yes",
+    ],
+    { stdin: ann.stdin },
+  );
+  smartId = made.id;
+  for (const k of ["ben", "cai"]) {
+    const a = as(k);
+    await carriedOk(["approve", smartId, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+  }
+  const run = await carriedOk(
+    ["execute", smartId, ...where, "--key-stdin", "--expect", smartId.slice(0, 12)],
+    { stdin: [payer.secret()] },
+  );
+  if (run.status !== "executed") throw new Error(`status ${run.status}`);
+  const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
+  const acct = await horizon.loadAccount(fresh.publicKey());
+  const bal = acct.balances.find((b) => b.asset_type === "native")?.balance;
+  if (bal !== "3.0000000") throw new Error(`the new account holds ${bal}`);
+  return `proposal ${smartId.slice(0, 12)}, the transfer created the account with 3 XLM; ${hashes.map(explorer).join(" ")}`;
+});
+
+// ------------------------------------------------------------------ a token that does more than the decode says
+
+let feeToken = "";
+let feeTreasury = "";
+let feeRule = 0;
+const feeCollector = await funded("small");
+const feePayee = await funded("small");
+const feeAnn = as("ann");
+await step(
+  "setup: a test-only token that takes a fee on every transfer, and a smart treasury that holds it",
+  async () => {
+    const wasm = readFileSync(
+      join(repo, "contracts", "artifacts", "motion_carried_test_token_fee.wasm"),
+    );
+    const up = await uploadWasm(server, network, funder, wasm);
+    const dep = await deployContract(server, network, funder, up.wasmHash);
+    feeToken = dep.contract;
+    // Fee 1% from the start: the draft check sees it.
+    await invokeAsSource(server, network, funder, {
+      contract: feeToken,
+      function: "init",
+      args: [address(feeCollector.publicKey()), nativeToScVal(100, { type: "u32" })],
+    });
+    const keyList = Object.values(signers);
+    const r = await setupSafeTreasury(server, network, {
+      template: {
+        signers: keyList.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+        tokens: [{ contract: feeToken, label: "FEE", limit: 100n * XLM }],
+      },
+      deployer: funder,
+      approve: ed25519Approver(keyList, C.ed25519Verifier, 3),
+    });
+    feeTreasury = r.account;
+    const state = await readSmartState(
+      server,
+      network,
+      feeTreasury,
+      TESTNET_READ_SOURCE,
+      TESTNET_POLICIES,
+      {},
+    );
+    feeRule = (state.rules.find((x) => x.name === "payout FEE") as { id: number }).id;
+    const mint = await invokeAsSource(server, network, funder, {
+      contract: feeToken,
+      function: "mint",
+      args: [address(feeTreasury), i128(50n * XLM)],
+    });
+    return `token ${feeToken} (wasm ${up.wasmHash.slice(0, 16)}), treasury ${feeTreasury} rule ${feeRule}, minted ${explorer(mint.hash)}`;
+  },
+);
+
+await step(
+  "reconciliation at drafting: the simulation shows 99 to the payee and 1 to a collector, the decode says 100, so no proposal is created",
+  async () => {
+    const r = await carried(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        feeTreasury,
+        "--rule",
+        String(feeRule),
+        "--token",
+        feeToken,
+        "--payee",
+        `${feePayee.publicKey()}:10`,
+        ...book,
+        ...feeAnn.args,
+        "--yes",
+        "--json",
+      ],
+      { stdin: feeAnn.stdin },
+    );
+    const msg = (r.json.error as { message: string } | undefined)?.message ?? "";
+    if (r.code === 0 || !/does not match what the decode shows/.test(msg))
+      throw new Error(`${r.code}: ${msg || r.stdout}`);
+    return msg.replace(/\n/g, " | ");
+  },
+);
+
+await step(
+  "reconciliation at execution: a token that behaved when the proposal was drafted and changed afterwards is stopped before anything is sent",
+  async () => {
+    await invokeAsSource(server, network, funder, {
+      contract: feeToken,
+      function: "set_fee",
+      args: [nativeToScVal(0, { type: "u32" })],
+    });
+    const made = await carriedOk(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        feeTreasury,
+        "--rule",
+        String(feeRule),
+        "--token",
+        feeToken,
+        "--payee",
+        `${feePayee.publicKey()}:10`,
+        ...book,
+        ...feeAnn.args,
+        "--yes",
+      ],
+      { stdin: feeAnn.stdin },
+    );
+    const id = made.id as string;
+    for (const k of ["ben", "cai"]) {
+      const a = as(k);
+      await carriedOk(["approve", id, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+    }
+    const flip = await invokeAsSource(server, network, funder, {
+      contract: feeToken,
+      function: "set_fee",
+      args: [nativeToScVal(100, { type: "u32" })],
+    });
+    const r = await carried(
+      ["execute", id, ...where, "--key-stdin", "--expect", id.slice(0, 12), "--json"],
+      { stdin: [payer.secret()] },
+    );
+    const msg = (r.json.error as { message: string } | undefined)?.message ?? "";
+    if (r.code === 0 || !/does not match what the signers approved/.test(msg))
+      throw new Error(`${r.code}: ${msg || r.stdout}`);
+    return `proposal ${id.slice(0, 12)} was drafted with the fee off; the fee was switched on ${explorer(flip.hash)}; the execution was refused: ${msg.replace(/\n/g, " | ")}`;
+  },
+);
+
+stopPools();
+finish("Payout composer and preflight");

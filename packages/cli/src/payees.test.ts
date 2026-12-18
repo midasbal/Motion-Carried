@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Keypair } from "@stellar/stellar-sdk";
+import { UsageError } from "./args.js";
+import { knownFromBook, loadBook, saveBook, withoutPayee, withPayee } from "./payees.js";
+import { lookalikeWindow } from "./payout.js";
+
+test("the payee book keeps names in a private file on this machine and offers them as known payees", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "carried-book-")), "payees");
+  const treasury = Keypair.random().publicKey();
+  const ana = Keypair.random().publicKey();
+  let book = loadBook(dir, "testnet", treasury);
+  assert.deepEqual(book.payees, {});
+  book = withPayee(book, ana, "Ana, design", 100);
+  saveBook(dir, book);
+  const again = loadBook(dir, "testnet", treasury);
+  assert.deepEqual(knownFromBook(again), [{ address: ana, source: "book", name: "Ana, design" }]);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(dir, `testnet-${treasury}.json`)).mode & 0o777, 0o600);
+  assert.equal(
+    withPayee(again, ana, undefined, 200).payees[ana]?.added,
+    100,
+    "renaming keeps the date it was added",
+  );
+  assert.deepEqual(withoutPayee(again, ana).payees, {});
+  assert.deepEqual(loadBook(dir, "mainnet", treasury).payees, {}, "each network has its own book");
+});
+
+test("the look-alike window is two whole numbers", () => {
+  assert.deepEqual(lookalikeWindow("5,4"), { head: 5, tail: 4 });
+  assert.equal(lookalikeWindow(undefined), undefined);
+  for (const bad of ["5", "0,4", "a,b", "30,30"])
+    assert.throws(() => lookalikeWindow(bad), UsageError);
+});

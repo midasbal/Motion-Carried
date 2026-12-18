@@ -5,6 +5,13 @@ import { contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkName } from "../network.js";
 import { type NetworkConfig, networkByName } from "../network.js";
 import { authDigest, authDigestPreimage, signaturePayload } from "./digest.js";
+import {
+  type EventLike,
+  expectedTransfers,
+  ReconciliationFailed,
+  reconcileTransfers,
+  transferEventsOf,
+} from "./reconcile.js";
 import { requireSupportedWasm } from "./registry.js";
 
 /** The highest expiry the network accepts: the current ledger plus this many ledgers. */
@@ -135,6 +142,8 @@ export interface DraftResult {
   readonly proposal: SmartProposal;
   /** Recording-mode figures: good for a rough cost, never for submission. */
   readonly estimate: { readonly minResourceFee: string; readonly contexts: number };
+  /** Transfers the simulation's events confirmed against the decode. */
+  readonly reconciled?: number;
 }
 
 /**
@@ -203,7 +212,18 @@ export async function draftSmartProposal(
     entry,
     ruleIds,
   });
-  return { proposal, estimate: { minResourceFee: sim.minResourceFee, contexts } };
+  // The recording simulation ran the token's code: its transfer events must equal the decode, line by line.
+  const rec = reconcileTransfers(
+    expectedTransfers(verifySmartProposal(proposal).contexts, params.account),
+    transferEventsOf(sim.events as unknown as readonly EventLike[]),
+    params.account,
+  );
+  if (!rec.ok) throw new ReconciliationFailed("draft", rec.mismatches);
+  return {
+    proposal,
+    estimate: { minResourceFee: sim.minResourceFee, contexts },
+    reconciled: rec.matched,
+  };
 }
 
 /**

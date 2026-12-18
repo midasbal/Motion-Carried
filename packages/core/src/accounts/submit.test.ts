@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Account, Keypair, type rpc, SorobanDataBuilder, xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Keypair,
+  nativeToScVal,
+  type rpc,
+  SorobanDataBuilder,
+  StrKey,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { TransactionUnknown } from "../chain.js";
 import { loadFixture, proposalFromFixture } from "../fixtures.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
@@ -12,6 +21,8 @@ import {
   SubmissionRefused,
   submitExecution,
 } from "./execute.js";
+import { verifySmartProposal } from "./proposal.js";
+import { expectedTransfers } from "./reconcile.js";
 
 const payer = Keypair.random();
 const { proposal } = proposalFromFixture("smart-ed25519.json");
@@ -49,9 +60,29 @@ function stub(opts: {
   return { sent, server };
 }
 
+/** The transfer events an honest token emits for the fixture's payout, shaped like a simulation's events. */
+const honestEvents = (): unknown[] =>
+  expectedTransfers(verifySmartProposal(proposal).contexts, proposal.account).map((t) => ({
+    event: {
+      type: { name: "contract" },
+      contractId: { value: StrKey.decodeContract(t.token) },
+      body: {
+        value: {
+          topics: [
+            nativeToScVal("transfer", { type: "symbol" }),
+            new Address(t.from).toScVal(),
+            new Address(t.to).toScVal(),
+          ],
+          data: nativeToScVal(t.amount, { type: "i128" }),
+        },
+      },
+      toXDR: () => new Uint8Array(40),
+    },
+  }));
+
 const okSim = () => ({
   minResourceFee: "1000",
-  events: [],
+  events: honestEvents(),
   transactionData: new SorobanDataBuilder(),
   result: { auth: [], retval: xdr.ScVal.scvVoid() },
 });

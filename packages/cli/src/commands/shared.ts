@@ -107,34 +107,6 @@ export function parseAmount(text: string, decimals: number): bigint {
   return units;
 }
 
-export interface Payee {
-  readonly to: string;
-  readonly amount: string;
-}
-
-/** Payees come as ADDRESS:AMOUNT arguments or from a file of "address,amount" lines. */
-export function parsePayees(args: readonly string[], fileText?: string): Payee[] {
-  const out: Payee[] = [];
-  for (const a of args) {
-    const i = a.lastIndexOf(":");
-    if (i < 1) throw new UsageError(`"${a}" is not ADDRESS:AMOUNT.`);
-    out.push({ to: a.slice(0, i), amount: a.slice(i + 1) });
-  }
-  for (const line of (fileText ?? "").split(/\r?\n/)) {
-    const t = line.trim();
-    if (t === "" || t.startsWith("#")) continue;
-    const [to, amount, ...rest] = t.split(",").map((x) => x.trim());
-    if (!to || !amount || rest.length > 0 || /^address$/i.test(to)) {
-      if (/^address$/i.test(to ?? "")) continue;
-      throw new UsageError(`"${t}" is not "address,amount".`);
-    }
-    out.push({ to, amount });
-  }
-  if (out.length === 0)
-    throw new UsageError("Give at least one payee: --payee ADDRESS:AMOUNT or --payees-file FILE.");
-  return out;
-}
-
 export function emit(ctx: Ctx, human: string, data: Record<string, unknown>): void {
   ctx.io.out(ctx.json ? `${JSON.stringify(data)}\n` : human.endsWith("\n") ? human : `${human}\n`);
 }

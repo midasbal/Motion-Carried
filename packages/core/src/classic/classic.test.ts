@@ -20,6 +20,7 @@ import {
   mergeClassicSignatures,
   parseClassicProposal,
   signClassic,
+  sufficientSignatures,
   verifyClassicSignature,
 } from "./proposal.js";
 import {
@@ -289,5 +290,28 @@ test("a classic proposal lasts 72 hours unless told otherwise, and a revocation 
   assert.throws(
     () => createClassicRevocation({ ...base, sequenceToConsume: "0", account: acct }),
     /no sequence number/,
+  );
+});
+
+test("only as many signatures as the threshold needs go on the envelope, because the network refuses extras", () => {
+  const sig = (k: string) => ({ publicKey: k, signature: "00" });
+  const weights: Record<string, number> = { A: 1, B: 1, C: 2 };
+  const w = (k: string) => weights[k] ?? 0;
+  assert.deepEqual(
+    sufficientSignatures([sig("A"), sig("B"), sig("C")], w, 2).map((s) => s.publicKey),
+    ["C"],
+  );
+  assert.deepEqual(
+    sufficientSignatures([sig("A"), sig("B")], w, 2).map((s) => s.publicKey),
+    ["A", "B"],
+  );
+  assert.deepEqual(
+    sufficientSignatures([sig("A"), sig("B"), sig("Z")], w, 1).map((s) => s.publicKey),
+    ["A"],
+  );
+  assert.deepEqual(
+    sufficientSignatures([sig("A")], w, 2).map((s) => s.publicKey),
+    ["A"],
+    "short of the weight, it takes what it has",
   );
 });

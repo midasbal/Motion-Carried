@@ -14,6 +14,13 @@ import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
 import { type Approval, assembleAuthEntries } from "./approvals.js";
 import { type SmartProposal, verifySmartProposal } from "./proposal.js";
+import {
+  type EventLike,
+  expectedTransfers,
+  ReconciliationFailed,
+  reconcileTransfers,
+  transferEventsOf,
+} from "./reconcile.js";
 
 /**
  * Simulation discipline. A recording-mode simulation (the one run when a proposal
@@ -206,6 +213,13 @@ export async function prepareExecution(
       sim.restorePreamble.minResourceFee,
     );
   }
+  // The enforcing simulation runs the token's code against the live chain: its transfers must still equal the decode.
+  const rec = reconcileTransfers(
+    expectedTransfers(verified.contexts, proposal.account),
+    transferEventsOf(sim.events as unknown as readonly EventLike[]),
+    proposal.account,
+  );
+  if (!rec.ok) throw new ReconciliationFailed("execution", rec.mismatches);
   const eventBytes = contractEventBytes(sim.events);
   if (eventBytes > EVENT_BYTES_LIMIT) {
     throw new ExecutionRefused(

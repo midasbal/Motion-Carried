@@ -16,6 +16,12 @@ export interface StoredProposal {
   readonly proof: ProposerProof;
   /** Rises on every change. */
   readonly version: number;
+  /**
+   * The pool's own running number for this treasury: 1 for the first proposal it stored, then 2, and so on.
+   * It is a convenience for people ("#12"), assigned here, never signed, never part of the id, and
+   * different in another pool. Nothing is decided by it.
+   */
+  readonly number: number;
   /** Unix seconds of the last change. */
   readonly updatedAt: number;
 }

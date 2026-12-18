@@ -29,6 +29,7 @@ interface Row {
   proposal: string;
   proof: string;
   version: number | string;
+  number: number | string | null;
   updated_at: number | string;
 }
 
@@ -110,6 +111,7 @@ const toStored = (r: Row): StoredProposal => ({
   proof: JSON.parse(r.proof) as ProposerProof,
   version: Number(r.version),
   updatedAt: Number(r.updated_at),
+  number: Number(r.number ?? 0),
 });
 
 /**
@@ -197,6 +199,14 @@ export class PostgresStore implements PoolStore {
       await this.sql`alter table proposals add column if not exists txs text not null default ''`;
       await this
         .sql`alter table proposals add column if not exists approvals integer not null default 0`;
+      await this.sql`alter table proposals add column if not exists number integer`;
+      if (!have.has("number")) {
+        // Rows from before numbers existed are numbered oldest first within their treasury.
+        await this.sql`
+          update proposals p set number = r.n
+          from (select id, row_number() over (partition by network, treasury order by created_at, id) as n from proposals) r
+          where p.id = r.id and p.number is null`;
+      }
       // Rows written before these columns existed carry their defaults; fill them from the stored
       // document, once, so the transaction lookup and retention see old rows correctly.
       if (!have.has("txs") || !have.has("approvals")) {
@@ -218,7 +228,7 @@ export class PostgresStore implements PoolStore {
     await this.init();
     const rows = await this.sql<
       Row[]
-    >`select proposal, proof, version, updated_at from proposals where id = ${id}`;
+    >`select proposal, proof, version, updated_at, number from proposals where id = ${id}`;
     const row = rows[0];
     return row ? toStored(row) : undefined;
   }
@@ -237,9 +247,12 @@ export class PostgresStore implements PoolStore {
     return this.sql.begin(async (tx) => {
       let prev: Proposal | undefined;
       if (expectedVersion === null) {
+        // One writer at a time per treasury, so two new proposals never take the same number.
+        await tx`select pg_advisory_xact_lock(hashtext(${`${p.network}|${p.treasury}`}))`;
         const res = await tx`
-          insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals)
-          values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof}, ${txColumn(p)}, ${p.approvals.length})
+          insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals, number)
+          values (${p.id}, ${p.network}, ${p.treasury}, ${p.creator}, ${p.status}, ${open}, ${p.createdAt}, ${entry.updatedAt}, 1, ${body}, ${proof}, ${txColumn(p)}, ${p.approvals.length},
+            (select coalesce(max(number), 0) + 1 from proposals where network = ${p.network} and treasury = ${p.treasury}))
           on conflict (id) do nothing`;
         if (res.count !== 1) throw new StoreConflict();
       } else {
@@ -394,7 +407,7 @@ export class PostgresStore implements PoolStore {
     await this.init();
     const statuses = q.statuses && q.statuses.length > 0 ? [...q.statuses] : undefined;
     const rows = await this.sql<Row[]>`
-      select proposal, proof, version, updated_at from proposals
+      select proposal, proof, version, updated_at, number from proposals
       where network = ${q.network} and treasury = ${q.treasury}
         ${statuses ? this.sql`and status in ${this.sql(statuses)}` : this.sql``}
         ${q.cursor ? this.sql`and (created_at < ${q.cursor.createdAt} or (created_at = ${q.cursor.createdAt} and id < ${q.cursor.id}))` : this.sql``}
@@ -418,7 +431,7 @@ export class PostgresStore implements PoolStore {
   async listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]> {
     await this.init();
     const rows = await this.sql<Row[]>`
-      select proposal, proof, version, updated_at from proposals
+      select proposal, proof, version, updated_at, number from proposals
       where open = 1
         ${after ? this.sql`and (updated_at > ${after.updatedAt} or (updated_at = ${after.updatedAt} and id > ${after.id}))` : this.sql``}
       order by updated_at asc, id asc
@@ -433,7 +446,7 @@ export class PostgresStore implements PoolStore {
   ): Promise<readonly StoredProposal[]> {
     await this.init();
     const rows = await this.sql<Row[]>`
-      select proposal, proof, version, updated_at from proposals
+      select proposal, proof, version, updated_at, number from proposals
       where network = ${network} and position(${` ${hash} `} in txs) > 0
       order by created_at desc, id desc
       limit ${limit}`;

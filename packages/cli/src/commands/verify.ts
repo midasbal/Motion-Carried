@@ -1,4 +1,4 @@
-import type { Proposal } from "@motion-carried/core";
+import { isClassicChunk, type Proposal } from "@motion-carried/core";
 import type { OptionSpec } from "../args.js";
 import { digestBinaryPath, independentCheck } from "../independent.js";
 import { recomputedSummary, renderView } from "../render.js";
@@ -21,7 +21,24 @@ const VERIFY_OPTIONS = {
     help: "fail when the independent Rust check is not available or not run",
   },
   offline: { type: "boolean", help: "do not read the chain: recompute from the proposal alone" },
+  xdr: {
+    type: "boolean",
+    help: "also print the raw material to paste into Lab or a wallet: the transaction envelope (classic) or the authorization entry (smart), for every chunk",
+  },
 } as const satisfies Record<string, OptionSpec>;
+
+/** What a person can paste into Lab or a wallet to see the same thing the decode shows. */
+function rawMaterial(p: Proposal): { chunk: number; what: string; xdr: string }[] {
+  return p.chunks.map((c, i) =>
+    isClassicChunk(c.signable)
+      ? { chunk: i + 1, what: "transaction envelope (base64 XDR, unsigned)", xdr: c.signable.txXdr }
+      : {
+          chunk: i + 1,
+          what: "account authorization entry (base64 XDR, unsigned)",
+          xdr: (c.signable as { accountEntry: string }).accountEntry,
+        },
+  );
+}
 
 export const verify: Command = {
   name: "verify",
@@ -47,6 +64,12 @@ export const verify: Command = {
         `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.\n`,
       );
       ctx.io.out(renderView(shown, { full: args.options.full === true, independent }));
+    }
+    const raw = args.options.xdr === true ? rawMaterial(p) : [];
+    if (!ctx.json && raw.length > 0) {
+      ctx.io.out(
+        `\nRaw material to paste into Lab or a wallet (read it there against the decode above):\n${raw.map((r) => `  chunk ${r.chunk} ${r.what}:\n  ${r.xdr}`).join("\n")}\n`,
+      );
     }
     const missing = args.options["require-independent"] === true && !independent.available;
     const ok = independent.failed === 0 && !missing;
@@ -78,6 +101,7 @@ export const verify: Command = {
           checks: independent.checks,
         },
         recomputed: recomputedSummary(p),
+        ...(raw.length > 0 ? { xdr: raw } : {}),
       });
     }
     return ok ? 0 : 1;

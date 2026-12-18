@@ -32,6 +32,7 @@ interface Row {
   proof: string;
   version: number;
   updated_at: number;
+  number: number | null;
 }
 
 interface EventRow {
@@ -113,6 +114,7 @@ const toStored = (r: Row): StoredProposal => ({
   proof: JSON.parse(r.proof) as ProposerProof,
   version: r.version,
   updatedAt: r.updated_at,
+  number: Number(r.number ?? 0),
 });
 
 /**
@@ -202,6 +204,32 @@ export class SqliteStore implements PoolStore {
     if (!columns.has("approvals"))
       this.db.exec("alter table proposals add column approvals integer not null default 0");
     if (added) this.backfill();
+    if (!columns.has("number")) {
+      this.db.exec("alter table proposals add column number integer");
+      this.numberExisting();
+    }
+  }
+
+  /** Give rows stored before numbers existed their running number, oldest first, per treasury. */
+  private numberExisting(): void {
+    this.db.exec("begin immediate");
+    try {
+      const rows = this.db
+        .prepare("select id, network, treasury from proposals order by created_at asc, id asc")
+        .all() as { id: string; network: string; treasury: string }[];
+      const next = new Map<string, number>();
+      const update = this.db.prepare("update proposals set number = ? where id = ?");
+      for (const r of rows) {
+        const k = `${r.network}|${r.treasury}`;
+        const n = (next.get(k) ?? 0) + 1;
+        next.set(k, n);
+        update.run(n, r.id);
+      }
+      this.db.exec("commit");
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
   }
 
   /**
@@ -239,7 +267,7 @@ export class SqliteStore implements PoolStore {
 
   async get(id: string): Promise<StoredProposal | undefined> {
     const row = this.stmt(
-      "select proposal, proof, version, updated_at from proposals where id = ?",
+      "select proposal, proof, version, updated_at, number from proposals where id = ?",
     ).get(id) as Row | undefined;
     return row ? toStored(row) : undefined;
   }
@@ -260,7 +288,7 @@ export class SqliteStore implements PoolStore {
       if (expectedVersion === null) {
         try {
           this.stmt(
-            "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+            "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals, number) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (select coalesce(max(number), 0) + 1 from proposals where network = ? and treasury = ?))",
           ).run(
             p.id,
             p.network,
@@ -274,6 +302,8 @@ export class SqliteStore implements PoolStore {
             proof,
             txColumn(p),
             p.approvals.length,
+            p.network,
+            p.treasury,
           );
         } catch (e) {
           if (/UNIQUE|constraint/i.test(String(e))) throw new StoreConflict();
@@ -500,7 +530,7 @@ export class SqliteStore implements PoolStore {
       where.push("(created_at < ? or (created_at = ? and id < ?))");
       args.push(q.cursor.createdAt, q.cursor.createdAt, q.cursor.id);
     }
-    const sql = `select proposal, proof, version, updated_at from proposals where ${where.join(" and ")} order by created_at desc, id desc limit ?`;
+    const sql = `select proposal, proof, version, updated_at, number from proposals where ${where.join(" and ")} order by created_at desc, id desc limit ?`;
     const rows = this.db.prepare(sql).all(...args, q.limit + 1) as unknown as Row[];
     const items = rows.slice(0, q.limit).map(toStored);
     const last = items[items.length - 1];
@@ -519,10 +549,10 @@ export class SqliteStore implements PoolStore {
   async listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]> {
     const rows = (after
       ? this.stmt(
-          "select proposal, proof, version, updated_at from proposals where open = 1 and (updated_at > ? or (updated_at = ? and id > ?)) order by updated_at asc, id asc limit ?",
+          "select proposal, proof, version, updated_at, number from proposals where open = 1 and (updated_at > ? or (updated_at = ? and id > ?)) order by updated_at asc, id asc limit ?",
         ).all(after.updatedAt, after.updatedAt, after.id, limit)
       : this.stmt(
-          "select proposal, proof, version, updated_at from proposals where open = 1 order by updated_at asc, id asc limit ?",
+          "select proposal, proof, version, updated_at, number from proposals where open = 1 order by updated_at asc, id asc limit ?",
         ).all(limit)) as unknown as Row[];
     return rows.map(toStored);
   }
@@ -533,7 +563,7 @@ export class SqliteStore implements PoolStore {
     limit: number,
   ): Promise<readonly StoredProposal[]> {
     const rows = this.stmt(
-      "select proposal, proof, version, updated_at from proposals where network = ? and instr(txs, ?) > 0 order by created_at desc, id desc limit ?",
+      "select proposal, proof, version, updated_at, number from proposals where network = ? and instr(txs, ?) > 0 order by created_at desc, id desc limit ?",
     ).all(network, ` ${hash} `, limit) as unknown as Row[];
     return rows.map(toStored);
   }

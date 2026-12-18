@@ -8,7 +8,11 @@ import {
   delegatedSigner,
   ed25519Signer,
   exportSignatureFile,
+  IntakeRefused,
+  type IntakeResult,
+  intakeSignedXdrs,
   isSmartChunk,
+  loadClassicAccount,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseSignatureFile,
@@ -111,11 +115,17 @@ export const approve: Command = {
       value: "FILE",
       help: "post signatures made offline with carried sign, instead of signing now",
     },
+    "signed-xdr": {
+      type: "list",
+      value: "FILE",
+      help: "classic: post the signatures found in transactions signed in a wallet or Lab, one file per chunk",
+    },
     ...SCHEME_OPTION,
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
   examples: [
+    "carried approve 3f9a...e1c0 --signed-xdr signed.xdr",
     "carried approve 3f9a...e1c0 --key alice",
     "carried approve 3f9a...e1c0 --signature-file alice.sig.json",
   ],
@@ -128,6 +138,54 @@ export const approve: Command = {
     const p = view.proposal;
     let session: ApprovalSession;
     const file = args.options["signature-file"] as string | undefined;
+    const signedXdr = args.options["signed-xdr"] as string[] | undefined;
+    if (signedXdr && signedXdr.length > 0) {
+      if (file) throw new UsageError("Give --signed-xdr or --signature-file, not both.");
+      if (p.kind !== "classic")
+        throw new UsageError(
+          "--signed-xdr reads signatures from classic transactions. A smart treasury's approvals are made with a key (carried approve --key) or in the web app.",
+        );
+      const texts = signedXdr.map((f) => {
+        try {
+          return readFileSync(f, "utf8");
+        } catch {
+          return f; // the XDR itself, pasted as an argument
+        }
+      });
+      let found: IntakeResult;
+      try {
+        found = intakeSignedXdrs(p, texts, await loadClassicAccount(ctx.horizon(), p.treasury));
+      } catch (e) {
+        if (e instanceof IntakeRefused) throw new UsageError(e.message);
+        throw e;
+      }
+      for (const n of found.notes) ctx.io.err(`${n}\n`);
+      for (const x of found.partial) {
+        ctx.io.err(
+          `${x.signer} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer. Give the signed transaction for each chunk.\n`,
+        );
+      }
+      if (found.sessions.length === 0)
+        throw new UsageError(
+          "No complete approval was found in what was given; nothing was posted.",
+        );
+      let after = view;
+      for (const s of found.sessions) after = await client.postApprovals(p.id, s);
+      const q = after.proposal;
+      const approvers = new Set(q.approvals.map((a) => a.signer)).size;
+      emit(
+        ctx,
+        `Took in ${found.sessions.length} approval${found.sessions.length === 1 ? "" : "s"} from signed transactions. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved.`,
+        {
+          id: q.id,
+          signers: found.sessions.map((x) => x.signer),
+          partial: found.partial,
+          status: q.status,
+          approvers,
+        },
+      );
+      return 0;
+    }
     if (file) {
       session = await parseSignatureFile(readFileSync(file, "utf8"), p);
       ctx.io.err(`Signatures from ${session.signer} check out against this proposal.\n`);

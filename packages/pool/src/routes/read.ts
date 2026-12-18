@@ -33,6 +33,7 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
   executed: s.proposal.chunks.filter((c) => c.state === "executed").length,
   approvers: new Set(s.proposal.approvals.map((a) => a.signer)).size,
   version: s.version,
+  number: s.number,
 });
 
 export async function health(ctx: PoolContext, req: Request, client: string): Promise<Response> {

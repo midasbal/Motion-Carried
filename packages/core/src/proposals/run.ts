@@ -10,7 +10,14 @@ import { nonceConsumed } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
 import type { PolicyDirectory } from "../accounts/rules.js";
 import { toHex } from "../bytes.js";
-import { type ClassicSignature, feeBump, mergeClassicSignatures } from "../classic/proposal.js";
+import {
+  type ClassicSignature,
+  feeBump,
+  mergeClassicSignatures,
+  parseClassicProposal,
+  sufficientSignatures,
+} from "../classic/proposal.js";
+import { transactionCategory } from "../classic/threshold.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { confirmChunk } from "../pool/confirm.js";
 import {
@@ -335,7 +342,12 @@ export async function executeNextClassicChunk(
     if (rec?.data.scheme !== "classic") throw new Error("Unexpected approval record");
     return rec.data.signature;
   });
-  const tx = mergeClassicSignatures(signable, signatures);
+  const needed = sufficientSignatures(
+    signatures,
+    (key) => state.account.signers.find((x) => x.key === key)?.weight ?? 0,
+    state.account.thresholds[transactionCategory(parseClassicProposal(signable))],
+  );
+  const tx = mergeClassicSignatures(signable, needed);
   const toSend = run.feePayer
     ? feeBump(tx, run.feePayer, run.baseFee ?? "1000", run.network.passphrase)
     : tx;

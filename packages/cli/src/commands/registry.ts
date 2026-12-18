@@ -1,16 +1,31 @@
+import { adopt } from "./adopt.js";
 import { approve, cancel, sign, withdraw } from "./approve.js";
 import type { Command } from "./command.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
-import { propose, revoke } from "./propose.js";
+import { payeeAdd, payeeList, payeeRemove } from "./payee.js";
+import { preflight } from "./preflight.js";
+import { propose, rerun, revoke } from "./propose.js";
+import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
 import { watch } from "./watch.js";
 import { webhookAdd, webhookList, webhookRemove } from "./webhook.js";
+import { treasuryAdd, treasuryList, xray } from "./xray.js";
 
 export const COMMANDS: readonly Command[] = [
   verify,
   inspect,
+  xray,
+  slots,
+  payeeAdd,
+  payeeList,
+  payeeRemove,
+  treasuryAdd,
+  treasuryList,
+  preflight,
   propose,
+  rerun,
+  adopt,
   approve,
   sign,
   execute,

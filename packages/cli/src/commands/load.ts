@@ -18,5 +18,9 @@ export async function loadProposal(
     );
   }
   const view = await ctx.client(!ctx.offline).fetch(what);
-  return { view, source: `pool ${ctx.poolUrl()}` };
+  const numbered =
+    view.number === undefined
+      ? ""
+      : `, #${view.number} for this treasury in this pool (numbered by the pool, not signed, different in another pool)`;
+  return { view, source: `pool ${ctx.poolUrl()}${numbered}` };
 }

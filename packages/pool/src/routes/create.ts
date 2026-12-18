@@ -200,11 +200,12 @@ export async function create(ctx: PoolContext, req: Request): Promise<Response> 
       ...("ledger" in state ? { ledger: state.ledger } : {}),
     });
     ctx.kick();
+    const stored = await ctx.store.get(p.id);
     return reply(
       201,
       viewOf(
         ctx,
-        { proposal: p, proof: pr, version, updatedAt: t },
+        stored ?? { proposal: p, proof: pr, version, updatedAt: t, number: 0 },
         "ledger" in state ? state.ledger : undefined,
       ),
       { etag: etagOf(version) },

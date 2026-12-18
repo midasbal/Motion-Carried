@@ -12,6 +12,7 @@ import {
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { NATIVE_UNITS } from "../context.js";
+import { openPayments, preflightPayout, rememberPaid } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
@@ -23,7 +24,14 @@ export const execute: Command = {
   description:
     "Anyone may run a ready proposal: the approvals are what authorize it, your key only pays the fees (a classic treasury pays its own, so it needs no key). Each chunk is revalidated against the chain right before it is sent, sent once, and recorded only when the chain shows it succeeded. It always asks for the short proposal id to be typed; unattended it needs --expect ID (--yes is refused).",
   positionals: [{ name: "proposal", help: "proposal id" }],
-  options: { ...KEY_OPTIONS, ...CONFIRM_OPTIONS },
+  options: {
+    "skip-preflight": {
+      type: "boolean",
+      help: "send even when the check against the chain finds a payment that would fail",
+    },
+    ...KEY_OPTIONS,
+    ...CONFIRM_OPTIONS,
+  },
   examples: [
     "carried execute 3f9a...e1c0 --key ops",
     "carried execute 3f9a...e1c0 --key-stdin --expect 3f9a1b2c3d4e < payer.txt",
@@ -37,6 +45,25 @@ export const execute: Command = {
     // A classic transaction is the treasury's own and pays its own fee; only a smart payout needs a payer.
     const payer =
       p.kind === "smart" ? await loadSigner(args.options, ctx.network, ctx.io) : undefined;
+    // The chain has moved since the proposal was made: the payout is checked again before anything is sent.
+    const open = openPayments(p);
+    if (open.lines.length > 0 && args.options["skip-preflight"] !== true) {
+      const run = await preflightPayout(ctx, {
+        kind: p.kind,
+        treasury: p.treasury,
+        lines: open.lines,
+        createsAccounts: open.creates,
+        allowCreate: true,
+        label: "Payment",
+        ...(p.kind === "smart" ? { decimals: 7 } : {}),
+      });
+      ctx.io.err(`${run.text}\n`);
+      if (!run.report.ok) {
+        throw new Error(
+          `${run.report.failures} payment${run.report.failures === 1 ? "" : "s"} would fail now: nothing was sent. A classic transaction with one failing payment fails as a whole and still costs its fee. Cancel this proposal and draft it again (carried rerun), or pass --skip-preflight if you have checked the finding is wrong.`,
+        );
+      }
+    }
     await showAndConfirm(
       ctx,
       p,
@@ -105,6 +132,11 @@ export const execute: Command = {
     }
     await queue;
     const final = (await client.fetch(id)).proposal;
+    try {
+      rememberPaid(ctx, final);
+    } catch {
+      // The book is a convenience on this machine; a failure to write it never changes the outcome.
+    }
     const chunks = final.chunks.map((c) => ({
       state: c.state,
       txHash: c.txHash,

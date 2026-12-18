@@ -188,6 +188,7 @@ export const viewOf = (ctx: PoolContext, s: StoredProposal, ledger?: number): Po
   proposal: s.proposal,
   proof: s.proof,
   version: s.version,
+  number: s.number,
   serverTime: ctx.now(),
   ...(ledger === undefined ? {} : { ledger }),
 });

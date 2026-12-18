@@ -3,12 +3,16 @@ import { COMMANDS } from "./commands/registry.js";
 import { GLOBAL_OPTIONS } from "./context.js";
 
 const GROUPS: { title: string; names: string[] }[] = [
-  { title: "Check", names: ["verify", "inspect", "watch"] },
+  { title: "Check", names: ["verify", "inspect", "xray", "preflight", "slots", "watch"] },
   {
     title: "Propose and approve",
-    names: ["propose", "approve", "sign", "cancel", "withdraw", "revoke"],
+    names: ["propose", "rerun", "adopt", "approve", "sign", "cancel", "withdraw", "revoke"],
   },
   { title: "Run and move", names: ["execute", "export", "import"] },
+  {
+    title: "Treasuries and payees",
+    names: ["treasury add", "treasury list", "payee add", "payee list", "payee remove"],
+  },
   { title: "Notifications", names: ["webhook add", "webhook list", "webhook remove"] },
   { title: "Keys", names: ["key new", "key import", "key list", "key show", "key remove"] },
 ];

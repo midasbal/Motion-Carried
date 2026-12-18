@@ -24,6 +24,7 @@ import {
 } from "../classic/operations.js";
 import {
   buildClassicProposal,
+  type ClassicProposal,
   DEFAULT_CLASSIC_LIFETIME_SECONDS,
   MAX_CLASSIC_OPERATIONS,
 } from "../classic/proposal.js";
@@ -189,8 +190,13 @@ export interface ClassicCreateParams {
   /** How long the signed transaction stays valid. Defaults to 72 hours. */
   readonly lifetimeSeconds?: number;
   readonly memo?: Memo;
+  /** A memo for each group (a transaction has one memo, so payees with different memos are in different groups). Wins over `memo`. */
+  readonly memos?: readonly (Memo | undefined)[];
   readonly label?: string;
 }
+
+const memoFor = (p: ClassicCreateParams, k: number): Memo | undefined =>
+  p.memos ? p.memos[k] : p.memo;
 
 /** Build a classic proposal: one transaction per group, on consecutive sequence numbers. */
 export function createClassicProposal(p: ClassicCreateParams): Proposal {
@@ -203,7 +209,7 @@ export function createClassicProposal(p: ClassicCreateParams): Proposal {
       networkPassphrase: p.networkPassphrase,
       minTime: 0,
       maxTime,
-      ...(p.memo === undefined ? {} : { memo: p.memo }),
+      ...(memoFor(p, k) === undefined ? {} : { memo: memoFor(p, k) as Memo }),
     }),
   );
   return newProposal({
@@ -266,5 +272,23 @@ export function createClassicRevocation(p: ClassicRevocationParams): Proposal {
     now: p.now,
     ...(p.lifetimeSeconds === undefined ? {} : { lifetimeSeconds: p.lifetimeSeconds }),
     label: p.label ?? "Revoke a pending proposal",
+  });
+}
+
+/** A proposal around one classic transaction made elsewhere and taken in with adoptClassicXdr. */
+export function createAdoptedClassicProposal(p: {
+  readonly chunk: ClassicProposal;
+  readonly creator: string;
+  readonly network: "testnet" | "mainnet";
+  readonly now: number;
+  readonly label?: string;
+}): Proposal {
+  return newProposal({
+    kind: "classic",
+    network: p.network,
+    creator: p.creator,
+    createdAt: p.now,
+    chunks: [p.chunk],
+    ...(p.label === undefined ? {} : { label: p.label }),
   });
 }

@@ -1,0 +1,48 @@
+import { slotAdvice, slotsOf } from "@motion-carried/core";
+import { UsageError } from "../args.js";
+import { openSlots } from "../payout.js";
+import type { Command } from "./command.js";
+import { emit } from "./shared.js";
+
+export const slots: Command = {
+  name: "slots",
+  summary:
+    "Show the sequence slots the open proposals of a classic treasury sit on, and what each waits on",
+  usage: "carried slots --treasury ADDRESS",
+  description:
+    "A classic account's transactions must run in order of their sequence numbers, and two transactions on one number exclude each other. This lists every open chunk with its slot (1 is the next that can run), says what it waits on or why it can never run, and when a slot has been abandoned offers the two ways out: a revocation that consumes the number, or rebuilding the proposals behind it.",
+  positionals: [],
+  options: { treasury: { type: "string", value: "ADDRESS", help: "the treasury: a G address" } },
+  examples: ["carried slots --treasury GABC..."],
+  async run(args, ctx) {
+    const treasury = args.options.treasury as string | undefined;
+    if (!treasury) throw new UsageError("--treasury is required.");
+    const { chunks, accountSequence } = await openSlots(ctx, treasury);
+    const rows = slotsOf(chunks, accountSequence, ctx.now());
+    const advice = slotAdvice(rows);
+    const lines = [
+      `The account is at sequence number ${accountSequence}; the next transaction that can run uses ${accountSequence + 1n}.`,
+      rows.length === 0 ? "No open classic proposals." : "",
+      ...rows
+        .sort((a, b) => a.slot - b.slot)
+        .map(
+          (r) =>
+            `  slot ${String(r.slot).padStart(2)}  ${r.proposal.slice(0, 12)} chunk ${r.chunk}  ${r.status.padEnd(8)}  ${r.message}`,
+        ),
+      ...(advice.options.length > 0
+        ? [
+            "",
+            "An abandoned slot is holding others back. Two ways out:",
+            ...advice.options.map((o, i) => `  ${i + 1}. ${o}`),
+          ]
+        : []),
+    ].filter((l, i, a) => !(l === "" && a[i - 1] === ""));
+    emit(ctx, `${lines.join("\n")}\n`, {
+      accountSequence: accountSequence.toString(),
+      slots: rows.map((r) => ({ ...r, sequence: r.sequence.toString() })),
+      stuck: advice.stuck.map((r) => `${r.proposal}:${r.chunk}`),
+      options: advice.options,
+    });
+    return 0;
+  },
+};

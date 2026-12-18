@@ -42,7 +42,9 @@
     "carried": "tsc -b && node --disable-warning=ExperimentalWarning packages/cli/dist/main.js",
     "digest:build": "cd contracts && cargo build --release --locked -p motion-carried-digest-check",
     "demo": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/demo.js",
-    "live:cli": "tsc -b && node scripts/dist/live/cli.js"
+    "live:cli": "tsc -b && node scripts/dist/live/cli.js",
+    "live:payouts": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/payouts.js",
+    "live:artifacts": "tsc -b && node scripts/dist/live/artifacts.js"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
