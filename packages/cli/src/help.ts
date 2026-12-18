@@ -11,7 +11,18 @@ const GROUPS: { title: string; names: string[] }[] = [
   { title: "Run and move", names: ["execute", "export", "import"] },
   {
     title: "Treasuries and payees",
-    names: ["treasury add", "treasury list", "payee add", "payee list", "payee remove"],
+    names: [
+      "treasury add",
+      "treasury list",
+      "treasury register",
+      "payee add",
+      "payee list",
+      "payee remove",
+    ],
+  },
+  {
+    title: "Books and audit",
+    names: ["books", "books export", "books checkpoint", "audit pack", "audit verify"],
   },
   { title: "Notifications", names: ["webhook add", "webhook list", "webhook remove"] },
   { title: "Keys", names: ["key new", "key import", "key list", "key show", "key remove"] },

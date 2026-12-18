@@ -1,0 +1,677 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  TESTNET_CONTRACTS as C,
+  CSV_COLUMNS,
+  checkSimulatedBalances,
+  createHorizon,
+  ed25519Signer,
+  loadClassicAccount,
+  PoolClient,
+  readSmartState,
+  registerOnCreation,
+  setupSafeTreasury,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import {
+  Account,
+  Address,
+  Asset,
+  Contract,
+  Keypair,
+  Networks,
+  nativeToScVal,
+  Operation,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import { carried, carriedOk } from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
+import {
+  ed25519Approver,
+  explorer,
+  finish,
+  funded,
+  network,
+  sendNative,
+  server,
+  step,
+  submitClassic,
+  XLM,
+} from "./support.js";
+
+/**
+ * Books, end to end through the real `carried` program and a real pool: a smart treasury registered
+ * at creation and a classic one, payouts through proposals, a payment made outside the product,
+ * incoming money and dust, then statements whose proof holds against the chain, approvers recovered
+ * from the transactions, lines linked to their proposals, a CSV, and an audit pack that
+ * `carried audit verify` re-checks and that refuses an edited copy.
+ */
+const scratch = mkdtempSync(join(tmpdir(), "carried-books-"));
+const keys = join(scratch, "keys");
+const payeesDir = join(scratch, "payees");
+const PASS = "live check passphrase";
+const pool = await startPool(scratch);
+const where = ["--pool", pool.url];
+const book = ["--payees-dir", payeesDir];
+const as = (name: string): { args: string[]; stdin: string[] } => ({
+  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
+  stdin: [PASS],
+});
+const horizon = createHorizon(network);
+const client = new PoolClient({ baseUrl: pool.url, chain: false });
+
+const signers: Record<string, Keypair> = {
+  ann: Keypair.random(),
+  ben: Keypair.random(),
+  cai: Keypair.random(),
+};
+const signerKeys = new Set(Object.values(signers).map((k) => k.publicKey()));
+for (const [name, kp] of Object.entries(signers)) {
+  await carriedOk(
+    ["key", "import", name, "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+    { stdin: [kp.secret(), PASS] },
+  );
+}
+
+const csvOf = (name: string, rows: string[]): string => {
+  const file = join(scratch, `${name}.csv`);
+  writeFileSync(file, `address,amount,asset,memo\n${rows.join("\n")}\n`);
+  return file;
+};
+
+/** Ask the pool for the statement: this also brings its books up to the chain, which a read of the books alone does not. */
+async function settle(treasury: string): Promise<void> {
+  for (let i = 0; i < 2; i++) {
+    await fetch(`${pool.url}/v1/treasuries/${treasury}/statement`);
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: a parsed statement under test
+type St = any;
+const assetOf = (st: St, key: string): St => st.assets.find((a: St) => a.asset === key);
+const outgoing = (st: St): St[] =>
+  st.assets.flatMap((a: St) =>
+    a.lines.filter((l: St) => BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee"),
+  );
+
+// ------------------------------------------------------------------ smart treasury, registered at creation
+
+const funder = await funded("standard");
+const payer = await funded();
+const dustSmart = await funded("small");
+const smartRecipients = [Keypair.random(), Keypair.random(), Keypair.random()];
+let smart = "";
+let startLedger = 0;
+let payoutRule = 0;
+const smartTxs: string[] = [];
+
+await step(
+  "a smart treasury is registered with the pool the moment it is created, from the ledger just before it existed",
+  async () => {
+    const keyList = Object.values(signers);
+    const r = await setupSafeTreasury(server, network, {
+      template: {
+        signers: keyList.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+        tokens: [{ contract: C.nativeAsset, label: "XLM", limit: 100n * XLM }],
+      },
+      deployer: funder,
+      approve: ed25519Approver(keyList, C.ed25519Verifier, 3),
+      onDeployed: registerOnCreation(client),
+    });
+    smart = r.account;
+    startLedger = r.startLedger;
+    const registered = r.steps.some((s) => /registered the treasury for books/.test(s.step));
+    const status = await client.bookStatus(smart);
+    if (
+      !registered ||
+      status.kind !== "smart" ||
+      !status.atCreation ||
+      status.fromLedger !== startLedger
+    ) {
+      throw new Error(`registration: ${JSON.stringify(status)}`);
+    }
+    const state = await readSmartState(
+      server,
+      network,
+      smart,
+      TESTNET_READ_SOURCE,
+      TESTNET_POLICIES,
+      {},
+    );
+    payoutRule = (state.rules.find((x) => x.name === "payout XLM") as { id: number }).id;
+    const deploy = r.steps.find((s) => /deploy account/.test(s.step))?.txHash ?? "";
+    return `treasury ${smart}, books from ledger ${startLedger}, opening at zero; ${explorer(deploy)}`;
+  },
+);
+
+await step("incoming money and dust reach the smart treasury", async () => {
+  const fund = await sendNative(funder, smart, 40n * XLM);
+  const dust = await sendNative(dustSmart, smart, 1n);
+  smartTxs.push(fund, dust);
+  return `40 XLM from ${funder.publicKey().slice(0, 6)}... ${explorer(fund)}; one stroop of dust from ${dustSmart.publicKey().slice(0, 6)}... ${explorer(dust)}`;
+});
+
+async function payoutSmart(
+  poolUrl: string,
+  rows: string[],
+  label: string,
+  executor: Keypair,
+): Promise<{ id: string; hashes: string[]; number: number }> {
+  const w = ["--pool", poolUrl];
+  const file = csvOf(label, rows);
+  const ann = as("ann");
+  const made = await carriedOk(
+    [
+      "propose",
+      "smart",
+      ...w,
+      "--treasury",
+      smart,
+      "--rule",
+      String(payoutRule),
+      "--payees-file",
+      file,
+      ...book,
+      "--label",
+      label,
+      ...ann.args,
+      "--yes",
+    ],
+    { stdin: ann.stdin },
+  );
+  const id = made.id as string;
+  for (const k of ["ben", "cai"]) {
+    const a = as(k);
+    await carriedOk(["approve", id, ...w, ...a.args, "--yes"], { stdin: a.stdin });
+  }
+  const run = await carriedOk(["execute", id, ...w, "--key-stdin", "--expect", id.slice(0, 12)], {
+    stdin: [executor.secret()],
+  });
+  if (run.status !== "executed") throw new Error(`status ${run.status}`);
+  const view = await new PoolClient({ baseUrl: poolUrl, chain: false }).fetch(id);
+  return {
+    id,
+    hashes: (run.chunks as { txHash: string }[]).map((c) => c.txHash),
+    number: view.number ?? 0,
+  };
+}
+
+const first = { id: "", hashes: [] as string[], number: 0 };
+const second = { id: "", hashes: [] as string[], number: 0 };
+await step("two payouts through proposals are executed on the smart treasury", async () => {
+  Object.assign(
+    first,
+    await payoutSmart(
+      pool.url,
+      [`${smartRecipients[0]?.publicKey()},2,,`, `${smartRecipients[1]?.publicKey()},3,,`],
+      "payroll one",
+      payer,
+    ),
+  );
+  Object.assign(
+    second,
+    await payoutSmart(pool.url, [`${smartRecipients[2]?.publicKey()},4,,`], "payroll two", payer),
+  );
+  smartTxs.push(...first.hashes, ...second.hashes);
+  return `proposal ${first.id.slice(0, 12)} (#${first.number}) ${first.hashes.map(explorer).join(" ")}; proposal ${second.id.slice(0, 12)} (#${second.number}) ${second.hashes.map(explorer).join(" ")}`;
+});
+
+let smartStatement: St;
+await step(
+  "the smart treasury's books prove themselves: opening at zero plus every movement equals the chain's balance at the same ledger",
+  async () => {
+    await settle(smart);
+    const r = await carriedOk(["books", smart, ...where, "--all"]);
+    smartStatement = r.statement;
+    const xlm = assetOf(smartStatement, "native");
+    if (!smartStatement.proven || xlm.proof.status !== "holds") {
+      throw new Error(`${JSON.stringify(xlm.proof)} ${smartStatement.notes.join(" | ")}`);
+    }
+    const into = xlm.lines.filter((l: St) => BigInt(l.movement.delta) > 0n).length;
+    return `ledger ${xlm.proof.chain.ledger}: opening 0, ${xlm.lines.length} movements (${into} in, ${outgoing(smartStatement).length} out), closing ${xlm.closing} equals the chain; ${smartTxs.slice(0, 3).map(explorer).join(" ")}`;
+  },
+);
+
+await step(
+  "every payment is linked to its proposal by transaction hash, with its number, and its approvers are recovered from the transaction",
+  async () => {
+    const out = outgoing(smartStatement);
+    if (out.length !== 3) throw new Error(`expected 3 payments out, saw ${out.length}`);
+    for (const l of out) {
+      const link = l.proposal;
+      if (!link || ![first.id, second.id].includes(link.id))
+        throw new Error(`unlinked: ${JSON.stringify(l.movement)}`);
+      const want = link.id === first.id ? first.number : second.number;
+      if (link.number !== want) throw new Error(`number ${link.number}, wanted ${want}`);
+      const who = (l.approvers ?? []).map((a: St) => a.signer);
+      if (who.length < 2 || !who.every((w: string) => signerKeys.has(w))) {
+        throw new Error(`approvers ${JSON.stringify(l.approvers)}`);
+      }
+    }
+    const incoming = assetOf(smartStatement, "native").lines.filter(
+      (l: St) => BigInt(l.movement.delta) > 0n,
+    );
+    if (incoming.some((l: St) => l.proposal || l.approvers))
+      throw new Error("incoming money was linked");
+    const sample = out[0];
+    return `3 payments: #${first.number} and #${second.number}; approvers of the first: ${(sample.approvers as St[]).map((a) => `${a.signer.slice(0, 6)}...`).join(", ")} (all current signers); ${first.hashes.map(explorer).join(" ")}`;
+  },
+);
+
+await step(
+  "dust is shown in its own bucket, counted in every sum, and its sender is named",
+  async () => {
+    const xlm = assetOf(smartStatement, "native");
+    if (
+      xlm.dust.count !== 1 ||
+      xlm.dust.total !== "1" ||
+      xlm.dust.senders[0]?.address !== dustSmart.publicKey()
+    ) {
+      throw new Error(JSON.stringify(xlm.dust));
+    }
+    const flagged = xlm.lines.filter((l: St) => l.dust).length;
+    if (flagged !== 1 || !smartStatement.proven)
+      throw new Error("dust was dropped or broke the proof");
+    return `1 transfer of 1 stroop from ${dustSmart.publicKey()}, flagged on its line and inside the closing balance ${xlm.closing}; ${smartTxs[1] ? explorer(smartTxs[1]) : ""}`;
+  },
+);
+
+await step(
+  "a second, separately run RPC returned the same movements and the same balance",
+  async () => {
+    const s = await client.bookStatus(smart);
+    const c = s.crossChecks.find((x) => x.id === "second-rpc");
+    if (!c?.ok) throw new Error(c ? c.text : "no second RPC check was recorded");
+    const note = (smartStatement.notes as string[]).find((n) => /second RPC/.test(n)) ?? "";
+    return `${c.text} ${note}`;
+  },
+);
+
+await step("the statement exports as CSV with the stable columns", async () => {
+  const out = join(scratch, "smart.csv");
+  await carriedOk(["books", "export", smart, ...where, "--out", out]);
+  const lines = readFileSync(out, "utf8").trim().split("\n");
+  if (lines[0] !== CSV_COLUMNS.join(",")) throw new Error(`header: ${lines[0]}`);
+  const total = (smartStatement.assets as St[]).reduce((n, a) => n + a.lines.length, 0);
+  if (lines.length - 1 !== total) throw new Error(`${lines.length - 1} rows, ${total} movements`);
+  return `${total} rows under ${CSV_COLUMNS.length} columns: ${CSV_COLUMNS.join(", ")}`;
+});
+
+let smartPack = "";
+await step(
+  "an audit pack is written and carried audit verify re-checks it against the chain",
+  async () => {
+    smartPack = join(scratch, "smart-audit.json");
+    await carriedOk(["audit", "pack", smart, ...where, "--out", smartPack]);
+    const r = await carriedOk(["audit", "verify", smartPack]);
+    if (!r.ok) throw new Error(JSON.stringify(r.checks));
+    const held = (r.checks as St[]).filter((c) => c.status === "holds").map((c) => c.id);
+    const cannot = (r.checks as St[]).filter((c) => c.status === "cannot-check").map((c) => c.id);
+    if (
+      ![
+        "pack-unchanged",
+        "arithmetic",
+        "proposals",
+        "movements",
+        "balance-now",
+        "provenance",
+      ].every((id) => held.includes(id))
+    ) {
+      throw new Error(
+        `held ${held.join(",")}; cannot ${cannot.join(",")}: ${JSON.stringify(r.checks)}`,
+      );
+    }
+    return `holds: ${held.join(", ")}${cannot.length > 0 ? `; cannot check: ${cannot.join(", ")}` : ""}; ${first.hashes.map(explorer).join(" ")}`;
+  },
+);
+
+await step("an edited audit pack is refused", async () => {
+  const pack = JSON.parse(readFileSync(smartPack, "utf8"));
+  const line = pack.statement.assets[0].lines.find((l: St) => BigInt(l.movement.delta) < 0n);
+  line.movement.delta = String(BigInt(line.movement.delta) + 1n);
+  const edited = join(scratch, "smart-audit-edited.json");
+  writeFileSync(edited, JSON.stringify(pack));
+  const r = await carried(["audit", "verify", edited, "--json"]);
+  const failed =
+    (r.json.checks as St[] | undefined)?.filter((c) => c.status === "failed").map((c) => c.id) ??
+    [];
+  if (r.code !== 1 || !failed.includes("pack-unchanged") || !failed.includes("arithmetic")) {
+    throw new Error(`exit ${r.code}, failed: ${failed.join(",")}`);
+  }
+  return `one amount changed by one stroop: exit ${r.code}, failed checks: ${failed.join(", ")}`;
+});
+
+// ------------------------------------------------------------------ late registration and a stated checkpoint
+
+const pool2dir = mkdtempSync(join(tmpdir(), "carried-books-2-"));
+const pool2 = await startPool(pool2dir);
+const where2 = ["--pool", pool2.url];
+let checkpointFile = "";
+await step(
+  "a treasury registered after it was created is not proved from zero: it asks for a stated checkpoint and says nothing before it is proved",
+  async () => {
+    const reg = await carriedOk(["treasury", "register", smart, ...where2]);
+    if (reg.status.atCreation) throw new Error("registered as created at that ledger");
+    await fetch(`${pool2.url}/v1/treasuries/${smart}/statement`);
+    await new Promise((r) => setTimeout(r, 1500));
+    const r = await carried(["books", smart, ...where2, "--json"]);
+    const st = r.json.statement as St;
+    if (r.code !== 3 || st.proven || !(st.notes as string[]).some((n) => /checkpoint/.test(n))) {
+      throw new Error(`exit ${r.code} proven ${st?.proven}`);
+    }
+    return `exit ${r.code}, not proven: ${(st.notes as string[]).find((n) => /checkpoint/.test(n))}`;
+  },
+);
+
+await step(
+  "with a checkpoint, only what happened after it is proved, and the statement says so",
+  async () => {
+    checkpointFile = join(scratch, "checkpoint.json");
+    const cp = await carriedOk(["books", "checkpoint", smart, ...where2, "--out", checkpointFile]);
+    const third = await payoutSmart(
+      pool2.url,
+      [`${Keypair.random().publicKey()},1,,`],
+      "after the checkpoint",
+      payer,
+    );
+    await fetch(`${pool2.url}/v1/treasuries/${smart}/statement`);
+    await new Promise((r) => setTimeout(r, 1500));
+    const r = await carriedOk([
+      "books",
+      smart,
+      ...where2,
+      "--opening-file",
+      checkpointFile,
+      "--all",
+    ]);
+    const st = r.statement as St;
+    const xlm = assetOf(st, "native");
+    if (!st.proven || st.opening.kind !== "stated" || xlm.lines.length < 1) {
+      throw new Error(`${JSON.stringify(xlm.proof)}; ${st.notes.join(" | ")}`);
+    }
+    if (!(st.notes as string[]).some((n) => /Nothing before that ledger is proven/.test(n)))
+      throw new Error("the limit was not stated");
+    const out = outgoing(st);
+    if (out.length !== 1 || out[0].proposal?.id !== third.id)
+      throw new Error("the payment after the checkpoint is not linked");
+    return `checkpoint at ledger ${cp.ledger}; proposal ${third.id.slice(0, 12)}: ${xlm.lines.length} movement after it, proof holds, linked to the proposal; ${third.hashes.map(explorer).join(" ")}`;
+  },
+);
+
+const pool3dir = mkdtempSync(join(tmpdir(), "carried-books-3-"));
+const pool3 = await startPool(pool3dir);
+await step(
+  "a start older than the RPC keeps becomes a recorded gap with exact ledgers, and the statement refuses to prove across it",
+  async () => {
+    const latest = (await server.getLatestLedger()).sequence;
+    const from = latest - 130_000;
+    await carriedOk([
+      "treasury",
+      "register",
+      smart,
+      "--pool",
+      pool3.url,
+      "--from-ledger",
+      String(from),
+      "--at-creation",
+    ]);
+    await fetch(`${pool3.url}/v1/treasuries/${smart}/statement`);
+    await new Promise((r) => setTimeout(r, 1500));
+    const s = await new PoolClient({ baseUrl: pool3.url, chain: false }).bookStatus(smart);
+    const gap = s.gaps[0];
+    if (!gap || gap.from !== from || gap.to < from + 1000) throw new Error(JSON.stringify(s.gaps));
+    const r = await carried(["books", smart, "--pool", pool3.url, "--json"]);
+    const st = r.json.statement as St;
+    if (
+      st.proven ||
+      !(st.notes as string[]).some((n) => n.includes(`ledgers ${gap.from} to ${gap.to}`))
+    ) {
+      throw new Error(`proven ${st?.proven}`);
+    }
+    return `asked from ledger ${from}; the RPC's oldest is ${gap.to + 1}; recorded: ledgers ${gap.from} to ${gap.to} not covered, never filled in`;
+  },
+);
+
+// ------------------------------------------------------------------ classic treasury
+
+const classicKey = await funded("small");
+const classicIn = await funded("small");
+const dustClassic = await funded("small");
+const classicOut = Keypair.random();
+const classicPayees = [Keypair.random(), Keypair.random()];
+const classic = classicKey.publicKey();
+const classicTxs: string[] = [];
+
+async function classicTx(
+  from: Keypair,
+  ops: ReturnType<typeof Operation.payment>[],
+  cosigners?: Keypair[],
+) {
+  const info = await loadClassicAccount(horizon, from.publicKey());
+  const b = new TransactionBuilder(new Account(from.publicKey(), info.sequence), {
+    fee: String(1000 * ops.length),
+    networkPassphrase: network.passphrase,
+  });
+  for (const o of ops) b.addOperation(o);
+  const tx = b.setTimeout(120).build();
+  // The treasury's own key has no weight once its signers are set: they sign for it.
+  tx.sign(...(cosigners ?? [from]));
+  return (await submitClassic(horizon, tx)).hash;
+}
+
+await step("a classic 2 of 3 treasury is registered and takes in money and dust", async () => {
+  classicTxs.push(
+    await classicTx(classicKey, [
+      ...Object.values(signers).map(
+        (k) =>
+          Operation.setOptions({ signer: { ed25519PublicKey: k.publicKey(), weight: 1 } }) as never,
+      ),
+      Operation.setOptions({
+        masterWeight: 0,
+        lowThreshold: 1,
+        medThreshold: 2,
+        highThreshold: 2,
+      }) as never,
+    ]),
+  );
+  const reg = await carriedOk(["treasury", "register", classic, ...where]);
+  if (reg.status.kind !== "classic") throw new Error(JSON.stringify(reg));
+  classicTxs.push(
+    await classicTx(classicIn, [
+      Operation.payment({ destination: classic, asset: Asset.native(), amount: "10" }) as never,
+    ]),
+    await classicTx(dustClassic, [
+      Operation.payment({
+        destination: classic,
+        asset: Asset.native(),
+        amount: "0.0000001",
+      }) as never,
+    ]),
+  );
+  return `${classic}: signers changed ${explorer(classicTxs[0] as string)}; 10 XLM in ${explorer(classicTxs[1] as string)}; 1 stroop of dust in ${explorer(classicTxs[2] as string)}`;
+});
+
+let classicId = "";
+let classicNumber = 0;
+await step(
+  "a classic payout runs through a proposal, and a payment is also made outside the product",
+  async () => {
+    const file = csvOf("classic", [
+      `${classicPayees[0]?.publicKey()},2,,`,
+      `${classicPayees[1]?.publicKey()},3,,`,
+    ]);
+    const ann = as("ann");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        file,
+        "--create-accounts",
+        ...book,
+        "--label",
+        "classic payroll",
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    classicId = made.id;
+    for (const k of ["ben", "cai"]) {
+      const a = as(k);
+      await carriedOk(["approve", classicId, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+    }
+    const run = await carriedOk([
+      "execute",
+      classicId,
+      ...where,
+      "--expect",
+      classicId.slice(0, 12),
+    ]);
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    classicTxs.push(...(run.chunks as { txHash: string }[]).map((c) => c.txHash));
+    const view = await client.get(classicId);
+    classicNumber = view.unchanged ? 0 : (view.view.number ?? 0);
+    const outside = await classicTx(
+      classicKey,
+      [
+        Operation.createAccount({
+          destination: classicOut.publicKey(),
+          startingBalance: "1",
+        }) as never,
+      ],
+      [signers.ben as Keypair, signers.cai as Keypair],
+    );
+    classicTxs.push(outside);
+    return `proposal ${classicId.slice(0, 12)} (#${classicNumber}) ${(run.chunks as { txHash: string }[]).map((c) => explorer(c.txHash)).join(" ")}; outside payment signed by ben and cai ${explorer(outside)}`;
+  },
+);
+
+let classicStatement: St;
+await step(
+  "the classic treasury's books prove themselves from its creation, fees and every operation included",
+  async () => {
+    await settle(classic);
+    const r = await carriedOk(["books", classic, ...where, "--all"]);
+    classicStatement = r.statement;
+    const xlm = assetOf(classicStatement, "native");
+    if (!classicStatement.proven || xlm.proof.status !== "holds") {
+      throw new Error(`${JSON.stringify(xlm.proof)} ${classicStatement.notes.join(" | ")}`);
+    }
+    const kinds = [...new Set(xlm.lines.map((l: St) => l.movement.kind))].join(", ");
+    return `opening 0 at creation, ${xlm.lines.length} movements (${kinds}), closing ${xlm.closing} equals Horizon's balance; ${classicTxs.slice(0, 3).map(explorer).join(" ")}`;
+  },
+);
+
+await step(
+  "classic approvers are recovered with the weights they had, proposal lines are linked and an outside payment says so",
+  async () => {
+    const out = outgoing(classicStatement);
+    const linked = out.filter((l) => l.proposal?.id === classicId);
+    const outside = out.filter((l) => !l.proposal);
+    if (linked.length !== 2 || outside.length !== 1)
+      throw new Error(`${linked.length} linked, ${outside.length} outside of ${out.length}`);
+    for (const l of linked) {
+      const who = (l.approvers ?? []) as St[];
+      if (who.length < 2 || !who.every((a) => signerKeys.has(a.signer) && a.weight === 1))
+        throw new Error(JSON.stringify(l.approvers));
+      if (l.proposal.number !== classicNumber) throw new Error(`number ${l.proposal.number}`);
+    }
+    const o = outside[0];
+    const names = ((o.approvers ?? []) as St[]).map((a) => a.signer).sort();
+    const want = [signers.ben?.publicKey(), signers.cai?.publicKey()].sort();
+    if (
+      o.approversNote !== "made outside Motion Carried" ||
+      JSON.stringify(names) !== JSON.stringify(want)
+    ) {
+      throw new Error(JSON.stringify(o));
+    }
+    return `2 payments linked to proposal #${classicNumber}; the third, signed by ben and cai, is marked "made outside Motion Carried"; ${classicTxs.slice(-2).map(explorer).join(" ")}`;
+  },
+);
+
+await step(
+  "classic dust is bucketed, counted and named, and the classic cross-check against contract events agrees",
+  async () => {
+    const xlm = assetOf(classicStatement, "native");
+    if (xlm.dust.count !== 1 || xlm.dust.senders[0]?.address !== dustClassic.publicKey())
+      throw new Error(JSON.stringify(xlm.dust));
+    const s = await client.bookStatus(classic);
+    const c = s.crossChecks.find((x) => x.id === "effects-vs-events");
+    if (!c?.ok) throw new Error(c ? c.text : "no cross-check was recorded");
+    return `${c.text} Dust: 1 stroop from ${dustClassic.publicKey()} ${explorer(classicTxs[2] as string)}`;
+  },
+);
+
+await step(
+  "the classic audit pack verifies, and still verifies after the treasury moved on",
+  async () => {
+    const pack = join(scratch, "classic-audit.json");
+    await carriedOk(["audit", "pack", classic, ...where, "--out", pack]);
+    const sent = await classicTx(
+      classicKey,
+      [
+        Operation.payment({
+          destination: classicOut.publicKey(),
+          asset: Asset.native(),
+          amount: "0.5",
+        }) as never,
+      ],
+      [signers.ben as Keypair, signers.cai as Keypair],
+    );
+    const r = await carriedOk(["audit", "verify", pack]);
+    if (!r.ok) throw new Error(JSON.stringify(r.checks));
+    const now = (r.checks as St[]).find((c) => c.id === "balance-now");
+    if (now?.status !== "holds") throw new Error(JSON.stringify(now));
+    return `${now.text} A payment made after the pack ${explorer(sent)}`;
+  },
+);
+
+// ------------------------------------------------------------------ balance deltas
+
+await step(
+  "the balance layer of the simulation check: a decode that disagrees with the simulated balance change is refused",
+  async () => {
+    const a = await funded("small");
+    const b = Keypair.random();
+    await classicTx(a, [
+      Operation.createAccount({ destination: b.publicKey(), startingBalance: "2" }) as never,
+    ]);
+    const acct = await server.getAccount(a.publicKey());
+    const sac = Asset.native().contractId(Networks.TESTNET);
+    const tx = new TransactionBuilder(acct, { fee: "100000", networkPassphrase: Networks.TESTNET })
+      .addOperation(
+        new Contract(sac).call(
+          "transfer",
+          new Address(a.publicKey()).toScVal(),
+          new Address(b.publicKey()).toScVal(),
+          nativeToScVal(25_000_000n, { type: "i128" }),
+        ),
+      )
+      .setTimeout(60)
+      .build();
+    const sim = await server.simulateTransaction(tx);
+    const fact = { token: sac, from: a.publicKey(), to: b.publicKey(), amount: 25_000_000n };
+    const ok = await checkSimulatedBalances(server, Networks.TESTNET, sim, [fact], a.publicKey());
+    const bad = await checkSimulatedBalances(
+      server,
+      Networks.TESTNET,
+      sim,
+      [{ ...fact, amount: 26_000_000n }],
+      a.publicKey(),
+    );
+    if (!ok.ok || ok.checked.length !== 1 || bad.ok || bad.mismatches.length !== 2) {
+      throw new Error(JSON.stringify({ ok, bad }));
+    }
+    return `the native token's contract is checked by balance: ${a.publicKey().slice(0, 6)}... -25 XLM and ${b.publicKey().slice(0, 6)}... +25 XLM agree with the decode; a decode of 26 is refused: ${bad.mismatches[0]}`;
+  },
+);
+
+stopPools();
+finish("Books");

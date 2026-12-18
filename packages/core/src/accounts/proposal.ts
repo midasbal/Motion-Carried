@@ -4,6 +4,7 @@ import { fetchContractWasmHash, freshAccount } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkName } from "../network.js";
 import { type NetworkConfig, networkByName } from "../network.js";
+import { checkSimulatedBalances } from "./balances.js";
 import { authDigest, authDigestPreimage, signaturePayload } from "./digest.js";
 import {
   type EventLike,
@@ -144,6 +145,12 @@ export interface DraftResult {
   readonly estimate: { readonly minResourceFee: string; readonly contexts: number };
   /** Transfers the simulation's events confirmed against the decode. */
   readonly reconciled?: number;
+  /** The balance layer: tokens whose balance changes were compared, and tokens checked by events only. */
+  readonly balances?: {
+    readonly checked: readonly string[];
+    readonly eventsOnly: readonly string[];
+    readonly unavailable: boolean;
+  };
 }
 
 /**
@@ -213,16 +220,31 @@ export async function draftSmartProposal(
     ruleIds,
   });
   // The recording simulation ran the token's code: its transfer events must equal the decode, line by line.
+  const expected = expectedTransfers(verifySmartProposal(proposal).contexts, params.account);
   const rec = reconcileTransfers(
-    expectedTransfers(verifySmartProposal(proposal).contexts, params.account),
+    expected,
     transferEventsOf(sim.events as unknown as readonly EventLike[]),
     params.account,
   );
   if (!rec.ok) throw new ReconciliationFailed("draft", rec.mismatches);
+  // The same simulation also changed balances: for Stellar Asset Contracts they must equal the decode too.
+  const bal = await checkSimulatedBalances(
+    server,
+    network.passphrase,
+    sim,
+    expected,
+    params.account,
+  );
+  if (!bal.ok) throw new ReconciliationFailed("draft", bal.mismatches);
   return {
     proposal,
     estimate: { minResourceFee: sim.minResourceFee, contexts },
     reconciled: rec.matched,
+    balances: {
+      checked: bal.checked,
+      eventsOnly: bal.eventsOnly,
+      unavailable: bal.unavailable,
+    },
   };
 }
 

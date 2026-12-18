@@ -58,6 +58,8 @@ export interface PreflightInput {
   /** "Line" for a file, "Payee" for command-line entries. */
   readonly label?: string;
   readonly known?: readonly KnownPayee[];
+  /** Addresses that only ever sent this treasury dust (from its books): never a safe payee. */
+  readonly dustSenders?: readonly string[];
   /** How many leading and trailing characters make two addresses look alike. The defaults are the ones people read. */
   readonly lookalike?: { readonly head: number; readonly tail: number };
   readonly smart?: {
@@ -373,7 +375,12 @@ export function evaluatePreflight(input: PreflightInput, facts: ChainFacts): Pre
   });
 
   const treasury = treasuryFindings(input, facts, create);
-  const payees = checkPayees(input.lines, input.known ?? [], input.lookalike);
+  const payees = checkPayees(
+    input.lines,
+    input.known ?? [],
+    input.lookalike,
+    new Set(input.dustSenders ?? []),
+  );
   const failures =
     verdicts.filter((v) => v.status === "fail").length +
     treasury.filter((x) => x.severity === "fail").length;
@@ -561,7 +568,7 @@ export function renderPreflight(r: PreflightReport, opts: { label?: string } = {
   const firsts = r.payees.filter((p) => p.code === "first-payment").length;
   const okCount = r.lines.filter((v) => v.status === "ok").length;
   out.push(
-    `${r.lines.length} line${r.lines.length === 1 ? "" : "s"}: ${okCount} ready, ${r.failures} blocked${firsts ? `, ${firsts} first-time payee${firsts === 1 ? "" : "s"}` : ""}.${r.needsConfirmation ? " A look-alike payee needs your confirmation." : ""} ${r.advisory}`,
+    `${r.lines.length} line${r.lines.length === 1 ? "" : "s"}: ${okCount} ready, ${r.failures} blocked${firsts ? `, ${firsts} first-time payee${firsts === 1 ? "" : "s"}` : ""}.${r.needsConfirmation ? " A look-alike or dust-sender payee needs your confirmation." : ""} ${r.advisory}`,
   );
   return out.join("\n");
 }

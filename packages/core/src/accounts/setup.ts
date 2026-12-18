@@ -42,6 +42,8 @@ export interface SetupResult {
   readonly rules: readonly RuleView[];
   readonly findings: readonly Finding[];
   readonly steps: readonly SetupStep[];
+  /** The latest ledger just before the account was deployed: where its books can begin. */
+  readonly startLedger: number;
 }
 
 /** Raised when a setup step would leave the account unable to change itself. */
@@ -196,6 +198,12 @@ export interface SetupParams {
   readonly approve: Approver;
   readonly wasmHash?: string;
   readonly onStep?: (step: SetupStep) => void;
+  /**
+   * Called as soon as the account exists, with the ledger its books begin at, so the caller can
+   * register it with a pool. A failure here is noted and never stops the setup: a treasury that
+   * exists is more important than a registration that can be repeated.
+   */
+  readonly onDeployed?: (info: { account: string; startLedger: number }) => Promise<void>;
 }
 
 /**
@@ -230,6 +238,7 @@ export async function setupSafeTreasury(
   const payer = params.deployer.publicKey();
 
   const bootstrap = bootstrapRule(params.template);
+  const startLedger = (await server.getLatestLedger()).sequence;
   const deployed = await deploySmartAccount(server, network, params.deployer, {
     wasmHash: params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash,
     signers: bootstrap.signers,
@@ -241,6 +250,17 @@ export async function setupSafeTreasury(
     txHash: deployed.outcome.hash,
     detail: account,
   });
+  if (params.onDeployed) {
+    try {
+      await params.onDeployed({ account, startLedger });
+      note({ step: "registered the treasury for books", detail: `from ledger ${startLedger}` });
+    } catch (e) {
+      note({
+        step: "could not register the treasury for books (it can be registered later)",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
 
   const call = async (
     fn: string,
@@ -344,7 +364,13 @@ export async function setupSafeTreasury(
       throw new Error(`The final rules differ from the template: ${finalProblems.join("; ")}`);
     note({ step: "final read back: no Default rule, template rules intact, linter clean" });
 
-    return { account, rules: finalRules, findings: [...warnings, ...findings], steps };
+    return {
+      account,
+      rules: finalRules,
+      findings: [...warnings, ...findings],
+      steps,
+      startLedger,
+    };
   } catch (e) {
     throw new SetupFailed(account, steps, bootstrapRemoved, e);
   }

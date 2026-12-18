@@ -9,6 +9,7 @@ import type {
   WebhookStatus,
 } from "@motion-carried/core";
 import { OPEN_STATUSES } from "@motion-carried/core";
+import type { BooksStore } from "@motion-carried/indexer";
 import type { EventInfo } from "./events.js";
 
 export interface StoredProposal {
@@ -130,7 +131,7 @@ export class StoreConflict extends Error {
   }
 }
 
-export interface PoolStore {
+export interface PoolStore extends BooksStore {
   /** Short name of the adapter, shown by the health endpoint. */
   readonly kind: string;
   get(id: string): Promise<StoredProposal | undefined>;

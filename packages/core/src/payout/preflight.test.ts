@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Account, Asset, Keypair, MuxedAccount, StrKey } from "@stellar/stellar-sdk";
-import { checkPayees, lookalike } from "./book.js";
+import { checkPayees, lookalike, poisoningAttempts } from "./book.js";
 import {
   type AccountFact,
   BASE_RESERVE,
@@ -381,4 +381,44 @@ test("a createAccount whose destination exists by now is blocked, with what the 
   assert.deepEqual(codes(r, 0), ["already-exists"]);
   assert.match(r.lines[0]?.findings[0]?.message ?? "", /op_already_exists/);
   assert.equal(evaluatePreflight({ ...base, lines: [line(d, "2")] }, f).ok, true);
+});
+
+test("payees: an address that only ever sent dust is critical to pay, and a dust sender that imitates a known payee is named", () => {
+  const known = G();
+  const poison = G();
+  const window = { head: 2, tail: 2 };
+  const nl = (to: string, n: number): PayeeLine => line(to, "1", { kind: "native" }, {}, n);
+  const findings = checkPayees([nl(poison, 1)], [], undefined, new Set([poison]));
+  const dust = findings.find((x) => x.code === "dust-sender");
+  assert.equal(dust?.severity, "critical");
+  assert.match(dust?.message ?? "", new RegExp(poison));
+  // A payee the treasury has actually paid is not flagged, even if it once sent dust.
+  const paid = checkPayees(
+    [nl(poison, 1)],
+    [{ address: poison, source: "pool" }],
+    undefined,
+    new Set([poison]),
+  );
+  assert.equal(
+    paid.some((x) => x.code === "dust-sender"),
+    false,
+  );
+  let imitation = G();
+  while (!lookalike(known, imitation, window.head, window.tail)) imitation = G();
+  const attempts = poisoningAttempts(
+    [imitation, poison],
+    [{ address: known, source: "chain" }],
+    window,
+  );
+  assert.deepEqual(attempts, [{ sender: imitation, imitates: known }]);
+  const r = evaluatePreflight(
+    { ...base, lines: [line(poison, "1")], dustSenders: [poison] },
+    facts({
+      accounts: [
+        [treasury, account()],
+        [poison, account()],
+      ],
+    }),
+  );
+  assert.equal(r.needsConfirmation, true);
 });

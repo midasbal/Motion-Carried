@@ -4,11 +4,22 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   canonicalJson,
   type EventType,
+  type MovementJson,
   type NetworkName,
   type PoolEvent,
   type Proposal,
   type ProposerProof,
 } from "@motion-carried/core";
+import {
+  applyUpdate,
+  type BookRegistration,
+  type BookRow,
+  type BookState,
+  emptyState,
+  type MovementQuery,
+  type SyncUpdate,
+  stateFromRow,
+} from "@motion-carried/indexer";
 import { deriveEvents, type EventInfo, type NewEvent } from "./events.js";
 import {
   type ClaimedDelivery,
@@ -109,6 +120,34 @@ const webhookOf = (r: WebhookDbRow): WebhookRow => ({
   ...(r.last_result === null ? {} : { lastResult: r.last_result }),
 });
 
+interface MovementRow {
+  id: string;
+  source: string;
+  ledger: number | string;
+  closed_at: number | string;
+  tx_hash: string;
+  asset: string;
+  delta: string;
+  kind: string;
+  counterparty: string | null;
+  muxed_id: string | null;
+  token: string | null;
+}
+
+const movementOf = (r: MovementRow): MovementJson => ({
+  id: r.id,
+  source: r.source as MovementJson["source"],
+  ledger: Number(r.ledger),
+  closedAt: Number(r.closed_at),
+  txHash: r.tx_hash,
+  asset: r.asset,
+  delta: r.delta,
+  kind: r.kind as MovementJson["kind"],
+  ...(r.counterparty === null ? {} : { counterparty: r.counterparty }),
+  ...(r.muxed_id === null ? {} : { muxedId: r.muxed_id }),
+  ...(r.token === null ? {} : { token: r.token }),
+});
+
 const toStored = (r: Row): StoredProposal => ({
   proposal: JSON.parse(r.proposal) as Proposal,
   proof: JSON.parse(r.proof) as ProposerProof,
@@ -192,6 +231,43 @@ export class SqliteStore implements PoolStore {
       );
       create index if not exists deliveries_due on deliveries (status, next_at);
       create index if not exists deliveries_by_webhook on deliveries (webhook);
+      create table if not exists books (
+        network text not null,
+        treasury text not null,
+        kind text not null,
+        from_ledger integer not null,
+        at_creation integer not null,
+        registered_at integer not null,
+        through_ledger integer not null default 0,
+        cursors text not null default '{}',
+        gaps text not null default '[]',
+        authority text not null default '[]',
+        unknown_effects text not null default '[]',
+        starts_at_creation integer,
+        movements integer not null default 0,
+        last_sync_at integer not null default 0,
+        last_error text,
+        cross_checks text not null default '[]',
+        version integer not null default 1,
+        primary key (network, treasury)
+      );
+      create table if not exists book_movements (
+        network text not null,
+        treasury text not null,
+        id text not null,
+        source text not null,
+        ledger integer not null,
+        closed_at integer not null,
+        tx_hash text not null,
+        asset text not null,
+        delta text not null,
+        kind text not null,
+        counterparty text,
+        muxed_id text,
+        token text,
+        primary key (network, treasury, id)
+      );
+      create index if not exists book_movements_order on book_movements (network, treasury, ledger, id);
     `);
     const columns = new Set(
       (this.db.prepare("pragma table_info(proposals)").all() as { name: string }[]).map(
@@ -596,6 +672,133 @@ export class SqliteStore implements PoolStore {
       this.db.exec("rollback");
       throw e;
     }
+  }
+
+  async registerBook(
+    reg: BookRegistration,
+  ): Promise<{ readonly state: BookState; readonly created: boolean }> {
+    const res = this.stmt(
+      "insert or ignore into books (network, treasury, kind, from_ledger, at_creation, registered_at) values (?, ?, ?, ?, ?, ?)",
+    ).run(
+      reg.network,
+      reg.treasury,
+      reg.kind,
+      reg.fromLedger,
+      reg.atCreation ? 1 : 0,
+      reg.registeredAt,
+    );
+    const created = Number(res.changes) === 1;
+    const existing = await this.getBook(reg.network, reg.treasury);
+    if (
+      !created &&
+      existing &&
+      reg.kind === "smart" &&
+      reg.fromLedger < existing.registration.fromLedger
+    ) {
+      // An earlier start widens the books, so a late first registration can never hide the history.
+      // The scan restarts from the new start; movements already kept are not kept twice.
+      this.stmt(
+        "update books set from_ledger = ?, at_creation = ?, through_ledger = 0, gaps = '[]', version = version + 1 where network = ? and treasury = ?",
+      ).run(reg.fromLedger, reg.atCreation ? 1 : 0, reg.network, reg.treasury);
+      return {
+        state: (await this.getBook(reg.network, reg.treasury)) ?? emptyState(reg),
+        created: false,
+      };
+    }
+    return { state: existing ?? emptyState(reg), created };
+  }
+
+  async getBook(network: NetworkName, treasury: string): Promise<BookState | undefined> {
+    const row = this.stmt("select * from books where network = ? and treasury = ?").get(
+      network,
+      treasury,
+    ) as BookRow | undefined;
+    return row ? stateFromRow(row) : undefined;
+  }
+
+  async listBooks(limit: number): Promise<readonly BookState[]> {
+    const rows = this.stmt(
+      "select * from books order by last_sync_at asc, treasury asc limit ?",
+    ).all(limit) as unknown as BookRow[];
+    return rows.map(stateFromRow);
+  }
+
+  async countBooks(): Promise<number> {
+    const row = this.stmt("select count(*) as n from books").get() as { n: number };
+    return Number(row.n);
+  }
+
+  async applySync(network: NetworkName, treasury: string, update: SyncUpdate): Promise<BookState> {
+    this.db.exec("begin immediate");
+    try {
+      const row = this.stmt("select * from books where network = ? and treasury = ?").get(
+        network,
+        treasury,
+      ) as BookRow | undefined;
+      if (!row) throw new Error("This treasury is not registered.");
+      const insert = this.stmt(
+        "insert or ignore into book_movements (network, treasury, id, source, ledger, closed_at, tx_hash, asset, delta, kind, counterparty, muxed_id, token) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const m of update.movements) {
+        insert.run(
+          network,
+          treasury,
+          m.id,
+          m.source,
+          m.ledger,
+          m.closedAt,
+          m.txHash,
+          m.asset,
+          m.delta,
+          m.kind,
+          m.counterparty ?? null,
+          m.muxedId ?? null,
+          m.token ?? null,
+        );
+      }
+      const count = this.stmt(
+        "select count(*) as n from book_movements where network = ? and treasury = ?",
+      ).get(network, treasury) as { n: number };
+      const next = applyUpdate(stateFromRow(row), update, Number(count.n));
+      this.stmt(
+        "update books set through_ledger = ?, cursors = ?, gaps = ?, authority = ?, unknown_effects = ?, starts_at_creation = ?, movements = ?, last_sync_at = ?, last_error = ?, cross_checks = ?, version = ? where network = ? and treasury = ?",
+      ).run(
+        next.throughLedger,
+        JSON.stringify(next.cursors),
+        JSON.stringify(next.gaps),
+        JSON.stringify(next.authority),
+        JSON.stringify(next.unknownEffects),
+        next.startsAtCreation === undefined ? null : next.startsAtCreation ? 1 : 0,
+        next.movements,
+        next.lastSyncAt,
+        next.lastError ?? null,
+        JSON.stringify(next.crossChecks),
+        next.version,
+        network,
+        treasury,
+      );
+      this.db.exec("commit");
+      return next;
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
+  }
+
+  async movementsOf(
+    network: NetworkName,
+    treasury: string,
+    q: MovementQuery,
+  ): Promise<readonly MovementJson[]> {
+    const rows = this.stmt(
+      `select * from book_movements where network = ? and treasury = ?${q.asset ? " and asset = ?" : ""}${q.after ? " and (ledger, id) > (select ledger, id from book_movements where network = ? and treasury = ? and id = ?)" : ""} order by ledger asc, id asc limit ?`,
+    ).all(
+      ...[network, treasury],
+      ...(q.asset ? [q.asset] : []),
+      ...(q.after ? [network, treasury, q.after] : []),
+      q.limit,
+    ) as unknown as MovementRow[];
+    return rows.map(movementOf);
   }
 
   async close(): Promise<void> {

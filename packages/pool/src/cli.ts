@@ -1,4 +1,5 @@
 import { networkByName } from "@motion-carried/core";
+import { rpcBooks } from "./books.js";
 import { rpcChain } from "./chain.js";
 import { createPool } from "./handlers.js";
 import { listen } from "./http.js";
@@ -16,7 +17,9 @@ import type { PoolStore } from "./store.js";
  * POOL_DEBUG_HEADERS=1 (show the forwarding headers received in /v1/health, to check a proxy setup),
  * POOL_LINK_TEMPLATE (where a message may link to a proposal, with {id} and {treasury}; empty by
  * default), POOL_PUBLIC_URL (the pool's own address, for the feed's self link) and
- * POOL_ALLOW_LOOPBACK_WEBHOOKS=1 (live checks only: lets a webhook point at a receiver on this
+ * POOL_RPC_URL and POOL_HORIZON_URL (where the books read from), POOL_RPC_URL_2 (a second RPC to compare
+ * with; a different operator's testnet RPC by default, none on mainnet), POOL_MAX_TREASURIES (how many
+ * treasuries the pool keeps books for, default 500) and POOL_ALLOW_LOOPBACK_WEBHOOKS=1 (live checks only: lets a webhook point at a receiver on this
  * machine; the pool refuses to start with it on a hosted setup).
  */
 process.on("uncaughtException", (e) => {
@@ -49,6 +52,15 @@ async function main(): Promise<void> {
   const pool = createPool({
     store,
     chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
+    books: rpcBooks({
+      network,
+      ...(env.POOL_RPC_URL ? { rpcUrl: env.POOL_RPC_URL } : {}),
+      ...(env.POOL_RPC_URL_2 ? { rpcUrl2: env.POOL_RPC_URL_2 } : {}),
+      ...(env.POOL_HORIZON_URL ? { horizonUrl: env.POOL_HORIZON_URL } : {}),
+    }),
+    limits: {
+      ...(env.POOL_MAX_TREASURIES ? { maxTreasuries: Number(env.POOL_MAX_TREASURIES) } : {}),
+    },
     trustedProxyHops: Number(env.POOL_TRUSTED_HOPS ?? 0) || 0,
     ...(env.POOL_CLIENT_IP_HEADER ? { clientIpHeader: env.POOL_CLIENT_IP_HEADER } : {}),
     ...(env.POOL_ALLOWED_ORIGINS
@@ -74,6 +86,11 @@ async function main(): Promise<void> {
       .deliver()
       .catch((e: unknown) =>
         console.error("delivery failed:", e instanceof Error ? e.message : String(e)),
+      );
+    pool
+      .index()
+      .catch((e: unknown) =>
+        console.error("indexing failed:", e instanceof Error ? e.message : String(e)),
       );
     ticks += 1;
     if (ticks % 6 !== 0) return;

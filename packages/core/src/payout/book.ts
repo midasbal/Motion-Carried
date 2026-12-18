@@ -13,7 +13,7 @@ export interface KnownPayee {
 export interface PayeeFinding {
   readonly line: number;
   readonly address: string;
-  readonly code: "first-payment" | "lookalike" | "lookalike-in-list";
+  readonly code: "first-payment" | "lookalike" | "lookalike-in-list" | "dust-sender";
   readonly severity: "info" | "critical" | "warning";
   readonly message: string;
 }
@@ -50,6 +50,7 @@ export function checkPayees(
   lines: readonly PayeeLine[],
   known: readonly KnownPayee[],
   window: LookalikeWindow = { head: LOOKALIKE_HEAD, tail: LOOKALIKE_TAIL },
+  dustSenders: ReadonlySet<string> = new Set(),
 ): PayeeFinding[] {
   const out: PayeeFinding[] = [];
   const knownSet = new Set(known.map((k) => k.address));
@@ -64,6 +65,15 @@ export function checkPayees(
     if (seen.has(base)) continue;
     seen.set(base, l.line);
     if (knownSet.has(base)) continue;
+    if (dustSenders.has(base)) {
+      out.push({
+        line: l.line,
+        address: base,
+        code: "dust-sender",
+        severity: "critical",
+        message: `${base} appears in this treasury's history only as the sender of tiny incoming transfers (dust) and was never paid by it. Planting such addresses in a history is how address-poisoning attacks get an address copied by mistake. Do not take it from the history: get the address from the payee directly.`,
+      });
+    }
     out.push({
       line: l.line,
       address: base,
@@ -121,6 +131,23 @@ export function knownFromPayments(
     if (seen.has(base)) continue;
     seen.add(base);
     out.push({ address: base, source });
+  }
+  return out;
+}
+
+/**
+ * Dust senders that start and end like an address this treasury has paid: the poisoning attempts the
+ * books can already see, whether or not anyone has tried to pay them.
+ */
+export function poisoningAttempts(
+  dustSenders: readonly string[],
+  known: readonly KnownPayee[],
+  window: LookalikeWindow = { head: LOOKALIKE_HEAD, tail: LOOKALIKE_TAIL },
+): { readonly sender: string; readonly imitates: string }[] {
+  const out: { sender: string; imitates: string }[] = [];
+  for (const s of dustSenders) {
+    const hit = known.find((k) => lookalike(s, k.address, window.head, window.tail));
+    if (hit) out.push({ sender: s, imitates: hit.address });
   }
   return out;
 }

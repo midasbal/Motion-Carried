@@ -1,0 +1,386 @@
+import { formatAmount } from "../payout/list.js";
+import {
+  type AssetKey,
+  type AssetMeta,
+  assetMeta,
+  type BooksTarget,
+  type Coverage,
+  type CoverageGap,
+  type Movement,
+  type MovementJson,
+  movementToJson,
+  type Opening,
+} from "./types.js";
+
+/** The balance the chain reports, with the ledger it was read at and where it was read. */
+export interface ChainBalance {
+  readonly asset: AssetKey;
+  /** Base units, as a decimal string. */
+  readonly balance: string;
+  readonly ledger: number;
+  /** Which endpoint answered, for the record. */
+  readonly source: string;
+  /** Set when the read failed or the contract is not a token: the reason, and no balance counts. */
+  readonly error?: string;
+  /**
+   * The last ledger at which this balance changed, when the source says (Horizon does). A balance that
+   * has not changed since the books' last ledger is the balance at that ledger, so the proof can be
+   * made at the books' own ledger instead of waiting for them to reach the read ledger.
+   */
+  readonly stableSince?: number;
+}
+
+export type ProofStatus =
+  | "holds"
+  | "mismatch"
+  | "unproven"
+  | "unchecked"
+  /** The treasury issued this asset: it has no balance of it, only an amount in circulation. */
+  | "issuer";
+
+export interface Proof {
+  readonly status: ProofStatus;
+  /** Plain words: what was proved, or exactly why it was not. */
+  readonly text: string;
+  /** Opening plus movements through `ledger`, in base units. */
+  readonly computed: string;
+  readonly chain?: ChainBalance;
+  /** Chain minus computed, when both exist: what the movements fail to explain. */
+  readonly difference?: string;
+}
+
+export interface StatementLine {
+  readonly movement: MovementJson;
+  /** The balance of this asset after the movement, from the opening. */
+  readonly balanceAfter: string;
+  readonly dust: boolean;
+  /** Filled in by provenance and proposal linking. */
+  readonly approvers?: readonly ApproverSummary[];
+  readonly approversNote?: string;
+  readonly proposal?: ProposalLink;
+}
+
+export interface ApproverSummary {
+  readonly signer: string;
+  /** How the signer was recognised: a key, a passkey, a delegated account. */
+  readonly kind: string;
+  readonly weight?: number;
+}
+
+export interface ProposalLink {
+  readonly id: string;
+  readonly number?: number;
+  readonly label?: string;
+}
+
+export interface DustSender {
+  readonly address: string;
+  readonly count: number;
+  readonly total: string;
+}
+
+export interface AssetStatement {
+  readonly asset: AssetKey;
+  readonly meta: AssetMeta;
+  /** Balance at the opening, in base units. */
+  readonly opening: string;
+  readonly lines: readonly StatementLine[];
+  readonly totals: {
+    readonly received: string;
+    readonly sent: string;
+    readonly fees: string;
+    /** Movements before the opening that the statement leaves out. */
+    readonly beforeOpening: number;
+  };
+  readonly dust: {
+    readonly threshold: string;
+    readonly count: number;
+    /** Always part of every sum above. */
+    readonly total: string;
+    readonly senders: readonly DustSender[];
+  };
+  readonly closing: string;
+  readonly proof: Proof;
+}
+
+export interface Statement extends BooksTarget {
+  readonly opening: Opening;
+  readonly coverage: Coverage;
+  /** Unix seconds this statement was built. */
+  readonly builtAt: number;
+  readonly assets: readonly AssetStatement[];
+  /** True only when every asset's proof holds and nothing is missing. */
+  readonly proven: boolean;
+  /** What a reader must know before trusting the numbers. */
+  readonly notes: readonly string[];
+}
+
+export interface StatementInput extends BooksTarget {
+  readonly movements: readonly Movement[];
+  readonly opening: Opening;
+  readonly coverage: Coverage;
+  readonly chain: readonly ChainBalance[];
+  readonly builtAt: number;
+  /** Decimals of token contracts, when read; classic assets are always seven. */
+  readonly decimals?: Readonly<Record<AssetKey, number>>;
+  /** Dust is an incoming transfer of at most this many units of the asset (default 0.001). */
+  readonly dustAtMost?: (asset: AssetKey, decimals: number) => bigint;
+  readonly notes?: readonly string[];
+}
+
+export const defaultDustAtMost = (_asset: AssetKey, decimals: number): bigint =>
+  decimals >= 3 ? 10n ** BigInt(decimals - 3) : 1n;
+
+const overlaps = (g: CoverageGap, from: number, to: number): boolean =>
+  g.to >= from && g.from <= to;
+
+export function gapText(g: CoverageGap): string {
+  return `ledgers ${g.from} to ${g.to} (${g.reason})`;
+}
+
+/** Order movements as the ledger did. */
+export const byLedgerOrder = (a: Movement, b: Movement): number =>
+  a.ledger - b.ledger || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * Build a statement: per asset, every movement after the opening with a running balance, the dust
+ * bucket (shown apart, always counted), and the proof against the balance the chain reports. A
+ * proof only says "holds" when nothing is missing, the opening is known and the chain's number
+ * equals opening plus movements; any other outcome says which and why.
+ */
+export function buildStatement(input: StatementInput): Statement {
+  const dustAt = input.dustAtMost ?? defaultDustAtMost;
+  const open = input.opening;
+  const keys = new Set<AssetKey>();
+  for (const m of input.movements) keys.add(m.asset);
+  for (const k of Object.keys(open.balances)) keys.add(k);
+  for (const c of input.chain) keys.add(c.asset);
+  const chainOf = new Map(input.chain.map((c) => [c.asset, c]));
+  const notes: string[] = [...(input.notes ?? [])];
+
+  const assets: AssetStatement[] = [];
+  for (const asset of [...keys].sort(assetOrder)) {
+    const decimals = input.decimals?.[asset] ?? assetMeta(asset).decimals;
+    const meta = assetMeta(asset, decimals);
+    const threshold = dustAt(asset, decimals);
+    const chain = chainOf.get(asset);
+    const asOf = chain && !chain.error ? chain.ledger : input.coverage.throughLedger;
+    const all = input.movements.filter((m) => m.asset === asset).sort(byLedgerOrder);
+    const before = all.filter((m) => m.ledger <= open.ledger);
+    const within = all.filter((m) => m.ledger > open.ledger && m.ledger <= asOf);
+    let running = BigInt(open.balances[asset] ?? "0");
+    const openingUnits = running;
+    let received = 0n;
+    let sent = 0n;
+    let fees = 0n;
+    let dustTotal = 0n;
+    let dustCount = 0;
+    const senders = new Map<string, { count: number; total: bigint }>();
+    const lines: StatementLine[] = within.map((m) => {
+      running += m.delta;
+      const dust = m.kind === "transfer" && m.delta > 0n && m.delta <= threshold;
+      if (m.kind === "fee") fees += -m.delta;
+      else if (m.delta > 0n) received += m.delta;
+      else sent += -m.delta;
+      if (dust) {
+        dustTotal += m.delta;
+        dustCount += 1;
+        const who = m.counterparty ?? "unknown";
+        const s = senders.get(who) ?? { count: 0, total: 0n };
+        senders.set(who, { count: s.count + 1, total: s.total + m.delta });
+      }
+      return { movement: movementToJson(m), balanceAfter: running.toString(), dust };
+    });
+    const proof = proveAsset({
+      treasury: input.treasury,
+      asset,
+      opening: open,
+      computed: running,
+      coverage: input.coverage,
+      ...(chain ? { chain } : {}),
+    });
+    assets.push({
+      asset,
+      meta,
+      opening: openingUnits.toString(),
+      lines,
+      totals: {
+        received: received.toString(),
+        sent: sent.toString(),
+        fees: fees.toString(),
+        beforeOpening: before.length,
+      },
+      dust: {
+        threshold: threshold.toString(),
+        count: dustCount,
+        total: dustTotal.toString(),
+        senders: [...senders.entries()]
+          .map(([address, v]) => ({ address, count: v.count, total: v.total.toString() }))
+          .sort((a, b) => b.count - a.count || (a.address < b.address ? -1 : 1)),
+      },
+      closing: running.toString(),
+      proof,
+    });
+  }
+  if (open.kind === "stated") {
+    notes.push(
+      `The opening balances were stated by the person who asked for this statement, at the end of ledger ${open.ledger}. Nothing before that ledger is proven; everything after it is proven against the chain.`,
+    );
+  }
+  for (const g of input.coverage.gaps) {
+    notes.push(`Not covered: ${gapText(g)}. Movements in them are unknown.`);
+  }
+  const proven =
+    assets.length > 0 &&
+    assets.every((a) => a.proof.status === "holds" || a.proof.status === "issuer") &&
+    !input.coverage.gaps.some((g) => overlaps(g, open.ledger + 1, input.coverage.throughLedger));
+  return {
+    network: input.network,
+    treasury: input.treasury,
+    kind: input.kind,
+    opening: open,
+    coverage: input.coverage,
+    builtAt: input.builtAt,
+    assets,
+    proven,
+    notes,
+  };
+}
+
+/**
+ * Addresses that appear in the statement only as the sender of dust: they sent tiny incoming
+ * transfers and never anything else, and the treasury never sent to them. This is the footprint of
+ * address poisoning, where a look-alike of a known address is planted in the history to be copied
+ * by mistake. Such an address is never a safe payee.
+ */
+export function dustOnlySenders(st: Statement): string[] {
+  const dust = new Set<string>();
+  const other = new Set<string>();
+  for (const a of st.assets) {
+    for (const l of a.lines) {
+      const who = l.movement.counterparty;
+      if (!who) continue;
+      if (l.dust) dust.add(who);
+      else other.add(who);
+    }
+  }
+  return [...dust].filter((x) => !other.has(x)).sort();
+}
+
+/** The same finding from raw movements, for callers that have no statement (a payout check). Token decimals other than seven are not known here. */
+export function dustOnlySendersOfMovements(
+  movements: readonly Movement[],
+  dustAt: (asset: AssetKey, decimals: number) => bigint = defaultDustAtMost,
+): string[] {
+  const dust = new Set<string>();
+  const other = new Set<string>();
+  for (const m of movements) {
+    if (!m.counterparty) continue;
+    const isDust = m.kind === "transfer" && m.delta > 0n && m.delta <= dustAt(m.asset, 7);
+    (isDust ? dust : other).add(m.counterparty);
+  }
+  return [...dust].filter((x) => !other.has(x)).sort();
+}
+
+function assetOrder(a: AssetKey, b: AssetKey): number {
+  const rank = (k: AssetKey): number =>
+    k === "native" ? 0 : k.startsWith("contract:") ? 2 : k.startsWith("pool:") ? 3 : 1;
+  return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+interface ProofInput {
+  readonly treasury: string;
+  readonly asset: AssetKey;
+  readonly opening: Opening;
+  readonly computed: bigint;
+  readonly coverage: Coverage;
+  readonly chain?: ChainBalance;
+}
+
+/** The proof for one asset. Exported so a verifier can run exactly the same rule. */
+export function proveAsset(i: ProofInput): Proof {
+  const computed = i.computed.toString();
+  const { chain } = i;
+  if (assetMeta(i.asset).issuer === i.treasury) {
+    return {
+      status: "issuer",
+      text: `This account issues ${assetMeta(i.asset).code}: it holds no balance of it. The ${i.computed < 0n ? "negative" : ""} figure ${formatAmount(i.computed < 0n ? -i.computed : i.computed)} is the amount issued and still in circulation, so there is nothing to prove against a balance.`,
+      computed,
+    };
+  }
+  if (!chain) {
+    return {
+      status: "unchecked",
+      text: "The balance was not read from the chain, so nothing here is proved.",
+      computed,
+    };
+  }
+  if (chain.error) {
+    return {
+      status: "unchecked",
+      text: `The chain's balance could not be read (${chain.error}), so this asset is not proved. A contract that emits transfer events is not necessarily a token.`,
+      computed,
+      chain,
+    };
+  }
+  const from = i.opening.ledger + 1;
+  const missing = i.coverage.gaps.filter((g) => overlaps(g, from, chain.ledger));
+  const diff = BigInt(chain.balance) - i.computed;
+  const difference = diff.toString();
+  const settled = chain.stableSince !== undefined && chain.stableSince <= i.coverage.throughLedger;
+  if (i.coverage.throughLedger < chain.ledger && !settled) {
+    return {
+      status: "unproven",
+      text: `The movements are known through ledger ${i.coverage.throughLedger}, but the balance was read at ledger ${chain.ledger}${chain.stableSince === undefined ? "" : ` and last changed at ledger ${chain.stableSince}`}. Wait for the books to catch up.`,
+      computed,
+      chain,
+      difference,
+    };
+  }
+  if (i.coverage.fromLedger > from) {
+    return {
+      status: "unproven",
+      text: `The movements start at ledger ${i.coverage.fromLedger}, after the opening at ledger ${i.opening.ledger}. Ledgers ${from} to ${i.coverage.fromLedger - 1} are not covered, so the statement cannot be proved. State a checkpoint from ledger ${i.coverage.fromLedger - 1} or later.`,
+      computed,
+      chain,
+      difference,
+    };
+  }
+  if (missing.length > 0) {
+    return {
+      status: diff === 0n ? "unproven" : "mismatch",
+      text: `Not proved: ${missing.map(gapText).join("; ")} are missing from the books${diff === 0n ? ", although the numbers happen to agree" : `, and the chain's balance differs from the movements by ${difference} base units`}.`,
+      computed,
+      chain,
+      difference,
+    };
+  }
+  if (diff === 0n) {
+    return {
+      status: "holds",
+      text: `The opening balance plus every movement through ledger ${chain.ledger} equals the balance the chain reported at ledger ${chain.ledger} (${chain.source})${i.coverage.throughLedger < chain.ledger ? `, which has not changed since ledger ${chain.stableSince}, so it is also the balance at ledger ${i.coverage.throughLedger} where the books end` : ""}.`,
+      computed,
+      chain,
+      difference: "0",
+    };
+  }
+  return {
+    status: "mismatch",
+    text: `The chain reports ${formatAmount(BigInt(chain.balance))} at ledger ${chain.ledger} but the movements add up to ${formatAmount(i.computed)}: ${diff > 0n ? "the chain holds more than the movements explain" : "the movements account for more than the chain holds"} (difference ${difference} base units). Some movement is missing, extra or misread.`,
+    computed,
+    chain,
+    difference,
+  };
+}
+
+export const assetTitle = (a: AssetStatement): string =>
+  a.meta.issuer
+    ? `${a.meta.code}:${a.meta.issuer.slice(0, 4)}...${a.meta.issuer.slice(-4)}`
+    : a.meta.contract
+      ? `token ${a.meta.contract.slice(0, 4)}...${a.meta.contract.slice(-4)}`
+      : a.meta.code;
+
+export const amountText = (units: string, decimals: number): string => {
+  const n = BigInt(units);
+  return `${n < 0n ? "-" : ""}${formatAmount(n < 0n ? -n : n, decimals)}`;
+};

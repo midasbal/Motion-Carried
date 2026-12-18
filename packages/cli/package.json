@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "@motion-carried/core": "*",
-    "@stellar/stellar-sdk": "17.5.0"
+    "@stellar/stellar-sdk": "17.5.0",
+    "@motion-carried/indexer": "*"
   },
   "bin": {
     "carried": "dist/main.js"

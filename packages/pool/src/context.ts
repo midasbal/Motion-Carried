@@ -5,6 +5,7 @@ import {
   type PoolProposal,
   type Proposal,
 } from "@motion-carried/core";
+import type { PoolBooks } from "./books.js";
 import type { PoolChain } from "./chain.js";
 import type { EventInfo } from "./events.js";
 import { RateLimiter } from "./limits.js";
@@ -35,6 +36,16 @@ export interface RuntimeLimits {
   readonly webhookProofSkewSeconds: number;
   /** Deliveries sent at the same moment by one pool process. */
   readonly deliveryConcurrency: number;
+  /** Treasuries this pool keeps books for; past it new registrations are refused. */
+  readonly maxTreasuries: number;
+  /** New treasuries one address may register per hour. */
+  readonly registrationsPerIpPerHour: number;
+  /** How long a built statement is reused, in seconds. */
+  readonly statementCacheSeconds: number;
+  /** Treasuries brought up to date at each pass of the indexer. */
+  readonly syncBatch: number;
+  /** Seconds between two syncs of one treasury. */
+  readonly syncEverySeconds: number;
 }
 
 export const DEFAULT_LIMITS: RuntimeLimits = {
@@ -51,11 +62,18 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   webhookChangesPerTreasuryPerHour: 20,
   webhookProofSkewSeconds: 600,
   deliveryConcurrency: 4,
+  maxTreasuries: 500,
+  registrationsPerIpPerHour: 20,
+  statementCacheSeconds: 10,
+  syncBatch: 5,
+  syncEverySeconds: 20,
 };
 
 export interface PoolOptions {
   readonly store: PoolStore;
   readonly chain: PoolChain;
+  /** Where the books read from. Without it the pool serves no books. */
+  readonly books?: PoolBooks;
   /** Unix seconds. */
   readonly now?: () => number;
   /**
@@ -104,6 +122,7 @@ export interface RequestContext {
 export interface PoolContext {
   readonly store: PoolStore;
   readonly chain: PoolChain;
+  readonly books: PoolBooks | undefined;
   readonly now: () => number;
   readonly lim: RuntimeLimits;
   readonly retention: number;
@@ -117,6 +136,10 @@ export interface PoolContext {
   readonly publicUrl: string;
   /** Ask for the delivery queue to be looked at soon. Set by createPool; does nothing before. */
   kick: () => void;
+  /** Ask for the indexer to run soon (after a registration). Set by createPool. */
+  wake: () => void;
+  /** Statements built lately, reused for a few seconds. */
+  readonly statements: Map<string, { at: number; body: string }>;
   readonly limiters: {
     readonly writes: RateLimiter;
     readonly reads: RateLimiter;
@@ -125,6 +148,7 @@ export interface PoolContext {
     readonly hintsByIp: RateLimiter;
     readonly hintsByProposal: RateLimiter;
     readonly webhookChanges: RateLimiter;
+    readonly registrations: RateLimiter;
   };
   /** When each proposal was last checked against the chain, for the refresh throttle. */
   readonly refreshed: Map<string, number>;
@@ -136,6 +160,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
   return {
     store: opts.store,
     chain: opts.chain,
+    books: opts.books,
     now,
     lim,
     retention: opts.retentionSeconds ?? 30 * 24 * 3600,
@@ -148,6 +173,8 @@ export function makeContext(opts: PoolOptions): PoolContext {
     linkTemplate: opts.linkTemplate ?? "",
     publicUrl: (opts.publicUrl ?? "").replace(/\/+$/, ""),
     kick: () => {},
+    wake: () => {},
+    statements: new Map(),
     limiters: {
       writes: new RateLimiter(lim.writesPerIpPerMinute, 60, now),
       reads: new RateLimiter(lim.readsPerIpPerMinute, 60, now),
@@ -156,6 +183,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
       hintsByIp: new RateLimiter(lim.hintsPerIpPerMinute, 60, now),
       hintsByProposal: new RateLimiter(lim.hintsPerProposalPerHour, 3600, now),
       webhookChanges: new RateLimiter(lim.webhookChangesPerTreasuryPerHour, 3600, now),
+      registrations: new RateLimiter(lim.registrationsPerIpPerHour, 3600, now),
     },
     refreshed: new Map(),
   };

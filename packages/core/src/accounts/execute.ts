@@ -13,6 +13,7 @@ import { freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
 import { type Approval, assembleAuthEntries } from "./approvals.js";
+import { checkSimulatedBalances } from "./balances.js";
 import { type SmartProposal, verifySmartProposal } from "./proposal.js";
 import {
   type EventLike,
@@ -214,12 +215,21 @@ export async function prepareExecution(
     );
   }
   // The enforcing simulation runs the token's code against the live chain: its transfers must still equal the decode.
+  const expected = expectedTransfers(verified.contexts, proposal.account);
   const rec = reconcileTransfers(
-    expectedTransfers(verified.contexts, proposal.account),
+    expected,
     transferEventsOf(sim.events as unknown as readonly EventLike[]),
     proposal.account,
   );
   if (!rec.ok) throw new ReconciliationFailed("execution", rec.mismatches);
+  const bal = await checkSimulatedBalances(
+    server,
+    network.passphrase,
+    sim,
+    expected,
+    proposal.account,
+  );
+  if (!bal.ok) throw new ReconciliationFailed("execution", bal.mismatches);
   const eventBytes = contractEventBytes(sim.events);
   if (eventBytes > EVENT_BYTES_LIMIT) {
     throw new ExecutionRefused(

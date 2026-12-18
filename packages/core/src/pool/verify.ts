@@ -29,7 +29,7 @@ export async function verifyPoolProposal(
   expect: { id?: string; network?: NetworkName; treasury?: string } = {},
 ): Promise<PoolProposal> {
   if (!isRecord(raw)) return tampered("the answer is not a proposal");
-  const { proposal, proof, version, serverTime, ledger } = raw;
+  const { proposal, proof, version, serverTime, ledger, number } = raw;
   if (!isRecord(proposal) || !isRecord(proof))
     return tampered("the proposal or its proof is missing");
   if (!Number.isSafeInteger(version) || (version as number) < 0)
@@ -88,6 +88,8 @@ export async function verifyPoolProposal(
     version: version as number,
     serverTime: serverTime as number,
     ...(Number.isSafeInteger(ledger) ? { ledger: ledger as number } : {}),
+    // The pool's own running number: shown, never signed, never trusted for anything.
+    ...(Number.isSafeInteger(number) && (number as number) > 0 ? { number: number as number } : {}),
   };
 }
 

@@ -1,4 +1,5 @@
 export * from "./accounts/approvals.js";
+export * from "./accounts/balances.js";
 export * from "./accounts/decode.js";
 export * from "./accounts/deploy.js";
 export * from "./accounts/digest.js";
@@ -17,6 +18,7 @@ export * from "./accounts/setup.js";
 export * from "./accounts/signers.js";
 export * from "./accounts/template.js";
 export * from "./accounts/webauthn.js";
+export * from "./books/index.js";
 export * from "./bytes.js";
 export * from "./chain.js";
 export * from "./classic/account.js";

@@ -1,3 +1,5 @@
+import type { Statement } from "../books/statement.js";
+import type { MovementJson } from "../books/types.js";
 import { createRpc, type NetworkConfig, type NetworkName, networkByName } from "../network.js";
 import type { ApprovalSession, ChunkRecord, ProposalStatus } from "../proposals/model.js";
 import { createHorizon } from "../testnet.js";
@@ -5,6 +7,9 @@ import { type ChunkConfirmation, confirmChunk } from "./confirm.js";
 import { verifyPoolProposal } from "./verify.js";
 import {
   type ActionProof,
+  BOOKS_LIMITS,
+  type BookRegisterRequest,
+  type BookStatus,
   type CreateRequest,
   type ExecutionResult,
   POOL_ERROR_STATUS,
@@ -351,6 +356,52 @@ export class PoolClient {
     return { status: 200, text: await res.text(), ...(tag ? { etag: tag } : {}) };
   }
 
+  /** Ask the pool to keep a treasury's books. Open to anyone; the first, earliest start stands. */
+  async registerBook(body: BookRegisterRequest): Promise<{ status: BookStatus; created: boolean }> {
+    const { json, status } = await this.call("POST", "/v1/treasuries", body);
+    if (!isRecord(json) || typeof json.treasury !== "string") {
+      throw new PoolTampered("The pool's books answer is not in the expected format");
+    }
+    return { status: json as unknown as BookStatus, created: status === 201 };
+  }
+
+  /** Where the pool's books of a treasury stand: position, gaps, cross-checks. */
+  async bookStatus(treasury: string): Promise<BookStatus> {
+    const { json } = await this.call("GET", `/v1/treasuries/${treasury}/books`);
+    if (!isRecord(json) || typeof json.treasury !== "string") {
+      throw new PoolTampered("The pool's books answer is not in the expected format");
+    }
+    return json as unknown as BookStatus;
+  }
+
+  /** Every movement the pool holds for a treasury, in order, following the pages. */
+  async movements(treasury: string, asset?: string): Promise<MovementJson[]> {
+    const out: MovementJson[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < 1000; page++) {
+      const q = new URLSearchParams({ limit: String(BOOKS_LIMITS.movementsPerPage) });
+      if (asset) q.set("asset", asset);
+      if (after) q.set("after", after);
+      const { json } = await this.call("GET", `/v1/treasuries/${treasury}/movements?${q}`);
+      if (!isRecord(json) || !Array.isArray(json.items)) {
+        throw new PoolTampered("The pool's movements are not in the expected format");
+      }
+      out.push(...(json.items as MovementJson[]));
+      if (typeof json.next !== "string") return out;
+      after = json.next;
+    }
+    throw new PoolTampered("The pool's movements did not end");
+  }
+
+  /** The pool's own statement of a treasury (a convenience: the CLI also builds its own from the movements). */
+  async statement(treasury: string): Promise<Statement> {
+    const { json } = await this.call("GET", `/v1/treasuries/${treasury}/statement`);
+    if (!isRecord(json) || !Array.isArray(json.assets)) {
+      throw new PoolTampered("The pool's statement is not in the expected format");
+    }
+    return json as unknown as Statement;
+  }
+
   /** The proposals that have a chunk behind this transaction. Summaries; open one with get to verify it. */
   async byTransaction(hash: string): Promise<PoolList> {
     const { json } = await this.call("GET", `/v1/transactions/${hash}`);
@@ -403,3 +454,18 @@ export async function watchProposal(
     });
   }
 }
+
+/**
+ * The hook to give `setupSafeTreasury` so a new treasury is registered with a pool the moment it
+ * exists, from the ledger just before it was created. Registering is never worth stopping a setup for:
+ * the setup notes a failure and the treasury can be registered afterwards.
+ */
+export const registerOnCreation =
+  (client: PoolClient) =>
+  async (info: { account: string; startLedger: number }): Promise<void> => {
+    await client.registerBook({
+      treasury: info.account,
+      fromLedger: info.startLedger,
+      atCreation: true,
+    });
+  };

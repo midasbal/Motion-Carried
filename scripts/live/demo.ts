@@ -41,11 +41,12 @@ const SETS: readonly SetSpec[] = [
   { name: "pool", title: "the signature pool", module: "./pool.js" },
   { name: "cli", title: "the command line", module: "./cli.js" },
   { name: "payouts", title: "payout composer and preflight", module: "./payouts.js" },
+  { name: "books", title: "books and audit packs", module: "./books.js" },
   { name: "artifacts", title: "contract artifacts", module: "./artifacts.js" },
 ];
 
 /** How many accounts of each size the sets above ask for, with room to spare (10,000 XLM from the faucet). */
-const PLAN = { small: 40, standard: 8, medium: 2, large: 2 };
+const PLAN = { small: 50, standard: 9, medium: 2, large: 2 };
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);

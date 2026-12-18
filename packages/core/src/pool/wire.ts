@@ -16,6 +16,10 @@
  *   GET  /v1/treasuries/{address}/webhooks   -> WebhookList       (never a URL or a secret)
  *   POST /v1/treasuries/{address}/webhooks   WebhookRegisterRequest -> WebhookRegistered (201; the secret once)
  *   DELETE /v1/treasuries/{address}/webhooks/{id}   WebhookRemoveRequest -> {removed}
+ *   POST /v1/treasuries                      BookRegisterRequest -> BookStatus (201, or 200 if already kept)
+ *   GET  /v1/treasuries/{address}/books      -> BookStatus        (ETag; where the pool's books of the treasury stand)
+ *   GET  /v1/treasuries/{address}/movements?asset=&after=&limit=  -> MovementPage  (ETag)
+ *   GET  /v1/treasuries/{address}/statement  -> Statement         (proved against the chain at the moment of the request)
  *
  * Events (PoolEvent) are written by the pool whenever a stored proposal changes, one log per treasury,
  * and drive both the feed and the webhooks. Registering or removing a webhook takes a proof from a
@@ -392,3 +396,54 @@ export interface WebhookRegistered {
 export interface WebhookList {
   readonly items: readonly WebhookInfo[];
 }
+
+/** Keep the books of a treasury. Open to anyone, because it only asks the pool to read public data. */
+export interface BookRegisterRequest {
+  readonly treasury: string;
+  /**
+   * The ledger the books begin at. For a treasury just created, a ledger before it existed, with
+   * `atCreation` true so the statement opens at zero. Smart treasuries only: a classic account's
+   * history is read from its creation. The pool keeps the earliest ledger it was ever given.
+   */
+  readonly fromLedger?: number;
+  readonly atCreation?: boolean;
+}
+
+export interface BookCrossCheck {
+  readonly id: "second-rpc" | "effects-vs-events";
+  readonly ok: boolean;
+  readonly text: string;
+  readonly checkedAt: number;
+  readonly fromLedger: number;
+  readonly toLedger: number;
+}
+
+export interface BookStatus {
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly kind: "smart" | "classic";
+  readonly fromLedger: number;
+  readonly atCreation: boolean;
+  readonly registeredAt: number;
+  /** The last ledger the pool has read completely; 0 before the first read. */
+  readonly throughLedger: number;
+  readonly movements: number;
+  readonly gaps: readonly { readonly from: number; readonly to: number; readonly reason: string }[];
+  readonly unknownEffects: readonly string[];
+  readonly startsAtCreation?: boolean;
+  readonly lastSyncAt: number;
+  readonly lastError?: string;
+  readonly crossChecks: readonly BookCrossCheck[];
+  /** Signer and threshold changes of a classic account, from its effects (empty for a smart treasury). */
+  readonly authority: readonly unknown[];
+  readonly version: number;
+  readonly serverTime: number;
+}
+
+export interface MovementPage {
+  readonly items: readonly unknown[];
+  /** Give this as `after` to read the next page; absent on the last one. */
+  readonly next?: string;
+}
+
+export const BOOKS_LIMITS = { movementsPerPage: 1000, movementsPerBook: 100_000 } as const;

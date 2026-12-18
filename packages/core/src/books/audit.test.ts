@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Networks } from "@stellar/stellar-sdk";
+import { loadFixture } from "../fixtures.js";
+import { annotateStatement, buildAuditPack, parseAuditPack, verifyAuditPack } from "./audit.js";
+import { CSV_COLUMNS, csvField, inertCell, statementCsv } from "./csv.js";
+import { readClassicBalances, scanClassicAccount } from "./read.js";
+import { type ChainRecording, replayHorizon } from "./replay.js";
+import { buildStatement, type Statement } from "./statement.js";
+
+const PASS = Networks.TESTNET;
+const rec = loadFixture<ChainRecording & { accounts: Record<string, { label: string }> }>(
+  "books-classic.json",
+) as ChainRecording & { accounts: Record<string, { label: string }> };
+const idOf = (label: string): string =>
+  Object.entries(rec.accounts).find(([, v]) => v.label === label)?.[0] ?? "";
+
+async function statementOf(label: string): Promise<Statement> {
+  const h = replayHorizon(rec);
+  const id = idOf(label);
+  const bal = await readClassicBalances(h, id);
+  const scan = await scanClassicAccount(h, id);
+  return buildStatement({
+    network: "testnet",
+    treasury: id,
+    kind: "classic",
+    movements: scan.movements,
+    opening: { ledger: 0, balances: {}, kind: "creation" },
+    coverage: { fromLedger: 1, throughLedger: scan.throughLedger, gaps: scan.gaps },
+    chain: bal.balances,
+    builtAt: 1_800_000_000,
+  });
+}
+
+test("every cell that could run as a formula is made inert, and nothing else is changed", () => {
+  for (const bad of ["=1+1", "+1", "-1", "@SUM(A1)", "\tx", "\rx", "=cmd|' /C calc'!A0"]) {
+    assert.equal(inertCell(bad), `'${bad}`, JSON.stringify(bad));
+  }
+  for (const fine of ["", "G123", "1.5", "a=b", "x+y", "made outside Motion Carried"]) {
+    assert.equal(inertCell(fine), fine);
+  }
+  assert.equal(csvField('say "hi", ok'), '"say ""hi"", ok"');
+  assert.equal(csvField("=A1,B1"), `"'=A1,B1"`);
+  assert.equal(csvField(undefined), "");
+});
+
+test("the statement CSV has stable columns, one row per movement, and an injected note stays inert", async () => {
+  const st = await statementOf("A");
+  const annotated = annotateStatement(st, [], new Map());
+  const csv = statementCsv(annotated);
+  const lines = csv.trimEnd().split("\n");
+  assert.equal(lines[0], CSV_COLUMNS.join(","));
+  const moves = st.assets.reduce((n, a) => n + a.lines.length, 0);
+  assert.equal(lines.length, moves + 1);
+  assert.ok(lines.some((l) => l.endsWith("made outside Motion Carried")));
+  // An approver note an attacker could influence must not become a formula.
+  const evil: Statement = {
+    ...annotated,
+    assets: annotated.assets.map((a, i) =>
+      i === 0 && a.lines[0]
+        ? {
+            ...a,
+            lines: [
+              { ...a.lines[0], approversNote: '=HYPERLINK("http://x")' },
+              ...a.lines.slice(1),
+            ],
+          }
+        : a,
+    ),
+  };
+  assert.match(statementCsv(evil), /"'=HYPERLINK\(""http:\/\/x""\)"/);
+  for (const row of statementCsv(evil).split("\n").slice(1)) {
+    for (const cell of row.split(",")) assert.ok(!/^[=+@]/.test(cell), cell);
+  }
+});
+
+test("an audit pack round trips, is re-checked against the chain, and fails when it or the chain disagrees", async () => {
+  const st = await statementOf("B");
+  const pack = buildAuditPack({
+    statement: annotateStatement(st, [], new Map()),
+    provenance: [],
+    proposals: [],
+    createdAt: 1_800_000_000,
+  });
+  const text = JSON.stringify(pack);
+  const back = parseAuditPack(text);
+  const deps = {
+    horizon: replayHorizon(rec),
+    passphrase: PASS,
+    verifiers: { ed25519: [], webauthn: [] },
+  };
+  const ok = await verifyAuditPack(back, deps);
+  const by = (v: typeof ok, id: string) => v.checks.find((c) => c.id === id)?.status;
+  assert.equal(ok.ok, true, JSON.stringify(ok.checks));
+  assert.equal(by(ok, "pack-unchanged"), "holds");
+  assert.equal(by(ok, "arithmetic"), "holds");
+  assert.equal(by(ok, "movements"), "holds");
+  assert.equal(by(ok, "balance-now"), "holds");
+  assert.equal(
+    by(ok, "provenance"),
+    "cannot-check",
+    "a pack with no approvers says so instead of passing",
+  );
+
+  // Edit a line: the digest, the arithmetic and the movements all notice.
+  const edited = JSON.parse(text) as typeof pack;
+  const line = edited.statement.assets[0]?.lines[0];
+  assert.ok(line);
+  (line.movement as { delta: string }).delta = "1";
+  const bad = await verifyAuditPack(edited, deps);
+  assert.equal(bad.ok, false);
+  assert.equal(by(bad, "pack-unchanged"), "failed");
+  assert.equal(by(bad, "movements"), "failed");
+
+  // The chain moves on: a payment after the pack still follows from the pack's closing balance.
+  const later = JSON.parse(JSON.stringify(rec)) as typeof rec;
+  const acct = later.accounts[idOf("B")];
+  assert.ok(acct);
+  assert.deepEqual(
+    (await verifyAuditPack(back, { ...deps, horizon: replayHorizon(later) })).ok,
+    true,
+  );
+  // A balance that no movement explains is a failure, not a pass.
+  const nat = acct.balances.find((b) => b.asset_type === "native");
+  assert.ok(nat);
+  (nat as { balance: string }).balance = "1.0000000";
+  const drift = await verifyAuditPack(back, { ...deps, horizon: replayHorizon(later) });
+  assert.equal(by(drift, "balance-now"), "failed");
+});
+
+test("a file that is not a pack is refused plainly", () => {
+  assert.throws(() => parseAuditPack("nope"), /not JSON/);
+  assert.throws(() => parseAuditPack("{}"), /not an audit pack/);
+});

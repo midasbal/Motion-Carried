@@ -44,6 +44,7 @@
     "demo": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/demo.js",
     "live:cli": "tsc -b && node scripts/dist/live/cli.js",
     "live:payouts": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/payouts.js",
+    "live:books": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/books.js",
     "live:artifacts": "tsc -b && node scripts/dist/live/artifacts.js"
   },
   "devDependencies": {

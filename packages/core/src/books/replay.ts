@@ -1,0 +1,105 @@
+import type { HorizonEffect, HorizonTransaction } from "./effects.js";
+import type { RpcEvent } from "./events.js";
+import type { HorizonAccountBalance, JsonGet, JsonRpc } from "./read.js";
+import { NotFound } from "./read.js";
+
+/** A recording of what Horizon and the RPC said about some accounts, for tests that run offline. */
+export interface ChainRecording {
+  readonly tip: { readonly latest: number; readonly elder: number };
+  readonly accounts: Readonly<
+    Record<
+      string,
+      {
+        readonly effects: readonly HorizonEffect[];
+        readonly transactions: readonly HorizonTransaction[];
+        readonly balances: readonly HorizonAccountBalance[];
+        readonly last_modified_ledger: number;
+        readonly events: readonly RpcEvent[];
+      }
+    >
+  >;
+  readonly operations: Readonly<Record<string, { readonly transaction_hash: string }>>;
+}
+
+const order = (token: string): [bigint, bigint] => {
+  const [a = "0", b = "0"] = token.split("-");
+  return [BigInt(a), BigInt(b)];
+};
+const after = (token: string, cursor: string): boolean => {
+  const [a, b] = order(token);
+  const [c, d] = order(cursor);
+  return a > c || (a === c && b > d);
+};
+
+/** Horizon answering from a recording: paging by cursor, as the real one does. */
+export function replayHorizon(rec: ChainRecording, tip = rec.tip.latest): JsonGet {
+  return {
+    url: "replay://horizon",
+    async get<T>(path: string): Promise<T> {
+      const url = new URL(path, "http://h.invalid");
+      const p = url.pathname.replace(/\/+$/, "");
+      if (p === "") {
+        return { history_latest_ledger: tip, history_elder_ledger: rec.tip.elder } as T;
+      }
+      const m = /^\/accounts\/([^/]+)(?:\/(effects|transactions))?$/.exec(p);
+      if (m) {
+        const acct = rec.accounts[m[1] ?? ""];
+        if (!acct) throw new NotFound(path);
+        if (!m[2]) {
+          return { balances: acct.balances, last_modified_ledger: acct.last_modified_ledger } as T;
+        }
+        const cursor = url.searchParams.get("cursor");
+        const limit = Number(url.searchParams.get("limit") ?? 10);
+        const all: { paging_token: string }[] = [
+          ...(m[2] === "effects" ? acct.effects : acct.transactions),
+        ];
+        const rest = cursor ? all.filter((r) => after(r.paging_token, cursor)) : all;
+        return { _embedded: { records: rest.slice(0, limit) } } as T;
+      }
+      const op = /^\/operations\/(\d+)$/.exec(p);
+      if (op) {
+        const hit = rec.operations[op[1] ?? ""];
+        if (!hit) throw new NotFound(path);
+        return hit as T;
+      }
+      throw new NotFound(path);
+    },
+  };
+}
+
+/** The RPC answering `getHealth` and `getEvents` from a recording, filtered by topic position. */
+export function replayRpc(
+  events: readonly RpcEvent[],
+  health: { latestLedger: number; oldestLedger: number },
+  pageSize = 200,
+): JsonRpc {
+  return {
+    url: "replay://rpc",
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "getHealth") return { status: "healthy", ...health } as T;
+      if (method === "getEvents") {
+        const p = params as {
+          startLedger?: number;
+          pagination?: { cursor?: string; limit?: number };
+        };
+        const limit = Math.min(p.pagination?.limit ?? pageSize, pageSize);
+        const cursor = p.pagination?.cursor;
+        const start = p.startLedger ?? 0;
+        const rest = events
+          .filter(
+            (e) =>
+              e.ledger >= start && (!cursor || after(e.id, cursor.replace(/-4294967295$/, ""))),
+          )
+          .sort((a, b) => (a.id < b.id ? -1 : 1));
+        const page = rest.slice(0, limit);
+        const last = page[page.length - 1];
+        const next =
+          rest.length > limit && last
+            ? last.id
+            : `${(BigInt(health.latestLedger) << 32n).toString().padStart(19, "0")}-4294967295`;
+        return { events: page, cursor: next, latestLedger: health.latestLedger } as T;
+      }
+      throw new Error(`replay RPC does not answer ${method}`);
+    },
+  };
+}

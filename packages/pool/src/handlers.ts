@@ -7,9 +7,11 @@ import {
   type RequestContext,
 } from "./context.js";
 import { type DeliverResult, makeDeliverer } from "./deliver.js";
+import { type IndexResult, makeIndexer } from "./index-books.js";
 import { clientAddress, fail, reply, withCors } from "./respond.js";
 import { cancel, withdraw } from "./routes/actions.js";
 import { approvals } from "./routes/approvals.js";
+import { bookStatus, movements, registerBook, statement } from "./routes/books.js";
 import { create } from "./routes/create.js";
 import { executions } from "./routes/executions.js";
 import { feed } from "./routes/feed.js";
@@ -25,6 +27,7 @@ export {
   type RuntimeLimits,
 } from "./context.js";
 export type { DeliverResult } from "./deliver.js";
+export type { IndexResult } from "./index-books.js";
 export type { SweepResult } from "./sweep.js";
 
 export interface Pool {
@@ -33,6 +36,8 @@ export interface Pool {
   sweep(): Promise<SweepResult>;
   /** Send the webhook deliveries that are due. Never overlaps itself. */
   deliver(): Promise<DeliverResult>;
+  /** Bring the books of the treasuries that have waited longest up to date. Never overlaps itself. */
+  index(): Promise<IndexResult>;
 }
 
 /**
@@ -57,6 +62,14 @@ export function createPool(opts: PoolOptions): Pool {
     if (path === "/v1/proposals") {
       if (req.method === "POST") return create(ctx, req);
       if (req.method === "GET") return list(ctx, req, url);
+    }
+    if (path === "/v1/treasuries" && req.method === "POST") return registerBook(ctx, req, ip);
+    const bk = /^\/v1\/treasuries\/([^/]+)\/(books|movements|statement)$/.exec(path);
+    if (bk && req.method === "GET") {
+      const address = bk[1] ?? "";
+      if (bk[2] === "books") return bookStatus(ctx, req, address);
+      if (bk[2] === "movements") return movements(ctx, req, address, url);
+      return statement(ctx, req, address);
     }
     const tr = /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
     if (tr) {
@@ -140,5 +153,18 @@ export function createPool(opts: PoolOptions): Pool {
     soon.unref();
   };
 
-  return { handle, sweep: makeSweep(ctx), deliver };
+  const index = makeIndexer(ctx);
+  let indexSoon: ReturnType<typeof setTimeout> | undefined;
+  ctx.wake = () => {
+    if (opts.autoDeliver === false || indexSoon !== undefined || !ctx.books) return;
+    indexSoon = setTimeout(() => {
+      indexSoon = undefined;
+      index().catch((e: unknown) =>
+        console.error("indexing failed:", e instanceof Error ? e.message : String(e)),
+      );
+    }, 200);
+    indexSoon.unref();
+  };
+
+  return { handle, sweep: makeSweep(ctx), deliver, index };
 }

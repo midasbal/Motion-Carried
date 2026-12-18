@@ -1,0 +1,2302 @@
+{
+  "network": "testnet",
+  "tip": { "latest": 6320065, "elder": 128 },
+  "accounts": {
+    "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4": {
+      "label": "A",
+      "effects": [
+        {
+          "id": "0027143806763692033-0000000001",
+          "paging_token": "27143806763692033-1",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_created",
+          "type_i": 0,
+          "created_at": "2026-12-18T19:46:45Z",
+          "starting_balance": "10000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143806763692033"
+            }
+          }
+        },
+        {
+          "id": "0027143806763692033-0000000003",
+          "paging_token": "27143806763692033-3",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "signer_created",
+          "type_i": 10,
+          "created_at": "2026-12-18T19:46:45Z",
+          "weight": 1,
+          "public_key": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "key": "",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143806763692033"
+            }
+          }
+        },
+        {
+          "id": "0027143823943561217-0000000001",
+          "paging_token": "27143823943561217-1",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "trustline_created",
+          "type_i": 20,
+          "created_at": "2026-12-18T19:47:05Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "limit": "922337203685.4775807",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143823943561217"
+            }
+          }
+        },
+        {
+          "id": "0027143849713344513-0000000001",
+          "paging_token": "27143849713344513-1",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:47:35Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143849713344513"
+            }
+          }
+        },
+        {
+          "id": "0027143858303291393-0000000002",
+          "paging_token": "27143858303291393-2",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:47:45Z",
+          "asset_type": "native",
+          "amount": "10.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143858303291393"
+            }
+          }
+        },
+        {
+          "id": "0027143862598258689-0000000002",
+          "paging_token": "27143862598258689-2",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:47:50Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "5.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143862598258689"
+            }
+          }
+        },
+        {
+          "id": "0027143871188185089-0000000002",
+          "paging_token": "27143871188185089-2",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:48:00Z",
+          "asset_type": "native",
+          "amount": "20.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143871188185089"
+            }
+          }
+        },
+        {
+          "id": "0027143871188185089-0000000003",
+          "paging_token": "27143871188185089-3",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "trade",
+          "type_i": 33,
+          "created_at": "2026-12-18T19:48:00Z",
+          "seller": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "offer_id": "1364117",
+          "sold_amount": "20.0000000",
+          "sold_asset_type": "native",
+          "bought_amount": "20.0000000",
+          "bought_asset_type": "credit_alphanum4",
+          "bought_asset_code": "USD",
+          "bought_asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143871188185089"
+            }
+          }
+        },
+        {
+          "id": "0027143875483172865-0000000001",
+          "paging_token": "27143875483172865-1",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "trade",
+          "type_i": 33,
+          "created_at": "2026-12-18T19:48:05Z",
+          "seller": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "offer_id": "1364117",
+          "sold_amount": "10.0000000",
+          "sold_asset_type": "native",
+          "bought_amount": "10.0000000",
+          "bought_asset_type": "credit_alphanum4",
+          "bought_asset_code": "USD",
+          "bought_asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143875483172865"
+            }
+          }
+        },
+        {
+          "id": "0027143879778136065-0000000001",
+          "paging_token": "27143879778136065-1",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "claimable_balance_created",
+          "type_i": 50,
+          "created_at": "2026-12-18T19:48:10Z",
+          "asset": "native",
+          "balance_id": "00000000229eab1702669d948279c3726c2b8b3408d875a21948a8bd1aa5055539c200af",
+          "amount": "3.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143879778136065"
+            }
+          }
+        },
+        {
+          "id": "0027143879778136065-0000000003",
+          "paging_token": "27143879778136065-3",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:48:10Z",
+          "asset_type": "native",
+          "amount": "3.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143879778136065"
+            }
+          }
+        },
+        {
+          "id": "0027143879778136065-0000000004",
+          "paging_token": "27143879778136065-4",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "claimable_balance_sponsorship_created",
+          "type_i": 69,
+          "created_at": "2026-12-18T19:48:10Z",
+          "balance_id": "00000000229eab1702669d948279c3726c2b8b3408d875a21948a8bd1aa5055539c200af",
+          "sponsor": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143879778136065"
+            }
+          }
+        },
+        {
+          "id": "0027143901252947969-0000000002",
+          "paging_token": "27143901252947969-2",
+          "account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:48:35Z",
+          "asset_type": "native",
+          "amount": "5.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143901252947969"
+            }
+          }
+        }
+      ],
+      "transactions": [
+        {
+          "hash": "e3e3d937365d62c6132b331c01da29565bc26f2ababcb5831b6411328ea000f6",
+          "paging_token": "27143806763692032",
+          "successful": true,
+          "ledger": 6319910,
+          "created_at": "2026-12-18T19:46:45Z",
+          "fee_account": "GD2RZRIHC3ZLVYNZ2U26CVTA6ZAQN7CW5CNXWBHCXG24S5IICY4VE7AR",
+          "fee_charged": "100",
+          "source_account": "GD2RZRIHC3ZLVYNZ2U26CVTA6ZAQN7CW5CNXWBHCXG24S5IICY4VE7AR"
+        },
+        {
+          "hash": "778842f30ba8dc3d7ab34dbeff2a18f71a33247136fe8e508ffa72cbaabf9b73",
+          "paging_token": "27143823943561216",
+          "successful": true,
+          "ledger": 6319914,
+          "created_at": "2026-12-18T19:47:05Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "215fba0f02e3783c8df733ceba8048cda049cb5cabeb8fa3b3aa4bc5b764d184",
+          "paging_token": "27143836828438528",
+          "successful": true,
+          "ledger": 6319917,
+          "created_at": "2026-12-18T19:47:20Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "899a8daa5f2b65863a20f39c1eb76fb9c8fdef36d20f4fd8906afec33700b984",
+          "paging_token": "27143849713344512",
+          "successful": true,
+          "ledger": 6319920,
+          "created_at": "2026-12-18T19:47:35Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "03426d64add84a7c83a0eb30788e64e469e92c68096f59290c3baf4f46cd2e50",
+          "paging_token": "27143858303291392",
+          "successful": true,
+          "ledger": 6319922,
+          "created_at": "2026-12-18T19:47:45Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "54eaed7ffb54a1bb7ccd8175667b7cf3c79e15fc5589191f47169d8b5cd14720",
+          "paging_token": "27143862598258688",
+          "successful": true,
+          "ledger": 6319923,
+          "created_at": "2026-12-18T19:47:50Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "paging_token": "27143871188185088",
+          "successful": true,
+          "ledger": 6319925,
+          "created_at": "2026-12-18T19:48:00Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "paging_token": "27143875483172864",
+          "successful": true,
+          "ledger": 6319926,
+          "created_at": "2026-12-18T19:48:05Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "22b3aed576b2b53de00e97a609b522becb1d503002a8f6b144a64c80a9b53bf3",
+          "paging_token": "27143879778136064",
+          "successful": true,
+          "ledger": 6319927,
+          "created_at": "2026-12-18T19:48:10Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "7ca5462ccea724a98da3b815b3ec3494aaeef0e0c66c950da8c96edeae6f4c17",
+          "paging_token": "27143896957997056",
+          "successful": true,
+          "ledger": 6319931,
+          "created_at": "2026-12-18T19:48:30Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "300",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "57c4cef1edfc1c621a811e8e3e1fe94f4b04b6eba2dc80ed1b7a57034904f236",
+          "paging_token": "27143901252947968",
+          "successful": true,
+          "ledger": 6319932,
+          "created_at": "2026-12-18T19:48:35Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        }
+      ],
+      "balances": [
+        {
+          "balance": "1005.0000000",
+          "limit": "922337203685.4775807",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "last_modified_ledger": 6319926,
+          "is_authorized": true,
+          "is_authorized_to_maintain_liabilities": true,
+          "is_clawback_enabled": true,
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "balance": "9951.9999000",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "asset_type": "native"
+        }
+      ],
+      "last_modified_ledger": 6319932,
+      "events": [
+        {
+          "type": "contract",
+          "ledger": 6319910,
+          "ledgerClosedAt": "2026-12-18T19:46:45Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143806763692032-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 7,
+          "txHash": "e3e3d937365d62c6132b331c01da29565bc26f2ababcb5831b6411328ea000f6",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAEH3Rayw4M0iCLoEe96rPFNGYim8AVHJU0z4ebYZW4Jw=",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAF0h26AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319914,
+          "ledgerClosedAt": "2026-12-18T19:47:05Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143823943532544-0000000006",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "778842f30ba8dc3d7ab34dbeff2a18f71a33247136fe8e508ffa72cbaabf9b73",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319917,
+          "ledgerClosedAt": "2026-12-18T19:47:20Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143836828438528-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "215fba0f02e3783c8df733ceba8048cda049cb5cabeb8fa3b3aa4bc5b764d184",
+          "topic": [
+            "AAAADwAAAA5zZXRfYXV0aG9yaXplZAAA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAAAAAAAAE="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319920,
+          "ledgerClosedAt": "2026-12-18T19:47:35Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143849713344512-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 2,
+          "txHash": "899a8daa5f2b65863a20f39c1eb76fb9c8fdef36d20f4fd8906afec33700b984",
+          "topic": [
+            "AAAADwAAAARtaW50",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAlQL5AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319922,
+          "ledgerClosedAt": "2026-12-18T19:47:45Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143858303270912-0000000004",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "03426d64add84a7c83a0eb30788e64e469e92c68096f59290c3baf4f46cd2e50",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319922,
+          "ledgerClosedAt": "2026-12-18T19:47:45Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143858303291392-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 5,
+          "txHash": "03426d64add84a7c83a0eb30788e64e469e92c68096f59290c3baf4f46cd2e50",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319923,
+          "ledgerClosedAt": "2026-12-18T19:47:50Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143862598238208-0000000004",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "54eaed7ffb54a1bb7ccd8175667b7cf3c79e15fc5589191f47169d8b5cd14720",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319923,
+          "ledgerClosedAt": "2026-12-18T19:47:50Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143862598258688-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 5,
+          "txHash": "54eaed7ffb54a1bb7ccd8175667b7cf3c79e15fc5589191f47169d8b5cd14720",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68IA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143871188172800-0000000002",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143871188185088-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAvrwgA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143871188185088-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAvrwgA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143871188185088-0000000002",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAVqm6dNPS3xl0tx9kvQH2KFBStXbFiewiahgr93rDjgk=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAvrwgA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319926,
+          "ledgerClosedAt": "2026-12-18T19:48:05Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143875483140096-0000000007",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319926,
+          "ledgerClosedAt": "2026-12-18T19:48:05Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143875483172864-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 8,
+          "txHash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319926,
+          "ledgerClosedAt": "2026-12-18T19:48:05Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143875483172864-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 8,
+          "txHash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319927,
+          "ledgerClosedAt": "2026-12-18T19:48:10Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143879778107392-0000000006",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "22b3aed576b2b53de00e97a609b522becb1d503002a8f6b144a64c80a9b53bf3",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319927,
+          "ledgerClosedAt": "2026-12-18T19:48:10Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143879778136064-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 7,
+          "txHash": "22b3aed576b2b53de00e97a609b522becb1d503002a8f6b144a64c80a9b53bf3",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAMAAAAAIp6rFwJmnZSCecNybCuLNAjYdaIZSKi9GqUFVTnCAK8=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAHJw4A="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319931,
+          "ledgerClosedAt": "2026-12-18T19:48:30Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143896957976576-0000000004",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "7ca5462ccea724a98da3b815b3ec3494aaeef0e0c66c950da8c96edeae6f4c17",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAASw="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319932,
+          "ledgerClosedAt": "2026-12-18T19:48:35Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143901252943872-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "57c4cef1edfc1c621a811e8e3e1fe94f4b04b6eba2dc80ed1b7a57034904f236",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319932,
+          "ledgerClosedAt": "2026-12-18T19:48:35Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143901252947968-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "57c4cef1edfc1c621a811e8e3e1fe94f4b04b6eba2dc80ed1b7a57034904f236",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAA0UIeqQykZkVAhoRu5+3dhXbsX5UrfkXlkT7Waf0TTDs=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68IA="
+        }
+      ]
+    },
+    "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH": {
+      "label": "B",
+      "effects": [
+        {
+          "id": "0027143811058655233-0000000001",
+          "paging_token": "27143811058655233-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_created",
+          "type_i": 0,
+          "created_at": "2026-12-18T19:46:50Z",
+          "starting_balance": "10000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143811058655233"
+            }
+          }
+        },
+        {
+          "id": "0027143811058655233-0000000003",
+          "paging_token": "27143811058655233-3",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "signer_created",
+          "type_i": 10,
+          "created_at": "2026-12-18T19:46:50Z",
+          "weight": 1,
+          "public_key": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "key": "",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143811058655233"
+            }
+          }
+        },
+        {
+          "id": "0027143828238512129-0000000001",
+          "paging_token": "27143828238512129-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "trustline_created",
+          "type_i": 20,
+          "created_at": "2026-12-18T19:47:10Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "limit": "922337203685.4775807",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143828238512129"
+            }
+          }
+        },
+        {
+          "id": "0027143854008307713-0000000001",
+          "paging_token": "27143854008307713-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:47:40Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143854008307713"
+            }
+          }
+        },
+        {
+          "id": "0027143858303291393-0000000001",
+          "paging_token": "27143858303291393-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:47:45Z",
+          "asset_type": "native",
+          "amount": "10.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143858303291393"
+            }
+          }
+        },
+        {
+          "id": "0027143862598258689-0000000001",
+          "paging_token": "27143862598258689-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:47:50Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "5.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143862598258689"
+            }
+          }
+        },
+        {
+          "id": "0027143871188185089-0000000004",
+          "paging_token": "27143871188185089-4",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "trade",
+          "type_i": 33,
+          "created_at": "2026-12-18T19:48:00Z",
+          "seller": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "offer_id": "1364117",
+          "sold_amount": "20.0000000",
+          "sold_asset_type": "credit_alphanum4",
+          "sold_asset_code": "USD",
+          "sold_asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "bought_amount": "20.0000000",
+          "bought_asset_type": "native",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143871188185089"
+            }
+          }
+        },
+        {
+          "id": "0027143875483172865-0000000002",
+          "paging_token": "27143875483172865-2",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "trade",
+          "type_i": 33,
+          "created_at": "2026-12-18T19:48:05Z",
+          "seller": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "offer_id": "1364117",
+          "sold_amount": "10.0000000",
+          "sold_asset_type": "credit_alphanum4",
+          "sold_asset_code": "USD",
+          "sold_asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "bought_amount": "10.0000000",
+          "bought_asset_type": "native",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143875483172865"
+            }
+          }
+        },
+        {
+          "id": "0027143879778136065-0000000002",
+          "paging_token": "27143879778136065-2",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "claimable_balance_claimant_created",
+          "type_i": 51,
+          "created_at": "2026-12-18T19:48:10Z",
+          "asset": "native",
+          "balance_id": "00000000229eab1702669d948279c3726c2b8b3408d875a21948a8bd1aa5055539c200af",
+          "amount": "3.0000000",
+          "predicate": { "unconditional": true },
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143879778136065"
+            }
+          }
+        },
+        {
+          "id": "0027143884073091073-0000000001",
+          "paging_token": "27143884073091073-1",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "claimable_balance_claimed",
+          "type_i": 52,
+          "created_at": "2026-12-18T19:48:15Z",
+          "asset": "native",
+          "balance_id": "00000000229eab1702669d948279c3726c2b8b3408d875a21948a8bd1aa5055539c200af",
+          "amount": "3.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143884073091073"
+            }
+          }
+        },
+        {
+          "id": "0027143884073091073-0000000002",
+          "paging_token": "27143884073091073-2",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:48:15Z",
+          "asset_type": "native",
+          "amount": "3.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143884073091073"
+            }
+          }
+        },
+        {
+          "id": "0027143884073091073-0000000003",
+          "paging_token": "27143884073091073-3",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "claimable_balance_sponsorship_removed",
+          "type_i": 71,
+          "created_at": "2026-12-18T19:48:15Z",
+          "balance_id": "00000000229eab1702669d948279c3726c2b8b3408d875a21948a8bd1aa5055539c200af",
+          "former_sponsor": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143884073091073"
+            }
+          }
+        },
+        {
+          "id": "0027143888368078849-0000000002",
+          "paging_token": "27143888368078849-2",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:48:20Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143888368078849"
+            }
+          }
+        },
+        {
+          "id": "0027143905547935745-0000000002",
+          "paging_token": "27143905547935745-2",
+          "account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:48:40Z",
+          "asset_type": "native",
+          "amount": "4.9999900",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143905547935745"
+            }
+          }
+        }
+      ],
+      "transactions": [
+        {
+          "hash": "6ac8f3aef5d9d57a3bf66f3ca4b8f330d5e41bacaffc43bec9d831af1d745052",
+          "paging_token": "27143811058655232",
+          "successful": true,
+          "ledger": 6319911,
+          "created_at": "2026-12-18T19:46:50Z",
+          "fee_account": "GADX6PTAQG4JOTH2U47KKIDHGMS5I5I543VJUT3ZI4FX7OPGNSSK2H7O",
+          "fee_charged": "100",
+          "source_account": "GADX6PTAQG4JOTH2U47KKIDHGMS5I5I543VJUT3ZI4FX7OPGNSSK2H7O"
+        },
+        {
+          "hash": "846cab56a0734a7cacfba76e197f0d9e00a9c339449ecf62a5ce5631cc17c7c2",
+          "paging_token": "27143828238512128",
+          "successful": true,
+          "ledger": 6319915,
+          "created_at": "2026-12-18T19:47:10Z",
+          "fee_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "fee_charged": "100",
+          "source_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH"
+        },
+        {
+          "hash": "17869528de518fe79c65a0678a8eeb36f7edae95e57a8e0e4cd2a93c6c75f806",
+          "paging_token": "27143841123405824",
+          "successful": true,
+          "ledger": 6319918,
+          "created_at": "2026-12-18T19:47:25Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "e785671a8f4485b3f936c86e50cfb9bb88ecad8d1462d1bbf2d239299d225a44",
+          "paging_token": "27143854008307712",
+          "successful": true,
+          "ledger": 6319921,
+          "created_at": "2026-12-18T19:47:40Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "03426d64add84a7c83a0eb30788e64e469e92c68096f59290c3baf4f46cd2e50",
+          "paging_token": "27143858303291392",
+          "successful": true,
+          "ledger": 6319922,
+          "created_at": "2026-12-18T19:47:45Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "54eaed7ffb54a1bb7ccd8175667b7cf3c79e15fc5589191f47169d8b5cd14720",
+          "paging_token": "27143862598258688",
+          "successful": true,
+          "ledger": 6319923,
+          "created_at": "2026-12-18T19:47:50Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "4d138ce99212b959a821b8a35e57a1889be4e19fc8560793cb38a3fac572bbdb",
+          "paging_token": "27143866893230080",
+          "successful": true,
+          "ledger": 6319924,
+          "created_at": "2026-12-18T19:47:55Z",
+          "fee_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "fee_charged": "100",
+          "source_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH"
+        },
+        {
+          "hash": "22b3aed576b2b53de00e97a609b522becb1d503002a8f6b144a64c80a9b53bf3",
+          "paging_token": "27143879778136064",
+          "successful": true,
+          "ledger": 6319927,
+          "created_at": "2026-12-18T19:48:10Z",
+          "fee_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "fee_charged": "100",
+          "source_account": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4"
+        },
+        {
+          "hash": "bfd8b6c58b79be18317b692986f649359deb2bc0c4006de08edc0bca91d096fc",
+          "paging_token": "27143884073091072",
+          "successful": true,
+          "ledger": 6319928,
+          "created_at": "2026-12-18T19:48:15Z",
+          "fee_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "fee_charged": "100",
+          "source_account": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH"
+        },
+        {
+          "hash": "094e3b6014ffa9ba437116cf3fd49ced530a6274b908de35f697abc97a72f113",
+          "paging_token": "27143888368078848",
+          "successful": true,
+          "ledger": 6319929,
+          "created_at": "2026-12-18T19:48:20Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "5887817e519e5590e7ece05a024561ee9bcba774c14c7c5f6c344adfbb71fdcd",
+          "paging_token": "27143905547935744",
+          "successful": true,
+          "ledger": 6319933,
+          "created_at": "2026-12-18T19:48:40Z",
+          "fee_account": "GDIUEHVJBSSGMRKAQ2CG5Z7N3WCXN3C7SUVX4RPFSE7NM2P5CNGDWHXX",
+          "fee_charged": "100",
+          "source_account": "GDIUEHVJBSSGMRKAQ2CG5Z7N3WCXN3C7SUVX4RPFSE7NM2P5CNGDWHXX"
+        }
+      ],
+      "balances": [
+        {
+          "balance": "974.0000000",
+          "limit": "922337203685.4775807",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "70.0000000",
+          "last_modified_ledger": 6319929,
+          "is_authorized": true,
+          "is_authorized_to_maintain_liabilities": true,
+          "is_clawback_enabled": true,
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "balance": "10047.9999600",
+          "buying_liabilities": "70.0000000",
+          "selling_liabilities": "0.0000000",
+          "asset_type": "native"
+        }
+      ],
+      "last_modified_ledger": 6319933,
+      "events": [
+        {
+          "type": "contract",
+          "ledger": 6319911,
+          "ledgerClosedAt": "2026-12-18T19:46:50Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143811058655232-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 6,
+          "txHash": "6ac8f3aef5d9d57a3bf66f3ca4b8f330d5e41bacaffc43bec9d831af1d745052",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAEH3Rayw4M0iCLoEe96rPFNGYim8AVHJU0z4ebYZW4Jw=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAF0h26AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319915,
+          "ledgerClosedAt": "2026-12-18T19:47:10Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143828238499840-0000000002",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "846cab56a0734a7cacfba76e197f0d9e00a9c339449ecf62a5ce5631cc17c7c2",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319918,
+          "ledgerClosedAt": "2026-12-18T19:47:25Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143841123405824-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "17869528de518fe79c65a0678a8eeb36f7edae95e57a8e0e4cd2a93c6c75f806",
+          "topic": [
+            "AAAADwAAAA5zZXRfYXV0aG9yaXplZAAA",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAAAAAAAAE="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319921,
+          "ledgerClosedAt": "2026-12-18T19:47:40Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143854008307712-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "e785671a8f4485b3f936c86e50cfb9bb88ecad8d1462d1bbf2d239299d225a44",
+          "topic": [
+            "AAAADwAAAARtaW50",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAlQL5AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319922,
+          "ledgerClosedAt": "2026-12-18T19:47:45Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143858303291392-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 5,
+          "txHash": "03426d64add84a7c83a0eb30788e64e469e92c68096f59290c3baf4f46cd2e50",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319923,
+          "ledgerClosedAt": "2026-12-18T19:47:50Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143862598258688-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 5,
+          "txHash": "54eaed7ffb54a1bb7ccd8175667b7cf3c79e15fc5589191f47169d8b5cd14720",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68IA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319924,
+          "ledgerClosedAt": "2026-12-18T19:47:55Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143866893205504-0000000005",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "4d138ce99212b959a821b8a35e57a1889be4e19fc8560793cb38a3fac572bbdb",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143871188185088-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAvrwgA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319925,
+          "ledgerClosedAt": "2026-12-18T19:48:00Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143871188185088-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAvrwgA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319926,
+          "ledgerClosedAt": "2026-12-18T19:48:05Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143875483172864-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 8,
+          "txHash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319926,
+          "ledgerClosedAt": "2026-12-18T19:48:05Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143875483172864-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 8,
+          "txHash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAAEgAAAAAAAAAA+F76M4y46BGgXfDLZAJjHFmSasyOzbsIjoqn8CMU1/s=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319928,
+          "ledgerClosedAt": "2026-12-18T19:48:15Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143884073074688-0000000003",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "bfd8b6c58b79be18317b692986f649359deb2bc0c4006de08edc0bca91d096fc",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319928,
+          "ledgerClosedAt": "2026-12-18T19:48:15Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143884073091072-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 4,
+          "txHash": "bfd8b6c58b79be18317b692986f649359deb2bc0c4006de08edc0bca91d096fc",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAMAAAAAIp6rFwJmnZSCecNybCuLNAjYdaIZSKi9GqUFVTnCAK8=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAHJw4A="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319929,
+          "ledgerClosedAt": "2026-12-18T19:48:20Z",
+          "contractId": "CBFUTDH3QIKKOFLZBAC7ETGSD4EBHHV2ZLB2FQO6MEL5TJYX33UBDHAK",
+          "id": "0027143888368078848-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 9,
+          "txHash": "094e3b6014ffa9ba437116cf3fd49ced530a6274b908de35f697abc97a72f113",
+          "topic": [
+            "AAAADwAAAAhjbGF3YmFjaw==",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAADxVU0Q6R0NMSkg3QlFQVkxQV1RTQkZVR0ZOQVRVUEoyRlNJVlpJWVE2NU83TFVOV0xaQ0RPNzJVQlZENzc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAACYloA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319933,
+          "ledgerClosedAt": "2026-12-18T19:48:40Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143905547935744-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 6,
+          "txHash": "5887817e519e5590e7ece05a024561ee9bcba774c14c7c5f6c344adfbb71fdcd",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAA0UIeqQykZkVAhoRu5+3dhXbsX5UrfkXlkT7Waf0TTDs=",
+            "AAAAEgAAAAAAAAAAZlm2eLDGHGne4QkgAVWiZo/SU3U8mvphldXUUnKu+uY=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68Bw="
+        }
+      ]
+    },
+    "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC": {
+      "label": "C2",
+      "effects": [
+        {
+          "id": "0027143944202649601-0000000001",
+          "paging_token": "27143944202649601-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "account_created",
+          "type_i": 0,
+          "created_at": "2026-12-18T19:49:25Z",
+          "starting_balance": "10000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143944202649601"
+            }
+          }
+        },
+        {
+          "id": "0027143944202649601-0000000003",
+          "paging_token": "27143944202649601-3",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "signer_created",
+          "type_i": 10,
+          "created_at": "2026-12-18T19:49:25Z",
+          "weight": 1,
+          "public_key": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "key": "",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143944202649601"
+            }
+          }
+        },
+        {
+          "id": "0027143952792580097-0000000001",
+          "paging_token": "27143952792580097-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "trustline_created",
+          "type_i": 20,
+          "created_at": "2026-12-18T19:49:35Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+          "limit": "922337203685.4775807",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143952792580097"
+            }
+          }
+        },
+        {
+          "id": "0027143957087547393-0000000001",
+          "paging_token": "27143957087547393-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:49:40Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+          "amount": "100.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143957087547393"
+            }
+          }
+        },
+        {
+          "id": "0027143961382494209-0000000001",
+          "paging_token": "27143961382494209-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "trustline_created",
+          "type_i": 20,
+          "created_at": "2026-12-18T19:49:45Z",
+          "asset_type": "liquidity_pool_shares",
+          "liquidity_pool_id": "261cd455eddb6d908522fd7157a1a86018d0c82db16225e0435441c2f05770ad",
+          "limit": "922337203685.4775807",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143961382494209"
+            }
+          }
+        },
+        {
+          "id": "0027143961382494209-0000000002",
+          "paging_token": "27143961382494209-2",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "liquidity_pool_created",
+          "type_i": 93,
+          "created_at": "2026-12-18T19:49:45Z",
+          "liquidity_pool": {
+            "id": "261cd455eddb6d908522fd7157a1a86018d0c82db16225e0435441c2f05770ad",
+            "fee_bp": 30,
+            "type": "constant_product",
+            "total_trustlines": "1",
+            "total_shares": "0.0000000",
+            "reserves": [
+              { "asset": "native", "amount": "0.0000000" },
+              {
+                "asset": "USD:GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+                "amount": "0.0000000"
+              }
+            ]
+          },
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143961382494209"
+            }
+          }
+        },
+        {
+          "id": "0027143965677457409-0000000001",
+          "paging_token": "27143965677457409-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "liquidity_pool_deposited",
+          "type_i": 90,
+          "created_at": "2026-12-18T19:49:50Z",
+          "liquidity_pool": {
+            "id": "261cd455eddb6d908522fd7157a1a86018d0c82db16225e0435441c2f05770ad",
+            "fee_bp": 30,
+            "type": "constant_product",
+            "total_trustlines": "1",
+            "total_shares": "10.0000000",
+            "reserves": [
+              { "asset": "native", "amount": "10.0000000" },
+              {
+                "asset": "USD:GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+                "amount": "10.0000000"
+              }
+            ]
+          },
+          "reserves_deposited": [
+            { "asset": "native", "amount": "10.0000000" },
+            {
+              "asset": "USD:GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+              "amount": "10.0000000"
+            }
+          ],
+          "shares_received": "10.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143965677457409"
+            }
+          }
+        },
+        {
+          "id": "0027143969972449281-0000000001",
+          "paging_token": "27143969972449281-1",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "liquidity_pool_withdrew",
+          "type_i": 91,
+          "created_at": "2026-12-18T19:49:55Z",
+          "liquidity_pool": {
+            "id": "261cd455eddb6d908522fd7157a1a86018d0c82db16225e0435441c2f05770ad",
+            "fee_bp": 30,
+            "type": "constant_product",
+            "total_trustlines": "1",
+            "total_shares": "5.0000000",
+            "reserves": [
+              { "asset": "native", "amount": "5.0000000" },
+              {
+                "asset": "USD:GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+                "amount": "5.0000000"
+              }
+            ]
+          },
+          "reserves_received": [
+            { "asset": "native", "amount": "5.0000000" },
+            {
+              "asset": "USD:GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+              "amount": "5.0000000"
+            }
+          ],
+          "shares_redeemed": "5.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143969972449281"
+            }
+          }
+        },
+        {
+          "id": "0027143974267400193-0000000002",
+          "paging_token": "27143974267400193-2",
+          "account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:50:00Z",
+          "asset_type": "native",
+          "amount": "1.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143974267400193"
+            }
+          }
+        }
+      ],
+      "transactions": [
+        {
+          "hash": "2f394134bfccaf49bc652eff6b60b7845cc0aab44f3467b89280b075145f9a82",
+          "paging_token": "27143944202649600",
+          "successful": true,
+          "ledger": 6319942,
+          "created_at": "2026-12-18T19:49:25Z",
+          "fee_account": "GCOITRPQX4ORPDH2A2GT7VUUEDOHLMGLX2ZKUEH6L5QSCCFXY3AWS6LU",
+          "fee_charged": "100",
+          "source_account": "GCOITRPQX4ORPDH2A2GT7VUUEDOHLMGLX2ZKUEH6L5QSCCFXY3AWS6LU"
+        },
+        {
+          "hash": "e48efa8dfa6ccc14fa14ebb5fd0d01381a71249d2eb9069db413122c9fbfade7",
+          "paging_token": "27143952792580096",
+          "successful": true,
+          "ledger": 6319944,
+          "created_at": "2026-12-18T19:49:35Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "169ffcd9778314a2bd2b8b8de00f07cc1c6aa07ae8da658f3930e12bcc11f98c",
+          "paging_token": "27143957087547392",
+          "successful": true,
+          "ledger": 6319945,
+          "created_at": "2026-12-18T19:49:40Z",
+          "fee_account": "GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3",
+          "fee_charged": "100",
+          "source_account": "GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3"
+        },
+        {
+          "hash": "93bce9d29ddf05e474cb348468461d0dfecea6c26f14649f44ded3712846e5d5",
+          "paging_token": "27143961382494208",
+          "successful": true,
+          "ledger": 6319946,
+          "created_at": "2026-12-18T19:49:45Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "73888bd665f72b033ae314c887807bb45efa4a8c0fd5cbceb9f64b7327637e80",
+          "paging_token": "27143965677457408",
+          "successful": true,
+          "ledger": 6319947,
+          "created_at": "2026-12-18T19:49:50Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "a4144b7ebac94ea50ca85a429aa922e30b7923ecf5cda6cddcb8665960d3ad5a",
+          "paging_token": "27143969972449280",
+          "successful": true,
+          "ledger": 6319948,
+          "created_at": "2026-12-18T19:49:55Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "2dd59564a7448ca842698d3254817a0df4c20881e1186f3c84eec5213cc52451",
+          "paging_token": "27143974267400192",
+          "successful": true,
+          "ledger": 6319949,
+          "created_at": "2026-12-18T19:50:00Z",
+          "fee_account": "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR",
+          "fee_charged": "200",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "084262fd5a6c32fc266f2d039b4503d29ccdbc764de7370610719b8a5aa26c49",
+          "paging_token": "27143978562359296",
+          "successful": false,
+          "ledger": 6319950,
+          "created_at": "2026-12-18T19:50:05Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        }
+      ],
+      "balances": [
+        {
+          "balance": "5.0000000",
+          "liquidity_pool_id": "261cd455eddb6d908522fd7157a1a86018d0c82db16225e0435441c2f05770ad",
+          "limit": "922337203685.4775807",
+          "last_modified_ledger": 6319948,
+          "is_authorized": false,
+          "is_authorized_to_maintain_liabilities": false,
+          "asset_type": "liquidity_pool_shares"
+        },
+        {
+          "balance": "95.0000000",
+          "limit": "922337203685.4775807",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "last_modified_ledger": 6319948,
+          "is_authorized": true,
+          "is_authorized_to_maintain_liabilities": true,
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GDVCCT6K7APVXKOY23FIOLU44RCMJ3KRBFXVNKZRCK4HBIOKIFQ4YBR3"
+        },
+        {
+          "balance": "9993.9999500",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "asset_type": "native"
+        }
+      ],
+      "last_modified_ledger": 6319950,
+      "events": [
+        {
+          "type": "contract",
+          "ledger": 6319942,
+          "ledgerClosedAt": "2026-12-18T19:49:25Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143944202649600-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 8,
+          "txHash": "2f394134bfccaf49bc652eff6b60b7845cc0aab44f3467b89280b075145f9a82",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAEH3Rayw4M0iCLoEe96rPFNGYim8AVHJU0z4ebYZW4Jw=",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAF0h26AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319944,
+          "ledgerClosedAt": "2026-12-18T19:49:35Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143952792551424-0000000006",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "e48efa8dfa6ccc14fa14ebb5fd0d01381a71249d2eb9069db413122c9fbfade7",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319945,
+          "ledgerClosedAt": "2026-12-18T19:49:40Z",
+          "contractId": "CBGK35FE63MDIWRFJJMH3H5XGRXGR62BSHYJ32X7I3I7ZBOHOOSZKIU7",
+          "id": "0027143957087547392-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 7,
+          "txHash": "169ffcd9778314a2bd2b8b8de00f07cc1c6aa07ae8da658f3930e12bcc11f98c",
+          "topic": [
+            "AAAADwAAAARtaW50",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAADgAAADxVU0Q6R0RWQ0NUNks3QVBWWEtPWTIzRklPTFU0NFJDTUozS1JCRlhWTktaUkNLNEhCSU9LSUZRNFlCUjM="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAADuaygA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319946,
+          "ledgerClosedAt": "2026-12-18T19:49:45Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143961382486016-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "93bce9d29ddf05e474cb348468461d0dfecea6c26f14649f44ded3712846e5d5",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319947,
+          "ledgerClosedAt": "2026-12-18T19:49:50Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143965677453312-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "73888bd665f72b033ae314c887807bb45efa4a8c0fd5cbceb9f64b7327637e80",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319947,
+          "ledgerClosedAt": "2026-12-18T19:49:50Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143965677457408-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "73888bd665f72b033ae314c887807bb45efa4a8c0fd5cbceb9f64b7327637e80",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAAEgAAAAQmHNRV7dttkIUi/XFXoahgGNDILbFiJeBDVEHC8FdwrQ==",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319947,
+          "ledgerClosedAt": "2026-12-18T19:49:50Z",
+          "contractId": "CBGK35FE63MDIWRFJJMH3H5XGRXGR62BSHYJ32X7I3I7ZBOHOOSZKIU7",
+          "id": "0027143965677457408-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "73888bd665f72b033ae314c887807bb45efa4a8c0fd5cbceb9f64b7327637e80",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAAEgAAAAQmHNRV7dttkIUi/XFXoahgGNDILbFiJeBDVEHC8FdwrQ==",
+            "AAAADgAAADxVU0Q6R0RWQ0NUNks3QVBWWEtPWTIzRklPTFU0NFJDTUozS1JCRlhWTktaUkNLNEhCSU9LSUZRNFlCUjM="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319948,
+          "ledgerClosedAt": "2026-12-18T19:49:55Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143969972420608-0000000006",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "a4144b7ebac94ea50ca85a429aa922e30b7923ecf5cda6cddcb8665960d3ad5a",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319948,
+          "ledgerClosedAt": "2026-12-18T19:49:55Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143969972449280-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 7,
+          "txHash": "a4144b7ebac94ea50ca85a429aa922e30b7923ecf5cda6cddcb8665960d3ad5a",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAQmHNRV7dttkIUi/XFXoahgGNDILbFiJeBDVEHC8FdwrQ==",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68IA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319948,
+          "ledgerClosedAt": "2026-12-18T19:49:55Z",
+          "contractId": "CBGK35FE63MDIWRFJJMH3H5XGRXGR62BSHYJ32X7I3I7ZBOHOOSZKIU7",
+          "id": "0027143969972449280-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 7,
+          "txHash": "a4144b7ebac94ea50ca85a429aa922e30b7923ecf5cda6cddcb8665960d3ad5a",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAQmHNRV7dttkIUi/XFXoahgGNDILbFiJeBDVEHC8FdwrQ==",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAADgAAADxVU0Q6R0RWQ0NUNks3QVBWWEtPWTIzRklPTFU0NFJDTUozS1JCRlhWTktaUkNLNEhCSU9LSUZRNFlCUjM="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAL68IA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319949,
+          "ledgerClosedAt": "2026-12-18T19:50:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143974267400192-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 3,
+          "txHash": "2dd59564a7448ca842698d3254817a0df4c20881e1186f3c84eec5213cc52451",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0=",
+            "AAAAEgAAAAAAAAAA6iFPyvgfW6nY1sqHLpzkRMTtUQlvVqsxErhwocpBYcw=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAACYloA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319950,
+          "ledgerClosedAt": "2026-12-18T19:50:05Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143978562355200-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "084262fd5a6c32fc266f2d039b4503d29ccdbc764de7370610719b8a5aa26c49",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAw4/81zMoIWsMN4XV1d3kLhyYtIc/Dtpm6Uabv/LXlQ0="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        }
+      ]
+    },
+    "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR": {
+      "label": "PAYER",
+      "effects": [
+        {
+          "id": "0027143948497588225-0000000001",
+          "paging_token": "27143948497588225-1",
+          "account": "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR",
+          "type": "account_created",
+          "type_i": 0,
+          "created_at": "2026-12-18T19:49:30Z",
+          "starting_balance": "10000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143948497588225"
+            }
+          }
+        },
+        {
+          "id": "0027143948497588225-0000000003",
+          "paging_token": "27143948497588225-3",
+          "account": "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR",
+          "type": "signer_created",
+          "type_i": 10,
+          "created_at": "2026-12-18T19:49:30Z",
+          "weight": 1,
+          "public_key": "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR",
+          "key": "",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143948497588225"
+            }
+          }
+        }
+      ],
+      "transactions": [
+        {
+          "hash": "709f840427db799ab3b402eae0524601c3db2e3a95242f0d912cc25c67913802",
+          "paging_token": "27143948497588224",
+          "successful": true,
+          "ledger": 6319943,
+          "created_at": "2026-12-18T19:49:30Z",
+          "fee_account": "GA47VKTVXG3B3SRMGDYQ2U3DTGYRVAQOASHPIQ677RUWE7E4JDX4LYD5",
+          "fee_charged": "100",
+          "source_account": "GA47VKTVXG3B3SRMGDYQ2U3DTGYRVAQOASHPIQ677RUWE7E4JDX4LYD5"
+        },
+        {
+          "hash": "2dd59564a7448ca842698d3254817a0df4c20881e1186f3c84eec5213cc52451",
+          "paging_token": "27143974267400192",
+          "successful": true,
+          "ledger": 6319949,
+          "created_at": "2026-12-18T19:50:00Z",
+          "fee_account": "GBQNTCXIBFLRYJG35LLRUQC7MGCSO665FM4H5SFXC6U36TK5GHQNOZDR",
+          "fee_charged": "200",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        },
+        {
+          "hash": "084262fd5a6c32fc266f2d039b4503d29ccdbc764de7370610719b8a5aa26c49",
+          "paging_token": "27143978562359296",
+          "successful": false,
+          "ledger": 6319950,
+          "created_at": "2026-12-18T19:50:05Z",
+          "fee_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC",
+          "fee_charged": "100",
+          "source_account": "GDBY77GXGMUCC2YMG6C5LVO54QXBZGFUQ47Q5WTG5FDJXP7S26KQ3GGC"
+        }
+      ],
+      "balances": [
+        {
+          "balance": "9999.9999800",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "asset_type": "native"
+        }
+      ],
+      "last_modified_ledger": 6319949,
+      "events": [
+        {
+          "type": "contract",
+          "ledger": 6319943,
+          "ledgerClosedAt": "2026-12-18T19:49:30Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143948497588224-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 1,
+          "txHash": "709f840427db799ab3b402eae0524601c3db2e3a95242f0d912cc25c67913802",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAEH3Rayw4M0iCLoEe96rPFNGYim8AVHJU0z4ebYZW4Jw=",
+            "AAAAEgAAAAAAAAAAYNmK6AlXHCTb6tcaQF9hhSd73Ss4fsi3F6m/TV0x4Nc=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAF0h26AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319949,
+          "ledgerClosedAt": "2026-12-18T19:50:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143974267387904-0000000002",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "2dd59564a7448ca842698d3254817a0df4c20881e1186f3c84eec5213cc52451",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAYNmK6AlXHCTb6tcaQF9hhSd73Ss4fsi3F6m/TV0x4Nc="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAMg="
+        }
+      ]
+    },
+    "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77": {
+      "label": "ISS",
+      "effects": [
+        {
+          "id": "0027143802468720641-0000000001",
+          "paging_token": "27143802468720641-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "account_created",
+          "type_i": 0,
+          "created_at": "2026-12-18T19:46:40Z",
+          "starting_balance": "10000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143802468720641"
+            }
+          }
+        },
+        {
+          "id": "0027143802468720641-0000000003",
+          "paging_token": "27143802468720641-3",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "signer_created",
+          "type_i": 10,
+          "created_at": "2026-12-18T19:46:40Z",
+          "weight": 1,
+          "public_key": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "key": "",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143802468720641"
+            }
+          }
+        },
+        {
+          "id": "0027143819648602113-0000000001",
+          "paging_token": "27143819648602113-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "account_flags_updated",
+          "type_i": 6,
+          "created_at": "2026-12-18T19:47:00Z",
+          "auth_required_flag": true,
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143819648602113"
+            }
+          }
+        },
+        {
+          "id": "0027143836828438529-0000000001",
+          "paging_token": "27143836828438529-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "trustline_flags_updated",
+          "type_i": 26,
+          "created_at": "2026-12-18T19:47:20Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "trustor": "GD4F56RTRS4OQENALXYMWZACMMOFTETKZSHM3OYIR2FKP4BDCTL7XXL4",
+          "authorized_flag": true,
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143836828438529"
+            }
+          }
+        },
+        {
+          "id": "0027143841123405825-0000000001",
+          "paging_token": "27143841123405825-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "trustline_flags_updated",
+          "type_i": 26,
+          "created_at": "2026-12-18T19:47:25Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "trustor": "GBTFTNTYWDDBY2O64EESAAKVUJTI7USTOU6JV6TBSXK5IUTSV35ONQYH",
+          "authorized_flag": true,
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143841123405825"
+            }
+          }
+        },
+        {
+          "id": "0027143845418381313-0000000001",
+          "paging_token": "27143845418381313-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "trustline_flags_updated",
+          "type_i": 26,
+          "created_at": "2026-12-18T19:47:30Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "trustor": "GBLKTOTU2PJN6GLUW4PWJPIB6YUFAUVVO3CYT3BCNIMCX532YOHASLH3",
+          "authorized_flag": true,
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143845418381313"
+            }
+          }
+        },
+        {
+          "id": "0027143849713344513-0000000002",
+          "paging_token": "27143849713344513-2",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:47:35Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143849713344513"
+            }
+          }
+        },
+        {
+          "id": "0027143854008307713-0000000002",
+          "paging_token": "27143854008307713-2",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "account_debited",
+          "type_i": 3,
+          "created_at": "2026-12-18T19:47:40Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1000.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143854008307713"
+            }
+          }
+        },
+        {
+          "id": "0027143888368078849-0000000001",
+          "paging_token": "27143888368078849-1",
+          "account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "type": "account_credited",
+          "type_i": 2,
+          "created_at": "2026-12-18T19:48:20Z",
+          "asset_type": "credit_alphanum4",
+          "asset_code": "USD",
+          "asset_issuer": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "amount": "1.0000000",
+          "_links": {
+            "operation": {
+              "href": "https://horizon-testnet.stellar.org/operations/27143888368078849"
+            }
+          }
+        }
+      ],
+      "transactions": [
+        {
+          "hash": "95d1fe1f2990c4b1f9184fb9b0f263d0fa729056bac69239b18102fb89b2a741",
+          "paging_token": "27143802468720640",
+          "successful": true,
+          "ledger": 6319909,
+          "created_at": "2026-12-18T19:46:40Z",
+          "fee_account": "GBLR2I6ZMWNR4LHFV7SBQYYBXYT7KLQ5WZP6J6GZ73TIBHVPK6JBGY4K",
+          "fee_charged": "100",
+          "source_account": "GBLR2I6ZMWNR4LHFV7SBQYYBXYT7KLQ5WZP6J6GZ73TIBHVPK6JBGY4K"
+        },
+        {
+          "hash": "66b0fc2462ddca2d3c1c6019e8eff10f89769a224b31599d14fc7caa7a18b60a",
+          "paging_token": "27143819648602112",
+          "successful": true,
+          "ledger": 6319913,
+          "created_at": "2026-12-18T19:47:00Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "215fba0f02e3783c8df733ceba8048cda049cb5cabeb8fa3b3aa4bc5b764d184",
+          "paging_token": "27143836828438528",
+          "successful": true,
+          "ledger": 6319917,
+          "created_at": "2026-12-18T19:47:20Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "17869528de518fe79c65a0678a8eeb36f7edae95e57a8e0e4cd2a93c6c75f806",
+          "paging_token": "27143841123405824",
+          "successful": true,
+          "ledger": 6319918,
+          "created_at": "2026-12-18T19:47:25Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "f765c24f5e2a07fbbda426dc9f43b4762713cf21d94f45a19d04f355563f4e01",
+          "paging_token": "27143845418381312",
+          "successful": true,
+          "ledger": 6319919,
+          "created_at": "2026-12-18T19:47:30Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "899a8daa5f2b65863a20f39c1eb76fb9c8fdef36d20f4fd8906afec33700b984",
+          "paging_token": "27143849713344512",
+          "successful": true,
+          "ledger": 6319920,
+          "created_at": "2026-12-18T19:47:35Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "e785671a8f4485b3f936c86e50cfb9bb88ecad8d1462d1bbf2d239299d225a44",
+          "paging_token": "27143854008307712",
+          "successful": true,
+          "ledger": 6319921,
+          "created_at": "2026-12-18T19:47:40Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        },
+        {
+          "hash": "094e3b6014ffa9ba437116cf3fd49ced530a6274b908de35f697abc97a72f113",
+          "paging_token": "27143888368078848",
+          "successful": true,
+          "ledger": 6319929,
+          "created_at": "2026-12-18T19:48:20Z",
+          "fee_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77",
+          "fee_charged": "100",
+          "source_account": "GCLJH7BQPVLPWTSBFUGFNATUPJ2FSIVZIYQ65O7LUNWLZCDO72UBVD77"
+        }
+      ],
+      "balances": [
+        {
+          "balance": "9999.9999300",
+          "buying_liabilities": "0.0000000",
+          "selling_liabilities": "0.0000000",
+          "asset_type": "native"
+        }
+      ],
+      "last_modified_ledger": 6319929,
+      "events": [
+        {
+          "type": "contract",
+          "ledger": 6319909,
+          "ledgerClosedAt": "2026-12-18T19:46:40Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143802468720640-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 6,
+          "txHash": "95d1fe1f2990c4b1f9184fb9b0f263d0fa729056bac69239b18102fb89b2a741",
+          "topic": [
+            "AAAADwAAAAh0cmFuc2Zlcg==",
+            "AAAAEgAAAAAAAAAAEH3Rayw4M0iCLoEe96rPFNGYim8AVHJU0z4ebYZW4Jw=",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo=",
+            "AAAADgAAAAZuYXRpdmUAAA=="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAF0h26AA="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319913,
+          "ledgerClosedAt": "2026-12-18T19:47:00Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143819648565248-0000000008",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "66b0fc2462ddca2d3c1c6019e8eff10f89769a224b31599d14fc7caa7a18b60a",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319917,
+          "ledgerClosedAt": "2026-12-18T19:47:20Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143836828434432-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "215fba0f02e3783c8df733ceba8048cda049cb5cabeb8fa3b3aa4bc5b764d184",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319918,
+          "ledgerClosedAt": "2026-12-18T19:47:25Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143841123401728-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "17869528de518fe79c65a0678a8eeb36f7edae95e57a8e0e4cd2a93c6c75f806",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319919,
+          "ledgerClosedAt": "2026-12-18T19:47:30Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143845418369024-0000000002",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "f765c24f5e2a07fbbda426dc9f43b4762713cf21d94f45a19d04f355563f4e01",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319920,
+          "ledgerClosedAt": "2026-12-18T19:47:35Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143849713336320-0000000001",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "899a8daa5f2b65863a20f39c1eb76fb9c8fdef36d20f4fd8906afec33700b984",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319921,
+          "ledgerClosedAt": "2026-12-18T19:47:40Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143854008303616-0000000000",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "e785671a8f4485b3f936c86e50cfb9bb88ecad8d1462d1bbf2d239299d225a44",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        },
+        {
+          "type": "contract",
+          "ledger": 6319929,
+          "ledgerClosedAt": "2026-12-18T19:48:20Z",
+          "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "id": "0027143888368041984-0000000008",
+          "operationIndex": 0,
+          "transactionIndex": 0,
+          "txHash": "094e3b6014ffa9ba437116cf3fd49ced530a6274b908de35f697abc97a72f113",
+          "topic": [
+            "AAAADwAAAANmZWUA",
+            "AAAAEgAAAAAAAAAAlpP8MH1W+05BLQxWgnR6dFkiuUYh7rvro2y8iG7+qBo="
+          ],
+          "value": "AAAACgAAAAAAAAAAAAAAAAAAAGQ="
+        }
+      ]
+    }
+  },
+  "operations": {
+    "27143871188185089": {
+      "transaction_hash": "975d4e6128a41a7b3b6467287d07aff512ea7ed47e17979fcdb48643740b27c8"
+    },
+    "27143875483172865": {
+      "transaction_hash": "334d3ad7213ebbec127c2e6253f0e7b11a13c5e72393a9cc5a704acf0eb2abd7"
+    }
+  },
+  "rpcTip": {
+    "status": "healthy",
+    "latestLedger": 6320066,
+    "latestLedgerCloseTime": "1797623985",
+    "oldestLedger": 6199107,
+    "oldestLedgerCloseTime": "1797019186",
+    "ledgerRetentionWindow": 120960
+  }
+}

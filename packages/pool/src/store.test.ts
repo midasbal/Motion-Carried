@@ -619,7 +619,136 @@ const backends: { name: string; fresh: () => Promise<PoolStore> }[] = [
   },
 ];
 
+async function booksContract(store: PoolStore): Promise<void> {
+  const treasury = "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR";
+  const reg = {
+    network: "testnet" as const,
+    treasury,
+    kind: "classic" as const,
+    fromLedger: 10,
+    atCreation: true,
+    registeredAt: 1000,
+  };
+  const first = await store.registerBook(reg);
+  assert.equal(first.created, true);
+  assert.equal(first.state.throughLedger, 0);
+  const again = await store.registerBook({ ...reg, fromLedger: 99, atCreation: false });
+  assert.equal(again.created, false, "a later start never narrows the books");
+  assert.equal(again.state.registration.fromLedger, 10);
+  assert.equal(again.state.registration.atCreation, true);
+  // A smart treasury registered late can be widened by an earlier start; its scan restarts.
+  const late = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const lateReg = {
+    ...reg,
+    treasury: late,
+    kind: "smart" as const,
+    fromLedger: 500,
+    atCreation: false,
+  };
+  await store.registerBook(lateReg);
+  await store.applySync("testnet", late, {
+    movements: [],
+    throughLedger: 600,
+    gaps: [{ from: 500, to: 520, reason: "x" }],
+    now: 1,
+  });
+  const wide = await store.registerBook({ ...lateReg, fromLedger: 400, atCreation: true });
+  assert.equal(wide.state.registration.fromLedger, 400);
+  assert.equal(wide.state.registration.atCreation, true);
+  assert.equal(wide.state.throughLedger, 0);
+  assert.equal(wide.state.gaps.length, 0);
+  assert.equal(
+    (await store.registerBook({ ...lateReg, fromLedger: 450 })).state.registration.fromLedger,
+    400,
+  );
+  assert.equal(await store.countBooks(), 2);
+
+  const mv = (n: number, asset = "native", delta = "5") => ({
+    id: `${String(n).padStart(19, "0")}-0000000001`,
+    source: "effects" as const,
+    ledger: 100 + n,
+    closedAt: 1_800_000_000 + n,
+    txHash: String(n).padStart(64, "a"),
+    asset,
+    delta,
+    kind: "transfer" as const,
+    ...(n % 2 ? { counterparty: treasury } : {}),
+  });
+  const s1 = await store.applySync("testnet", treasury, {
+    movements: [mv(1), mv(2), mv(3, "USD:G")],
+    throughLedger: 200,
+    cursors: { effects: "e1", transactions: "t1" },
+    gaps: [{ from: 1, to: 5, reason: "test" }],
+    authority: [{ id: "a1", type: "created", key: "GK", weight: 1 }],
+    startsAtCreation: true,
+    now: 2000,
+  });
+  assert.equal(s1.throughLedger, 200);
+  assert.equal(s1.movements, 3);
+  assert.deepEqual(s1.cursors, { effects: "e1", transactions: "t1" });
+  assert.equal(s1.version, 2);
+
+  // The same movements again change nothing; a failed read moves nothing but the error.
+  const s2 = await store.applySync("testnet", treasury, {
+    movements: [mv(1), mv(2), mv(4)],
+    throughLedger: 150,
+    cursors: { effects: "e2" },
+    gaps: [{ from: 1, to: 5, reason: "test" }],
+    authority: [{ id: "a1", type: "created", key: "GK", weight: 1 }],
+    now: 3000,
+  });
+  assert.equal(s2.movements, 4, "three known, one new");
+  assert.equal(s2.throughLedger, 200, "the position never moves back");
+  assert.deepEqual(s2.cursors, { effects: "e2", transactions: "t1" });
+  assert.equal(s2.gaps.length, 1);
+  assert.equal(s2.authority.length, 1);
+  assert.equal(s2.startsAtCreation, true);
+  const failed = await store.applySync("testnet", treasury, {
+    movements: [],
+    throughLedger: 999,
+    error: "the RPC refused",
+    now: 4000,
+  });
+  assert.equal(failed.throughLedger, 200);
+  assert.equal(failed.lastError, "the RPC refused");
+  const ok = await store.applySync("testnet", treasury, {
+    movements: [],
+    throughLedger: 210,
+    now: 5000,
+  });
+  assert.equal(ok.lastError, undefined);
+  assert.equal(ok.throughLedger, 210);
+
+  const all = await store.movementsOf("testnet", treasury, { limit: 100 });
+  assert.deepEqual(
+    all.map((m) => m.ledger),
+    [101, 102, 103, 104],
+    "in ledger order",
+  );
+  assert.equal(all[2]?.asset, "USD:G");
+  assert.equal(all[0]?.counterparty, treasury);
+  assert.equal(all[1]?.counterparty, undefined);
+  const page = await store.movementsOf("testnet", treasury, {
+    limit: 2,
+    after: all[1]?.id as string,
+  });
+  assert.deepEqual(
+    page.map((m) => m.ledger),
+    [103, 104],
+  );
+  const onlyNative = await store.movementsOf("testnet", treasury, { asset: "native", limit: 100 });
+  assert.equal(onlyNative.length, 3);
+  assert.equal((await store.movementsOf("mainnet", treasury, { limit: 10 })).length, 0);
+  await assert.rejects(
+    store.applySync("testnet", "GBNOTREGISTERED", { movements: [], throughLedger: 1, now: 1 }),
+    /not registered/,
+  );
+  const listed = await store.listBooks(10);
+  assert.equal(listed.length, 2);
+}
+
 const cases: [string, (store: PoolStore) => Promise<void>][] = [
+  ["books: registration, resumable idempotent sync, gaps and ordered movements", booksContract],
   ["proposals, listing, paging, pruning and transaction lookup", proposalsContract],
   ["events are written with the proposal, in order, once", eventsContract],
   ["webhooks and the delivery queue", webhooksContract],

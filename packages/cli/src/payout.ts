@@ -3,6 +3,7 @@ import {
   TESTNET_CONTRACTS as C,
   type ChainFacts,
   describeRecipient,
+  dustOnlySendersOfMovements,
   evaluatePreflight,
   formatAmount,
   gatherFacts,
@@ -12,6 +13,7 @@ import {
   type KnownPayee,
   knownFromPayments,
   loadClassicAccount,
+  movementFromJson,
   NATIVE,
   type ParsedPayees,
   type PayeeAsset,
@@ -146,6 +148,20 @@ export function listWarnings(o: PayeeOptions, kind: "classic" | "smart"): string
   return out;
 }
 
+/**
+ * Addresses that only ever sent this treasury dust, from the pool's books when it keeps them. A
+ * payee on this list is the footprint of address poisoning. Empty when the pool has no books.
+ */
+export async function dustSendersOf(ctx: Ctx, treasury: string): Promise<string[]> {
+  try {
+    const client = ctx.client(false);
+    await client.bookStatus(treasury);
+    return dustOnlySendersOfMovements((await client.movements(treasury)).map(movementFromJson));
+  } catch {
+    return [];
+  }
+}
+
 /** Addresses this treasury has paid, from the pool's executed proposals, the chain (classic) and the local book. */
 export async function knownPayees(
   ctx: Ctx,
@@ -246,6 +262,7 @@ export async function preflightPayout(
     source: TESTNET_READ_SOURCE,
   });
   const known = await knownPayees(ctx, p.treasury, p.kind, p.payeesDir);
+  const dustSenders = await dustSendersOf(ctx, p.treasury);
   let smart: SmartInput | undefined;
   if (p.kind === "smart") {
     const token = tokenContractOf(p.lines[0]?.asset ?? NATIVE, ctx.network.passphrase);
@@ -278,6 +295,7 @@ export async function preflightPayout(
       allowCreate: p.allowCreate === true,
       ...(p.createsAccounts ? { createsAccounts: p.createsAccounts } : {}),
       known,
+      ...(dustSenders.length > 0 ? { dustSenders } : {}),
       ...(lookalikeWindow(p.lookalike) ? { lookalike: lookalikeWindow(p.lookalike) } : {}),
       ...(p.label ? { label: p.label } : {}),
       ...(smart ? { smart } : {}),

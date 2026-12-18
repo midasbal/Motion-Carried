@@ -1,5 +1,13 @@
 import { adopt } from "./adopt.js";
 import { approve, cancel, sign, withdraw } from "./approve.js";
+import {
+  auditPack,
+  auditVerify,
+  books,
+  booksCheckpoint,
+  booksExport,
+  treasuryRegister,
+} from "./books.js";
 import type { Command } from "./command.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
@@ -22,6 +30,12 @@ export const COMMANDS: readonly Command[] = [
   payeeRemove,
   treasuryAdd,
   treasuryList,
+  treasuryRegister,
+  books,
+  booksExport,
+  booksCheckpoint,
+  auditPack,
+  auditVerify,
   preflight,
   propose,
   rerun,
