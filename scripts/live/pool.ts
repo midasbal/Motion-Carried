@@ -1,0 +1,494 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  address,
+  TESTNET_CONTRACTS as C,
+  createHorizon,
+  ed25519Signer,
+  i128,
+  loadClassicAccount,
+  PoolClient,
+  readSmartState,
+  setupSafeTreasury,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import {
+  ed25519Approver,
+  explorer,
+  finish,
+  funded,
+  network,
+  sendNative,
+  server,
+  step,
+  submitClassic,
+  XLM,
+} from "./support.js";
+
+/**
+ * The signature pool, end to end. A pool runs as its own process with a local store. Every party
+ * (creator, approvers, executor) is a separate process that holds only the pool's address, the
+ * proposal id and its own key, and talks to the pool over HTTP. Fees are paid by a throwaway
+ * Friendbot-funded key held by the executor process, not by the SDF relayer proxy.
+ */
+const scratch = mkdtempSync(join(tmpdir(), "pool-live-"));
+const here = new URL(".", import.meta.url).pathname;
+const repo = join(here, "..", "..", "..");
+const children: ChildProcess[] = [];
+
+interface Started {
+  proc: ChildProcess;
+  url: string;
+  port: number;
+}
+
+function startPool(db: string, port = 0): Promise<Started> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      process.execPath,
+      ["--disable-warning=ExperimentalWarning", join(repo, "packages", "pool", "dist", "cli.js")],
+      {
+        env: { ...process.env, POOL_DB: db, POOL_PORT: String(port) },
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+    children.push(proc);
+    let out = "";
+    proc.stdout?.on("data", (d: Buffer) => {
+      out += d.toString();
+      const m = /listening on (http:\/\/127\.0\.0\.1:(\d+))/.exec(out);
+      if (m) resolve({ proc, url: m[1] as string, port: Number(m[2]) });
+    });
+    proc.once("exit", (code) => reject(new Error(`the pool exited early (${code})`)));
+    setTimeout(() => reject(new Error("the pool did not start")), 15_000);
+  });
+}
+
+const stopPool = (s: Started): Promise<void> =>
+  new Promise((resolve) => {
+    s.proc.once("exit", () => resolve());
+    s.proc.kill("SIGTERM");
+  });
+
+/** What a party prints; each command fills the fields it has. */
+interface Result {
+  error?: { code: string; message: string };
+  id: string;
+  chunkCount: number;
+  status: string;
+  local: string;
+  ready: boolean;
+  approvers: number;
+  signer: string;
+  lines: string[];
+  recorded: string[];
+  recordErrors: string[];
+  bytes: number;
+  chunks: { state: string; txHash: string; ledger?: number }[];
+}
+
+/** Run one party as its own process. Its secret goes in its environment only. */
+function agent(cmd: string, args: object, secrets: Record<string, string> = {}): Promise<Result> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [join(here, "pool-agent.js"), cmd, JSON.stringify(args)], {
+      env: { ...process.env, ...secrets },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let out = "";
+    proc.stdout?.on("data", (d: Buffer) => (out += d.toString()));
+    proc.once("exit", () => {
+      const line = out.split("\n").find((l) => l.startsWith("RESULT "));
+      if (!line) return reject(new Error(`the ${cmd} process gave no result`));
+      resolve(JSON.parse(line.slice(7)) as Result);
+    });
+  });
+}
+
+const ok = (r: Result): Result => {
+  if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
+  return r;
+};
+const refused = (r: Result, code: string, pattern: RegExp): string => {
+  if (!r.error) throw new Error("it was accepted but should have been refused");
+  if (r.error.code !== code)
+    throw new Error(`refused with ${r.error.code}, expected ${code}: ${r.error.message}`);
+  if (!pattern.test(r.error.message))
+    throw new Error(`refused, but the message is unclear: ${r.error.message}`);
+  return `${r.error.code}: ${r.error.message}`;
+};
+const short = (s: string): string => `${s.slice(0, 8)}...${s.slice(-6)}`;
+
+async function onChain(hash: string): Promise<boolean> {
+  for (let i = 0; i < 10; i++) {
+    const r = await server.getTransaction(hash);
+    if (r.status === "SUCCESS") return true;
+    if (r.status === "FAILED") return false;
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ setup
+
+const [a, b, c] = [Keypair.random(), Keypair.random(), Keypair.random()] as [
+  Keypair,
+  Keypair,
+  Keypair,
+];
+const outsider = Keypair.random();
+const secret = (k: Keypair): Record<string, string> => ({ AGENT_SECRET: k.secret() });
+const funder = await funded();
+const payer = await funded();
+const payees = await Promise.all([funded(), funded(), funded()]);
+const lines = (xlm: bigint[]): { to: string; amount: string }[] =>
+  xlm.map((x, i) => ({ to: payees[i]?.publicKey() ?? "", amount: (x * XLM).toString() }));
+
+let smart = "";
+let payoutRule = 0;
+await step("setup: a safe-template smart treasury with three Ed25519 signers, funded", async () => {
+  const keys = [a, b, c];
+  const r = await setupSafeTreasury(server, network, {
+    template: {
+      signers: keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+      tokens: [{ contract: C.nativeAsset, label: "XLM", limit: 100n * XLM }],
+    },
+    deployer: funder,
+    approve: ed25519Approver(keys, C.ed25519Verifier, 3),
+  });
+  smart = r.account;
+  const state = await readSmartState(
+    server,
+    network,
+    smart,
+    TESTNET_READ_SOURCE,
+    TESTNET_POLICIES,
+    {},
+  );
+  payoutRule = (state.rules.find((x) => x.name === "payout XLM") as { id: number }).id;
+  const fund = await sendNative(funder, smart, 80n * XLM);
+  return `${smart} payout rule ${payoutRule}, funded ${explorer(fund)}`;
+});
+
+let classic = "";
+await step(
+  "setup: a classic 2 of 3 treasury (A, B and C each weight 1, master key weight 0)",
+  async () => {
+    const t = await funded();
+    const horizon = createHorizon(network);
+    const info = await loadClassicAccount(horizon, t.publicKey());
+    const tx = new TransactionBuilder(new Account(t.publicKey(), info.sequence), {
+      fee: "1000",
+      networkPassphrase: network.passphrase,
+    })
+      .addOperation(
+        Operation.setOptions({ signer: { ed25519PublicKey: a.publicKey(), weight: 1 } }),
+      )
+      .addOperation(
+        Operation.setOptions({ signer: { ed25519PublicKey: b.publicKey(), weight: 1 } }),
+      )
+      .addOperation(
+        Operation.setOptions({ signer: { ed25519PublicKey: c.publicKey(), weight: 1 } }),
+      )
+      .addOperation(
+        Operation.setOptions({
+          masterWeight: 0,
+          lowThreshold: 1,
+          medThreshold: 2,
+          highThreshold: 2,
+        }),
+      )
+      .setTimeout(120)
+      .build();
+    tx.sign(t);
+    classic = t.publicKey();
+    return `${classic} ${explorer((await submitClassic(horizon, tx)).hash)}`;
+  },
+);
+
+let pool!: Started;
+const db1 = join(scratch, "pool-one.sqlite");
+await step("the pool starts with no configuration beyond a database file and a port", async () => {
+  pool = await startPool(db1);
+  const h = await new PoolClient({ baseUrl: pool.url }).health();
+  if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
+  return `${pool.url}, store ${h.store}, ledger ${h.ledger}, ${h.proposals} proposals`;
+});
+
+// ------------------------------------------------------------------ smart flow
+
+let id = "";
+await step(
+  "1. A creates a chunked payout (3 transfers) and authenticates as its creator",
+  async () => {
+    const r = ok(
+      await agent(
+        "propose",
+        {
+          pool: pool.url,
+          kind: "smart",
+          treasury: smart,
+          payoutRule,
+          payees: lines([2n, 3n, 4n]),
+          label: "contractor payments",
+        },
+        secret(a),
+      ),
+    );
+    id = r.id;
+    return `proposal ${short(id)}, ${r.chunkCount} chunks, status ${r.status}`;
+  },
+);
+
+await step("3a. a non-signer cannot post a proposal", async () => {
+  const r = await agent(
+    "propose",
+    {
+      pool: pool.url,
+      kind: "smart",
+      treasury: smart,
+      payoutRule,
+      payees: lines([9n, 9n, 9n]),
+      label: "not allowed",
+    },
+    secret(outsider),
+  );
+  return refused(r, "not_a_signer", /not a current signer/);
+});
+
+await step(
+  "1. B fetches, recomputes and shows the decode, then posts an approval session",
+  async () => {
+    const r = ok(await agent("approve", { pool: pool.url, id }, secret(b)));
+    return `status ${r.status}; B saw: ${r.lines.join(" | ")}`;
+  },
+);
+
+await step(
+  "restart: the pool is stopped and started again on its database, nothing is lost",
+  async () => {
+    await stopPool(pool);
+    pool = await startPool(db1, pool.port);
+    const r = ok(await agent("inspect", { pool: pool.url, id }));
+    if (r.approvers !== 1) throw new Error(`expected 1 approver, found ${r.approvers}`);
+    return `proposal ${short(id)} still there with ${r.approvers} approval, status ${r.status}`;
+  },
+);
+
+await step("3b. a forged approval is refused at input", async () => {
+  const r = await agent("approve", { pool: pool.url, id, forge: true }, secret(c));
+  return refused(r, "invalid_approval", /does not verify/);
+});
+
+await step("1. C posts a genuine approval and the proposal becomes ready", async () => {
+  const r = ok(await agent("approve", { pool: pool.url, id }, secret(c)));
+  if (r.status !== "ready") throw new Error(`status ${r.status}`);
+  return `status ${r.status}`;
+});
+
+// Tamper tests: a pool that lies, between the signer process and the real pool.
+let mode = "off";
+let swapWith = "";
+const forgedArg = (v: bigint): string => i128(v).toXDR("base64");
+const proxy: Server = createServer((req, res) => {
+  const body: Buffer[] = [];
+  req.on("data", (d: Buffer) => body.push(d));
+  req.on("end", async () => {
+    const target = await fetch(`${pool.url}${req.url}`, {
+      method: req.method ?? "GET",
+      headers: { accept: "application/json" },
+      ...(req.method === "POST" ? { body: Buffer.concat(body) } : {}),
+    });
+    let text = await target.text();
+    if (
+      mode !== "off" &&
+      req.method === "GET" &&
+      /^\/v1\/proposals\/[0-9a-f]{64}$/.test(req.url ?? "")
+    ) {
+      const j = JSON.parse(text);
+      const call = j.proposal.chunks[0].signable.call;
+      if (mode === "amount") call.args[2] = forgedArg(999n * XLM);
+      if (mode === "recipient") call.args[1] = address(outsider.publicKey()).toXDR("base64");
+      if (mode === "digest") j.proposal.chunks[0].signable.digest = "11".repeat(32);
+      if (mode === "swap") j.proposal = JSON.parse(swapWith);
+      text = JSON.stringify(j);
+    }
+    res.writeHead(target.status, { "content-type": "application/json" });
+    res.end(text);
+  });
+});
+await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
+const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+
+const tamper = (m: string, pattern: RegExp, what: string) =>
+  step(`2. a pool that serves ${what} is refused by the signer's client`, async () => {
+    mode = m;
+    try {
+      const r = await agent("inspect", { pool: proxyUrl, id });
+      return refused(r, "tampered", pattern);
+    } finally {
+      mode = "off";
+    }
+  });
+await tamper("amount", /stated call differs|does not verify/, "a changed amount");
+await tamper("recipient", /stated call differs|does not verify/, "a changed recipient");
+await tamper("digest", /digest does not match/, "a changed digest");
+await step(
+  "2. a pool that serves a different proposal in place of the one asked for is refused",
+  async () => {
+    const other = ok(
+      await agent(
+        "propose",
+        {
+          pool: pool.url,
+          kind: "smart",
+          treasury: smart,
+          payoutRule,
+          payees: lines([7n, 7n, 7n]),
+          label: "another",
+        },
+        secret(a),
+      ),
+    );
+    const real = await fetch(`${pool.url}/v1/proposals/${other.id}`);
+    swapWith = JSON.stringify(((await real.json()) as { proposal: unknown }).proposal);
+    mode = "swap";
+    try {
+      return refused(
+        await agent("inspect", { pool: proxyUrl, id }),
+        "tampered",
+        /different proposal than the one asked for/,
+      );
+    } finally {
+      mode = "off";
+    }
+  },
+);
+await step(
+  "2. through an honest path the same proposal is read fine (the proxy changes nothing when off)",
+  async () => {
+    const r = ok(await agent("inspect", { pool: proxyUrl, id }));
+    return `status ${r.status}, ready ${r.ready}`;
+  },
+);
+
+await step(
+  "1. the executor fetches the ready proposal and runs it chunk by chunk; the pool confirms on chain",
+  async () => {
+    const r = ok(await agent("execute", { pool: pool.url, id }, { PAYER_SECRET: payer.secret() }));
+    if (r.status !== "executed")
+      throw new Error(`pool status ${r.status} (local ${r.local}); ${JSON.stringify(r.recorded)}`);
+    const hashes = (r.chunks as { state: string; txHash: string }[]).map((x) => {
+      if (x.state !== "executed") throw new Error("a chunk is not executed");
+      return x.txHash;
+    });
+    for (const h of hashes)
+      if (!(await onChain(h))) throw new Error(`transaction ${h} is not successful on chain`);
+    return `status ${r.status}; ${r.recorded.length} records; ${hashes.map(explorer).join(" ")}`;
+  },
+);
+
+// ------------------------------------------------------------------ classic flow
+
+await step(
+  "4. classic 2 of 3: A creates, B and C approve, an executor runs the chunks, the pool confirms",
+  async () => {
+    const made = ok(
+      await agent(
+        "propose",
+        {
+          pool: pool.url,
+          kind: "classic",
+          treasury: classic,
+          payees: lines([1n, 2n, 3n]).map((x) => ({
+            to: x.to,
+            amount: (Number(x.amount) / 1e7).toString(),
+          })),
+          label: "classic payments",
+        },
+        secret(a),
+      ),
+    );
+    const one = ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
+    const two = ok(await agent("approve", { pool: pool.url, id: made.id }, secret(c)));
+    if (two.status !== "ready")
+      throw new Error(`status ${two.status} after two approvals (first gave ${one.status})`);
+    const r = ok(await agent("execute", { pool: pool.url, id: made.id }));
+    if (r.status !== "executed")
+      throw new Error(`pool status ${r.status} (local ${r.local}); ${JSON.stringify(r.recorded)}`);
+    const hashes = (r.chunks as { txHash: string }[]).map((x) => x.txHash);
+    for (const h of hashes) {
+      const rec = await createHorizon(network).transactions().transaction(h).call();
+      if (!rec.successful) throw new Error(`transaction ${h} failed`);
+    }
+    return `${made.chunkCount} chunks, status ${r.status}; ${hashes.map(explorer).join(" ")}`;
+  },
+);
+
+await step("4. a classic non-signer cannot post a proposal either", async () => {
+  const r = await agent(
+    "propose",
+    {
+      pool: pool.url,
+      kind: "classic",
+      treasury: classic,
+      payees: [{ to: payees[0]?.publicKey() ?? "", amount: "1" }],
+      label: "nope",
+    },
+    secret(outsider),
+  );
+  return refused(r, "not_a_signer", /not a current signer/);
+});
+
+// ------------------------------------------------------------------ export and import
+
+let second!: Started;
+await step(
+  "5. export a collecting proposal, import it into a second empty pool, finish and execute there",
+  async () => {
+    const made = ok(
+      await agent(
+        "propose",
+        {
+          pool: pool.url,
+          kind: "smart",
+          treasury: smart,
+          payoutRule,
+          payees: lines([1n, 1n, 2n]),
+          label: "moved between pools",
+        },
+        secret(a),
+      ),
+    );
+    ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
+    const file = join(scratch, "proposal.mcproposal.json");
+    const ex = ok(await agent("export", { pool: pool.url, id: made.id, out: file }));
+    second = await startPool(join(scratch, "pool-two.sqlite"));
+    const empty = await new PoolClient({ baseUrl: second.url }).health();
+    if (empty.proposals !== 0) throw new Error("the second pool is not empty");
+    const imp = ok(await agent("import", { pool: second.url, file }));
+    if (imp.approvers !== 1)
+      throw new Error(`expected 1 approver after import, found ${imp.approvers}`);
+    const fin = ok(await agent("approve", { pool: second.url, id: made.id }, secret(c)));
+    if (fin.status !== "ready") throw new Error(`status ${fin.status}`);
+    const r = ok(
+      await agent("execute", { pool: second.url, id: made.id }, { PAYER_SECRET: payer.secret() }),
+    );
+    if (r.status !== "executed") throw new Error(`pool status ${r.status} (local ${r.local})`);
+    const hashes = (r.chunks as { txHash: string }[]).map((x) => x.txHash);
+    for (const h of hashes)
+      if (!(await onChain(h))) throw new Error(`transaction ${h} is not successful on chain`);
+    return `file ${ex.bytes} bytes; imported with ${imp.approvers} approver; finished on pool two; ${hashes.map(explorer).join(" ")}`;
+  },
+);
+
+// ------------------------------------------------------------------ done
+
+proxy.close();
+for (const ch of children) ch.kill("SIGTERM");
+rmSync(scratch, { recursive: true, force: true });
+finish("pool");

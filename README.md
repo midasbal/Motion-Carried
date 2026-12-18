@@ -26,7 +26,16 @@ npm run live:batch     # batch payout contract measured through a real smart acc
 npm run live:wallet    # a wallet-signed nested entry plus an Ed25519 approval
 npm run live:proposals # one proposal model: chunked payout, removed and re-added signers, spending limit rechecked
 npm run live:proposals-classic # the same model on a classic multisig account
+npm run live:pool      # the signature pool: separate signer processes talking only through its HTTP API
 ```
+
+The signature pool stores and relays proposals and approvals, public data only: it holds no key and never signs or pays. Clients re-verify everything it returns, so a pool that lies is refused and the worst it can do is delay. Start one locally with no configuration (testnet, data in `.motion-carried/pool.sqlite`, needs Node 22.13 or newer for the built-in SQLite):
+
+```
+npm run pool           # http://127.0.0.1:8787, check /v1/health
+```
+
+Set `DATABASE_URL` to use Postgres instead (hosted), `POOL_DB` for another SQLite file, `PORT` or `POOL_PORT`, and `POOL_TRUST_PROXY=1` behind a proxy. A proposal with all its approvals can be exported to one file and imported into any other pool.
 
 The web app (Vite and React) is in `packages/web`:
 
@@ -41,4 +50,4 @@ Layout: `packages/core` (signing library), `packages/cli`, `packages/pool`, `pac
 
 ## Mocks
 
-The product code contains none. Unit tests use data recorded from real testnet transactions, with stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), the browser check script drives Chromium's virtual authenticator (a software key store, because a headless machine has no platform authenticator), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). Everything that needs the network is a live script, not a test.
+The product code contains none. Unit tests use data recorded from real testnet transactions, with stated exceptions: the passkey tests sign with a software authenticator (a real P-256 key made in memory, standing in for a browser), the browser check script drives Chromium's virtual authenticator (a software key store, because a headless machine has no platform authenticator), and the contract tests run in the Soroban test environment with authorization mocked (`mock_all_auths`). The pool tests read the chain through a small set of fixed readings (the same interface the real chain reader implements, so the tests run offline); the live pool script runs the real pool against the real chain. The Postgres adapter is exercised by the same storage tests only when `POOL_TEST_DATABASE_URL` points at a throwaway database; the SQLite adapter always is. Everything that needs the network is a live script, not a test.

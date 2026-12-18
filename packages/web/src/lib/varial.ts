@@ -1,4 +1,4 @@
-import { fromBase64, type WalletAuthEntrySigner } from "@motion-carried/core";
+import { fromBase64, toHex, type WalletAuthEntrySigner } from "@motion-carried/core";
 import * as varialModule from "@stellar/varial-sdk";
 import { network } from "./network.js";
 
@@ -54,3 +54,20 @@ export const varialAuthEntrySigner =
     }
     return { signature: fromBase64(r.signedAuthEntry), signerAddress: r.signerAddress };
   };
+
+/**
+ * Ask Varial to sign a short message (SEP-53) with the key of `address`; the signature comes back as
+ * hex. The wallet shows the message text to the person. Used to prove, as a proposal's creator, that
+ * a wallet-held key made the proposal.
+ */
+export async function varialSignMessage(address: string, message: string): Promise<string> {
+  const r = await api.signMessage(message, { networkPassphrase: network.passphrase, address });
+  if (r.error || !r.signedMessage) {
+    throw new Error(`Varial did not sign the message: ${r.error?.message ?? "request declined"}`);
+  }
+  const bytes =
+    typeof r.signedMessage === "string"
+      ? fromBase64(r.signedMessage)
+      : new Uint8Array(r.signedMessage as ArrayLike<number>);
+  return toHex(bytes);
+}

@@ -2,6 +2,7 @@ import {
   address,
   assertSigningAllowed,
   TESTNET_CONTRACTS as C,
+  checkProposerProof,
   delegatedSigner,
   deploySmartAccount,
   draftTransferPayout,
@@ -10,16 +11,18 @@ import {
   invokeAsSource,
   newFundedKeypair,
   prepareExecution,
+  proposerMessage,
   type SmartProposal,
   signDelegatedWithWallet,
   signEd25519,
   submitExecution,
   thresholdParams,
+  toHex,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { useState } from "react";
 import { explorerContract, explorerTx, network, parseXlm, server, XLM } from "../lib/network.js";
-import { connectVarial, varialAuthEntrySigner } from "../lib/varial.js";
+import { connectVarial, varialAuthEntrySigner, varialSignMessage } from "../lib/varial.js";
 import { Decode, LabBanner, Log, useLog } from "./shared.js";
 
 /**
@@ -58,6 +61,27 @@ export default function WalletLab() {
       // Friendbot answers 400 when the account already exists, which is fine here.
       if (!res.ok && res.status !== 400) throw new Error(`Friendbot refused (${res.status})`);
       return { value: true, detail: res.ok ? "funded" : "already exists" };
+    });
+
+  const proofMessage = () =>
+    run("Ask Varial to sign a proposer proof message (SEP-53)", async () => {
+      if (!varial) throw new Error("Connect Varial first");
+      const target = {
+        id: toHex(crypto.getRandomValues(new Uint8Array(32))),
+        network: network.name,
+        treasury: account ?? varial,
+        creator: varial,
+      };
+      const message = proposerMessage(target);
+      add(`Varial should show this text: ${message}`);
+      const signature = await varialSignMessage(varial, message);
+      const check = checkProposerProof(target, { kind: "ed25519", publicKey: varial, signature });
+      if (!check.ok)
+        throw new Error(`The signature does not verify as a proposer proof: ${check.reason}`);
+      return {
+        value: signature,
+        detail: "Varial's message signature verifies as a proposer proof for this address",
+      };
     });
 
   const makePayer = () =>
@@ -153,6 +177,13 @@ export default function WalletLab() {
           Fund the Varial account (Friendbot)
         </button>
         {varial && <div className="note">Varial address {varial}</div>}
+        <button type="button" id="btn-proof" disabled={busy || !varial} onClick={proofMessage}>
+          Test: sign a proposer proof message
+        </button>
+        <div className="note">
+          A proposal's creator can prove a current signer made it by signing a short text. This asks
+          Varial to sign one and checks the result here.
+        </div>
       </section>
 
       <section className="step">
