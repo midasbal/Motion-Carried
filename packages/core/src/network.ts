@@ -79,5 +79,51 @@ export function createRpc(network: NetworkConfig): rpc.Server {
   if (network.rpcUrl === undefined) {
     throw new Error(`No Soroban RPC endpoint is configured for ${network.name}.`);
   }
-  return new rpc.Server(network.rpcUrl);
+  return retryingReads(new rpc.Server(network.rpcUrl));
+}
+
+/** The public RPC answers with these when it is briefly overloaded; the same request is fine a moment later. */
+const OVERLOADED =
+  /preflight queue full|rate limit|too many requests|temporarily unavailable|retry later/i;
+
+export function isOverloaded(e: unknown): boolean {
+  if (e instanceof Error) return OVERLOADED.test(e.message);
+  if (typeof e === "object" && e !== null) {
+    const { code, message } = e as { code?: unknown; message?: unknown };
+    return code === -32004 || (typeof message === "string" && OVERLOADED.test(message));
+  }
+  return false;
+}
+
+/** Methods that only read or simulate: repeating one cannot send anything twice. Sending is never retried. */
+const REPEATABLE = new Set([
+  "simulateTransaction",
+  "prepareTransaction",
+  "getLedgerEntries",
+  "getTransaction",
+  "getEvents",
+  "getLatestLedger",
+  "getAccount",
+]);
+
+/** Retry an overloaded answer a few times with a growing wait, then give up with the original error. */
+export function retryingReads(server: rpc.Server, waitMs = 600): rpc.Server {
+  return new Proxy(server, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== "function" || typeof prop !== "string" || !REPEATABLE.has(prop)) {
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return async (...args: unknown[]) => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await value.apply(target, args);
+          } catch (e) {
+            if (attempt >= 5 || !isOverloaded(e)) throw e;
+            await new Promise((r) => setTimeout(r, waitMs * 2 ** attempt));
+          }
+        }
+      };
+    },
+  });
 }

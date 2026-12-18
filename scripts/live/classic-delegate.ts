@@ -72,7 +72,7 @@ async function classicAccount(
   return { id: master.publicKey(), tx: explorer(res.hash) };
 }
 
-const funder = await funded();
+const funder = await funded("standard");
 const payee = await funded();
 const members = [Keypair.random(), Keypair.random(), Keypair.random()];
 const keyA = Keypair.random();

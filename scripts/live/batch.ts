@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   batchRuleIds,
@@ -37,16 +37,17 @@ import {
  * real smart accounts built from the safe template (no Default rule): one with a
  * spending limit on the token rule, one with the threshold only.
  */
-const wasmPath = fileURLToPath(
-  new URL(
-    "../../../contracts/target/wasm32v1-none/release/motion_carried_batch.wasm",
-    import.meta.url,
-  ),
-);
+/** The built contract, or the copy kept in the repository for a clone that has no Rust toolchain. */
+const wasmPath = [
+  "../../../contracts/target/wasm32v1-none/release/motion_carried_batch.wasm",
+  "../../../contracts/artifacts/motion_carried_batch.wasm",
+]
+  .map((p) => fileURLToPath(new URL(p, import.meta.url)))
+  .find((p) => existsSync(p)) as string;
 const SIZES = [1, 5, 8, 10, 11, 12, 13, 15, 16];
 const PAYEE_AMOUNT = XLM / 2n;
 
-const funder = await funded();
+const funder = await funded("large");
 const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
 const signers = keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
 const approve2 = ed25519Approver(keys, C.ed25519Verifier, 2);
@@ -74,7 +75,7 @@ const treasuries: Treasury[] = [
 ];
 for (const t of treasuries) {
   await step(
-    `set up treasury ${t.label} from the safe template and fund it with 3000 XLM`,
+    `set up treasury ${t.label} from the safe template and fund it with ${t.label === "A limit" ? 1250 : 300} XLM`,
     async () => {
       const r = await setupSafeTreasury(server, network, {
         template: {
@@ -101,7 +102,11 @@ for (const t of treasuries) {
       );
       t.batchRule = (rules.find((x) => x.name === "batch") as RuleView).id;
       t.payoutRule = (rules.find((x) => x.name === "payout XLM") as RuleView).id;
-      const fundTx = await sendNative(funder, t.account, 3000n * XLM);
+      const fundTx = await sendNative(
+        funder,
+        t.account,
+        (t.label === "A limit" ? 1250n : 300n) * XLM,
+      );
       return `${t.account} rules: batch ${t.batchRule}, payout ${t.payoutRule}, no Default; funded ${explorer(fundTx)}`;
     },
   );

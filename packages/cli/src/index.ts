@@ -1,2 +1,1 @@
-// Command line interface arrives in a later phase.
-export {};
+export { run } from "./main.js";

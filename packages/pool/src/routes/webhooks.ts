@@ -79,7 +79,7 @@ async function requireSigner(
   const message = webhookMessage(action, {
     network: ctx.chain.network.name,
     treasury: t.address,
-    urlDigest: digest,
+    target: digest,
     at,
   });
   const check = await checkMessageProof(message, proof);
@@ -189,7 +189,7 @@ export async function remove(
   if (!hook || hook.treasury !== t.address || hook.network !== ctx.chain.network.name) {
     return fail("not_found", "This treasury has no webhook with this id.");
   }
-  await requireSigner(ctx, "remove", t, hook.digest, at, raw.proof);
+  await requireSigner(ctx, "remove", t, hook.id, at, raw.proof);
   limited(ctx.limiters.webhookChanges.hit(t.address), "webhook changes for this treasury");
   await ctx.store.removeWebhook(id);
   return reply(200, { removed: id });

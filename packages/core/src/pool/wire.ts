@@ -352,7 +352,7 @@ export interface WebhookRegisterRequest {
   readonly proof: ActionProof;
 }
 
-/** Remove: a current signer's proof over `webhookMessage("remove", ...)` for the hook's own URL digest. */
+/** Remove: a current signer's proof over `webhookMessage("remove", ...)` naming the hook's id; the URL is not needed. */
 export interface WebhookRemoveRequest {
   readonly at: number;
   readonly proof: ActionProof;

@@ -10,6 +10,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, toBase64, toHex } from "../bytes.js";
+import { assertSigningPassphrase } from "../network.js";
 
 /** Protocol limit on operations in one classic transaction. */
 export const MAX_CLASSIC_OPERATIONS = 100;
@@ -120,6 +121,8 @@ export interface ClassicSignature {
 
 /** Sign the transaction hash of a proposal, after checking the hash is the transaction's own. */
 export function signClassic(p: ClassicProposal, keypair: Keypair): ClassicSignature {
+  // Decided by the proposal's own network passphrase, at the call itself, like every signing function.
+  assertSigningPassphrase(p.networkPassphrase);
   const tx = parseClassicProposal(p);
   return {
     publicKey: keypair.publicKey(),

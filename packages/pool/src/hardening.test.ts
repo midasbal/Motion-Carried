@@ -486,3 +486,21 @@ test("a passkey signer can withdraw their approval and cancel with a WebAuthn as
     /Cancelled by passkey [0-9a-f]{8}: lost/,
   );
 });
+
+test("a body sent with DELETE reaches the handler over a real connection", async () => {
+  const { world, store } = setup();
+  const pool = createPool({ store, chain: world.chain });
+  const { server, url } = await listen(pool, { port: 0 });
+  const port = Number(new URL(url).port);
+  try {
+    const body = JSON.stringify({ at: 1, proof: {} });
+    const answer = await raw(
+      port,
+      `DELETE /v1/treasuries/${"C".padEnd(56, "A")}/webhooks/${"a".repeat(32)} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+    );
+    assert.match(answer, /^HTTP\/1\.1 4\d\d/);
+    assert.doesNotMatch(answer, /not valid JSON/, "the body was read, not dropped");
+  } finally {
+    server.close();
+  }
+});

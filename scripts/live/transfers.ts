@@ -225,7 +225,7 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
   );
 }
 
-const funder = await funded();
+const funder = await funded("standard");
 const payee = await funded();
 const e = [Keypair.random(), Keypair.random(), Keypair.random()];
 const d = [await funded(), await funded(), await funded()];

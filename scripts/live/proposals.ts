@@ -50,7 +50,7 @@ import {
  * spending limit checked at creation and again before execution.
  */
 const now = (): number => Math.floor(Date.now() / 1000);
-const funder = await funded();
+const funder = await funded("medium");
 const payee = await funded();
 const source = funder.publicKey();
 const units = { [C.nativeAsset]: { symbol: "XLM", decimals: 7 } };

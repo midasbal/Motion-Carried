@@ -252,19 +252,20 @@ export type WebhookAction = "register" | "remove";
 /**
  * What a signer signs to register or remove a webhook. It names the action, the network, the
  * treasury, the full digest of the URL (so the proof cannot be reused for another URL) and the time
- * it was made (so an old proof cannot be replayed later). The URL itself is not in the message.
+ * it was made (so an old proof cannot be replayed later). The URL itself is not in the message. A removal names the webhook's id, not its URL, so any current signer can remove a hook without ever having seen the URL.
  */
 export function webhookMessage(
   action: WebhookAction,
   p: {
     readonly network: NetworkName;
     readonly treasury: string;
-    readonly urlDigest: string;
+    /** For register, the digest of the URL (see webhookUrlDigest); for remove, the id of the webhook, which any signer can read from the list. */
+    readonly target: string;
     /** Unix seconds. */
     readonly at: number;
   },
 ): string {
-  return `Motion Carried ${action} webhook ${p.urlDigest} on ${p.network} for ${p.treasury} at ${p.at}`;
+  return `Motion Carried ${action} webhook ${p.target} on ${p.network} for ${p.treasury} at ${p.at}`;
 }
 
 /**

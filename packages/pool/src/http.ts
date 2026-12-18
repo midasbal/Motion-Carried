@@ -58,7 +58,7 @@ export function listen(
             ),
           ),
         };
-        if (req.method === "POST") init.body = Buffer.concat(chunks);
+        if (req.method === "POST" || req.method === "DELETE") init.body = Buffer.concat(chunks);
         request = new Request(new URL(req.url ?? "/", "http://pool.invalid"), init);
       } catch {
         bad(res, 400, "That request cannot be read.");

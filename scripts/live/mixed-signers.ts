@@ -37,7 +37,7 @@ import { explorer, finish, funded, network, sendNative, server, step, XLM } from
  * The signature map must be in host order (Delegated before External); the
  * experiment below tries each order against the network and shows which ones it refuses.
  */
-const funder = await funded();
+const funder = await funded("standard");
 const payee = await funded();
 const externals = [Keypair.random(), Keypair.random()];
 const delegates = [await funded(), await funded()];

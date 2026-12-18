@@ -35,7 +35,7 @@ import {
  * Proves the network accepts a nested entry produced that way; the extension's own screen
  * and behaviour can only be checked by hand.
  */
-const funder = await funded();
+const funder = await funded("standard");
 const walletKey = await funded();
 const edKey = Keypair.random();
 const payee = await funded();

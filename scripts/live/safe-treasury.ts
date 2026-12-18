@@ -69,7 +69,7 @@ const wasmPath = fileURLToPath(
 const XLM_UNIT = { symbol: "XLM", decimals: 7 } as const;
 const LIMIT = 200n * XLM;
 
-const funder = await funded();
+const funder = await funded("large");
 const keys = [Keypair.random(), Keypair.random(), Keypair.random(), Keypair.random()];
 const signers = keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
 const approveWith = (count: number) => ed25519Approver(keys, C.ed25519Verifier, count);

@@ -12,8 +12,12 @@ import {
   i128,
   loadClassicAccount,
   PoolClient,
+  PoolError,
   readSmartState,
+  type SmartProposal,
   setupSafeTreasury,
+  signEd25519,
+  signerId,
   signMessage,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
@@ -21,6 +25,7 @@ import {
   webhookUrlDigest,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { carried, type Json } from "./carried-driver.js";
 import {
   ed25519Approver,
   explorer,
@@ -107,21 +112,90 @@ interface Result {
   chunks: { state: string; txHash: string; ledger?: number }[];
 }
 
-/** Run one party as its own process. Its secret goes in its environment only. */
-function agent(cmd: string, args: object, secrets: Record<string, string> = {}): Promise<Result> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [join(here, "pool-agent.js"), cmd, JSON.stringify(args)], {
-      env: { ...process.env, ...secrets },
-      stdio: ["ignore", "pipe", "inherit"],
+/**
+ * Run one party as its own process: the real `carried` command, with the party's key on standard
+ * input. The result keeps the fields the checks below read; a refusal comes back as `error`.
+ */
+async function agent(
+  cmd: string,
+  args: Json,
+  secrets: Record<string, string> = {},
+): Promise<Result> {
+  const key = secrets.key;
+  const stdin = key ? [key] : [];
+  const keyArgs = key ? ["--key-stdin"] : [];
+  const where = ["--pool", args.pool as string];
+  let argv: string[];
+  if (cmd === "propose") {
+    const smartKind = args.kind === "smart";
+    // Smart amounts arrive in stroops, classic ones in whole units; the command takes whole units.
+    const whole = (x: string): string => (smartKind ? (BigInt(x) / XLM).toString() : x);
+    argv = [
+      "propose",
+      args.kind,
+      ...where,
+      "--treasury",
+      args.treasury,
+      ...(smartKind ? ["--rule", String(args.payoutRule)] : []),
+      ...(args.payees as { to: string; amount: string }[]).flatMap((p) => [
+        "--payee",
+        `${p.to}:${whole(p.amount)}`,
+      ]),
+      "--label",
+      args.label,
+      ...keyArgs,
+      "--yes",
+    ];
+  } else if (cmd === "approve") argv = ["approve", args.id, ...where, ...keyArgs, "--yes"];
+  else if (cmd === "inspect") argv = ["inspect", args.id, ...where];
+  else if (cmd === "execute")
+    argv = ["execute", args.id, ...where, ...keyArgs, "--expect", (args.id as string).slice(0, 12)];
+  else if (cmd === "export") argv = ["export", args.id, ...where, "--out", args.out];
+  else if (cmd === "import") argv = ["import", args.file, ...where];
+  else throw new Error(`unknown command ${cmd}`);
+  const r = await carried([...argv, "--json"], { stdin });
+  const e = r.json.error as { code: string; message: string } | undefined;
+  if (e) return { error: e } as Result;
+  if (r.code !== 0 && cmd !== "execute")
+    throw new Error(`carried ${cmd} exited ${r.code}: ${r.stderr.trim()}`);
+  const j = r.json;
+  const lines = Array.isArray(j.lines) ? j.lines : [];
+  return {
+    id: "",
+    status: "",
+    chunkCount: 0,
+    local: "",
+    ready: false,
+    approvers: 0,
+    signer: "",
+    recorded: [],
+    recordErrors: [],
+    bytes: 0,
+    chunks: [],
+    ...j,
+    lines,
+  } as Result;
+}
+
+/** A signer posts an approval whose signature has one character changed; the pool must refuse it. */
+async function forgedApproval(poolUrl: string, id: string, kp: Keypair): Promise<Result> {
+  const client = new PoolClient({ baseUrl: poolUrl });
+  try {
+    const p = (await client.fetch(id)).proposal;
+    const approvals = p.chunks.map((c) => {
+      const approval = signEd25519(c.signable as SmartProposal, kp, C.ed25519Verifier);
+      const flipped = `${approval.signature.startsWith("0") ? "1" : "0"}${approval.signature.slice(1)}`;
+      return { scheme: "smart" as const, approval: { ...approval, signature: flipped } };
     });
-    let out = "";
-    proc.stdout?.on("data", (d: Buffer) => (out += d.toString()));
-    proc.once("exit", () => {
-      const line = out.split("\n").find((l) => l.startsWith("RESULT "));
-      if (!line) return reject(new Error(`the ${cmd} process gave no result`));
-      resolve(JSON.parse(line.slice(7)) as Result);
+    await client.postApprovals(id, {
+      signer: signerId(ed25519Signer(C.ed25519Verifier, kp.rawPublicKey())),
+      approvals,
     });
-  });
+    return {} as Result;
+  } catch (e) {
+    if (e instanceof PoolError) return { error: { code: e.code, message: e.message } } as Result;
+    throw e;
+  }
 }
 
 const ok = (r: Result): Result => {
@@ -156,8 +230,8 @@ const [a, b, c] = [Keypair.random(), Keypair.random(), Keypair.random()] as [
   Keypair,
 ];
 const outsider = Keypair.random();
-const secret = (k: Keypair): Record<string, string> => ({ AGENT_SECRET: k.secret() });
-const funder = await funded();
+const secret = (k: Keypair): Record<string, string> => ({ key: k.secret() });
+const funder = await funded("standard");
 const payer = await funded();
 const payees = await Promise.all([funded(), funded(), funded()]);
 const lines = (xlm: bigint[]): { to: string; amount: string }[] =>
@@ -322,7 +396,7 @@ if (!hosted) {
           webhookMessage("register", {
             network: "testnet",
             treasury,
-            urlDigest: webhookUrlDigest(url),
+            target: webhookUrlDigest(url),
             at,
           }),
           a,
@@ -410,7 +484,7 @@ if (!hosted)
   );
 
 await step("3b. a forged approval is refused at input", async () => {
-  const r = await agent("approve", { pool: pool.url, id, forge: true }, secret(c));
+  const r = await forgedApproval(pool.url, id, c);
   return refused(r, "invalid_approval", /does not verify/);
 });
 
@@ -509,7 +583,7 @@ await step(
 await step(
   "1. the executor fetches the ready proposal and runs it chunk by chunk; the pool confirms on chain",
   async () => {
-    const r = ok(await agent("execute", { pool: pool.url, id }, { PAYER_SECRET: payer.secret() }));
+    const r = ok(await agent("execute", { pool: pool.url, id }, { key: payer.secret() }));
     if (r.status !== "executed")
       throw new Error(`pool status ${r.status} (local ${r.local}); ${JSON.stringify(r.recorded)}`);
     const hashes = (r.chunks as { state: string; txHash: string }[]).map((x) => {
@@ -606,7 +680,7 @@ await step(
     const fin = ok(await agent("approve", { pool: second.url, id: made.id }, secret(c)));
     if (fin.status !== "ready") throw new Error(`status ${fin.status}`);
     const r = ok(
-      await agent("execute", { pool: second.url, id: made.id }, { PAYER_SECRET: payer.secret() }),
+      await agent("execute", { pool: second.url, id: made.id }, { key: payer.secret() }),
     );
     if (r.status !== "executed") throw new Error(`pool status ${r.status} (local ${r.local})`);
     const hashes = (r.chunks as { txHash: string }[]).map((x) => x.txHash);

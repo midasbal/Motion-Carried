@@ -18,6 +18,10 @@ import {
   PROPOSAL_ID_PATTERN,
   type ProposalDraft,
   type ProposerProof,
+  type WebhookList,
+  type WebhookRegistered,
+  type WebhookRegisterRequest,
+  type WebhookRemoveRequest,
 } from "./wire.js";
 
 export interface PoolClientOptions {
@@ -123,7 +127,7 @@ export class PoolClient {
   }
 
   private async call(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
@@ -297,6 +301,54 @@ export class PoolClient {
   async withdraw(id: string, signer: string, proof: ActionProof): Promise<PoolProposal> {
     const { json } = await this.call("POST", `/v1/proposals/${id}/withdraw`, { signer, proof });
     return this.accept(json, { id });
+  }
+
+  /** Register a webhook. The answer carries the signing secret, once, for the json format. */
+  async registerWebhook(
+    treasury: string,
+    body: WebhookRegisterRequest,
+  ): Promise<WebhookRegistered> {
+    const { json } = await this.call("POST", `/v1/treasuries/${treasury}/webhooks`, body);
+    if (!isRecord(json) || !isRecord(json.webhook)) {
+      throw new PoolTampered("The pool's webhook answer is not in the expected format");
+    }
+    return json as unknown as WebhookRegistered;
+  }
+
+  /** The webhooks of a treasury: id, host fingerprint, format, status and last result. Never a URL. */
+  async listWebhooks(treasury: string): Promise<WebhookList> {
+    const { json } = await this.call("GET", `/v1/treasuries/${treasury}/webhooks`);
+    if (!isRecord(json) || !Array.isArray(json.items)) {
+      throw new PoolTampered("The pool's webhook list is not in the expected format");
+    }
+    return json as unknown as WebhookList;
+  }
+
+  async removeWebhook(treasury: string, id: string, body: WebhookRemoveRequest): Promise<void> {
+    await this.call("DELETE", `/v1/treasuries/${treasury}/webhooks/${id}`, body);
+  }
+
+  /** The treasury's Atom feed as text; 304 (unchanged) gives no text. */
+  async feed(
+    treasury: string,
+    etag?: string,
+  ): Promise<{ status: 200 | 304; text?: string; etag?: string }> {
+    let res: Response;
+    try {
+      res = await this.doFetch(`${this.base}/v1/treasuries/${treasury}/feed.atom`, {
+        headers: { accept: "application/atom+xml", ...(etag ? { "if-none-match": etag } : {}) },
+      });
+    } catch (e) {
+      throw new PoolError(
+        "chain_unavailable",
+        `The pool at ${this.base} cannot be reached (${e instanceof Error ? e.message : String(e)}).`,
+      );
+    }
+    const tag = res.headers.get("etag") ?? undefined;
+    if (res.status === 304) return { status: 304, ...(tag ? { etag: tag } : {}) };
+    if (!res.ok)
+      throw new PoolError("bad_request", `The pool refused the feed request (HTTP ${res.status}).`);
+    return { status: 200, text: await res.text(), ...(tag ? { etag: tag } : {}) };
   }
 
   /** The proposals that have a chunk behind this transaction. Summaries; open one with get to verify it. */

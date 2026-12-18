@@ -195,7 +195,7 @@ const ids = { default: 0, limited: -1, unlimited: -1 };
 const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
 const signers = keys.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
 const approve = (n: number) => ed25519Approver(keys, C.ed25519Verifier, n);
-const funder = await funded();
+const funder = await funded("medium");
 const spender = await funded();
 const source = funder.publicKey();
 

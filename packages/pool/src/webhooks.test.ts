@@ -77,7 +77,7 @@ async function register(
   const message = webhookMessage("register", {
     network: NET,
     treasury,
-    urlDigest: webhookUrlDigest(url),
+    target: webhookUrlDigest(url),
     at,
   });
   return call(pool, "POST", `/v1/treasuries/${treasury}/webhooks`, {
@@ -115,7 +115,7 @@ test("a signer registers, lists and removes a webhook; strangers, stale or reuse
   const other = webhookMessage("register", {
     network: NET,
     treasury,
-    urlDigest: webhookUrlDigest(url),
+    target: webhookUrlDigest(url),
     at: clock.t,
   });
   const wrongUrl = await call(pool, "POST", `/v1/treasuries/${treasury}/webhooks`, {
@@ -129,7 +129,7 @@ test("a signer registers, lists and removes a webhook; strangers, stale or reuse
   const asRemove = webhookMessage("remove", {
     network: NET,
     treasury,
-    urlDigest: webhookUrlDigest(url),
+    target: webhookUrlDigest(url),
     at: clock.t,
   });
   const bad = await call(pool, "POST", `/v1/treasuries/${treasury}/webhooks`, {
@@ -184,14 +184,11 @@ test("a signer registers, lists and removes a webhook; strangers, stale or reuse
     1,
   );
 
-  // Removal needs its own proof, for that hook's URL, and a signer.
+  // Removal needs its own proof, for that hook's id (a signer who never saw the URL can sign it), and a signer.
   const id = registered.webhook.id;
   const removal = (k: Keypair, at = clock.t) => ({
     at,
-    proof: signMessage(
-      webhookMessage("remove", { network: NET, treasury, urlDigest: webhookUrlDigest(url), at }),
-      k,
-    ),
+    proof: signMessage(webhookMessage("remove", { network: NET, treasury, target: id, at }), k),
   });
   assert.equal(
     (
@@ -208,7 +205,7 @@ test("a signer registers, lists and removes a webhook; strangers, stale or reuse
     webhookMessage("register", {
       network: NET,
       treasury,
-      urlDigest: webhookUrlDigest(url),
+      target: webhookUrlDigest(url),
       at: clock.t,
     }),
     a,
@@ -307,16 +304,17 @@ test("a passkey signer registers and removes a webhook with a WebAuthn assertion
   void signerId;
   const { treasury } = world.smartDraft().proposal;
   const cred = { publicKey65: passkey.publicKey65, credentialId: passkey.credentialId };
-  const proofFor = (action: "register" | "remove", at: number, p = passkey) =>
+  const proofFor = (
+    action: "register" | "remove",
+    at: number,
+    p = passkey,
+    target = webhookUrlDigest(URL1),
+  ) =>
     proofFromAssertion(
-      webhookMessage(action, { network: NET, treasury, urlDigest: webhookUrlDigest(URL1), at }),
+      webhookMessage(action, { network: NET, treasury, target, at }),
       { publicKey65: p.publicKey65, credentialId: p.credentialId },
       verifier,
-      p.answer(
-        messageChallenge(
-          webhookMessage(action, { network: NET, treasury, urlDigest: webhookUrlDigest(URL1), at }),
-        ),
-      ),
+      p.answer(messageChallenge(webhookMessage(action, { network: NET, treasury, target, at }))),
     );
   void cred;
 
@@ -348,7 +346,7 @@ test("a passkey signer registers and removes a webhook with a WebAuthn assertion
     `/v1/treasuries/${treasury}/webhooks/${ok.json.webhook.id}`,
     {
       at: clock.t,
-      proof: await proofFor("remove", clock.t),
+      proof: await proofFor("remove", clock.t, passkey, ok.json.webhook.id),
     },
   );
   assert.equal(gone.status, 200, JSON.stringify(gone.json));

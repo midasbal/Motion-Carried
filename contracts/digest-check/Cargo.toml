@@ -1,0 +1,21 @@
+[package]
+name = "motion-carried-digest-check"
+description = "Independent computation of the digest a smart-account signer approves, from the official XDR types."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "digest_check"
+path = "src/lib.rs"
+
+[[bin]]
+name = "digest-check"
+path = "src/main.rs"
+
+[dependencies]
+stellar-xdr = { version = "=30.0.0", default-features = false, features = ["std", "base64"] }
+sha2 = "=0.10.9"
+hex = "=0.4.3"

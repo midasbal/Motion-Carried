@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import {
   type Approval,
   address,
@@ -13,7 +14,8 @@ import {
   TESTNET,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
-import { Account, type Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { activeSet, claimResults, record, report } from "./claims.js";
 
 export const network: NetworkConfig = TESTNET;
 export const server = createRpc(network);
@@ -21,30 +23,55 @@ export const server = createRpc(network);
 export const explorer = (hash: string): string =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`;
 
-const results: { claim: string; ok: boolean; detail: string }[] = [];
-
-export function pass(claim: string, detail: string): void {
-  results.push({ claim, ok: true, detail });
-  console.log(`PASS ${claim}  ${detail}`);
+/** Thrown by finish() when the script runs inside the demo: it ends this script, not the process. */
+export class ScriptEnded extends Error {
+  constructor(readonly title: string) {
+    super(`${title} ended`);
+  }
 }
 
-export function fail(claim: string, detail: string): void {
-  results.push({ claim, ok: false, detail });
-  console.log(`FAIL ${claim}  ${detail}`);
+/** True while `npm run demo` runs the scripts as one run; each then ends by returning, not by exiting. */
+export const mode = { demo: false };
+
+const setName = (): string => activeSet() || basename(process.argv[1] ?? "run", ".js");
+
+function note(sentence: string, ok: boolean, detail: string, ms: number): void {
+  record(setName(), sentence, ok, detail, ms);
+  console.log(`${ok ? "PASS" : "FAIL"} ${sentence}  ${detail}`);
 }
 
-/** Run a step, turning a thrown error into a FAIL line instead of stopping the script. */
+export function pass(claim: string, detail: string, ms = 0): void {
+  note(claim, true, detail, ms);
+}
+
+export function fail(claim: string, detail: string, ms = 0): void {
+  note(claim, false, detail, ms);
+}
+
+/** A thrown value as text. The RPC client rejects with plain objects at times; they must not read "[object Object]". */
+export function describeError(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+/** Run a step (a claim and its check), turning a thrown error into a FAIL instead of stopping the script. */
 export async function step(claim: string, fn: () => Promise<string>): Promise<void> {
+  const t0 = Date.now();
   try {
     try {
-      pass(claim, await fn());
+      pass(claim, await fn(), Date.now() - t0);
     } catch (e) {
       // The public RPC drops a request now and then; one more try is fair, anything else is a real failure.
-      if (!/fetch failed/.test(String(e))) throw e;
-      pass(claim, await fn());
+      if (!/fetch failed/.test(describeError(e))) throw e;
+      pass(claim, await fn(), Date.now() - t0);
     }
   } catch (e) {
-    fail(claim, e instanceof Error ? e.message : String(e));
+    fail(claim, describeError(e), Date.now() - t0);
   }
 }
 
@@ -54,24 +81,82 @@ export async function refusal(
   fn: () => Promise<unknown>,
   expect: RegExp,
 ): Promise<void> {
+  const t0 = Date.now();
   try {
     await fn();
-    fail(claim, "the call was accepted but should have been refused");
+    fail(claim, "the call was accepted but should have been refused", Date.now() - t0);
   } catch (e) {
     const text =
       e instanceof Error ? `${e.message} ${(e as { detail?: string }).detail ?? ""}` : String(e);
-    if (expect.test(text)) pass(claim, `refused: ${(e as Error).message}`);
-    else fail(claim, `refused for another reason: ${text}`);
+    if (expect.test(text)) pass(claim, `refused: ${(e as Error).message}`, Date.now() - t0);
+    else fail(claim, `refused for another reason: ${text}`, Date.now() - t0);
   }
 }
 
+/**
+ * End a script. On its own it prints the claims table and exits with the status; inside the demo
+ * it ends only this script (the demo prints one table for all of them).
+ */
 export function finish(title: string): never {
-  const bad = results.filter((r) => !r.ok).length;
-  console.log(`\n${title}: ${results.length - bad} passed, ${bad} failed`);
-  process.exit(bad === 0 ? 0 : 1);
+  if (mode.demo) throw new ScriptEnded(title);
+  const mine = claimResults().filter((r) => r.set === setName());
+  process.exit(report(mine, { title: `${title}: claims` }));
 }
 
-export const funded = (): Promise<Keypair> => newFundedKeypair(network);
+/**
+ * Test accounts come in four sizes (XLM). On its own a script takes each one from the faucet, which
+ * gives 10,000 whatever the size. In the demo they are all made up front from one faucet-funded root
+ * account in a single transaction (see demo.ts), and handed out from here.
+ */
+export type Size = "small" | "standard" | "medium" | "large";
+export const SIZE_XLM: Record<Size, number> = {
+  small: 80,
+  standard: 250,
+  medium: 600,
+  large: 1700,
+};
+const prefunded: Record<Size, Keypair[]> = { small: [], standard: [], medium: [], large: [] };
+let faucetFallbacks = 0;
+
+export async function funded(size: Size = "small"): Promise<Keypair> {
+  const ready = prefunded[size].pop();
+  if (ready) return ready;
+  if (mode.demo) {
+    faucetFallbacks++;
+    console.log(`(no planned ${size} account left for ${setName()}: one more faucet call)`);
+  }
+  return newFundedKeypair(network);
+}
+
+export const faucetCallsAfterPrefund = (): number => faucetFallbacks;
+
+/** Create every account of the plan from the root key in one transaction, and keep them for funded(). */
+export async function prefund(root: Keypair, plan: Record<Size, number>): Promise<string> {
+  const accounts: { kp: Keypair; size: Size }[] = [];
+  for (const size of Object.keys(plan) as Size[]) {
+    for (let i = 0; i < plan[size]; i++) accounts.push({ kp: Keypair.random(), size });
+  }
+  if (accounts.length > 100) throw new Error("A transaction holds at most 100 operations");
+  const horizon = createHorizon(network);
+  const info = await loadClassicAccount(horizon, root.publicKey());
+  const b = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
+    fee: String(1000 * accounts.length),
+    networkPassphrase: network.passphrase,
+  });
+  for (const a of accounts) {
+    b.addOperation(
+      Operation.createAccount({
+        destination: a.kp.publicKey(),
+        startingBalance: String(SIZE_XLM[a.size]),
+      }),
+    );
+  }
+  const tx = b.setTimeout(120).build();
+  tx.sign(root);
+  const sent = await submitClassic(horizon, tx);
+  for (const a of accounts) prefunded[a.size].push(a.kp);
+  return sent.hash;
+}
 
 /** Move native tokens from a funded key to any address through the native asset contract. */
 export async function sendNative(from: Keypair, to: string, stroops: bigint): Promise<string> {

@@ -233,6 +233,12 @@ export interface ClassicRevocationParams {
   readonly creator: string;
   /** The sequence number the proposal to revoke uses (its transaction's own sequence). */
   readonly sequenceToConsume: string;
+  /**
+   * Move the account's sequence number to this value instead of only consuming one. To revoke a
+   * proposal of several transactions, give the sequence of its last one; zero (the default) consumes
+   * only `sequenceToConsume`.
+   */
+  readonly bumpTo?: string;
   readonly networkPassphrase: string;
   readonly network: "testnet" | "mainnet";
   readonly now: number;
@@ -254,7 +260,7 @@ export function createClassicRevocation(p: ClassicRevocationParams): Proposal {
     account: p.account,
     creator: p.creator,
     accountSequence: (consumed - 1n).toString(),
-    groups: [[Operation.bumpSequence({ bumpTo: "0" })]],
+    groups: [[Operation.bumpSequence({ bumpTo: p.bumpTo ?? "0" })]],
     networkPassphrase: p.networkPassphrase,
     network: p.network,
     now: p.now,
