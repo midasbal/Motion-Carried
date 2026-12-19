@@ -27,12 +27,14 @@ export const TRANSITIONS: Readonly<Record<ProposalStatus, readonly ProposalStatu
   invalidated: ["executing", "executed"],
 };
 
-/** Allowed moves of one chunk. `executed` has none: a chunk is never run twice. States are described at `ChunkState`. */
+/** Allowed moves of one chunk. `executed` has none: a chunk is never recorded as run twice. States are described at `ChunkState`. */
 export const CHUNK_TRANSITIONS: Readonly<Record<ChunkState, readonly ChunkState[]>> = {
   pending: ["submitted", "executed", "consumed"],
   submitted: ["executed", "failed", "pending", "consumed"],
   executed: [],
-  // A failure is never final: the transaction can be retried, and a later success can be recorded.
+  // A smart chunk that failed can be tried again: a failed Soroban transaction leaves its authorization
+  // unused. A classic chunk that landed and failed has used its sequence number, so a new attempt
+  // is refused by revalidation (sequence-moved) and the proposal ends there.
   failed: ["submitted", "executed", "consumed"],
   consumed: ["executed"],
 };
@@ -140,6 +142,11 @@ function blockCode(rv: Revalidation): string {
  * Fold a revalidation into the proposal: record approvals that stopped counting (so a later
  * return is shown as revived) and move the status. Once a chunk has executed the status can only
  * go to executing, partially-executed or executed, never to expired or invalidated.
+ *
+ * Only a permanent block (a rule removed, the treasury's code replaced, a sequence number used)
+ * invalidates a proposal. A rule that has ended, a spending limit that is used up and a time bound
+ * not yet reached hold it: nothing is invalidated, the approvals are kept, and the next
+ * revalidation after the cause clears (a renewal, a new period, the time) lifts the hold.
  */
 export function applyRevalidation(p: Proposal, rv: Revalidation, now: number): Proposal {
   if (TERMINAL.includes(p.status) || p.status === "draft") return p;
@@ -157,19 +164,21 @@ export function applyRevalidation(p: Proposal, rv: Revalidation, now: number): P
   const inFlight = p.chunks.some((c) => c.state === "submitted" || c.state === "consumed");
   if (inFlight) return next;
   if (executed) {
-    if (p.status === "executing" && !rv.ready && !rv.held) {
+    if (p.status === "executing" && !rv.ready) {
       const why = rv.invalid
         ? "the remaining chunks can no longer run as approved"
         : rv.expired
           ? "the remaining chunks expired"
-          : "the remaining chunks are not approved enough right now";
+          : rv.held
+            ? "the remaining chunks are held (a rule ended, a time bound is not reached or a spending limit is used up); approvals are kept"
+            : "the remaining chunks are not approved enough right now";
       next = transition(
         next,
         "partially-executed",
         "revalidate",
         `Stopped: ${why}`,
         now,
-        rv.invalid ? blockCode(rv) : rv.expired ? "expired" : "not-approved",
+        rv.invalid ? blockCode(rv) : rv.expired ? "expired" : rv.held ? "held" : "not-approved",
       );
     }
     // A partially executed proposal that is ready again stays partially-executed until the next chunk is sent.
@@ -195,8 +204,11 @@ export function applyRevalidation(p: Proposal, rv: Revalidation, now: number): P
 }
 
 /**
- * Mark a chunk as sent. The transaction hash is recorded first so a crash after sending
- * can be reconciled and the chunk is never sent twice.
+ * Mark a chunk as sent. The transaction hash is recorded before sending, so a caller that stores
+ * the proposal durably at this point can find the transaction again after a crash and settle the
+ * chunk from the chain. The record does not prevent a second payment: that is the job of the
+ * authorization's nonce (smart) and the transaction's sequence number (classic), which the network
+ * spends once.
  */
 export function beginChunk(
   p: Proposal,
@@ -252,8 +264,9 @@ function settleStatus(p: Proposal, at: number, event: string, text: string): Pro
  * - Success (the caller has read the transaction as successful on chain and checked it carries the
  *   chunk) is allowed from every state but executed, and also for proposals the record still shows as
  *   collecting, expired or cancelled: the chain is the truth.
- * - Failure is never final. The chunk keeps the reason and the hash and can be tried again; the
- *   proposal goes back to ready (or stays partially executed).
+ * - Failure keeps the reason and the hash. A failed smart chunk can be tried again (its authorization
+ *   is unused); a classic one that landed has used its sequence number, so revalidation ends the
+ *   proposal. The proposal goes back to ready (or stays partially executed) until then.
  */
 export function settleChunk(
   p: Proposal,
@@ -336,6 +349,44 @@ export function releaseChunk(
     "release-chunk",
     `Chunk ${index + 1} never reached the chain and was released`,
   );
+}
+
+/**
+ * Put a chunk back into the sent state from the executor's own durable record (made by
+ * `beginChunk` before the transaction was sent), so it can be settled from the chain. Allowed for
+ * a chunk that is pending, failed, or consumed (the pool saw its authorization used and has no
+ * transaction yet); the chunk must not have run.
+ */
+export function resumeSent(
+  p: Proposal,
+  index: number,
+  sent: { txHash: string; at: number; validUntil: number },
+): Proposal {
+  const chunk = p.chunks[index];
+  if (!chunk) throw new TransitionRefused(`There is no chunk ${index + 1}`);
+  if (chunk.state === "executed" || chunk.state === "submitted") {
+    throw new TransitionRefused(`Chunk ${index + 1} is ${chunk.state}; there is nothing to resume`);
+  }
+  if (p.chunks.slice(0, index).some((c) => c.state !== "executed")) {
+    throw new TransitionRefused("Chunks run in order: an earlier chunk has not executed yet");
+  }
+  const { failure: _failure, ...rest } = chunk;
+  const next = replaceChunk(p, index, {
+    ...rest,
+    state: "submitted",
+    txHash: sent.txHash,
+    submittedAt: sent.at,
+    validUntil: sent.validUntil,
+  });
+  return p.status === "executing"
+    ? next
+    : transition(
+        next,
+        "executing",
+        "resume-chunk",
+        `Chunk ${index + 1} was sent earlier from this machine: ${sent.txHash}`,
+        sent.at,
+      );
 }
 
 /**

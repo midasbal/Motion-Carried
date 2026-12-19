@@ -5,13 +5,13 @@ import {
   draftOf,
   IntakeRefused,
   loadClassicAccount,
-  payeeLinesOf,
-  proposalPayments,
+  parseClassicProposal,
   signProposer,
+  slotCollision,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { preflightPayout } from "../payout.js";
+import { openPayments, openSlots, preflightPayout } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
@@ -59,14 +59,41 @@ export const adopt: Command = {
       now: ctx.now(),
       ...(args.options.label ? { label: args.options.label as string } : {}),
     });
-    let reasons: string[] = [];
-    if (proposalPayments(p).length > 0) {
+    const reasons: string[] = [];
+    let firstPayees: string[] = [];
+    const tx = parseClassicProposal(taken.chunk);
+    ctx.io.err(
+      `Fee: ${Number(tx.fee) / 10_000_000} XLM for ${tx.operations.length} operation${tx.operations.length === 1 ? "" : "s"} (paid by the treasury when it runs).\n`,
+    );
+    // Another open proposal on the same sequence number excludes this one: only one of them can ever run.
+    const open = await openSlots(ctx, treasury);
+    const clash = slotCollision(open.chunks, BigInt(taken.chunk.sequence) - 1n, 1, ctx.now());
+    if (clash) {
+      ctx.io.err(`NOTE  ${clash.message}\n`);
+      reasons.push("it uses a sequence number another open proposal already holds");
+    }
+    // The check reads payments and account creations. Any other operation is shown in the decode, not checked against the chain.
+    const unchecked = [
+      ...new Set(
+        tx.operations
+          .filter((o) => o.type !== "payment" && o.type !== "createAccount")
+          .map((o) => o.type),
+      ),
+    ];
+    if (unchecked.length > 0) {
+      ctx.io.err(
+        `NOTE  This transaction also holds ${unchecked.join(", ")}: the checks against the chain cover payments and account creations only, so read the decode below as the whole story for those.\n`,
+      );
+      reasons.push(`it holds operations the chain check does not cover (${unchecked.join(", ")})`);
+    }
+    const { lines, creates } = openPayments(p);
+    if (lines.length > 0) {
       const run = await preflightPayout(ctx, {
         kind: "classic",
         treasury,
-        lines: payeeLinesOf(p),
-        // The transaction already says whether it creates accounts; the check judges it as written.
-        allowCreate: true,
+        lines,
+        // The transaction already says which accounts it creates: only those may be missing.
+        createsAccounts: creates,
         ...(args.options["payees-dir"] ? { payeesDir: args.options["payees-dir"] as string } : {}),
       });
       ctx.io.err(`${run.text}\n`);
@@ -75,7 +102,14 @@ export const adopt: Command = {
           `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"} in the adopted transaction: nothing was posted. Rebuild it without them.`,
         );
       }
-      reasons = run.report.payees.filter((x) => x.severity === "critical").map((x) => x.message);
+      reasons.push(
+        ...run.report.payees.filter((x) => x.severity === "critical").map((x) => x.message),
+      );
+      firstPayees = [
+        ...new Set(
+          run.report.payees.filter((x) => x.code === "first-payment").map((x) => x.address),
+        ),
+      ];
     }
     const view = await showAndConfirm(
       ctx,
@@ -84,6 +118,7 @@ export const adopt: Command = {
         verb: "adopt",
         question: `Post this transaction to the pool as a proposal, as ${signer.keypair.publicKey()}?`,
         ...(reasons.length > 0 ? { reasons } : {}),
+        ...(firstPayees.length > 0 ? { firstPayees } : {}),
       },
       args.options,
     );

@@ -4,6 +4,7 @@ import {
   approvalsNeeded,
   type CreateRequest,
   checkProposerProof,
+  hasControls,
   MAX_EXPIRY_AHEAD_LEDGERS,
   newProposal,
   openProposal,
@@ -49,6 +50,12 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     (typeof d.label !== "string" || d.label.length > POOL_LIMITS.label)
   ) {
     return fail("too_large", `A label is at most ${POOL_LIMITS.label} characters.`);
+  }
+  if (typeof d.label === "string" && hasControls(d.label)) {
+    return fail(
+      "bad_request",
+      "A label is plain text on one line: it may not hold control characters, line breaks or invisible direction marks.",
+    );
   }
   if (d.headroom !== undefined) {
     const size = Array.isArray(d.headroom) ? JSON.stringify(d.headroom).length : Infinity;

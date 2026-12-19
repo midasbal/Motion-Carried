@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { UsageError } from "./args.js";
-import { type ActionSummary, confirmAction, Declined } from "./confirm.js";
+import { type ActionSummary, confirmAction, Declined, requireTypedTail } from "./confirm.js";
 import type { Io } from "./io.js";
 
 function io(answers: string[] | undefined): { io: Io; asked: string[] } {
@@ -77,4 +77,52 @@ test("with no terminal and no flag nothing is signed", async () => {
     () => confirmAction(governance, {}, io(undefined).io),
     /--expect abc123def456/,
   );
+});
+
+test("--yes is refused when the decode carries any warning, and names each one", async () => {
+  const warned: ActionSummary = {
+    ...routine,
+    warnings: ["unknown-token-transfer", "unrecognized-call"],
+  };
+  await assert.rejects(
+    () => confirmAction(warned, { yes: true }, io(undefined).io),
+    (e: Error) =>
+      e instanceof UsageError &&
+      /--yes is not accepted/.test(e.message) &&
+      /unknown-token-transfer/.test(e.message) &&
+      /unrecognized-call/.test(e.message) &&
+      /--expect abc123def456/.test(e.message),
+  );
+  // A terminal still asks; --expect (the proposal named, after reading) goes through.
+  await confirmAction(warned, {}, io(["y"]).io);
+  await confirmAction(warned, { expect: "abc123def456" }, io(undefined).io);
+  await confirmAction(routine, { yes: true }, io(undefined).io);
+});
+
+test("a payee the treasury has never paid needs the last 8 characters typed, in full view of the address", async () => {
+  const payee = `G${"A".repeat(47)}BCDEFGH2`;
+  const first: ActionSummary = { ...routine, firstPayees: [payee] };
+  const right = io(["y", payee.slice(-8)]);
+  await confirmAction(first, {}, right.io);
+  assert.ok(right.asked[1]?.includes(payee), "the prompt shows the whole address");
+  assert.match(right.asked[1] ?? "", /never paid this address/);
+  await assert.rejects(() => confirmAction(first, {}, io(["y", "BCDEFGH3"]).io), Declined);
+  await assert.rejects(() => confirmAction(first, {}, io(["y", ""]).io), Declined);
+  // The question comes first: declining it asks nothing more.
+  const declined = io(["n"]);
+  await assert.rejects(() => confirmAction(first, {}, declined.io), Declined);
+  assert.equal(declined.asked.length, 1);
+  // A governance action asks for the id, then for each payee.
+  const both = io(["abc123def456", payee.slice(-8)]);
+  await confirmAction({ ...governance, firstPayees: [payee] }, {}, both.io);
+  assert.equal(both.asked.length, 2);
+});
+
+test("requireTypedTail asks once per address and refuses with no terminal", async () => {
+  const a = `G${"B".repeat(47)}ABCDEFGH`;
+  const t = io([a.slice(-8)]);
+  await requireTypedTail(t.io, [a, a]);
+  assert.equal(t.asked.length, 1);
+  await assert.rejects(() => requireTypedTail(io(undefined).io, [a]), /no terminal/);
+  await requireTypedTail(io(undefined).io, []);
 });

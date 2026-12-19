@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type ActionProof,
   applyRevalidation,
@@ -37,6 +38,54 @@ export function actionProof(v: unknown): ActionProof {
   return { publicKey: v.publicKey, signature: v.signature };
 }
 
+/**
+ * The time a cancel or withdraw proof says it was made. A request without it is from a client that
+ * signs the older message, which had no time and could be replayed; it is refused with a way forward.
+ */
+function stampOf(raw: unknown, ctx: PoolContext): number {
+  if (typeof raw !== "number" || !Number.isInteger(raw)) {
+    return fail(
+      "bad_request",
+      "This request needs `at`, the unix second the proof was made. The signed message now carries that time; update your client and sign again.",
+    );
+  }
+  if (Math.abs(ctx.now() - raw) > ctx.lim.webhookProofSkewSeconds) {
+    return fail(
+      "proof_invalid",
+      "The proof's time is too far from the pool's clock. Sign again with the current time.",
+    );
+  }
+  return raw;
+}
+
+/**
+ * A proof is good once: record it as used, or refuse it when it already was. Called after the
+ * proof has checked out and the signer is allowed, right before the change it authorizes, so a
+ * stranger cannot fill the record and a refusal for another reason does not spend the proof.
+ */
+async function spendProof(
+  ctx: PoolContext,
+  action: "cancel" | "withdraw",
+  p: Proposal,
+  who: string,
+  at: number,
+): Promise<void> {
+  const key = createHash("sha256")
+    .update(`${action}|${p.network}|${p.id}|${who}|${at}`)
+    .digest("hex");
+  const fresh = await ctx.store.useWebhookProof(
+    key,
+    ctx.now(),
+    at + ctx.lim.webhookProofSkewSeconds + 1,
+  );
+  if (!fresh) {
+    fail(
+      "proof_invalid",
+      "This proof was already used. Sign again with the current time; a proof works once.",
+    );
+  }
+}
+
 /** The signer id a passkey proof stands for. */
 const passkeyId = (p: PasskeyActionProof): string => `external:${p.verifier}:${p.keyData}`;
 
@@ -61,10 +110,13 @@ function idsOfKey(p: Proposal, publicKey: string, verifiers: readonly string[]):
  * A passkey signer proves it with a WebAuthn assertion over the same message.
  * Cancelling ends the pool's record; it does not unsign. Approvals already shared stay valid until
  * the proposal expires, and an execution the chain shows is still recorded.
+ * The proof carries the time it was made (`at`): the pool refuses one far from its clock and takes
+ * each proof once, so a copy of it cannot cancel the proposal again, or a later one by replay.
  */
 export async function cancel(ctx: PoolContext, req: Request, id: string): Promise<Response> {
   const raw = await readBody(req);
   const proof = actionProof(raw.proof);
+  const at = stampOf(raw.at, ctx);
   const reason =
     typeof raw.reason === "string" && raw.reason.length <= 200 ? raw.reason.trim() : undefined;
   if (raw.reason !== undefined && reason === undefined) {
@@ -76,7 +128,7 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");
   }
-  const check = await checkActionProof("cancel", p0, proof);
+  const check = await checkActionProof("cancel", { ...p0, at }, proof);
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   if (!OPEN_STATUSES.includes(p0.status)) {
     return fail("wrong_state", `This proposal is ${p0.status}, so there is nothing to cancel.`);
@@ -103,6 +155,13 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
     );
   }
   const who = whoIs(proof);
+  await spendProof(
+    ctx,
+    "cancel",
+    p0,
+    isPasskeyProof(proof) ? passkeyId(proof) : proof.publicKey,
+    at,
+  );
   const saved = await mutate(ctx, id, async (s) => {
     if (!OPEN_STATUSES.includes(s.proposal.status)) {
       return fail(
@@ -130,10 +189,13 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
  * from this pool. Anyone who already copied it can still use it until the proposal expires, so a
  * withdrawal is housekeeping, not revocation. For a classic proposal the real revocation is to
  * consume its sequence number; for a smart one it is to change the rules the proposal depends on.
+ * Like a cancel, the proof carries its time and works once: a signer who approves again later is
+ * not removed by someone replaying the old proof.
  */
 export async function withdraw(ctx: PoolContext, req: Request, id: string): Promise<Response> {
   const raw = await readBody(req);
   const proof = actionProof(raw.proof);
+  const at = stampOf(raw.at, ctx);
   const signer = raw.signer;
   if (typeof signer !== "string" || signer.length === 0 || signer.length > 400) {
     return fail("bad_request", "Name the signer whose approval is withdrawn.");
@@ -144,7 +206,7 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");
   }
-  const check = await checkActionProof("withdraw", p0, proof);
+  const check = await checkActionProof("withdraw", { ...p0, at }, proof);
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   const mine = isPasskeyProof(proof)
     ? [passkeyId(proof)]
@@ -165,6 +227,7 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
     return fail("not_found", "This signer has no approval on the proposal.");
   }
   const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+  await spendProof(ctx, "withdraw", p0, signer, at);
   const saved = await mutate(ctx, id, async (s) => {
     if (!OPEN_STATUSES.includes(s.proposal.status)) {
       return fail("wrong_state", `This proposal is ${s.proposal.status}.`);

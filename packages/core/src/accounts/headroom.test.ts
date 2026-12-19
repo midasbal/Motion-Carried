@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type rpc, xdr } from "@stellar/stellar-sdk";
-import {
-  checkPayoutFits,
-  fetchEnforcedSpends,
-  formatUnits,
-  headroomFromEvents,
-  headroomFromPolicyData,
-  SpendingHistoryIncomplete,
-} from "./headroom.js";
+import { checkPayoutFits, formatUnits, headroomFromPolicyData } from "./headroom.js";
 
 const history = (entries: [number, bigint][], limit = 100n, period = 1000) => ({
   spending_limit: limit,
@@ -71,21 +63,6 @@ test("an unknown layout is refused rather than guessed", () => {
   );
 });
 
-test("the events fallback adds up what the policy enforced inside the window", () => {
-  const h = headroomFromEvents(
-    [
-      { ledger: 100, amount: 25n },
-      { ledger: 800, amount: 10n },
-    ],
-    100n,
-    1000,
-    1050,
-  );
-  assert.equal(h.spent, 35n);
-  assert.equal(h.source, "events");
-  assert.equal(headroomFromEvents([{ ledger: 100, amount: 25n }], 100n, 1000, 1100).spent, 0n);
-});
-
 test("a payout that fits passes; one that would stop partway says how much fits and when", () => {
   const h = headroomFromPolicyData(history([[900, 60n]]), 1000);
   assert.equal(checkPayoutFits(h, 40n).fits, true);
@@ -109,37 +86,4 @@ test("amounts are shown in whole units when the token's decimals are known", () 
   assert.equal(formatUnits(1_500_000_000n, { symbol: "XLM", decimals: 7 }), "150 XLM");
   assert.equal(formatUnits(1_234_567n, { symbol: "XLM", decimals: 7 }), "0.1234567 XLM");
   assert.equal(formatUnits(5n), "5 base units");
-});
-
-/** A node that answers getEvents with canned pages, enough to exercise the paging rules. */
-const nodeWith = (
-  page: (n: number) => { events: unknown[]; cursor: string; oldestLedger: number },
-) => {
-  let n = 0;
-  return { getEvents: async () => page(n++) } as unknown as rpc.Server;
-};
-const query = { policy: "C", account: "A", ruleId: 1, startLedger: 1000 };
-
-test("an incomplete spending history is an error, never a partial total", async () => {
-  const other = {
-    ledger: 1,
-    topic: [xdr.ScVal.scvSymbol("x"), xdr.ScVal.scvSymbol("y")],
-    value: xdr.ScVal.scvMap([]),
-  };
-  const full = Array.from({ length: 200 }, () => other);
-  // Always a full page: the read gives up after its page limit instead of returning what it has.
-  const endless = nodeWith(() => ({ events: full, cursor: "c", oldestLedger: 1 }));
-  await assert.rejects(
-    fetchEnforcedSpends(endless, query),
-    (e: unknown) => e instanceof SpendingHistoryIncomplete && e.reason === "pages",
-  );
-  // The node no longer holds events that old.
-  const trimmed = nodeWith(() => ({ events: [], cursor: "c", oldestLedger: 5000 }));
-  await assert.rejects(
-    fetchEnforcedSpends(trimmed, query),
-    (e: unknown) => e instanceof SpendingHistoryIncomplete && e.reason === "retention",
-  );
-  // A complete, empty history is a real answer.
-  const empty = nodeWith(() => ({ events: [], cursor: "c", oldestLedger: 1 }));
-  assert.deepEqual(await fetchEnforcedSpends(empty, query), []);
 });

@@ -33,28 +33,17 @@ export function sha256(data: Uint8Array): Uint8Array {
   return new Uint8Array(hash(data));
 }
 
-export class UnsupportedSchemeError extends Error {
-  constructor(scheme: DigestScheme) {
-    super(
-      `The ${scheme} digest scheme is not implemented yet. Only preimage-v1 accounts can be operated.`,
-    );
-    this.name = "UnsupportedSchemeError";
-  }
-}
-
 /**
  * Digest each signer signs, per the account's scheme. preimage-v1 is the
- * OpenZeppelin 0.8.0 scheme (sha256 of the XDR of the preimage struct). The
- * legacy scheme is a typed placeholder until it is verified against a deployed
- * legacy account.
+ * OpenZeppelin 0.8.0 scheme (sha256 of the XDR of the preimage struct), the only
+ * scheme the product operates; accounts with other code are refused by the registry.
  */
 export function authDigest(
-  scheme: DigestScheme,
+  _scheme: DigestScheme,
   account: string,
   ruleIds: readonly number[],
   signaturePayload: Uint8Array,
 ): Uint8Array {
-  if (scheme !== "preimage-v1") throw new UnsupportedSchemeError(scheme);
   return sha256(authDigestPreimage(account, ruleIds, signaturePayload).toXDR());
 }
 

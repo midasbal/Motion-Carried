@@ -12,7 +12,7 @@ import {
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
-import { type ConfirmOptions, confirmAction, governanceReasons } from "../confirm.js";
+import { type ConfirmOptions, confirmAction, governanceReasons, warningTexts } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { renderView } from "../render.js";
 
@@ -51,7 +51,11 @@ export async function viewOf(ctx: Ctx, p: Proposal): Promise<ProposalView> {
   );
 }
 
-/** Print a proposal's decode and ask before anything is signed. Returns the view that was shown. */
+/**
+ * Print a proposal's decode and ask before anything is signed. Returns the view that was shown.
+ * This is a confirm screen: every payee, token and contract address is printed in full, whatever
+ * flags were given.
+ */
 export async function showAndConfirm(
   ctx: Ctx,
   p: Proposal,
@@ -62,6 +66,8 @@ export async function showAndConfirm(
     reasons?: string[];
     /** What must be typed (or given with --expect) instead of the shown proposal's own short id. */
     token?: string;
+    /** Full addresses of payees this treasury has never paid: each is typed back, last 8 characters. */
+    firstPayees?: readonly string[];
   },
   opts: ConfirmOptions,
 ): Promise<ProposalView> {
@@ -70,7 +76,8 @@ export async function showAndConfirm(
     ...governanceReasons(view.chunks.map((c) => c.decode)),
     ...(action.reasons ?? []),
   ];
-  ctx.io.err(renderView(view));
+  const decodes = view.chunks.map((c) => c.decode);
+  ctx.io.err(renderView(view, { full: true }));
   await confirmAction(
     {
       verb: action.verb,
@@ -78,6 +85,10 @@ export async function showAndConfirm(
       governance: action.alwaysGovernance === true || reasons.length > 0,
       question: action.question,
       reasons,
+      warnings: warningTexts(decodes),
+      ...(action.firstPayees && action.firstPayees.length > 0
+        ? { firstPayees: action.firstPayees }
+        : {}),
     },
     opts,
     ctx.io,

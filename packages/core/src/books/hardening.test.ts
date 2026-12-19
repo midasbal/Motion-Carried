@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Networks } from "@stellar/stellar-sdk";
+import { Address, Networks, nativeToScVal } from "@stellar/stellar-sdk";
 import { loadFixture } from "../fixtures.js";
+import { movementsOfEvent } from "./events.js";
 import { foldToFit } from "./fold.js";
 import { scanClassicAccount, scanTreasuryEvents } from "./read.js";
 import { type ChainRecording, replayHorizon, replayRpc } from "./replay.js";
@@ -205,5 +206,45 @@ test("a classic asset whose trustline was closed is a balance of zero, not an un
     unread?.proof.status,
     "holds",
     "without the full list, a missing balance proves nothing",
+  );
+});
+
+test("a Stellar Asset Contract mint and clawback are read in the shape the testnet emitted", () => {
+  // Recorded on testnet 2026-12-19: mint topics [mint, to, "CODE:ISSUER"], clawback topics
+  // [clawback, from, "CODE:ISSUER"], the amount as an i128 value (no admin topic).
+  const issuer = "GBW7TTGPD247GXBERWASOS4PTYQYGA7SBLEZUCSILJI25I7AHG2XUQ7B";
+  const treasury = "CCZ2XCUD5ELDAHVLWAJLX3X6GLYWOCC45BXVB26BMINGJPED2EFSLIPP";
+  const sac = "CBSSYSEMNZR4GTAGQXJGYVH4DS63P3QFADKPR572R4G3YZLW5NWNRGSL";
+  const ev = (name: string, amount: bigint, id: string) => ({
+    ledger: 6321867,
+    ledgerClosedAt: "2026-12-19T10:00:00Z",
+    contractId: sac,
+    id,
+    txHash: "e".repeat(64),
+    topic: [
+      nativeToScVal(name, { type: "symbol" }).toXDR("base64"),
+      new Address(treasury).toScVal().toXDR("base64"),
+      nativeToScVal(`TSTB19:${issuer}`, { type: "string" }).toXDR("base64"),
+    ],
+    value: nativeToScVal(amount, { type: "i128" }).toXDR("base64"),
+  });
+  const asset = `TSTB19:${issuer}`;
+  const mint = movementsOfEvent(
+    ev("mint", 500000000n, "0000000000000000001-0000000001"),
+    treasury,
+    "Test SDF Network ; September 2015",
+  );
+  const claw = movementsOfEvent(
+    ev("clawback", 200000000n, "0000000000000000002-0000000001"),
+    treasury,
+    "Test SDF Network ; September 2015",
+  );
+  assert.deepEqual(
+    mint.map((m) => [m.kind, m.asset, m.delta]),
+    [["mint", asset, 500000000n]],
+  );
+  assert.deepEqual(
+    claw.map((m) => [m.kind, m.asset, m.delta]),
+    [["clawback", asset, -200000000n]],
   );
 });

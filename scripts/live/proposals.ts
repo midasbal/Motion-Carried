@@ -15,10 +15,12 @@ import {
   openProposal,
   type PayoutLine,
   type Proposal,
+  policiesMap,
   readSmartState,
   revalidateProposal,
   type SmartCall,
   type SmartProposal,
+  scopeScVal,
   setupSafeTreasury,
   signEd25519,
   signerId,
@@ -27,7 +29,10 @@ import {
   thresholdParams,
   transferCall,
   u32,
+  vec,
   verifyProposal,
+  voidVal,
+  xdrString,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
@@ -93,13 +98,15 @@ async function govern(
   by: Keypair[],
   label: string,
   said?: (text: string) => void,
+  /** The rule the governance call is approved under (rule 0 unless it has ended). */
+  ruleId = 0,
 ): Promise<Proposal> {
   let g = await createSmartProposal(server, network, {
     account,
     creator: source,
     sourceAccount: source,
     calls: [call],
-    ruleIds: [0],
+    ruleIds: [ruleId],
     now: now(),
     label,
     directory: TESTNET_POLICIES,
@@ -314,6 +321,61 @@ await step(
   },
 );
 
+await step(
+  "an approval added after a chunk ran: the signer who replaces the one that left approves the chunks still open and the run finishes",
+  async () => {
+    const registryOf = async (k: Keypair): Promise<number> => {
+      const rule0 = (await live(account)).rules.find((r) => r.id === 0);
+      const at = rule0?.signers.findIndex((s) => signerId(s) === idOf(k)) ?? -1;
+      const id = rule0?.signerIds?.[at];
+      if (id === undefined) throw new Error("the signer is not in rule 0");
+      return id;
+    };
+    let q = openProposal(
+      await createSmartProposal(server, network, {
+        account,
+        creator: source,
+        sourceAccount: source,
+        calls: [
+          transferCall(C.nativeAsset, account, { to: payee.publicKey(), amount: 1n * XLM }),
+          transferCall(C.nativeAsset, account, { to: payee.publicKey(), amount: 1n * XLM }),
+        ],
+        ruleIds: [0, 0],
+        now: now(),
+        label: "offboarding while a payout is part-way",
+        directory: TESTNET_POLICIES,
+        units,
+      }),
+      now(),
+    );
+    q = await approve(await approve(q, a), b);
+    q = (await refresh(q)).p;
+    q = await executeNextSmartChunk(q, run);
+    if (q.chunks[0]?.state !== "executed") throw new Error("chunk 1 did not run");
+    await govern(
+      account,
+      { contract: account, function: "remove_signer", args: [u32(0), u32(await registryOf(b))] },
+      [a, c],
+      "offboard signer B",
+    );
+    const stuck = await refresh(q);
+    q = stuck.p;
+    if (q.status !== "partially-executed" || stuck.rv.ready)
+      throw new Error(`after B left: ${q.status}, ready ${stuck.rv.ready}`);
+    q = await approve(q, c);
+    const done = await refresh(q);
+    q = done.p;
+    if (!done.rv.ready) throw new Error("A and C were not enough for the chunks still open");
+    const before = q.chunks[0]?.txHash;
+    q = await executeSmartProposal(q, run);
+    if (q.status !== "executed" || q.chunks[0]?.txHash !== before)
+      throw new Error(`the run ended ${q.status}`);
+    verifyProposal(q);
+    const mine = q.approvals.filter((r) => r.signer === idOf(c)).map((r) => r.chunk + 1);
+    return `C approved chunk ${mine.join(", ")} after chunk 1 ran; chunk 2 ${explorer(q.chunks[1]?.txHash ?? "")}`;
+  },
+);
+
 // The spending limit, checked at creation and again before execution.
 const keys = [Keypair.random(), Keypair.random(), Keypair.random()];
 const approveAll = ed25519Approver(keys, C.ed25519Verifier, 3);
@@ -371,7 +433,7 @@ const approveWith = async (q: Proposal, who: Keypair[]): Promise<Proposal> => {
 await refusal(
   "creation refuses a payout of 120 XLM against a 100 XLM limit, naming the limit",
   () => payout(2, 60n, "too big"),
-  /limit is free right now/,
+  /more than the whole limit of 100 XLM/,
 );
 let big!: Proposal;
 await step("creation accepts 80 XLM in two chunks and records the headroom it saw", async () => {
@@ -405,4 +467,108 @@ await step(
     return held.slice(0, 220);
   },
 );
+let heldAccount = "";
+await setup(
+  "a second treasury with a backup governance rule 1, so rule 0 can end and be extended",
+  async () => {
+    const d = await deploySmartAccount(server, network, funder, {
+      wasmHash: C.accountWasmHash,
+      signers: [a, b, c].map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+      policies: [{ policy: C.thresholdPolicy, params: thresholdParams(2) }],
+    });
+    heldAccount = d.account;
+    await sendNative(funder, heldAccount, 20n * XLM);
+    const g = await govern(
+      heldAccount,
+      {
+        contract: heldAccount,
+        function: "add_context_rule",
+        args: [
+          scopeScVal({ kind: "default" }),
+          xdrString("backup"),
+          voidVal(),
+          vec(
+            [a, b, c].map((k) => signerScVal(ed25519Signer(C.ed25519Verifier, k.rawPublicKey()))),
+          ),
+          policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(2) }]),
+        ],
+      },
+      [a, b],
+      "add the backup rule",
+    );
+    return `${heldAccount} ${explorer(g.chunks[0]?.txHash ?? "")}`;
+  },
+);
+if (heldAccount) {
+  await step(
+    "a rule whose end has passed holds the proposal with its approvals; extending the rule revives it and it runs",
+    async () => {
+      let h = openProposal(
+        await createSmartProposal(server, network, {
+          account: heldAccount,
+          creator: source,
+          sourceAccount: source,
+          calls: [
+            transferCall(C.nativeAsset, heldAccount, { to: payee.publicKey(), amount: 1n * XLM }),
+          ],
+          ruleIds: [0],
+          now: now(),
+          label: "held by an ended rule",
+          directory: TESTNET_POLICIES,
+          units,
+        }),
+        now(),
+      );
+      h = await approve(await approve(h, a), b);
+      h = (await refresh(h)).p;
+      if (h.status !== "ready") throw new Error(`before the rule ended: ${h.status}`);
+      const ends = (await live(heldAccount)).ledger + 8;
+      await govern(
+        heldAccount,
+        {
+          contract: heldAccount,
+          function: "update_context_rule_valid_until",
+          args: [u32(0), u32(ends)],
+        },
+        [a, b],
+        "end rule 0 soon",
+        undefined,
+        1,
+      );
+      while ((await live(heldAccount)).ledger <= ends + 1)
+        await new Promise((r) => setTimeout(r, 4000));
+      const held = await refresh(h);
+      h = held.p;
+      if (!held.rv.held || held.rv.invalid || h.status === "invalidated")
+        throw new Error(`the ended rule did not hold it: ${h.status}, held ${held.rv.held}`);
+      if (h.approvals.length !== 2) throw new Error("the approvals were not kept");
+      let said = "";
+      try {
+        await executeNextSmartChunk(h, run);
+      } catch (e) {
+        if (!(e instanceof ChunkNotRunnable)) throw e;
+        said = e.message;
+      }
+      if (!/^Held:/.test(said)) throw new Error(`the run did not say it is held: ${said}`);
+      const g = await govern(
+        heldAccount,
+        {
+          contract: heldAccount,
+          function: "update_context_rule_valid_until",
+          args: [u32(0), voidVal()],
+        },
+        [a, b],
+        "extend rule 0",
+        undefined,
+        1,
+      );
+      const back = await refresh(h);
+      h = back.p;
+      if (!back.rv.ready) throw new Error("extending the rule did not lift the hold");
+      h = await executeSmartProposal(h, run);
+      if (h.status !== "executed") throw new Error(`the revived proposal ended ${h.status}`);
+      return `held (${said.slice(0, 110)}); extended ${explorer(g.chunks[0]?.txHash ?? "")}; payout ${explorer(h.chunks[0]?.txHash ?? "")}`;
+    },
+  );
+}
 finish("proposals");

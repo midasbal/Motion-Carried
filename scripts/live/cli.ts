@@ -1,20 +1,31 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   TESTNET_CONTRACTS as C,
+  createClassicProposal,
   createHorizon,
   ed25519Signer,
+  exportBundle,
   loadClassicAccount,
   readSmartState,
   setupSafeTreasury,
+  signProposer,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
-import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { carried, carriedOk, carriedRefused } from "./carried-driver.js";
+import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { carried, carriedOk, carriedRefused, carriedTyped } from "./carried-driver.js";
 import { startPool, stopPools } from "./localpool.js";
 import {
   ed25519Approver,
@@ -469,6 +480,128 @@ await step("`carried watch --once` prints the treasury's events from the Atom fe
     if (!r.stdout.includes(need)) throw new Error(`no ${need} in the output`);
   return `${r.stdout.trim().split("\n").length} events printed`;
 });
+
+// ------------------------------------------------------------------ what the signer sees
+
+const typedTail = (a: string): string => a.slice(-8);
+await step(
+  "a first-time payee is approved on a terminal only by typing the end of its address, and the screen shows the whole address",
+  async () => {
+    const fresh = await funded();
+    const payee = fresh.publicKey();
+    const ann = as("ann");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payee",
+        `${payee}:1`,
+        "--label",
+        "typed tail",
+        "--after-open",
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const id = made.id as string;
+    const base = ["approve", id, ...where, "--key", "ben", "--keys-dir", keys];
+    const asked = (extra: string): { expect: RegExp; send: string }[] => [
+      { expect: /Passphrase for key/, send: PASS },
+      { expect: /\[y\/N\]/, send: "y" },
+      { expect: /Type its last 8 characters/, send: extra },
+    ];
+    const approvers = async (): Promise<number> =>
+      (await carriedOk(["inspect", id, ...where])).approvers as number;
+    const wrong = await carriedTyped(base, asked("WRONG123"));
+    if (wrong.code === 0) throw new Error("a wrong ending was accepted");
+    if (!wrong.screen.includes(payee)) throw new Error("the whole payee address was not on screen");
+    if (await approvers()) throw new Error("an approval was posted after a wrong ending");
+    const right = await carriedTyped(base, asked(typedTail(payee)));
+    if (right.code !== 0)
+      throw new Error(`the right ending did not go through:\n${right.screen.slice(-600)}`);
+    if ((await approvers()) !== 1) throw new Error("the approval was not posted");
+    return `the full address ${payee.slice(0, 8)}...${typedTail(payee)} was on screen; a wrong ending posted nothing, the right one posted the approval`;
+  },
+);
+
+await step(
+  "--yes is refused when the decode carries a warning, and the independent check that disagrees stops a signature",
+  async () => {
+    const proposal = createClassicProposal({
+      account: classic,
+      creator: (signers.ann as Keypair).publicKey(),
+      accountSequence: "100",
+      groups: [
+        [
+          Operation.payment({
+            destination: payeeA.publicKey(),
+            asset: Asset.native(),
+            amount: "1",
+            // An operation on behalf of another account: the decode names it as a warning.
+            source: Keypair.random().publicKey(),
+          }),
+        ],
+      ],
+      networkPassphrase: network.passphrase,
+      network: "testnet",
+      now: Math.floor(Date.now() / 1000),
+    });
+    const file = join(scratch, "warned.proposal.json");
+    writeFileSync(
+      file,
+      exportBundle(
+        {
+          proposal,
+          proof: signProposer(proposal, signers.ann as Keypair),
+          version: 1,
+          serverTime: Math.floor(Date.now() / 1000),
+        },
+        Math.floor(Date.now() / 1000),
+      ),
+    );
+    const out = join(scratch, "warned.sig.json");
+    const ben = as("ben");
+    const refused = await carried(
+      ["sign", file, ...ben.args, "--yes", "--out", out, "--digest-bin", "/none"],
+      { stdin: ben.stdin },
+    );
+    if (refused.code !== 2 || !/--yes is not accepted: the decode carries/.test(refused.stderr))
+      throw new Error(
+        `--yes was not refused (exit ${refused.code}): ${refused.stderr.slice(0, 300)}`,
+      );
+    if (existsSync(out)) throw new Error("a signature was written");
+    // A checker that disagrees: the real one, with every answer after its stamp corrupted.
+    const realChecker = join(repo, "contracts", "target", "release", "digest-check");
+    if (!existsSync(realChecker)) throw new Skip("the Rust digest checker is not built");
+    const liar = join(scratch, "digest-check-liar");
+    writeFileSync(liar, `#!/bin/sh\n'${realChecker}' | sed '1!s/^[0-9a-f]/x/'\n`);
+    chmodSync(liar, 0o755);
+    const bad = await carried(
+      [
+        "sign",
+        file,
+        ...ben.args,
+        "--expect",
+        proposal.id.slice(0, 12),
+        "--out",
+        out,
+        "--digest-bin",
+        liar,
+      ],
+      { stdin: ben.stdin },
+    );
+    if (bad.code === 0 || !/independent check disagrees/.test(bad.stderr))
+      throw new Error(
+        `a disagreeing check did not stop the signature (exit ${bad.code}): ${bad.stderr.slice(0, 300)}`,
+      );
+    if (existsSync(out)) throw new Error("a signature was written after a failed check");
+    return "--yes refused with a warning present (nothing written); with the independent check corrupted, a named --expect still did not reach a signature";
+  },
+);
 
 stopPools();
 rmSync(scratch, { recursive: true, force: true });

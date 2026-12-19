@@ -5,23 +5,12 @@ import {
   scrypt as scryptCb,
   timingSafeEqual,
 } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Keypair } from "@stellar/stellar-sdk";
+import { createAtomically } from "./files.js";
 
 const scrypt = promisify(scryptCb) as (
   password: string,
@@ -41,8 +30,8 @@ const scrypt = promisify(scryptCb) as (
  * Files are written with mode 600 inside a directory of mode 700 that the current user owns, and
  * both are checked again on every read: a key that other users could read is refused, not used.
  */
-export const KEY_FORMAT = "motion-carried-key";
-export const DEFAULT_COST = 2 ** 17;
+const KEY_FORMAT = "motion-carried-key";
+const DEFAULT_COST = 2 ** 17;
 /** The lowest cost a file may declare; a lower one is treated as tampered, not as a faster key. */
 export const MINIMUM_COST = 2 ** 14;
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -91,13 +80,24 @@ const aad = (f: Pick<KeyFile, "format" | "version" | "name" | "publicKey" | "kdf
     ]),
   );
 
-const derive = (passphrase: string, kdf: KeyFile["kdf"]): Promise<Buffer> =>
-  scrypt(passphrase.normalize("NFKC"), Buffer.from(kdf.salt, "hex"), 32, {
-    N: kdf.N,
-    r: kdf.r,
-    p: kdf.p,
-    maxmem: 256 * 1024 * 1024,
-  });
+/** The highest cost a file may declare: 128 * N * r bytes of memory must fit under MAX_MEMORY. */
+const MAXIMUM_COST = 2 ** 18;
+const MAX_MEMORY = 320 * 1024 * 1024;
+
+async function derive(passphrase: string, kdf: KeyFile["kdf"]): Promise<Buffer> {
+  try {
+    return await scrypt(passphrase.normalize("NFKC"), Buffer.from(kdf.salt, "hex"), 32, {
+      N: kdf.N,
+      r: kdf.r,
+      p: kdf.p,
+      maxmem: MAX_MEMORY,
+    });
+  } catch {
+    throw new KeystoreError(
+      "The passphrase could not be turned into a key (the file's key derivation settings are not usable here). Nothing was opened.",
+    );
+  }
+}
 
 export function validName(name: string): string {
   if (!NAME.test(name)) {
@@ -118,7 +118,7 @@ export function keysDirectory(explicit?: string, env: NodeJS.ProcessEnv = proces
 const posix = platform() !== "win32";
 
 /** The directory exists, is ours and is closed to everyone else; it is created that way if missing. */
-export function ensureDirectory(dir: string, create: boolean): void {
+function ensureDirectory(dir: string, create: boolean): void {
   if (!posix) return;
   let st: ReturnType<typeof lstatSync> | undefined;
   try {
@@ -203,13 +203,16 @@ async function seal(
 }
 
 function writeNew(path: string, file: KeyFile): void {
-  // wx: never overwrite; 0o600: closed to everyone else from the first byte.
-  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  // A temporary file, then a link to the final name: the key file appears whole or not at all, and
+  // a name that was taken meanwhile is never replaced.
   try {
-    if (posix && (fstatSync(fd).mode & 0o077) !== 0) chmodSync(path, 0o600);
-    writeSync(fd, `${JSON.stringify(file, null, 2)}\n`);
-  } finally {
-    closeSync(fd);
+    createAtomically(path, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST")
+      throw new KeystoreError(
+        "A key with this name was made at the same moment; nothing was changed.",
+      );
+    throw e;
   }
 }
 
@@ -238,6 +241,8 @@ export async function saveKey(
   return { name, publicKey: file.publicKey, createdAt: now };
 }
 
+const isHex = (v: unknown): boolean => typeof v === "string" && /^([0-9a-f]{2})+$/.test(v);
+
 function readFile(dir: string, name: string): KeyFile {
   ensureDirectory(dir, false);
   const path = fileOf(dir, name);
@@ -256,10 +261,17 @@ function readFile(dir: string, name: string): KeyFile {
     throw new KeystoreError(`${path} is not a key file.`);
   }
   if (
-    f.format !== KEY_FORMAT ||
+    f?.format !== KEY_FORMAT ||
     f.version !== 1 ||
     f.kdf?.name !== "scrypt" ||
-    f.cipher?.name !== "aes-256-gcm"
+    f.cipher?.name !== "aes-256-gcm" ||
+    typeof f.name !== "string" ||
+    typeof f.publicKey !== "string" ||
+    typeof f.createdAt !== "number" ||
+    !isHex(f.kdf.salt) ||
+    !isHex(f.cipher.iv) ||
+    !isHex(f.cipher.tag) ||
+    !isHex(f.ciphertext)
   ) {
     throw new KeystoreError(`${path} is not a Motion Carried key file.`);
   }
@@ -273,18 +285,39 @@ export function describeKey(dir: string, name: string): KeyInfo {
   return { name: f.name, publicKey: f.publicKey, createdAt: f.createdAt };
 }
 
-export function listKeys(dir: string): KeyInfo[] {
+/** A key file that could not be read, and why, in plain words. */
+export interface BrokenKey {
+  readonly file: string;
+  readonly reason: string;
+}
+
+/**
+ * Every key in the directory, and every file that looked like one but could not be read. One
+ * damaged file never hides the others. A directory that cannot be used at all still throws.
+ */
+export function scanKeys(dir: string): { keys: KeyInfo[]; broken: BrokenKey[] } {
   try {
     ensureDirectory(dir, false);
   } catch (e) {
-    if (e instanceof KeystoreError && /no key directory/.test(e.message)) return [];
+    if (e instanceof KeystoreError && /no key directory/.test(e.message))
+      return { keys: [], broken: [] };
     throw e;
   }
-  return readdirSync(dir)
+  const keys: KeyInfo[] = [];
+  const broken: BrokenKey[] = [];
+  for (const file of readdirSync(dir)
     .filter((f) => f.endsWith(".key"))
-    .map((f) => describeKey(dir, f.slice(0, -4)))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort()) {
+    try {
+      keys.push(describeKey(dir, file.slice(0, -4)));
+    } catch (e) {
+      broken.push({ file, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { keys: keys.sort((a, b) => a.name.localeCompare(b.name)), broken };
 }
+
+export const listKeys = (dir: string): KeyInfo[] => scanKeys(dir).keys;
 
 export interface OpenOptions {
   /** Lowest scrypt cost accepted. Tests lower it. */
@@ -303,12 +336,13 @@ export async function openKey(
   if (
     !Number.isInteger(f.kdf.N) ||
     f.kdf.N < minimum ||
-    f.kdf.N > 2 ** 22 ||
+    f.kdf.N > MAXIMUM_COST ||
+    (f.kdf.N & (f.kdf.N - 1)) !== 0 ||
     f.kdf.r !== 8 ||
     f.kdf.p !== 1
   ) {
     throw new KeystoreError(
-      "This key file declares a key derivation cost outside what is accepted; it is refused.",
+      `This key file declares a key derivation cost (N = ${String(f.kdf.N)}) outside what is accepted: a power of two from ${minimum} to ${MAXIMUM_COST}. The file is refused and nothing was opened.`,
     );
   }
   const key = await derive(passphrase, f.kdf);

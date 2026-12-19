@@ -79,20 +79,25 @@ const sdkAsset = (a: PayeeAsset): Asset => {
 };
 
 /**
- * Payment operations for lines. A native line whose destination is in `create` becomes a
- * createAccount (the destination does not exist yet); any other line is a payment.
+ * Payment operations for lines. The first native line whose destination is in `create` becomes a
+ * createAccount (the destination does not exist yet); any other line is a payment, including a
+ * later line to the same destination (it exists by then). `created` remembers the destinations
+ * already created by earlier transactions of the same payout, so a second createAccount for one
+ * account is never emitted.
  */
 export function classicOperationsOf(
   lines: readonly PayeeLine[],
   create: ReadonlySet<string> = new Set(),
+  created: Set<string> = new Set(),
 ): xdr.Operation[] {
   return lines.map((l) => {
-    if (l.asset.kind === "native" && create.has(l.to)) {
+    if (l.asset.kind === "native" && create.has(l.to) && !created.has(l.to)) {
       if (!StrKey.isValidEd25519PublicKey(l.to)) {
         throw new Error(
           `Line ${l.line}: an account can only be created at a G address, not ${l.to}.`,
         );
       }
+      created.add(l.to);
       return Operation.createAccount({ destination: l.to, startingBalance: l.amount });
     }
     return Operation.payment({ destination: l.to, asset: sdkAsset(l.asset), amount: l.amount });
@@ -122,9 +127,10 @@ export function composeClassicPayout(p: ComposeClassicParams): {
   for (const l of p.lines) describeRecipient(l.to);
   const plan = planClassicChunks(p.lines);
   const { lines: _lines, create, ...rest } = p;
+  const created = new Set<string>();
   const proposal = createClassicProposal({
     ...rest,
-    groups: plan.map((c) => classicOperationsOf(c.lines, create)),
+    groups: plan.map((c) => classicOperationsOf(c.lines, create, created)),
     memos: plan.map((c) => toMemo(c.memo)),
   });
   return { proposal, plan };

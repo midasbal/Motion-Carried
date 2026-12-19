@@ -24,10 +24,24 @@ export interface PayeeLine {
   readonly line: number;
   /** The address as written: G, M, C or W. */
   readonly to: string;
-  /** Decimal text with at most seven places, exactly as the amount will be paid. */
+  /**
+   * Decimal text, exactly as the amount will be paid. It is read with the asset's own decimals:
+   * seven for XLM and every classic asset, the token's own (read from the chain) for a token contract.
+   */
   readonly amount: string;
   readonly asset: PayeeAsset;
   readonly memo?: PayeeMemo;
+  /**
+   * Exact base units, set only on a line made from a proposal that already exists (what its
+   * transactions will move). Then `amount` is a rendering with seven places and the preflight reads
+   * `units`, so a token that does not have seven decimals is judged by what it will really move.
+   */
+  readonly units?: bigint;
+  /**
+   * Set only on a line made from a proposal that already exists: true when its operation creates the
+   * account (createAccount), false when it is a payment. Unset on a draft, where the preflight decides.
+   */
+  readonly creates?: boolean;
 }
 
 export interface LineProblem {
@@ -50,7 +64,14 @@ export interface ParseOptions {
   readonly defaultAsset?: PayeeAsset;
   /** How a line is called in messages: "Line" for a file, "Payee" for command-line entries. */
   readonly label?: string;
+  /** The number of the first entry (command-line entries after a file continue the file's numbering). Default 1. */
+  readonly firstLine?: number;
 }
+
+/** The most lines a payee file may have: a bigger list is a different job, and an unbounded read is a way to hang the tool. */
+export const MAX_LIST_LINES = 10_000;
+/** The largest payee file read, in bytes (about 250 bytes a line is already more than a line needs). */
+const MAX_LIST_BYTES = 2_500_000;
 
 const AMOUNT = /^\d+(\.\d+)?$/;
 const MAX_TEXT_MEMO_BYTES = 28;
@@ -117,11 +138,38 @@ export function formatAmount(units: bigint, decimals = 7): string {
   return frac ? `${whole}.${frac}` : whole;
 }
 
-/** Control characters and the characters that reorder how text is drawn (they can disguise a memo). */
-const isControlOrDirection = (ch: string): boolean => {
-  const c = ch.codePointAt(0) ?? 0;
-  return c <= 0x1f || c === 0x7f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
-};
+/**
+ * Control characters, characters that reorder how text is drawn, and characters that draw nothing
+ * (zero width spaces and joiners, the soft hyphen, the byte order mark): each can disguise an
+ * address, a memo or a label.
+ */
+const isHidden = (c: number): boolean =>
+  c <= 0x1f ||
+  (c >= 0x7f && c <= 0x9f) ||
+  c === 0xad ||
+  (c >= 0x200b && c <= 0x200f) ||
+  (c >= 0x2028 && c <= 0x202e) ||
+  (c >= 0x2060 && c <= 0x2064) ||
+  (c >= 0x2066 && c <= 0x2069) ||
+  c === 0xfeff;
+
+/** A short description of the first hidden character in the text, or undefined when there is none. */
+export function hiddenCharacter(text: string): string | undefined {
+  for (const ch of text) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (isHidden(c)) return `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+  }
+  return undefined;
+}
+
+/** Throws a plain error when text a person will read (a label, a name) holds a hidden or direction-changing character. */
+export function assertPlainText(text: string, what: string): void {
+  const h = hiddenCharacter(text);
+  if (h)
+    throw new Error(
+      `${what} holds a hidden or control character (${h}), which can disguise what it says. Retype it as plain text.`,
+    );
+}
 
 export function parseMemo(text: string): PayeeMemo {
   const t = text;
@@ -150,15 +198,22 @@ function checkText(value: string): PayeeMemo {
       `A text memo holds at most ${MAX_TEXT_MEMO_BYTES} bytes; this one has ${bytes}.`,
     );
   }
-  if ([...value].some(isControlOrDirection)) {
-    throw new Error("A memo may not contain control or direction-override characters.");
+  const hidden = hiddenCharacter(value);
+  if (hidden) {
+    throw new Error(
+      `A memo may not contain control, invisible or direction-override characters (found ${hidden}).`,
+    );
   }
   return { type: "text", value };
 }
 
 export const memoKey = (m: PayeeMemo | undefined): string => (m ? `${m.type}:${m.value}` : "");
 
-/** Split one CSV record. Handles quotes with doubled quotes inside; no multi-line fields. */
+/**
+ * Split one CSV record. Handles quotes with doubled quotes inside; no multi-line fields. Strict:
+ * after a closing quote only a comma or the end may follow (`"abc"def` is an error, it is not read
+ * as `abcdef`), and a field that starts with a quote must be closed.
+ */
 export function splitCsvLine(line: string): string[] {
   const out: string[] = [];
   let cur = "";
@@ -175,14 +230,21 @@ export function splitCsvLine(line: string): string[] {
         }
         quoted = false;
         i++;
+        const next = line[i];
+        if (next !== undefined && next !== ",") {
+          throw new Error(
+            `Text after a closing quote ("${next}"): a quoted field must end at its closing quote, then a comma.`,
+          );
+        }
         continue;
       }
       cur += ch;
       i++;
       continue;
     }
-    if (ch === '"' && cur === "") {
+    if (ch === '"' && cur.trim() === "") {
       quoted = true;
+      cur = "";
       i++;
     } else if (ch === ",") {
       out.push(cur);
@@ -221,8 +283,11 @@ function readEntries(entries: readonly Entry[], opts: ParseOptions): ParsedPayee
     const trimmed = raw.trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;
     let cells: string[];
+    let rawCells: string[];
     try {
-      cells = splitCsvLine(raw).map((c) => c.trim());
+      rawCells = splitCsvLine(raw);
+      // A memo is kept exactly as written (the spaces in it are part of it); every other cell is trimmed.
+      cells = rawCells.map((c) => c.trim());
     } catch (e) {
       fail(entry.line, (e as Error).message);
       first = false;
@@ -254,8 +319,18 @@ function readEntries(entries: readonly Entry[], opts: ParseOptions): ParsedPayee
     }
     const cell = (c: Column): string => {
       const i = order.indexOf(c);
-      return i < 0 ? "" : (cells[i] ?? "");
+      return i < 0 ? "" : ((c === "memo" ? rawCells[i] : cells[i]) ?? "");
     };
+    const hidden = cells
+      .map((c, i) => hiddenCharacter(i === order.indexOf("memo") ? (rawCells[i] ?? "") : c))
+      .find((h) => h);
+    if (hidden) {
+      fail(
+        entry.line,
+        `a cell holds a hidden or control character (${hidden}), which can disguise an address, an amount or a memo. Retype the line as plain text.`,
+      );
+      continue;
+    }
     const to = cell("address");
     const amountText = cell("amount");
     if (to === "") {
@@ -344,7 +419,20 @@ function readEntries(entries: readonly Entry[], opts: ParseOptions): ParsedPayee
 /** Read a CSV file: `address,amount[,asset[,memo]]`, an optional header, `#` comments, blank lines ignored. */
 export function parsePayeeCsv(text: string, opts: ParseOptions): ParsedPayees {
   const body = text.replace(/^\uFEFF/, "");
-  const entries = body.split("\n").map((t, i) => ({ line: i + 1, text: t }));
+  const rows = body.split("\n");
+  if (body.length > MAX_LIST_BYTES || rows.length > MAX_LIST_LINES) {
+    return {
+      lines: [],
+      errors: [
+        {
+          line: 0,
+          message: `The list has ${rows.length} lines (${body.length} characters). At most ${MAX_LIST_LINES} lines are read; split it into several payouts.`,
+        },
+      ],
+      warnings: [],
+    };
+  }
+  const entries = rows.map((t, i) => ({ line: (opts.firstLine ?? 1) + i, text: t }));
   return readEntries(entries, opts);
 }
 
@@ -355,7 +443,7 @@ export function parsePayeeCsv(text: string, opts: ParseOptions): ParsedPayees {
 export function parsePayeeArgs(args: readonly string[], opts: ParseOptions): ParsedPayees {
   const entries = args.map((a, i) => {
     const simple = /^([^,:\s]+):(\d[^,\s]*)$/.exec(a);
-    return { line: i + 1, text: simple ? `${simple[1]},${simple[2]}` : a };
+    return { line: (opts.firstLine ?? 1) + i, text: simple ? `${simple[1]},${simple[2]}` : a };
   });
   return readEntries(entries, { label: "Payee", ...opts });
 }

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type PoolEvent, type Proposal, signAction } from "@motion-carried/core";
+import type { PoolEvent, Proposal } from "@motion-carried/core";
 import { deriveEvents } from "./events.js";
 import { type Loose, T0 } from "./fixtures.js";
-import { call, setup } from "./testkit.js";
+import { call, setup, signed } from "./testkit.js";
 
 const types = (events: readonly PoolEvent[]): string[] => events.map((e) => e.type).reverse();
 
@@ -98,7 +98,7 @@ test("every kind of transition writes its event, in the transaction that stores 
   assert.equal(
     (
       await call(pool, "POST", `/v1/proposals/${target.id}/cancel`, {
-        proof: signAction("cancel", target, b),
+        ...signed("cancel", target, b),
       })
     ).status,
     200,

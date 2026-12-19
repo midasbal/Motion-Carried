@@ -1,5 +1,6 @@
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { type Headroom, readHeadroom, type UnitFormat } from "../accounts/headroom.js";
+import { contractsToCheck, readWasmHashes, type WasmHashes } from "../accounts/pins.js";
 import { hasLimit, type PolicyDirectory, readAccountRules } from "../accounts/rules.js";
 import { fetchContractWasmHash } from "../chain.js";
 import { loadClassicAccount } from "../classic/account.js";
@@ -54,11 +55,20 @@ export async function readSmartState(
       }
     }
   }
+  // The code each contract of the treasury runs now, so the decode can compare it with the pins. A
+  // node that cannot answer leaves it out: the decode then says the code was not checked.
+  let wasmHashes: WasmHashes | undefined;
+  try {
+    wasmHashes = await readWasmHashes(server, contractsToCheck(rules, account));
+  } catch {
+    wasmHashes = undefined;
+  }
   return {
     ledger,
     wasmHash,
     rules,
     headroom,
+    ...(wasmHashes ? { wasmHashes } : {}),
     ...(opts.units ? { units: opts.units } : {}),
     ...(Object.keys(delegateAccounts).length > 0 ? { delegateAccounts } : {}),
   };

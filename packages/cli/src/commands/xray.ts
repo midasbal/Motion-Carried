@@ -1,8 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   lintRules,
+  liveLintContext,
   loadClassicAccount,
+  loadClassicDetails,
   readAccountRules,
   renderXray,
   TESTNET_POLICIES,
@@ -14,12 +16,13 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
+import { replaceAtomically } from "../files.js";
 import { payeesDirectory } from "../payees.js";
 import type { Command } from "./command.js";
 import { emit } from "./shared.js";
 
 /** Read a classic account and examine it. Every ordinary signer's own account is looked up, a few at a time. */
-export async function xrayClassic(ctx: Ctx, address: string): Promise<XrayReport> {
+async function xrayClassic(ctx: Ctx, address: string): Promise<XrayReport> {
   const horizon = ctx.horizon();
   let info: Awaited<ReturnType<typeof loadClassicAccount>>;
   try {
@@ -47,7 +50,7 @@ export async function xrayClassic(ctx: Ctx, address: string): Promise<XrayReport
       }),
     );
   }
-  return xrayAccount(info, exists);
+  return xrayAccount(info, exists, await loadClassicDetails(horizon, address));
 }
 
 export const xray: Command = {
@@ -83,7 +86,7 @@ export const xray: Command = {
         address,
         TESTNET_READ_SOURCE,
       );
-      const findings = lintRules(rules, { account: address });
+      const findings = lintRules(rules, await liveLintContext(ctx.rpc(), address, rules));
       const lines = [
         `Smart account ${address}`,
         "",
@@ -173,11 +176,7 @@ export const treasuryAdd: Command = {
       added: ctx.now(),
     });
     mkdirSync(join(dir, ".."), { recursive: true, mode: 0o700 });
-    const f = file(dir);
-    writeFileSync(`${f}.tmp`, `${JSON.stringify({ treasuries: list }, null, 2)}\n`, {
-      mode: 0o600,
-    });
-    renameSync(`${f}.tmp`, f);
+    replaceAtomically(file(dir), `${JSON.stringify({ treasuries: list }, null, 2)}\n`);
     emit(ctx, `Saved ${address} (${ctx.network.name}).`, {
       saved: address,
       network: ctx.network.name,

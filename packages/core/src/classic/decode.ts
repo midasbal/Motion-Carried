@@ -8,14 +8,7 @@ import type { DecodedLine, DecodedWarning, WalletCheck } from "../accounts/decod
 import { shortWalletValue, show } from "../accounts/decode.js";
 import { digestFingerprint } from "../accounts/proposal.js";
 import { toHex } from "../bytes.js";
-import {
-  approxTime,
-  type DecodedValue,
-  fullValue,
-  recipient,
-  recipientText,
-  short,
-} from "../format.js";
+import { approxTime, type DecodedValue, fullValue, recipient, recipientText } from "../format.js";
 import { type ClassicProposal, parseClassicProposal } from "./proposal.js";
 import {
   type ClassicAccountInfo,
@@ -56,7 +49,7 @@ export interface DecodedClassic {
 }
 
 const assetName = (a: Asset): string =>
-  a.isNative() ? "XLM" : `${a.getCode()} issued by ${short(a.getIssuer() ?? "")}`;
+  a.isNative() ? "XLM" : `${a.getCode()} issued by ${a.getIssuer() ?? ""}`;
 
 /** Decimal amount text with seven places into whole stroops. */
 function toStroops(amount: string): bigint {
@@ -92,6 +85,35 @@ export function describeClassicExpiry(
 }
 
 type Op = Transaction["operations"][number];
+
+/** The account flags a setOptions operation can set or clear, by the names the network documents. */
+const ACCOUNT_FLAGS: readonly (readonly [number, string])[] = [
+  [1, "authorization required"],
+  [2, "authorization revocable"],
+  [4, "authorization immutable (the flags can never be changed again)"],
+  [8, "clawback enabled"],
+];
+
+/** Flags as words: `authorization required, clawback enabled`, or `none`. A bit this product does not know is named as a number. */
+function flagNames(flags: number | undefined): string {
+  if (!flags) return "none";
+  const names = ACCOUNT_FLAGS.filter(([bit]) => (flags & bit) !== 0).map(([, name]) => name);
+  const known = ACCOUNT_FLAGS.reduce((n, [bit]) => n | bit, 0);
+  if ((flags & ~known) !== 0) names.push(`unknown flag bits ${flags & ~known}`);
+  return names.join(", ");
+}
+
+/**
+ * A bump so far from the account's sequence number that it is not a way of revoking one proposal:
+ * more than 2^32 above it (the room a whole ledger of new accounts is spaced by), or, when the
+ * account is not known, above 2^62 (the top of the range, where the account would have no
+ * sequence numbers left).
+ */
+function bumpIsHuge(bumpTo: string, current: string | undefined): boolean {
+  const to = BigInt(bumpTo);
+  if (current !== undefined) return to - BigInt(current) > 2n ** 32n;
+  return to > 2n ** 62n;
+}
 
 function signerKey(s: object): { key: string; type: string } {
   const x = s as Record<string, unknown>;
@@ -272,7 +294,7 @@ function describeOperation(
     case "createAccount":
       push(
         "payout",
-        `Create the account ${short(op.destination)} and fund it with ${amt(op.startingBalance)} XLM.`,
+        `Create the account ${recipientText(op.destination)} and fund it with ${amt(op.startingBalance)} XLM.`,
         [fullValue("account", op.destination)],
       );
       break;
@@ -288,7 +310,7 @@ function describeOperation(
     case "accountMerge":
       push(
         "power",
-        `POWER CALL: merge this account into ${short(op.destination)}, moving its whole XLM balance and deleting it.`,
+        `POWER CALL: merge this account into ${recipientText(op.destination)}, moving its whole XLM balance and deleting it.`,
         [recipient(op.destination)],
       );
       into.warnings.push({
@@ -309,10 +331,13 @@ function describeOperation(
           "governance",
           `Move the account's sequence number to ${op.bumpTo}. Every other pending proposal at an earlier sequence stops working.`,
         );
+        const far = bumpIsHuge(op.bumpTo, account?.sequence);
         into.warnings.push({
-          severity: "warning",
-          code: "classic-bump-sequence",
-          message: `Bumping the sequence number to ${op.bumpTo} invalidates every pending proposal of this account at or below that number${account?.sequence === undefined ? "" : ` (the account is at ${account.sequence} now)`}.`,
+          severity: far ? "critical" : "warning",
+          code: far ? "classic-bump-sequence-huge" : "classic-bump-sequence",
+          message: far
+            ? `Bumping the sequence number to ${op.bumpTo} jumps far past where the account is${account?.sequence === undefined ? "" : ` (${account.sequence})`}. Every pending proposal of this account stops working, every transaction signed in advance is lost, and a number this large can leave the account unable to send anything again. Check the number digit by digit.`
+            : `Bumping the sequence number to ${op.bumpTo} invalidates every pending proposal of this account at or below that number${account?.sequence === undefined ? "" : ` (the account is at ${account.sequence} now)`}.`,
         });
       }
       break;
@@ -376,12 +401,12 @@ function describeOperation(
         any = true;
         push(
           "other",
-          `Change account flags (set ${op.setFlags ?? 0}, clear ${op.clearFlags ?? 0}).`,
+          `Change account flags (set ${flagNames(op.setFlags)}, clear ${flagNames(op.clearFlags)}).`,
         );
       }
       if (op.inflationDest !== undefined) {
         any = true;
-        push("other", `Set the inflation destination to ${short(op.inflationDest)}.`, [
+        push("other", `Set the inflation destination to ${op.inflationDest}.`, [
           fullValue("account", op.inflationDest),
         ]);
       }

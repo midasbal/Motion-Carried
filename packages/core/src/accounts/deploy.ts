@@ -7,25 +7,22 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, randomBytes, toHex } from "../bytes.js";
-import { addressOf, freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
+import {
+  addressOf,
+  freshAccount,
+  refuseUnlessAccepted,
+  type TxOutcome,
+  waitForTransaction,
+} from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { address, i128, scMap, scStruct, u32, vec } from "../scval.js";
+import { assertPinned, chainReader, type PinTarget, type WasmHashReader } from "./pins.js";
 import { requireSupportedWasm } from "./registry.js";
 import { type SignerRef, signerScVal } from "./signers.js";
 
 /** Install parameters of the threshold policy: how many signers must approve. */
 export const thresholdParams = (threshold: number): xdr.ScVal =>
   scStruct({ threshold: u32(threshold) });
-
-/** Install parameters of the weighted threshold policy. */
-export const weightedThresholdParams = (
-  weights: ReadonlyArray<readonly [SignerRef, number]>,
-  threshold: number,
-): xdr.ScVal =>
-  scStruct({
-    signer_weights: scMap(weights.map(([s, w]) => [signerScVal(s), u32(w)] as const)),
-    threshold: u32(threshold),
-  });
 
 /** Install parameters of the spending limit policy: a total per period of ledgers, in token base units. */
 export const spendingLimitParams = (limit: bigint, periodLedgers: number): xdr.ScVal =>
@@ -58,8 +55,7 @@ async function sendPrepared(
   const prepared = await server.prepareTransaction(tx);
   prepared.sign(source);
   const sent = await server.sendTransaction(prepared);
-  if (sent.status === "ERROR")
-    throw new Error(`Submission refused: ${sent.errorResult?.toXDR("base64") ?? "unknown error"}`);
+  refuseUnlessAccepted(sent);
   const out = await waitForTransaction(server, sent.hash);
   if (out.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} failed`);
   return out;
@@ -69,9 +65,28 @@ export interface DeployAccountParams {
   readonly wasmHash: string;
   readonly signers: readonly SignerRef[];
   readonly policies: readonly PolicyInstall[];
+  /** Reads the code of the contracts the treasury will rely on; the default asks the network. */
+  readonly readWasmHashes?: WasmHashReader;
 }
 
-/** Deploy an account instance from a mapped wasm hash. The Default rule is created by the constructor. */
+/** The contracts a new account would trust: its policies and the verifiers of its signers. */
+export function reliedOn(
+  signers: readonly SignerRef[],
+  policies: readonly PolicyInstall[],
+): PinTarget[] {
+  return [
+    ...policies.map((p): PinTarget => ({ address: p.policy, role: "policy" })),
+    ...signers.flatMap((s): PinTarget[] =>
+      s.kind === "external" ? [{ address: s.verifier, role: "verifier" }] : [],
+    ),
+  ];
+}
+
+/**
+ * Deploy an account instance from a mapped wasm hash. The Default rule is created by the
+ * constructor. Refuses, before anything is sent, when a policy or a signer's verifier is not the
+ * pinned code (or cannot be read): a treasury is never built on a contract the product has not reviewed.
+ */
 export async function deploySmartAccount(
   server: rpc.Server,
   network: NetworkConfig,
@@ -79,6 +94,10 @@ export async function deploySmartAccount(
   params: DeployAccountParams,
 ): Promise<{ account: string; outcome: TxOutcome }> {
   requireSupportedWasm(params.wasmHash);
+  await assertPinned(
+    params.readWasmHashes ?? chainReader(server),
+    reliedOn(params.signers, params.policies),
+  );
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
     wasmHash: fromHex(params.wasmHash),

@@ -10,14 +10,14 @@ export const slots: Command = {
     "Show the sequence slots the open proposals of a classic treasury sit on, and what each waits on",
   usage: "carried slots --treasury ADDRESS",
   description:
-    "A classic account's transactions must run in order of their sequence numbers, and two transactions on one number exclude each other. This lists every open chunk with its slot (1 is the next that can run), says what it waits on or why it can never run, and when a slot has been abandoned offers the two ways out: a revocation that consumes the number, or rebuilding the proposals behind it.",
+    "A classic account's transactions must run in order of their sequence numbers, and two transactions on one number exclude each other. This lists every open chunk, and every cancelled proposal whose signed transaction is still valid (it holds its number until it expires), with its slot (1 is the next that can run). It says what each waits on or why it can never run, and when a slot has been abandoned offers the two ways out with the exact commands: a revocation that consumes the number, or rebuilding the proposals behind it.",
   positionals: [],
   options: { treasury: { type: "string", value: "ADDRESS", help: "the treasury: a G address" } },
   examples: ["carried slots --treasury GABC..."],
   async run(args, ctx) {
     const treasury = args.options.treasury as string | undefined;
     if (!treasury) throw new UsageError("--treasury is required.");
-    const { chunks, accountSequence } = await openSlots(ctx, treasury);
+    const { chunks, accountSequence } = await openSlots(ctx, treasury, { withClosed: true });
     const rows = slotsOf(chunks, accountSequence, ctx.now());
     const advice = slotAdvice(rows);
     const lines = [
@@ -34,6 +34,13 @@ export const slots: Command = {
             "",
             "An abandoned slot is holding others back. Two ways out:",
             ...advice.options.map((o, i) => `  ${i + 1}. ${o}`),
+            ...(advice.actions.length > 0
+              ? [
+                  "",
+                  "Exact commands (replace NAME with your key; each asks you to confirm):",
+                  ...advice.actions.flatMap((a) => [`  ${a.command}`, `      ${a.why}`]),
+                ]
+              : []),
           ]
         : []),
     ].filter((l, i, a) => !(l === "" && a[i - 1] === ""));
@@ -42,6 +49,7 @@ export const slots: Command = {
       slots: rows.map((r) => ({ ...r, sequence: r.sequence.toString() })),
       stuck: advice.stuck.map((r) => `${r.proposal}:${r.chunk}`),
       options: advice.options,
+      actions: advice.actions,
     });
     return 0;
   },

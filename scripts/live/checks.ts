@@ -40,8 +40,9 @@ export async function withRetry<T>(
   }
 }
 
-/** The product's own words for an approval set below the rule's threshold (error #3202), or the host's authorization failure. */
-export const THRESHOLD_REFUSED = /Not enough signers approved|Authorization failed|#3202/i;
+/** The product's own words for an approval set below the rule's threshold (error #3202), the host's authorization failure, or its refusal of a classic account used as a signer. */
+export const THRESHOLD_REFUSED =
+  /Not enough signers approved|Authorization failed|#3202|do not reach its medium threshold/i;
 
 export type RefusalVerdict =
   | { readonly kind: "refused"; readonly text: string }

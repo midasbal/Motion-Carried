@@ -45,6 +45,25 @@ export interface ProposalView {
   readonly signers: readonly SignerView[];
   readonly executed: number;
   readonly revalidation?: Revalidation;
+  /**
+   * Why the proposal is held, when it is: a rule whose end has passed, a spending limit that is used
+   * up, a time bound not reached. The approvals are kept and the hold lifts by itself once the cause
+   * is gone (a renewed rule, a new period, the time). Absent when nothing holds it or there is no live state.
+   */
+  readonly holds?: readonly { readonly code: string; readonly message: string }[];
+}
+
+/** The findings that hold a proposal: blocks that can clear without a new proposal. */
+function holdsOf(rv: Revalidation): { code: string; message: string }[] {
+  const seen = new Set<string>();
+  const out: { code: string; message: string }[] = [];
+  for (const f of [...rv.chunks.flatMap((c) => c.findings), ...rv.findings]) {
+    if (f.severity !== "block" || f.permanent || f.code === "unknown-requirement") continue;
+    if (f.code === "waiting-for-earlier" || seen.has(`${f.code}:${f.message}`)) continue;
+    seen.add(`${f.code}:${f.message}`);
+    out.push({ code: f.code, message: f.message });
+  }
+  return out;
 }
 
 const isSmartState = (s: RevalidationState): s is SmartState => "ledger" in s;
@@ -71,6 +90,7 @@ export function inspectProposal(
                 ledger: ctx.ledger,
                 rules: ctx.rules,
                 ...(ctx.headroom ? { headroom: ctx.headroom } : {}),
+                ...(ctx.wasmHashes ? { wasmHashes: ctx.wasmHashes } : {}),
               }
             : {},
         );
@@ -126,5 +146,6 @@ export function inspectProposal(
     signers,
     executed: p.chunks.filter((c) => c.state === "executed").length,
     ...(revalidation ? { revalidation } : {}),
+    ...(revalidation?.held ? { holds: holdsOf(revalidation) } : {}),
   };
 }

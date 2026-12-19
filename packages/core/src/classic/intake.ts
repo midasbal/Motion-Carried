@@ -2,7 +2,11 @@ import { Keypair, StrKey, Transaction, TransactionBuilder, xdr } from "@stellar/
 import { equalBytes, toHex } from "../bytes.js";
 import type { ApprovalData, ApprovalSession, Proposal } from "../proposals/model.js";
 import { describeClassic } from "./decode.js";
-import { type ClassicProposal, parseClassicProposal } from "./proposal.js";
+import {
+  type ClassicProposal,
+  MAX_CLASSIC_LIFETIME_SECONDS,
+  parseClassicProposal,
+} from "./proposal.js";
 import type { ClassicAccountInfo } from "./threshold.js";
 
 /**
@@ -85,7 +89,6 @@ export function intakeSignedXdrs(
         }`,
       );
     }
-    const chunk = chunks[index] as ClassicProposal;
     let taken = 0;
     for (const sig of tx.signatures) {
       const hint = new Uint8Array(sig.hint.value);
@@ -120,7 +123,6 @@ export function intakeSignedXdrs(
       if (!m.has(index)) taken++;
       m.set(index, { scheme: "classic", signature: { publicKey: who.key, signature: toHex(raw) } });
       bySigner.set(who.key, m);
-      void chunk;
     }
     if (taken === 0 && tx.signatures.length === 0) {
       notes.push(`Item ${n + 1} (chunk ${index + 1}) carries no signatures: it is not signed yet.`);
@@ -160,8 +162,9 @@ export interface AdoptResult {
 /**
  * Take an unsigned classic transaction made elsewhere into a proposal. It is refused, with the
  * reason in plain words, when it is not the treasury's own transaction, needs other accounts'
- * signatures, has no expiry or an expired one, a sequence number that is already used, or an
- * operation this product cannot decode.
+ * signatures, has no expiry, an expired one or one more than 30 days away, a sequence number that
+ * is already used, a precondition the product does not model (ledger bounds, minimum sequence, extra
+ * signers) or an operation this product cannot decode.
  */
 export function adoptClassicXdr(
   text: string,
@@ -191,6 +194,11 @@ export function adoptClassicXdr(
   if (Number(bounds.maxTime) <= now) {
     throw new IntakeRefused(
       "The transaction's maximum time has already passed. Rebuild it with a later one.",
+    );
+  }
+  if (Number(bounds.maxTime) > now + MAX_CLASSIC_LIFETIME_SECONDS) {
+    throw new IntakeRefused(
+      `The transaction stays valid for more than ${MAX_CLASSIC_LIFETIME_SECONDS / 86400} days. Anyone who holds the signed pieces could submit it until then, and the time bound cannot be shortened later. Rebuild it with a maximum time within ${MAX_CLASSIC_LIFETIME_SECONDS / 86400} days.`,
     );
   }
   const seq = BigInt(tx.sequence);

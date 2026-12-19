@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalJson } from "@motion-carried/core";
+import { canonicalJson, draftOf, newProposal } from "@motion-carried/core";
 import { type Loose, T0 } from "./fixtures.js";
 import { call, setup } from "./testkit.js";
 
@@ -56,7 +56,6 @@ test("creation refuses a non-signer, a bad proof, a missing proof and a changed 
   });
   assert.equal(outsiderOwn.status, 401, "a proof by a key other than the creator is not a proof");
   // A creator who is not a signer: the proposal is built with the outsider as creator.
-  const { newProposal, draftOf } = await import("@motion-carried/core");
   const mine = newProposal({
     kind: "smart",
     network: "testnet",
@@ -184,7 +183,6 @@ test("an approval proof both authenticates the creator and counts as the first a
     401,
     "the creator's id is the key, not the signer id, so the proof names the wrong creator",
   );
-  const { newProposal, draftOf } = await import("@motion-carried/core");
   const mine = newProposal({
     kind: "smart",
     network: "testnet",

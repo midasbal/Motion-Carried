@@ -1,13 +1,6 @@
-import { verifyApproval } from "../accounts/approvals.js";
-import { verifyClassicSignature } from "../classic/proposal.js";
+import type { PasskeyOrigins } from "../accounts/approvals.js";
 import type { NetworkName } from "../network.js";
-import {
-  approvalSignerId,
-  isClassicChunk,
-  isSmartChunk,
-  type Proposal,
-  verifyProposal,
-} from "../proposals/model.js";
+import { type Proposal, verifyApprovals, verifyProposal } from "../proposals/model.js";
 import { checkProposerProof } from "./proof.js";
 import { type PoolProposal, PoolTampered, type ProposerProof } from "./wire.js";
 
@@ -26,7 +19,13 @@ const tampered = (what: string): never => {
  */
 export async function verifyPoolProposal(
   raw: unknown,
-  expect: { id?: string; network?: NetworkName; treasury?: string } = {},
+  expect: {
+    id?: string;
+    network?: NetworkName;
+    treasury?: string;
+    /** When given, a passkey approval must have been made on one of these sites, as the pool checks too. */
+    passkey?: PasskeyOrigins;
+  } = {},
 ): Promise<PoolProposal> {
   if (!isRecord(raw)) return tampered("the answer is not a proposal");
   const { proposal, proof, version, serverTime, ledger, number } = raw;
@@ -53,27 +52,10 @@ export async function verifyPoolProposal(
   if (expect.treasury !== undefined && p.treasury !== expect.treasury) {
     return tampered("it is for a different treasury than the one asked for");
   }
-  for (const a of p.approvals) {
-    const chunk = p.chunks[a.chunk];
-    if (!chunk) return tampered("an approval names a chunk that does not exist");
-    const label = `approval by ${a.signer} on chunk ${a.chunk + 1}`;
-    if (a.data.scheme === "smart") {
-      if (!isSmartChunk(chunk.signable))
-        return tampered(`${label} is the wrong kind for the chunk`);
-      const check = await verifyApproval(chunk.signable, a.data.approval);
-      if (!check.valid) return tampered(`${label} does not verify (${check.reason ?? "invalid"})`);
-    } else if (a.data.scheme === "classic") {
-      if (!isClassicChunk(chunk.signable))
-        return tampered(`${label} is the wrong kind for the chunk`);
-      if (!verifyClassicSignature(chunk.signable, a.data.signature)) {
-        return tampered(`${label} does not verify`);
-      }
-    } else {
-      return tampered(`${label} has an unknown scheme`);
-    }
-    if (approvalSignerId(a.data) !== a.signer) {
-      return tampered(`${label} names a different signer than the one who signed`);
-    }
+  try {
+    await verifyApprovals(p, expect.passkey ? { passkey: expect.passkey } : {});
+  } catch (e) {
+    return tampered(e instanceof Error ? e.message : String(e));
   }
   checkChunkStates(p);
   const pr = proof as unknown as ProposerProof;

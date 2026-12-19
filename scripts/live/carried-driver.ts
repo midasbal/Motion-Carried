@@ -92,3 +92,58 @@ export async function carriedRefused(
   const e = r.json.error as { code: string; message: string } | undefined;
   return e ?? { code: "error", message: r.stderr.trim() || r.stdout.trim() };
 }
+
+/** One answer typed on the terminal: wait until the output so far matches `expect`, then type `send` and Enter. */
+export interface Typed {
+  readonly expect: RegExp;
+  readonly send: string;
+}
+
+const quote = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * Runs `carried` on a real pseudo-terminal (util-linux `script`), the way a person at a keyboard
+ * would meet it: prompts appear, answers are typed one at a time after the prompt is seen, and
+ * nothing is read from a pipe. Used where the program must refuse to take an answer any other way
+ * (the passphrase prompt, the y/N question, the typed end of a payee's address).
+ */
+export function carriedTyped(
+  args: readonly string[],
+  answers: readonly Typed[],
+  opts: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number } = {},
+): Promise<{ code: number; screen: string }> {
+  return new Promise((resolve, reject) => {
+    const command = [process.execPath, "--disable-warning=ExperimentalWarning", cliMain, ...args]
+      .map(quote)
+      .join(" ");
+    const proc = spawn("script", ["-qefc", command, "/dev/null"], {
+      env: { ...process.env, ...opts.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let screen = "";
+    let seen = 0;
+    let next = 0;
+    const onData = (d: Buffer): void => {
+      screen += d.toString();
+      const wanted = answers[next];
+      if (wanted?.expect.test(screen.slice(seen))) {
+        seen = screen.length;
+        next += 1;
+        // A moment for the program to be waiting on the key press, then the answer and Enter.
+        setTimeout(() => proc.stdin.write(`${wanted.send}\r`), 150);
+      }
+    };
+    proc.stdout.on("data", onData);
+    proc.stderr.on("data", onData);
+    proc.stdin.on("error", () => {});
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      reject(new Error(`the terminal session timed out. Screen so far:\n${screen.slice(-800)}`));
+    }, opts.timeoutMs ?? 90_000);
+    proc.once("error", reject);
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, screen });
+    });
+  });
+}

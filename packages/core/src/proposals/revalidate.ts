@@ -1,20 +1,18 @@
-import { xdr } from "@stellar/stellar-sdk";
-import { type Approval, approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
+import { approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
 import {
   checkPayoutFits,
   formatUnits,
   type Headroom,
   type UnitFormat,
 } from "../accounts/headroom.js";
+import type { WasmHashes } from "../accounts/pins.js";
 import {
-  addressCredentials,
   type ContextSummary,
   type SmartProposal,
   verifySmartProposal,
 } from "../accounts/proposal.js";
 import { approvalsRequired, hasLimit, type RuleView, type Scope } from "../accounts/rules.js";
 import { signerId } from "../accounts/signers.js";
-import { fromBase64 } from "../bytes.js";
 import {
   type ClassicProposal,
   parseClassicProposal,
@@ -28,6 +26,7 @@ import {
 import {
   type ApprovalRecord,
   type ChunkRecord,
+  delegatedExpiry,
   isClassicChunk,
   isSmartChunk,
   type Proposal,
@@ -48,6 +47,8 @@ export interface SmartState {
    * threshold of a multisig delegate is checked again now. Without a record the delegate is not rechecked.
    */
   readonly delegateAccounts?: Readonly<Record<string, ClassicAccountInfo>>;
+  /** The wasm hash each contract of the treasury runs now, for the decode's comparison with the pins. */
+  readonly wasmHashes?: WasmHashes;
 }
 
 /** What a classic treasury looks like right now. */
@@ -126,7 +127,10 @@ export interface Revalidation {
   readonly expired: boolean;
   /** Findings that apply to the proposal as a whole (spending limit, revived approvals). */
   readonly findings: readonly RevalidationFinding[];
-  /** A temporary block that can clear on its own: spending headroom, a time bound not yet reached. */
+  /**
+   * A temporary block that can clear without a new proposal: spending headroom, a time bound not yet
+   * reached, a rule whose end has passed (a renewal lifts it). Approvals are kept while held.
+   */
   readonly held: boolean;
 }
 
@@ -138,13 +142,6 @@ const find = (
   permanent: boolean,
   message: string,
 ): RevalidationFinding => ({ severity, code, permanent, message });
-
-/** Ledger at which a delegated approval's own signed entry stops being valid, or undefined for other kinds. */
-function delegatedExpiry(a: Approval): number | undefined {
-  if (a.kind !== "delegated") return undefined;
-  const cred = addressCredentials(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry)));
-  return cred?.signatureExpirationLedger;
-}
 
 function scopeCovers(scope: Scope, ctx: ContextSummary): boolean {
   if (scope.kind === "default") return true;
@@ -160,10 +157,31 @@ interface SmartChunkCheck {
   readonly usable: number[];
 }
 
-function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartChunkCheck {
-  const s = chunk.signable as SmartProposal;
+/** One approval's standing, with the fields every standing shares filled in. */
+function standingOf(
+  record: number,
+  chunk: number,
+  signer: string,
+  code: ApprovalCode,
+  message: string,
+  revived = false,
+): ApprovalStanding {
+  return { record, chunk, signer, counts: code === "counts", code, revived, message };
+}
+
+/**
+ * What the chain's rules say about the ledger the chunk was made for: its own expiry, the treasury's
+ * code, and each rule it is approved under (still there, in force, still covering the call).
+ * `held` is true when the only thing in the way is a rule whose end has passed: a renewal of the
+ * rule clears it, so it holds the chunk instead of ending it.
+ */
+function smartRuleFindings(
+  s: SmartProposal,
+  state: SmartState,
+): { findings: RevalidationFinding[]; usedRules: RuleView[]; held: boolean } {
   const findings: RevalidationFinding[] = [];
   const usedRules: RuleView[] = [];
+  let held = false;
   if (state.ledger >= s.expiryLedger) {
     findings.push(
       find(
@@ -202,12 +220,13 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
     // The transaction lands in a later ledger than the one just read, so a rule that ends at the
     // current ledger is already too late.
     if (rule.validUntil !== null && state.ledger >= rule.validUntil) {
+      held = true;
       findings.push(
         find(
           "block",
           "rule-expired",
-          true,
-          `Rule ${id} "${rule.name}" expired at ledger ${rule.validUntil}.`,
+          false,
+          `Held: rule ${id} "${rule.name}" expired at ledger ${rule.validUntil}. The approvals are kept; extending the rule's end lifts the hold.`,
         ),
       );
     }
@@ -224,98 +243,101 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
       }
     });
   }
+  return { findings, usedRules, held };
+}
 
+/** Whether one smart approval counts right now, and if not why. */
+function smartApprovalStanding(
+  rec: ApprovalRecord,
+  record: number,
+  chunk: number,
+  usedRules: readonly RuleView[],
+  state: SmartState,
+): ApprovalStanding {
+  if (rec.data.scheme !== "smart") throw new Error("Unexpected approval record");
+  const approval = rec.data.approval;
+  const id = signerId(approvalSigner(approval));
+  const lapsedAt = delegatedExpiry(approval);
+  if (lapsedAt !== undefined && state.ledger >= lapsedAt) {
+    return standingOf(
+      record,
+      chunk,
+      rec.signer,
+      "approval-expired",
+      `Does not count: this delegate's signed entry stopped being valid at ledger ${lapsedAt}; the network is at ${state.ledger}. The signer has to approve again.`,
+    );
+  }
+  const delegateAccount =
+    approval.kind === "delegated" ? state.delegateAccounts?.[approval.address] : undefined;
+  const shortfall =
+    approval.kind === "delegated" && delegateAccount
+      ? classicDelegateShortfall(approval, delegateAccount)
+      : undefined;
+  if (shortfall !== undefined) {
+    return standingOf(
+      record,
+      chunk,
+      rec.signer,
+      "delegate-below-threshold",
+      `Does not count: ${shortfall}. The signer has to approve again.`,
+    );
+  }
+  const inRules = usedRules.map((r) => r.signers.some((x) => signerId(x) === id));
+  const names = usedRules.map((r) => r.id).join(", ");
+  if (usedRules.length > 0 && inRules.every(Boolean)) {
+    let revived = rec.lapsedAt !== undefined;
+    for (const r of usedRules) {
+      const was = rec.seenSignerIds?.[String(r.id)];
+      const at = r.signers.findIndex((x) => signerId(x) === id);
+      const now = at >= 0 ? r.signerIds?.[at] : undefined;
+      if (was !== undefined && now !== undefined && was !== now) revived = true;
+    }
+    return standingOf(
+      record,
+      chunk,
+      rec.signer,
+      "counts",
+      revived
+        ? `Counts again: this signer was removed from a rule after approving and added back. The signature belongs to the key, not to the signer entry, so it is valid again. Check that you still want it to count.`
+        : "Counts.",
+      revived,
+    );
+  }
+  if (inRules.some(Boolean)) {
+    return standingOf(
+      record,
+      chunk,
+      rec.signer,
+      "not-in-all-rules",
+      `Does not count: the signer is in some of the rules this chunk uses (${names}) but not all. Attaching it would make the network refuse the call.`,
+    );
+  }
+  return standingOf(
+    record,
+    chunk,
+    rec.signer,
+    "signer-removed",
+    `Does not count: the signer is no longer in ${usedRules.length === 1 ? `rule ${names}` : `rules ${names}`}. It is left out of the execution because attaching it would make the network refuse the call.`,
+  );
+}
+
+function smartChunk(
+  p: Proposal,
+  chunk: ChunkRecord,
+  state: SmartState,
+): SmartChunkCheck & { held: boolean } {
+  const { findings, usedRules, held } = smartRuleFindings(chunk.signable as SmartProposal, state);
   const standings: ApprovalStanding[] = [];
   const usable: number[] = [];
   p.approvals.forEach((rec, record) => {
     if (rec.chunk !== chunk.index || rec.data.scheme !== "smart") return;
-    const id = signerId(approvalSigner(rec.data.approval));
-    const lapsedAt = delegatedExpiry(rec.data.approval);
-    if (lapsedAt !== undefined && state.ledger >= lapsedAt) {
-      const gone: ApprovalStanding = {
-        record,
-        chunk: chunk.index,
-        signer: rec.signer,
-        counts: false,
-        code: "approval-expired",
-        revived: false,
-        message: `Does not count: this delegate's signed entry stopped being valid at ledger ${lapsedAt}; the network is at ${state.ledger}. The signer has to approve again.`,
-      };
-      standings.push(gone);
-      return;
-    }
-    const delegateAccount =
-      rec.data.approval.kind === "delegated"
-        ? state.delegateAccounts?.[rec.data.approval.address]
-        : undefined;
-    const shortfall =
-      rec.data.approval.kind === "delegated" && delegateAccount
-        ? classicDelegateShortfall(rec.data.approval, delegateAccount)
-        : undefined;
-    if (shortfall !== undefined) {
-      standings.push({
-        record,
-        chunk: chunk.index,
-        signer: rec.signer,
-        counts: false,
-        code: "delegate-below-threshold",
-        revived: false,
-        message: `Does not count: ${shortfall}. The signer has to approve again.`,
-      });
-      return;
-    }
-    const inRules = usedRules.map((r) => r.signers.some((x) => signerId(x) === id));
-    const inAll = usedRules.length > 0 && inRules.every(Boolean);
-    const inSome = inRules.some(Boolean);
-    let revived = false;
-    if (inAll) {
-      revived = rec.lapsedAt !== undefined;
-      for (const r of usedRules) {
-        const was = rec.seenSignerIds?.[String(r.id)];
-        const at = r.signers.findIndex((x) => signerId(x) === id);
-        const now = at >= 0 ? r.signerIds?.[at] : undefined;
-        if (was !== undefined && now !== undefined && was !== now) revived = true;
-      }
-    }
-    const names = usedRules.map((r) => r.id).join(", ");
-    const standing: ApprovalStanding = inAll
-      ? {
-          record,
-          chunk: chunk.index,
-          signer: rec.signer,
-          counts: true,
-          code: "counts",
-          revived,
-          message: revived
-            ? `Counts again: this signer was removed from a rule after approving and added back. The signature belongs to the key, not to the signer entry, so it is valid again. Check that you still want it to count.`
-            : "Counts.",
-        }
-      : inSome
-        ? {
-            record,
-            chunk: chunk.index,
-            signer: rec.signer,
-            counts: false,
-            code: "not-in-all-rules",
-            revived: false,
-            message: `Does not count: the signer is in some of the rules this chunk uses (${names}) but not all. Attaching it would make the network refuse the call.`,
-          }
-        : {
-            record,
-            chunk: chunk.index,
-            signer: rec.signer,
-            counts: false,
-            code: "signer-removed",
-            revived: false,
-            message: `Does not count: the signer is no longer in ${usedRules.length === 1 ? `rule ${names}` : `rules ${names}`}. It is left out of the execution because attaching it would make the network refuse the call.`,
-          };
+    const standing = smartApprovalStanding(rec, record, chunk.index, usedRules, state);
     standings.push(standing);
     if (standing.counts) usable.push(record);
   });
-
+  const counted = new Set(standings.filter((a) => a.counts).map((a) => a.signer)).size;
   const rules: RuleStanding[] = usedRules.map((r) => {
     const required = approvalsRequired(r);
-    const counted = new Set(standings.filter((a) => a.counts).map((a) => a.signer)).size;
     return {
       ruleId: r.id,
       label: `rule ${r.id} "${r.name}"`,
@@ -338,7 +360,7 @@ function smartChunk(p: Proposal, chunk: ChunkRecord, state: SmartState): SmartCh
       );
     }
   }
-  return { chunk, findings, rules, approvals: standings, usable };
+  return { chunk, findings, rules, approvals: standings, usable, held };
 }
 
 function classicChunk(
@@ -498,7 +520,9 @@ export function revalidateProposal(p: Proposal, state: RevalidationState): Reval
     let check: SmartChunkCheck;
     let waiting = false;
     if (p.kind === "smart" && isSmartState(state) && isSmartChunk(chunk.signable)) {
-      check = smartChunk(p, chunk, state);
+      const c = smartChunk(p, chunk, state);
+      check = c;
+      if (c.held) held = true;
     } else if (p.kind === "classic" && !isSmartState(state) && isClassicChunk(chunk.signable)) {
       const c = classicChunk(p, chunk, state, executedBefore);
       check = c;
@@ -583,14 +607,6 @@ function spendingFindings(p: Proposal, state: SmartState): RevalidationFinding[]
   }
   return out;
 }
-
-/** The records in `proposal.approvals` that may be attached for one chunk. */
-export const usableApprovals = (
-  p: Proposal,
-  rv: Revalidation,
-  chunk: number,
-): readonly ApprovalRecord[] =>
-  (rv.chunks[chunk]?.usable ?? []).map((i) => p.approvals[i] as ApprovalRecord);
 
 /**
  * How many approvals the most demanding rule of the chunks still to run needs, or null when that

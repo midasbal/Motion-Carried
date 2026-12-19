@@ -8,7 +8,7 @@ import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { proposalFromFixture } from "../fixtures.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { applyRevalidation, openProposal } from "./lifecycle.js";
-import { addApprovalSession, newProposal } from "./model.js";
+import { addApprovalSession, delegatedExpiry, newProposal } from "./model.js";
 import { revalidateProposal, type SmartState } from "./revalidate.js";
 
 const NOW = 1_800_000_000;
@@ -89,4 +89,34 @@ test("a classic delegate's threshold is rechecked at revalidation: raised, or a 
   assert.equal(applyRevalidation(p, raised, NOW).status, "collecting");
   const unknown = revalidateProposal(p, state());
   assert.equal(unknown.ready, true, "without a reading of the account it is not rechecked");
+});
+
+test("L8: a delegate whose signed entry has lapsed can approve again without withdrawing first", async () => {
+  const { proposal } = proposalFromFixture("smart-delegated.json");
+  const classic = Keypair.random().publicKey();
+  const keys = [Keypair.random(), Keypair.random()];
+  const approval = await signDelegatedAsClassic(proposal, classic, keys);
+  const ref = delegatedSigner(classic);
+  const end = delegatedExpiry(approval);
+  assert.ok(end !== undefined, "a delegate's approval ends at a ledger");
+  const session = { signer: signerId(ref), approvals: [{ scheme: "smart" as const, approval }] };
+  let p = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: classic,
+      createdAt: NOW,
+      chunks: [proposal],
+    }),
+    NOW,
+  );
+  p = await addApprovalSession(p, session, { now: NOW });
+  await assert.rejects(
+    addApprovalSession(p, session, { now: NOW, ledger: end - 1 }),
+    /already approved/,
+  );
+  await assert.rejects(addApprovalSession(p, session, { now: NOW }), /already approved/);
+  const again = await addApprovalSession(p, session, { now: NOW + 5, ledger: end });
+  assert.equal(again.approvals.length, 1, "the lapsed record was replaced, not added to");
+  assert.equal(again.approvals[0]?.createdAt, NOW + 5);
 });

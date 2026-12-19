@@ -51,6 +51,7 @@ function facts(p: {
   contracts?: [string, boolean][];
   balances?: [string, bigint][];
   contractBalances?: [string, { authorized: boolean } | null][];
+  decimals?: [string, number][];
 }): ChainFacts {
   return {
     ledger: 100,
@@ -61,6 +62,7 @@ function facts(p: {
     tokenAssets: new Map(),
     contractBalances: new Map(p.contractBalances ?? []),
     tokenBalances: new Map(p.balances ?? []),
+    decimals: new Map(p.decimals ?? []),
   };
 }
 const line0 = { authorized: 1, maintain: 2 };
@@ -275,7 +277,11 @@ test("smart: a missing contract, an unauthorized contract holder, a missing acco
 test("smart: the spending limit headroom is applied to the payout total", () => {
   const d = G();
   const token = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
-  const f = facts({ accounts: [[d, account()]], balances: [[token, 1000n * XLM]] });
+  const f = facts({
+    accounts: [[d, account()]],
+    balances: [[token, 1000n * XLM]],
+    decimals: [[token, 7]],
+  });
   const headroom = {
     limit: 100n * XLM,
     periodLedgers: 17280,
@@ -421,4 +427,152 @@ test("payees: an address that only ever sent dust is critical to pay, and a dust
     }),
   );
   assert.equal(r.needsConfirmation, true);
+});
+
+// ---- Phase 5.5b: execution re-check, aggregation, decimals, issuer and frozen treasury ----
+
+test("M1: at execution only the destinations the proposal creates may be missing; a payment to one closed since drafting is refused", () => {
+  const closed = G();
+  const made = G();
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [closed, null],
+      [made, null],
+    ],
+  });
+  const r = evaluatePreflight(
+    {
+      ...base,
+      createsAccounts: new Set([made]),
+      lines: [
+        line(closed, "5", { kind: "native" }, { creates: false }, 1),
+        line(made, "5", { kind: "native" }, { creates: true }, 2),
+      ],
+    },
+    f,
+  );
+  assert.deepEqual(codes(r, 0), ["no-account"]);
+  assert.match(r.lines[0]?.findings[0]?.message ?? "", /closed since the proposal was drafted/);
+  assert.deepEqual(codes(r, 1), ["creates-account"]);
+  assert.equal(r.ok, false);
+});
+
+test("M2: two lines to one missing account create it once, and two lines to one trustline are judged together", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account(1000n * XLM)],
+      [d, null],
+    ],
+  });
+  const r = evaluatePreflight(
+    {
+      ...base,
+      allowCreate: true,
+      lines: [line(d, "3", { kind: "native" }, {}, 1), line(d, "4", { kind: "native" }, {}, 2)],
+    },
+    f,
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.lines[0]?.creates, true);
+  assert.equal(r.lines[1]?.creates, false);
+  assert.deepEqual(codes(r, 1), ["created-earlier"]);
+  const payee = G();
+  const g = facts({
+    accounts: [
+      [treasury, account()],
+      [payee, account()],
+      [issuer, account()],
+    ],
+    trust: [
+      [trustKey(treasury, USD), trust(line0.authorized, 500n * XLM)],
+      [trustKey(payee, USD), trust(line0.authorized, 0n, 100n * XLM)],
+    ],
+  });
+  const two = evaluatePreflight(
+    { ...base, lines: [line(payee, "60", USD, {}, 1), line(payee, "60", USD, {}, 2)] },
+    g,
+  );
+  assert.deepEqual(codes(two, 0), []);
+  assert.deepEqual(codes(two, 1), ["line-full"]);
+  assert.match(two.lines[1]?.findings[0]?.message ?? "", /would need 120/);
+  assert.equal(two.ok, false);
+});
+
+test("M7: amounts are read with the token's own decimals, and an amount with more places than the token has is refused", () => {
+  const token = C();
+  const d = G();
+  const withDecimals = (n?: number) =>
+    facts({
+      accounts: [[d, account()]],
+      balances: [[token, 5000n * 1_000_000n]],
+      ...(n === undefined ? {} : { decimals: [[token, n] as [string, number]] }),
+    });
+  const asset = { kind: "contract", contract: token } as const;
+  const run = (amount: string, n?: number) =>
+    evaluatePreflight({ ...base, kind: "smart", lines: [line(d, amount, asset)] }, withDecimals(n));
+  const ok = run("100", 6);
+  assert.equal(ok.ok, true);
+  assert.match(ok.treasury.map((x) => x.message).join("|"), /holds 5000; this pays 100/);
+  const bad = run("100.1234567", 6);
+  assert.equal(bad.ok, false);
+  assert.deepEqual(
+    codes(bad, 0).filter((c) => c !== "opaque-token"),
+    ["decimals-mismatch"],
+  );
+  assert.match(bad.lines[0]?.findings[0]?.message ?? "", /6 decimals/);
+  const unknown = run("100");
+  assert.deepEqual(
+    codes(unknown, 0).filter((c) => c !== "opaque-token"),
+    ["decimals-unknown"],
+  );
+  assert.equal(unknown.ok, false);
+  // A line made from an existing proposal carries exact units: shown at the token's scale, not seven.
+  const fromProposal = evaluatePreflight(
+    {
+      ...base,
+      kind: "smart",
+      lines: [line(d, "100", asset, { units: 100_000_000n })],
+    },
+    withDecimals(6),
+  );
+  assert.equal(fromProposal.lines[0]?.amount, "100");
+  assert.match(fromProposal.treasury.map((x) => x.message).join("|"), /holds 5000; this pays 100/);
+});
+
+test("M8: an issuer pays its own asset without a trustline, and a frozen treasury trustline is caught", () => {
+  const d = G();
+  const mine = { kind: "issued", code: "USD", issuer: treasury } as const;
+  const f = facts({
+    accounts: [
+      [treasury, account()],
+      [d, account()],
+    ],
+    trust: [[trustKey(d, mine), trust(line0.authorized)]],
+  });
+  const r = evaluatePreflight({ ...base, lines: [line(d, "5", mine)] }, f);
+  assert.equal(r.ok, true, JSON.stringify(r.treasury));
+  assert.equal(
+    r.treasury.some((x) => x.code === "treasury-issuer"),
+    true,
+  );
+  const frozen = facts({
+    accounts: [
+      [treasury, account()],
+      [d, account()],
+      [issuer, account()],
+    ],
+    trust: [
+      [trustKey(treasury, USD), trust(0, 500n * XLM)],
+      [trustKey(d, USD), trust(line0.authorized)],
+    ],
+  });
+  const fr = evaluatePreflight({ ...base, lines: [line(d, "5", USD)] }, frozen);
+  assert.equal(fr.ok, false);
+  assert.equal(
+    fr.treasury.some((x) => x.code === "treasury-frozen"),
+    true,
+  );
+  assert.match(fr.treasury.map((x) => x.message).join("|"), /op_src_not_authorized/);
 });

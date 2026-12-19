@@ -13,8 +13,9 @@ import {
 import { TransactionUnknown } from "../chain.js";
 import { loadFixture, proposalFromFixture } from "../fixtures.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
-import { type Approval, signEd25519 } from "./approvals.js";
+import type { Approval } from "./approvals.js";
 import {
+  type PrepareOptions,
   prepareExecution,
   type ReadyToSubmit,
   RestoreNeeded,
@@ -23,6 +24,7 @@ import {
 } from "./execute.js";
 import { verifySmartProposal } from "./proposal.js";
 import { expectedTransfers } from "./reconcile.js";
+import { PINNED_TESTNET_CONTRACTS } from "./registry.js";
 
 const payer = Keypair.random();
 const { proposal } = proposalFromFixture("smart-ed25519.json");
@@ -31,7 +33,6 @@ const approvals = loadFixture<{ signatures: { publicKey: string; signature: stri
 ).signatures.map(
   (s): Approval => ({ kind: "ed25519", verifier: TESTNET_CONTRACTS.ed25519Verifier, ...s }),
 );
-void signEd25519;
 
 interface Stub {
   sent: string[];
@@ -87,8 +88,19 @@ const okSim = () => ({
   result: { auth: [], retval: xdr.ScVal.scvVoid() },
 });
 
-async function ready(s: Stub): Promise<ReadyToSubmit> {
-  return prepareExecution(s.server, proposal, approvals, { payer: payer.publicKey() });
+/** What the chain would say each contract the fixture relies on runs: the pinned code. */
+const pinnedHashes = (): Record<string, string> => ({
+  [proposal.account]: proposal.wasmHash,
+  ...Object.fromEntries(PINNED_TESTNET_CONTRACTS.map((c) => [c.address, c.wasmHash])),
+});
+
+async function ready(s: Stub, options: Partial<PrepareOptions> = {}): Promise<ReadyToSubmit> {
+  return prepareExecution(s.server, proposal, approvals, {
+    payer: payer.publicKey(),
+    readWasmHashes: async () => pinnedHashes(),
+    readRulePolicies: async () => [TESTNET_CONTRACTS.thresholdPolicy],
+    ...options,
+  });
 }
 
 test("an archived entry is named and priced instead of surfacing as an unexplained error", async () => {
@@ -177,4 +189,74 @@ test("submitting never changes the prepared transaction and refuses a key that i
   await submitExecution(s.server, r, payer, undefined, { pollIntervalMs: 1 });
   assert.equal(r.transaction.toXDR(), before);
   await assert.rejects(submitExecution(s.server, r, Keypair.random()), /not the account/);
+});
+
+test("execution is refused when a contract it relies on does not run the pinned code (M25)", async () => {
+  const s = stub({ simulate: okSim });
+  const refused = async (hashes: Record<string, string>, pattern: RegExp) =>
+    assert.rejects(ready(s, { readWasmHashes: async () => hashes }), (e: unknown) => {
+      assert.ok(e instanceof Error);
+      assert.match(e.message, pattern);
+      return true;
+    });
+  // The signature verifier now runs other code.
+  await refused(
+    { ...pinnedHashes(), [TESTNET_CONTRACTS.ed25519Verifier]: "ee".repeat(32) },
+    /signature verifier .* now runs code/,
+  );
+  // The rule's policy now runs other code.
+  await refused(
+    { ...pinnedHashes(), [TESTNET_CONTRACTS.thresholdPolicy]: "ee".repeat(32) },
+    /policy .* now runs code/,
+  );
+  // Nothing can be read: that is a refusal, not a pass.
+  await refused({}, /could not be read from the network/);
+  // The treasury itself was upgraded after the proposal was drafted.
+  await assert.rejects(
+    ready(s, {
+      readWasmHashes: async () => ({
+        ...pinnedHashes(),
+        [proposal.account]: "6281ecdb2805f07891e261190609dc3768660a9eda4c6d7cf5518d4545ef7646",
+      }),
+    }),
+    /not verified yet|upgraded/,
+  );
+  assert.equal(s.sent.length, 0, "nothing was sent");
+  // A policy the product never reviewed is refused too.
+  await assert.rejects(
+    ready(s, { readRulePolicies: async () => [TESTNET_CONTRACTS.nativeAsset] }),
+    /could not be read|not one this product has reviewed/,
+  );
+});
+
+/** The resources a prepared transaction asks the network for. */
+const askedResources = (tx: { toEnvelope(): unknown }) =>
+  new SorobanDataBuilder(
+    (tx.toEnvelope() as { v1: { tx: { ext: { sorobanData: never } } } }).v1.tx.ext.sorobanData,
+  ).build().resources;
+
+test("the instruction, read and write budgets get the same margin as the fee, up to the network's caps (E12)", async () => {
+  const sim = () => ({
+    ...okSim(),
+    transactionData: new SorobanDataBuilder().setResources(1_000_000, 10_000, 5_000),
+  });
+  const r = await ready(stub({ simulate: sim }));
+  const asked = askedResources(r.transaction);
+  assert.equal(asked.instructions, 1_200_000);
+  assert.equal(asked.diskReadBytes, 12_000);
+  assert.equal(asked.writeBytes, 6_000);
+  // What was measured is what the cost reports.
+  assert.equal(r.cost.instructions, 1_000_000);
+  // Near the cap the budget stops at the cap and never drops below what was measured.
+  const big = await ready(
+    stub({
+      simulate: () => ({
+        ...okSim(),
+        transactionData: new SorobanDataBuilder().setResources(99_000_000, 250_000, 5_000),
+      }),
+    }),
+  );
+  const bigAsked = askedResources(big.transaction);
+  assert.equal(bigAsked.instructions, 100_000_000);
+  assert.equal(bigAsked.diskReadBytes, 250_000);
 });

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
 import { proposalFromFixture } from "../fixtures.js";
 import { TESTNET } from "../network.js";
+import { reconcileSent, sentRecordOf } from "./inflight.js";
 import { beginChunk, openProposal } from "./lifecycle.js";
 import { newProposal, type Proposal } from "./model.js";
 import { reconcileSmartChunk } from "./run.js";
@@ -77,4 +78,62 @@ test("reconcile: a transaction that is not this chunk's settles nothing", async 
   );
   assert.notEqual(other.outcome, "executed");
   assert.notEqual(other.proposal.chunks[0]?.state, "executed");
+});
+
+test("L5: a transaction that is on the chain but cannot be read is never released", async () => {
+  const p = sent();
+  const unreadable = await reconcileSmartChunk(
+    serverSaying({ status: "SUCCESS", envelopeXdr: undefined, ledger: 9 }),
+    TESTNET,
+    p,
+    0,
+    NOW + 500,
+  );
+  assert.equal(unreadable.outcome, "unknown");
+  assert.equal(unreadable.proposal.chunks[0]?.state, "submitted", "the chunk stays marked as sent");
+  assert.match(unreadable.detail ?? "", /no transaction body/);
+});
+
+test("M28: a noted smart transaction the RPC no longer holds is settled from its nonce", async () => {
+  const p = sent();
+  const record = sentRecordOf(p, 0);
+  assert.ok(record);
+  assert.equal(record.guard.kind, "nonce");
+  const open = { ...p, chunks: p.chunks.map((c) => ({ ...c, state: "pending" as const })) };
+  const gone = (used: boolean): rpc.Server =>
+    ({
+      getTransaction: async () => ({ status: "NOT_FOUND", oldestLedgerCloseTime: NOW + 86_400 }),
+      getLedgerEntries: async () => ({ entries: used ? [{}] : [] }),
+    }) as unknown as rpc.Server;
+  // The authorization was used: the chunk is consumed, never released and never counted as paid.
+  const used = await reconcileSent(
+    { ...open, status: "ready" },
+    [record],
+    { rpc: gone(true) },
+    TESTNET,
+    NOW + 86_400 * 2,
+  );
+  assert.equal(used.results[0]?.outcome, "consumed");
+  assert.equal(used.results[0]?.done, false, "the note stays: its hash is still worth having");
+  assert.equal(used.proposal.chunks[0]?.state, "consumed");
+  // Unused and past its deadline: it can no longer land, so the chunk goes back to pending.
+  const free = await reconcileSent(
+    { ...open, status: "ready" },
+    [record],
+    { rpc: gone(false) },
+    TESTNET,
+    NOW + 86_400 * 2,
+  );
+  assert.equal(free.results[0]?.outcome, "released");
+  assert.equal(free.results[0]?.done, true);
+  assert.equal(free.proposal.chunks[0]?.state, "pending");
+  // A note for another proposal's chunk is set aside, not applied.
+  const other = await reconcileSent(
+    { ...open, status: "ready", id: "f".repeat(64) },
+    [record],
+    { rpc: gone(false) },
+    TESTNET,
+    NOW,
+  );
+  assert.equal(other.results[0]?.outcome, "stale");
 });

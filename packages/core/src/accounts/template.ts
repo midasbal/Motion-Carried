@@ -213,6 +213,39 @@ function structuralFindings(params: TemplateParams, specs: readonly RuleSpec[]):
   return out;
 }
 
+/** The largest count the threshold policy stores (a u32). */
+const MAX_THRESHOLD = 4_294_967_295;
+
+/**
+ * Thresholds that cannot be installed: not a whole number, below one, or beyond what the policy
+ * stores. They would fail after the account is deployed and leave it with only its bootstrap rule,
+ * so they refuse before anything is sent. (A threshold above the signer count is the linter's job.)
+ */
+function thresholdFindings(params: TemplateParams): Finding[] {
+  const out: Finding[] = [];
+  const check = (what: string, value: unknown): void => {
+    if (value === undefined) return;
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > MAX_THRESHOLD
+    ) {
+      out.push({
+        code: "invalid-threshold",
+        severity: "error",
+        ruleIds: [],
+        message: `The ${what} threshold ${String(value)} is not a whole number of approvals from 1 up. The account would refuse it after it was deployed.`,
+      });
+    }
+  };
+  check("governance", params.governanceThreshold);
+  check("payout", params.payoutThreshold);
+  check("batch", params.batchThreshold);
+  for (const t of params.tokens) check(`${t.label} payout`, t.threshold);
+  return out;
+}
+
 /** Lint a template before anything is deployed. Warnings are returned, errors refuse. */
 export function checkTemplate(params: TemplateParams): Finding[] {
   if (params.signers.length === 0)
@@ -226,7 +259,7 @@ export function checkTemplate(params: TemplateParams): Finding[] {
     ]);
   const directory = params.policies ?? TESTNET_POLICIES;
   const specs = templateRules(params, THIS_ACCOUNT);
-  const structural = structuralFindings(params, specs);
+  const structural = [...structuralFindings(params, specs), ...thresholdFindings(params)];
   if (structural.length > 0) throw new TemplateRefused(structural);
   const findings = lintRules(
     specs.map((s, i) => specView(s, i + 1, directory)),

@@ -1,8 +1,19 @@
-import type { Approval } from "../accounts/approvals.js";
-import { approvalSigner, verifyApproval } from "../accounts/approvals.js";
-import { type SmartProposal, verifySmartProposal } from "../accounts/proposal.js";
+import { xdr } from "@stellar/stellar-sdk";
+import {
+  type Approval,
+  approvalSigner,
+  type PasskeyOrigins,
+  sessionPasskeyProblem,
+  verifyApproval,
+} from "../accounts/approvals.js";
+import {
+  addressCredentials,
+  type SmartProposal,
+  verifySmartProposal,
+} from "../accounts/proposal.js";
 import type { RuleView } from "../accounts/rules.js";
 import { signerId } from "../accounts/signers.js";
+import { fromBase64 } from "../bytes.js";
 import {
   type ClassicProposal,
   type ClassicSignature,
@@ -10,6 +21,7 @@ import {
   verifyClassicSignature,
 } from "../classic/proposal.js";
 import { type NetworkName, networkByName } from "../network.js";
+import { containsSecretSeed } from "../text.js";
 import { canonicalHash, canonicalJson } from "./canonical.js";
 
 export type ProposalKind = "classic" | "smart";
@@ -38,10 +50,13 @@ export const PROPOSAL_STATUSES: readonly ProposalStatus[] = [
 /**
  * Where a chunk stands.
  * - pending: nothing is known to have been sent.
- * - submitted: an executor sent a transaction and recorded its hash; the outcome is not known yet.
- *   Only an executor keeps this state, in its own copy. A pool never stores it.
+ * - submitted: an executor sent a transaction and wrote its hash down before sending; the outcome is
+ *   not known yet. Only an executor keeps this state, in its own copy and in its own durable note
+ *   (`SentRecord`). A pool never stores it.
  * - failed: the executor's transaction landed and failed. Kept in the executor's own copy with the
- *   reason; it can be retried and is never terminal. A pool never stores it.
+ *   reason. A failed smart chunk's authorization is unused, so it can be tried again; a classic
+ *   transaction that landed has used its sequence number, so it cannot, and the proposal ends when
+ *   it is next revalidated. A pool never stores it.
  * - consumed: the chunk's authorization was used on chain (its nonce is gone) but no transaction has
  *   been verified as the one that ran it. The chunk is NOT shown as paid and no one may send it
  *   again; naming the transaction (a hint the pool verifies) turns it into executed.
@@ -251,16 +266,13 @@ export function newProposal(input: NewProposal): Proposal {
   };
 }
 
-/** A secret seed anywhere in the text, even glued to other characters. */
-const SECRET_KEY_PATTERN = /S[A-Z2-7]{55}/;
-
 /**
  * Check a proposal as received from anywhere: the id must be the one its signables give, every
  * signable must verify, and nothing in it may look like a secret key. Throws a plain error.
  */
 export function verifyProposal(p: Proposal): void {
   if (p.version !== 1) throw new Error(`Unknown proposal version ${String(p.version)}`);
-  if (SECRET_KEY_PATTERN.test(canonicalJson(p))) {
+  if (containsSecretSeed(canonicalJson(p))) {
     throw new Error("This proposal contains something that looks like a secret key and is refused");
   }
   if (!PROPOSAL_STATUSES.includes(p.status)) throw new Error(`Unknown status ${String(p.status)}`);
@@ -280,6 +292,9 @@ export function verifyProposal(p: Proposal): void {
     }
   });
   if (proposalId(p) !== p.id) throw new Error("The id does not match the proposal's contents");
+  if (new Set(p.chunks.map((c) => signableId(c.signable))).size !== p.chunks.length) {
+    throw new Error("Two chunks are the same transaction or authorization");
+  }
   const expected = expiryOf(
     p.kind,
     p.chunks.map((c) => c.signable),
@@ -291,7 +306,9 @@ export function verifyProposal(p: Proposal): void {
     if (a.chunk < 0 || a.chunk >= p.chunks.length)
       throw new Error("An approval names a missing chunk");
   }
-  // A signer approves every chunk or none.
+  // A signer approves every chunk that was still open when they approved: all of them, or the last
+  // ones when earlier chunks had already run. Never a gap, and never a chunk that had not run
+  // while a later one was covered.
   const bySigner = new Map<string, Set<number>>();
   for (const a of p.approvals) {
     const set = bySigner.get(a.signer) ?? new Set<number>();
@@ -300,10 +317,53 @@ export function verifyProposal(p: Proposal): void {
     bySigner.set(a.signer, set);
   }
   for (const [signer, set] of bySigner) {
-    if (set.size !== p.chunks.length) {
+    const first = Math.min(...set);
+    if (set.size !== p.chunks.length - first) {
       throw new Error(
-        `The signer ${signer} approved only some chunks; a session covers all of them`,
+        `The signer ${signer} approved only some chunks; a session covers every chunk that was still open`,
       );
+    }
+    if (p.chunks.slice(0, first).some((c) => c.state !== "executed")) {
+      throw new Error(
+        `The signer ${signer} left out a chunk that had not run; a session covers every chunk that was still open`,
+      );
+    }
+  }
+}
+
+/**
+ * Check every approval's own signature against its chunk and that it names the signer it is filed
+ * under. verifyProposal checks the shape; this checks the cryptography (smart approvals are
+ * asynchronous). Throws a plain error naming the approval.
+ */
+export async function verifyApprovals(
+  p: Proposal,
+  opts: { readonly passkey?: PasskeyOrigins } = {},
+): Promise<void> {
+  for (const a of p.approvals) {
+    const chunk = p.chunks[a.chunk];
+    if (!chunk) throw new Error("An approval names a chunk that does not exist");
+    const label = `The approval by ${a.signer} on chunk ${a.chunk + 1}`;
+    if (a.data.scheme === "smart") {
+      if (!isSmartChunk(chunk.signable))
+        throw new Error(`${label} is the wrong kind for the chunk`);
+      const check = await verifyApproval(
+        chunk.signable,
+        a.data.approval,
+        opts.passkey ? { passkey: opts.passkey } : {},
+      );
+      if (!check.valid) throw new Error(`${label} does not verify (${check.reason ?? "invalid"})`);
+    } else if (a.data.scheme === "classic") {
+      if (!isClassicChunk(chunk.signable))
+        throw new Error(`${label} is the wrong kind for the chunk`);
+      if (!verifyClassicSignature(chunk.signable, a.data.signature)) {
+        throw new Error(`${label} does not verify`);
+      }
+    } else {
+      throw new Error(`${label} has an unknown scheme`);
+    }
+    if (approvalSignerId(a.data) !== a.signer) {
+      throw new Error(`${label} names a different signer than the one who signed`);
     }
   }
 }
@@ -320,11 +380,19 @@ export function parseProposal(text: string): Proposal {
 
 /**
  * One signer's approvals for every chunk, in chunk order. A chunk that has already executed
- * needs none and is given as null; every other chunk needs one.
+ * needs none: it is given as null (a signature given for it anyway is ignored, so a client that
+ * signs every chunk still works). Every chunk that has not run needs one.
  */
 export interface ApprovalSession {
   readonly signer: string;
   readonly approvals: readonly (ApprovalData | null)[];
+}
+
+/** Ledger at which a delegated approval's own signed entry stops being valid, or undefined for other kinds. */
+export function delegatedExpiry(a: Approval): number | undefined {
+  if (a.kind !== "delegated") return undefined;
+  const cred = addressCredentials(xdr.SorobanAuthorizationEntry.fromXDR(fromBase64(a.entry)));
+  return cred?.signatureExpirationLedger;
 }
 
 /** The signer id an approval stands for. */
@@ -338,6 +406,8 @@ export interface SessionContext {
   readonly ledger?: number;
   /** Current rules, to record each signer's registry id at the time of approving. */
   readonly rules?: readonly RuleView[];
+  /** When given, a passkey approval must have been made on one of these sites (see passkeyContextProblem). */
+  readonly passkey?: PasskeyOrigins;
 }
 
 const OPEN_FOR_APPROVALS: readonly ProposalStatus[] = [
@@ -349,7 +419,8 @@ const OPEN_FOR_APPROVALS: readonly ProposalStatus[] = [
 
 /**
  * Add one signer's complete session. Every approval is verified against its own chunk, the
- * signer must be the same throughout, and a signer cannot approve twice.
+ * signer must be the same throughout, and a signer cannot approve twice (unless every earlier
+ * approval of theirs was a delegate's signed entry that has since lapsed: the ledger is needed to know).
  */
 export async function addApprovalSession(
   p: Proposal,
@@ -360,25 +431,44 @@ export async function addApprovalSession(
   if (!OPEN_FOR_APPROVALS.includes(p.status)) {
     throw new Error(`A proposal that is ${p.status} takes no more approvals`);
   }
+  const wrongSite = ctx.passkey ? sessionPasskeyProblem(session, ctx.passkey) : undefined;
+  if (wrongSite) throw new Error(`${wrongSite}.`);
   if (session.approvals.length !== p.chunks.length) {
     throw new Error(
-      `This proposal has ${p.chunks.length} chunks and a session must approve all of them, but it holds ${session.approvals.length}`,
+      `This proposal has ${p.chunks.length} chunks and a session lists one entry for each of them, but it holds ${session.approvals.length}`,
     );
   }
-  if (p.approvals.some((a) => a.signer === session.signer)) {
+  // A delegate's approval is a signed entry that stops being valid at a ledger. Once every approval
+  // this signer gave has lapsed they may approve again without withdrawing first; the old records
+  // are replaced. Any other earlier approval stands and refuses a second one.
+  const earlier = p.approvals.filter((a) => a.signer === session.signer);
+  const lapsed =
+    earlier.length > 0 &&
+    ctx.ledger !== undefined &&
+    earlier.every((a) => {
+      const end = a.data.scheme === "smart" ? delegatedExpiry(a.data.approval) : undefined;
+      return end !== undefined && (ctx.ledger as number) >= end;
+    });
+  if (earlier.length > 0 && !lapsed) {
     throw new Error(`The signer ${session.signer} has already approved this proposal`);
   }
+  const kept = lapsed ? p.approvals.filter((a) => a.signer !== session.signer) : p.approvals;
   const records: ApprovalRecord[] = [];
   for (let i = 0; i < p.chunks.length; i++) {
     const chunk = p.chunks[i] as ChunkRecord;
-    const data = session.approvals[i] as ApprovalData;
+    const data = session.approvals[i];
+    if (chunk.state === "executed") {
+      // Its authorization is spent: nothing to approve. Whatever was given for it is dropped.
+      if (data && approvalSignerId(data) !== session.signer) {
+        throw new Error("A session must be signed by one signer throughout");
+      }
+      continue;
+    }
+    if (!data) {
+      throw new Error(`Chunk ${i + 1} has not run yet, so the session needs an approval for it`);
+    }
     if (approvalSignerId(data) !== session.signer) {
       throw new Error("A session must be signed by one signer throughout");
-    }
-    if (chunk.state === "executed") {
-      throw new Error(
-        "Approvals are not added once a chunk has executed; the signer must approve all chunks together",
-      );
     }
     if (data.scheme === "smart") {
       if (!isSmartChunk(chunk.signable))
@@ -403,7 +493,9 @@ export async function addApprovalSession(
       ...(seen === undefined ? {} : { seenSignerIds: seen }),
     });
   }
-  return { ...p, approvals: [...p.approvals, ...records] };
+  if (records.length === 0)
+    throw new Error("Every chunk has already run; there is nothing to approve");
+  return { ...p, approvals: [...kept, ...records] };
 }
 
 function seenIds(

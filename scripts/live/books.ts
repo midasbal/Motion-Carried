@@ -176,8 +176,16 @@ await step(
     if (notCreation.status !== 422)
       throw new Error(`a payment passed as a creation: ${notCreation.status}`);
     const after = await client.bookStatus(smart);
-    if (JSON.stringify(after) !== JSON.stringify(before))
-      throw new Error("the registration changed");
+    // Indexing moves on between the two reads (throughLedger, lastSyncAt); the registration must not.
+    const registration = (b: typeof before) =>
+      JSON.stringify([
+        b.fromLedger,
+        b.atCreation,
+        b.creationTx,
+        b.registeredAt,
+        b.startsAtCreation,
+      ]);
+    if (registration(after) !== registration(before)) throw new Error("the registration changed");
     return `a stranger's request to start at ledger 0 and open at creation: HTTP ${attack.status} ${body.error?.code}; a payment passed as the creation: HTTP ${notCreation.status}; the registration is unchanged (from ledger ${after.fromLedger}, creation ${after.creationTx?.slice(0, 12)})`;
   },
 );

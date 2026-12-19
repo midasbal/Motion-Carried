@@ -8,9 +8,11 @@ import {
   digestFingerprint,
   draftTransferPayout,
   externalSigner,
+  type Finding,
   i128,
   invokeAsSource,
   lintRules,
+  liveLintContext,
   newFundedKeypair,
   type PasskeyCredential,
   passkeyKeyDataHex,
@@ -26,7 +28,7 @@ import {
   webAuthnKeyData,
 } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { explorerContract, explorerTx, network, parseXlm, server, XLM } from "../lib/network.js";
 import { type RegisteredPasskey, registerPasskey, relyingPartyId } from "../lib/passkeys.js";
 import { useApprovalHost } from "./approvals.js";
@@ -211,9 +213,33 @@ export default function PasskeyLab() {
       },
     );
 
-  const lint = rules.length
-    ? lintRules([...rules], { account: account ?? "" }).filter((f) => f.severity !== "info")
-    : [];
+  // The linter is given the current ledger and the batch contracts, so an expired rule is seen and a
+  // batch rule is not mistaken for a payout rule with no limit. It runs once the context is read.
+  const [lint, setLint] = useState<readonly Finding[]>([]);
+  useEffect(() => {
+    if (rules.length === 0 || !account) {
+      setLint([]);
+      return;
+    }
+    let live = true;
+    liveLintContext(server, account, rules)
+      .then((ctx) => {
+        // A weighted rule's requirement is info, but it is the one line that says what the rule needs.
+        if (live) {
+          setLint(
+            lintRules([...rules], ctx).filter(
+              (f) => f.severity !== "info" || f.code === "weighted-requirement",
+            ),
+          );
+        }
+      })
+      .catch(() => {
+        if (live) setLint([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [rules, account]);
 
   return (
     <main>

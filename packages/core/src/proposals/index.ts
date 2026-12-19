@@ -1,5 +1,6 @@
 export * from "./canonical.js";
 export * from "./create.js";
+export * from "./inflight.js";
 export * from "./lifecycle.js";
 export * from "./model.js";
 export * from "./revalidate.js";

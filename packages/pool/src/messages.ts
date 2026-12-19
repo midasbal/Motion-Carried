@@ -1,4 +1,13 @@
-import { canonicalJson, type PoolEvent, type WebhookFormat } from "@motion-carried/core";
+import {
+  canonicalJson,
+  type PoolEvent,
+  plain,
+  replaceControls,
+  type WebhookFormat,
+} from "@motion-carried/core";
+
+/** Kept here for the callers that import it from this file; the one definition is in core. */
+export { replaceControls };
 
 /** The largest body a delivery sends. A label is dropped before a body goes past it. */
 export const MAX_BODY_BYTES = 4096;
@@ -46,11 +55,11 @@ export function sentence(e: PoolEvent): string {
     case "chunk.consumed":
       return `${who}: a payment's authorization was used on chain but no matching transaction is known yet. Do not send it again.`;
     case "proposal.stopped":
-      return `${who} stopped after ${parts}: the rest can no longer run as approved (reason: ${e.reason ?? "unknown"}).`;
+      return `${who} stopped after ${parts}: the rest can no longer run as approved (reason: ${plain(e.reason ?? "unknown")}).`;
     case "proposal.expired":
       return `${who} expired.`;
     case "proposal.invalidated":
-      return `${who} can no longer run as approved (reason: ${e.reason ?? "unknown"}).`;
+      return `${who} can no longer run as approved (reason: ${plain(e.reason ?? "unknown")}).`;
     case "proposal.cancelled":
       return `${who} was cancelled.`;
   }
@@ -82,23 +91,6 @@ export function headline(e: PoolEvent): string {
     case "proposal.cancelled":
       return `Proposal ${e.short} cancelled`;
   }
-}
-
-/** Control characters (and the invisible direction overrides) of a text, each changed to `fill`. */
-export function replaceControls(s: string, fill: string, keep = ""): string {
-  let out = "";
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    const control =
-      (c < 32 && !keep.includes(ch)) ||
-      c === 127 ||
-      c === 0x2028 ||
-      c === 0x2029 ||
-      (c >= 0x202a && c <= 0x202e) ||
-      (c >= 0x2066 && c <= 0x2069);
-    out += control ? fill : ch;
-  }
-  return out;
 }
 
 export const withoutControls = (s: string): string => replaceControls(s, "", "\t\n\r");

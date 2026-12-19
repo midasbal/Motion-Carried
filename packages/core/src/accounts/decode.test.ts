@@ -8,8 +8,9 @@ import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { describeProposal, shortWalletValue } from "./decode.js";
 import { policiesMap, spendingLimitParams, thresholdParams } from "./deploy.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "./proposal.js";
+import { BATCH_WASM_HASHES, PINNED_TESTNET_CONTRACTS } from "./registry.js";
 import { type RuleView, scopeScVal } from "./rules.js";
-import { ed25519Signer, externalSigner, signerScVal } from "./signers.js";
+import { ed25519Signer, externalSigner, type SignerRef, signerScVal } from "./signers.js";
 
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
 const ACCOUNT = StrKey.encodeContract(raw(1));
@@ -90,12 +91,24 @@ test("upgrade on the account is labelled as replacing the code", () => {
   assert.match(w?.message ?? "", /07070707/);
 });
 
-test("ordinary governance calls are named plainly and carry no warning", () => {
+test("ordinary governance calls are named plainly; without the live rules the lockout check says it did not run", () => {
   const add = describeProposal(proposalFor(accountCall("remove_context_rule", [u32(4)])));
-  assert.deepEqual(add.warnings, []);
+  assert.deepEqual(
+    add.warnings.map((w) => w.code),
+    ["governance-unchecked"],
+  );
   assert.equal(add.hasPower, false);
   assert.equal(add.lines[0]?.kind, "governance");
   assert.match(add.lines[0]?.text ?? "", /Remove rule 4/);
+  // With the live rules and another governance rule left, the same call is plain.
+  const spare: RuleView = { ...payRule, id: 4, name: "spare" };
+  const checked = describeProposal(
+    proposalFor(accountCall("remove_context_rule", [u32(4)])),
+    undefined,
+    { rules: [govRule, spare] },
+  );
+  assert.deepEqual(checked.warnings, []);
+  assert.match(checked.lines[0]?.text ?? "", /Remove rule 4 "spare"/);
 });
 
 test("a token transfer shows whole units and the muxed id", () => {
@@ -134,7 +147,7 @@ test("a batch payout shows its total and one line per recipient", () => {
     undefined,
     {
       knownBatchWasmHashes: [HASH],
-      batchWasmHashOf: { [BATCH]: HASH },
+      wasmHashes: { [BATCH]: HASH },
     },
   );
   assert.match(d.lines[0]?.text ?? "", /Batch payout .* 2 payments of XLM, 3 XLM in total/);
@@ -181,6 +194,14 @@ test("the wallet cross-check shows the value Varial displays, recorded from a re
 });
 
 const sixKeys = [11, 12, 13].map((n) => ed25519Signer(C.ed25519Verifier, raw(n)));
+/** The rule struct a policy setter takes as an argument: written by whoever drafts the call. */
+const ruleArg = (f: { id: number; name: string; signers?: SignerRef[]; policies?: string[] }) =>
+  scStruct({
+    id: u32(f.id),
+    name: xdrString(f.name),
+    ...(f.signers ? { signers: vec(f.signers.map(signerScVal)) } : {}),
+    ...(f.policies ? { policies: vec(f.policies.map(address)) } : {}),
+  });
 const govRule: RuleView = {
   id: 0,
   name: "governance",
@@ -188,7 +209,7 @@ const govRule: RuleView = {
   validUntil: null,
   signers: sixKeys,
   signerIds: [4, 5, 6],
-  policies: [{ address: C.thresholdPolicy, kind: "threshold", threshold: 3 }],
+  policies: [{ address: C.thresholdPolicy, kind: "threshold", threshold: 3, policyId: 0 }],
 };
 const payRule: RuleView = {
   id: 1,
@@ -198,9 +219,10 @@ const payRule: RuleView = {
   signers: sixKeys,
   signerIds: [4, 5, 6],
   policies: [
-    { address: C.thresholdPolicy, kind: "threshold", threshold: 2 },
+    { address: C.thresholdPolicy, kind: "threshold", threshold: 2, policyId: 1 },
     {
       address: C.spendingLimitPolicy,
+      policyId: 2,
       kind: "spending-limit",
       limit: 100_0000000n,
       periodLedgers: 17_280,
@@ -234,12 +256,10 @@ test("governance changes name the signer, the rule, and the threshold they touch
     proposalFor({
       contract: C.thresholdPolicy,
       function: "set_threshold",
-      args: [
-        u32(3),
-        scStruct({ id: u32(1), name: xdr.ScVal.scvString("payout XLM") }),
-        address(ACCOUNT),
-      ],
+      args: [u32(3), ruleArg({ id: 1, name: "payout XLM" }), address(ACCOUNT)],
     }),
+    undefined,
+    ctx,
   );
   assert.equal(threshold.warnings.length, 0);
   assert.equal(threshold.lines[0]?.kind, "governance");
@@ -251,14 +271,15 @@ test("governance changes name the signer, the rule, and the threshold they touch
     proposalFor({
       contract: C.spendingLimitPolicy,
       function: "set_spending_limit",
-      args: [
-        i128(5n),
-        scStruct({ id: u32(1), name: xdr.ScVal.scvString("payout XLM") }),
-        address(ACCOUNT),
-      ],
+      args: [i128(5_0000000n), ruleArg({ id: 1, name: "payout XLM" }), address(ACCOUNT)],
     }),
+    undefined,
+    ctx,
   );
-  assert.match(limit.lines[0]?.text ?? "", /Change the spending limit of rule 1/);
+  assert.match(
+    limit.lines[0]?.text ?? "",
+    /Change the spending limit of rule 1 "payout XLM" to 5 XLM per period/,
+  );
 });
 
 test("the decode states the rule, the expiry in time, and the spending headroom", () => {
@@ -355,7 +376,8 @@ test("the structured lines carry full addresses and keys next to the short text"
   const values = d.lines[0]?.values ?? [];
   assert.equal(values.find((v) => v.role === "payee")?.full, PAYEE);
   assert.equal(values.find((v) => v.role === "token")?.full, C.nativeAsset);
-  assert.match(d.lines[0]?.text ?? "", /GAEQSC\.\.\.SH7S/);
+  assert.ok((d.lines[0]?.text ?? "").includes(PAYEE), "the text names the whole address");
+  assert.doesNotMatch(d.lines[0]?.text ?? "", /\.\.\./);
   const passkeyBytes = Uint8Array.from({ length: 65 }, (_, i) => i + 1);
   const added = describeProposal(
     proposalFor(
@@ -504,12 +526,12 @@ test("a batch whose transfers run on another token than the declared one is crit
   );
   const verified = describeProposal(proposalFor(root, [child(C.nativeAsset)]), undefined, {
     knownBatchWasmHashes: [HASH],
-    batchWasmHashOf: { [BATCH]: HASH },
+    wasmHashes: { [BATCH]: HASH },
   });
   assert.deepEqual(verified.warnings, []);
   const other = describeProposal(proposalFor(root, [child(C.nativeAsset)]), undefined, {
     knownBatchWasmHashes: [HASH],
-    batchWasmHashOf: { [BATCH]: "cd".repeat(32) },
+    wasmHashes: { [BATCH]: "cd".repeat(32) },
   });
   assert.equal(
     other.warnings.find((w) => w.code === "unverified-batch-contract")?.severity,
@@ -565,4 +587,352 @@ test("a transfer on an unknown token is not presented as a payout of a known tok
   assert.ok(d.warnings.some((w) => w.code === "unknown-token-transfer"));
   const from = d.warnings.find((w) => w.code === "transfer-not-from-treasury");
   assert.ok((from?.message ?? "").includes(PAYEE_TWO));
+});
+
+// ---------------------------------------------------------------- the signer's screen: M22, M23, M24, M25, E8, E15, H4
+
+const chainRules = { rules: [govRule, payRule], ledger: 4_990_000 };
+const sixSigners = [11, 12, 13, 14, 15, 16].map((n) => ed25519Signer(C.ed25519Verifier, raw(n)));
+const warn = (d: ReturnType<typeof describeProposal>, code: string) =>
+  d.warnings.find((w) => w.code === code);
+
+test("set_threshold shows the account's own rule, and a made-up signer list cannot hide a threshold above the real count (M22)", () => {
+  // The review's trigger: the call carries a rule named "treasurer" with six signers, so a
+  // threshold of 5 passes the policy's own check, while the real rule has three signers.
+  const call = (name: string, threshold: number) =>
+    proposalFor({
+      contract: C.thresholdPolicy,
+      function: "set_threshold",
+      args: [
+        u32(threshold),
+        ruleArg({ id: 1, name, signers: sixSigners, policies: [C.thresholdPolicy] }),
+        address(ACCOUNT),
+      ],
+    });
+  const d = describeProposal(call("treasurer", 5), undefined, chainRules);
+  assert.match(d.lines[0]?.text ?? "", /rule 1 "payout XLM" to 5/);
+  assert.doesNotMatch(d.lines[0]?.text ?? "", /treasurer/);
+  const above = warn(d, "threshold-above-signers");
+  assert.equal(above?.severity, "critical");
+  assert.match(above?.message ?? "", /above the rule's real signer count/);
+  assert.match(above?.message ?? "", /has 3 signers and the call asks for 5/);
+  const differs = warn(d, "policy-rule-differs");
+  assert.equal(differs?.severity, "warning");
+  assert.match(differs?.message ?? "", /named "treasurer" where the account names it "payout XLM"/);
+  assert.match(differs?.message ?? "", /lists 6 signers where the account has 3/);
+  // A threshold the real rule can meet is not critical, but the made-up rule is still said out loud.
+  const fine = describeProposal(call("treasurer", 3), undefined, chainRules);
+  assert.equal(warn(fine, "threshold-above-signers"), undefined);
+  assert.ok(warn(fine, "policy-rule-differs"));
+  // Without the live rules the name is not confirmed, and the screen says so.
+  const blind = describeProposal(call("treasurer", 5));
+  assert.match(blind.lines[0]?.text ?? "", /not checked against the account/);
+  assert.ok(warn(blind, "rule-argument-unchecked"));
+  // A rule the account does not have is named as such.
+  const none = describeProposal(call("treasurer", 2), undefined, { rules: [govRule] });
+  assert.ok(warn(none, "rule-argument-unknown"));
+});
+
+test("a policy call that changes another account's settings is flagged", () => {
+  const d = describeProposal(
+    proposalFor({
+      contract: C.thresholdPolicy,
+      function: "set_threshold",
+      args: [u32(2), ruleArg({ id: 1, name: "payout XLM" }), address(OTHER)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.ok(warn(d, "policy-call-other-account"));
+});
+
+test("removals say which policy, which signer and which rule they remove (M23)", () => {
+  const policy = describeProposal(
+    proposalFor(accountCall("remove_policy", [u32(1), u32(2)])),
+    undefined,
+    chainRules,
+  );
+  assert.match(
+    policy.lines[0]?.text ?? "",
+    new RegExp(
+      `Remove the spending limit at ${C.spendingLimitPolicy} \\(policy number 2\\) from rule 1 "payout XLM"`,
+    ),
+  );
+  assert.equal(policy.lines[0]?.values?.[0]?.full, C.spendingLimitPolicy);
+  assert.ok(warn(policy, "removes-spending-limit"));
+  const wrong = describeProposal(
+    proposalFor(accountCall("remove_policy", [u32(1), u32(9)])),
+    undefined,
+    chainRules,
+  );
+  assert.ok(warn(wrong, "policy-not-found"));
+  const rule = describeProposal(
+    proposalFor(accountCall("remove_context_rule", [u32(1)])),
+    undefined,
+    chainRules,
+  );
+  assert.match(rule.lines[0]?.text ?? "", /Remove rule 1 "payout XLM"/);
+  assert.deepEqual(rule.warnings, []);
+});
+
+test("removing the last governance rule is a critical lockout, and adding its replacement in the same proposal is not (M23)", () => {
+  const last = describeProposal(
+    proposalFor(accountCall("remove_context_rule", [u32(0)])),
+    undefined,
+    chainRules,
+  );
+  const lock = warn(last, "lockout");
+  assert.equal(lock?.severity, "critical");
+  assert.match(lock?.message ?? "", /rule 0 "governance": it is removed/);
+  const replacement = accountCall("add_context_rule", [
+    scopeScVal({ kind: "call", contract: ACCOUNT }),
+    xdrString("governance 2"),
+    voidVal(),
+    vec(sixKeys.map(signerScVal)),
+    policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(3) }]),
+  ]);
+  const swapped = describeProposal(
+    proposalFor(replacement, [accountCall("remove_context_rule", [u32(0)])]),
+    undefined,
+    chainRules,
+  );
+  assert.equal(warn(swapped, "lockout"), undefined);
+});
+
+test("a change that leaves a rule no set of signers can satisfy is critical (M23)", () => {
+  // The governance rule needs 3 of 3: removing one signer makes it unsatisfiable.
+  const d = describeProposal(
+    proposalFor(accountCall("remove_signer", [u32(0), u32(5)])),
+    undefined,
+    chainRules,
+  );
+  const lock = warn(d, "lockout");
+  assert.equal(lock?.severity, "critical");
+  assert.match(lock?.message ?? "", /needs 3 approvals but would have only 2 signers/);
+  // The payout rule needs 2 of 3: two removals leave one signer.
+  const two = describeProposal(
+    proposalFor(accountCall("remove_signer", [u32(1), u32(4)]), [
+      accountCall("remove_signer", [u32(1), u32(5)]),
+    ]),
+    undefined,
+    chainRules,
+  );
+  const unreachable = warn(two, "rule-unreachable");
+  assert.equal(unreachable?.severity, "critical");
+  assert.match(unreachable?.message ?? "", /rule 1 "payout XLM" would stop working/);
+  // One removal leaves the payout rule satisfiable: nothing to report.
+  const one = describeProposal(
+    proposalFor(accountCall("remove_signer", [u32(1), u32(4)])),
+    undefined,
+    chainRules,
+  );
+  assert.deepEqual(one.warnings, []);
+});
+
+test("an expiry on the last governance rule is a lockout that is only a matter of time (M23)", () => {
+  const set = describeProposal(
+    proposalFor(accountCall("update_context_rule_valid_until", [u32(0), u32(5_000_000)])),
+    undefined,
+    chainRules,
+  );
+  assert.match(warn(set, "lockout")?.message ?? "", /expires \(the last at ledger 5000000\)/);
+  const past = describeProposal(
+    proposalFor(accountCall("update_context_rule_valid_until", [u32(0), u32(4_000_000)])),
+    undefined,
+    chainRules,
+  );
+  assert.match(
+    warn(past, "lockout")?.message ?? "",
+    /rule 0 "governance": it expired at ledger 4000000/,
+  );
+  const payout = describeProposal(
+    proposalFor(accountCall("update_context_rule_valid_until", [u32(1), u32(5_000_000)])),
+    undefined,
+    chainRules,
+  );
+  assert.equal(warn(payout, "lockout"), undefined);
+});
+
+test("a signer behind an unreviewed verifier or a contract delegate is flagged, critically when governance adds it (M24)", () => {
+  const stranger = externalSigner(OTHER, raw(0x44));
+  const add = (signer: xdr.ScVal) =>
+    describeProposal(
+      proposalFor(accountCall("add_signer", [u32(1), signer])),
+      undefined,
+      chainRules,
+    );
+  const unknown = add(signerScVal(stranger));
+  assert.equal(warn(unknown, "unknown-verifier-signer")?.severity, "critical");
+  assert.match(warn(unknown, "unknown-verifier-signer")?.message ?? "", new RegExp(OTHER));
+  const contract = add(signerScVal({ kind: "delegated", address: BATCH }));
+  assert.equal(warn(contract, "contract-delegate-signer")?.severity, "critical");
+  // Reviewed shapes are plain: a pinned verifier and a G account.
+  assert.deepEqual(add(signerScVal(ed25519Signer(C.ed25519Verifier, raw(0x45)))).warnings, []);
+  assert.deepEqual(add(signerScVal({ kind: "delegated", address: PAYEE })).warnings, []);
+  // The same signer inside a new rule, and inside a batch add.
+  const inRule = describeProposal(
+    proposalFor(
+      accountCall("add_context_rule", [
+        scopeScVal({ kind: "call", contract: C.nativeAsset }),
+        xdrString("odd"),
+        voidVal(),
+        vec([signerScVal(stranger)]),
+        policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(1) }]),
+      ]),
+    ),
+  );
+  assert.ok(warn(inRule, "unknown-verifier-signer"));
+  const batch = describeProposal(
+    proposalFor(accountCall("batch_add_signer", [u32(1), vec([signerScVal(stranger)])])),
+    undefined,
+    chainRules,
+  );
+  assert.ok(warn(batch, "unknown-verifier-signer"));
+  // A rule already in use that holds such a signer is a warning on the rule.
+  const used = { ...payRule, signers: [...payRule.signers, stranger] };
+  const paying = describeProposal(
+    proposalFor({
+      contract: C.nativeAsset,
+      function: "transfer",
+      args: [address(ACCOUNT), address(PAYEE), i128(1_0000000n)],
+    }),
+    undefined,
+    { rules: [govRule, used] },
+  );
+  assert.equal(warn(paying, "rule-unknown-verifier")?.severity, "warning");
+});
+
+test("the pinned code is compared with the chain's when the decode is given the hashes (M25)", () => {
+  const batch = (hash: string | undefined) => {
+    const pay = scStruct({ to: address(PAYEE), amount: i128(5_000_000n) });
+    return describeProposal(
+      proposalFor(
+        {
+          contract: BATCH,
+          function: "batch_transfer",
+          args: [address(C.nativeAsset), address(ACCOUNT), vec([pay])],
+        },
+        [
+          {
+            contract: C.nativeAsset,
+            function: "transfer",
+            args: [address(ACCOUNT), address(PAYEE), i128(5_000_000n)],
+          },
+        ],
+      ),
+      undefined,
+      hash === undefined ? {} : { wasmHashes: { [BATCH]: hash } },
+    );
+  };
+  // The pinned build is known without being passed in: the chain's hash is the whole input.
+  assert.deepEqual(batch(BATCH_WASM_HASHES[0]).warnings, []);
+  assert.equal(warn(batch("cd".repeat(32)), "unverified-batch-contract")?.severity, "critical");
+  assert.equal(warn(batch(undefined), "unverified-batch-contract")?.severity, "warning");
+  // A shared policy that now runs other code is critical; the pinned code is plain; unread is a warning.
+  const addLimit = (hashes: Record<string, string> | undefined) =>
+    describeProposal(
+      proposalFor(
+        accountCall("add_policy", [
+          u32(1),
+          address(C.spendingLimitPolicy),
+          spendingLimitParams(5_0000000n, 100),
+        ]),
+      ),
+      undefined,
+      { rules: [payRule, govRule], ...(hashes ? { wasmHashes: hashes } : {}) },
+    );
+  const pinned = PINNED_TESTNET_CONTRACTS.find((c) => c.address === C.spendingLimitPolicy);
+  assert.deepEqual(addLimit({ [C.spendingLimitPolicy]: pinned?.wasmHash ?? "" }).warnings, []);
+  const changed = addLimit({ [C.spendingLimitPolicy]: "ee".repeat(32) });
+  assert.equal(warn(changed, "pinned-contract-changed")?.severity, "critical");
+  assert.equal(warn(addLimit({}), "pinned-contract-unchecked")?.severity, "warning");
+  assert.equal(warn(addLimit(undefined), "pinned-contract-unchecked"), undefined);
+});
+
+test("a batch whose tree holds calls the list does not mention names and shows them (E8)", () => {
+  const pay = scStruct({ to: address(PAYEE), amount: i128(5_000_000n) });
+  const d = describeProposal(
+    proposalFor(
+      {
+        contract: BATCH,
+        function: "batch_transfer",
+        args: [address(C.nativeAsset), address(ACCOUNT), vec([pay])],
+      },
+      [
+        {
+          contract: C.nativeAsset,
+          function: "transfer",
+          args: [address(ACCOUNT), address(PAYEE), i128(5_000_000n)],
+        },
+        {
+          contract: C.nativeAsset,
+          function: "approve",
+          args: [address(ACCOUNT), address(PAYEE_TWO), i128(900_0000000n), u32(5_000_000)],
+        },
+      ],
+    ),
+  );
+  const mismatch = warn(d, "batch-mismatch");
+  assert.equal(mismatch?.severity, "critical");
+  assert.ok((mismatch?.message ?? "").includes(`approve on ${C.nativeAsset}`));
+  assert.ok((mismatch?.message ?? "").includes(PAYEE_TWO));
+  // The extra call is on the screen as a power call, not hidden under the batch line.
+  assert.ok(d.lines.some((l) => l.kind === "power" && /POWER CALL: approve/.test(l.text)));
+  assert.equal(d.hasPower, true);
+});
+
+test("a Default-scope rule with a policy is critical, not just a warning (E15)", () => {
+  const d = describeProposal(
+    proposalFor(
+      accountCall("add_context_rule", [
+        scopeScVal({ kind: "default" }),
+        xdrString("catch all"),
+        voidVal(),
+        vec(sixKeys.map(signerScVal)),
+        policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(2) }]),
+      ]),
+    ),
+  );
+  assert.equal(warn(d, "default-rule-scope")?.severity, "critical");
+  assert.equal(warn(d, "default-rule-without-policy"), undefined);
+});
+
+test("the decode text never abbreviates a payee, token, spender or contract (H4)", () => {
+  const muxed = StrKey.encodeMed25519PublicKey(new Uint8Array([...raw(9), 0, 0, 0, 0, 0, 0, 0, 7]));
+  const cases: SmartCall[] = [
+    {
+      contract: C.nativeAsset,
+      function: "transfer",
+      args: [address(ACCOUNT), address(PAYEE), i128(1n)],
+    },
+    {
+      contract: C.nativeAsset,
+      function: "transfer",
+      args: [address(ACCOUNT), new Address(muxed).toScVal(), i128(1n)],
+    },
+    { contract: OTHER, function: "transfer", args: [address(ACCOUNT), address(PAYEE), i128(1n)] },
+    {
+      contract: C.nativeAsset,
+      function: "transfer_from",
+      args: [address(PAYEE_TWO), address(ACCOUNT), address(PAYEE), i128(1n)],
+    },
+    { contract: OTHER, function: "do_thing", args: [u32(1)] },
+    accountCall("execute", [address(OTHER), sym("go"), vec([])]),
+    accountCall("add_policy", [
+      u32(1),
+      address(C.spendingLimitPolicy),
+      spendingLimitParams(5n, 100),
+    ]),
+  ];
+  for (const c of cases) {
+    const text = describeProposal(proposalFor(c), undefined, chainRules)
+      .lines.map((l) => l.text)
+      .join("\n");
+    assert.doesNotMatch(text, /\.\.\./, `${c.function} text is abbreviated: ${text}`);
+  }
+  const named = describeProposal(proposalFor(cases[1] as SmartCall)).lines[0]?.text ?? "";
+  assert.ok(named.includes(PAYEE), "a muxed payee names its whole receiving address");
+  assert.match(named, /muxed id 7/);
+  // The structured values keep their short form for a renderer that wants one.
+  assert.ok(describeProposal(proposalFor(cases[0] as SmartCall)).lines[0]?.values?.[1]?.short);
 });

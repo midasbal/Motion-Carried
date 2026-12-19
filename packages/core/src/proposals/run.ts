@@ -1,5 +1,6 @@
-import type { Horizon, Keypair, rpc } from "@stellar/stellar-sdk";
+import type { FeeBumpTransaction, Horizon, Keypair, rpc, Transaction } from "@stellar/stellar-sdk";
 import type { Approval } from "../accounts/approvals.js";
+import type { BalanceCheckSummary } from "../accounts/balances.js";
 import {
   ExecutionRefused,
   prepareExecution,
@@ -10,6 +11,7 @@ import { nonceConsumed } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
 import type { PolicyDirectory } from "../accounts/rules.js";
 import { toHex } from "../bytes.js";
+import { chooseBaseFee } from "../classic/fee.js";
 import {
   type ClassicSignature,
   feeBump,
@@ -19,7 +21,7 @@ import {
 } from "../classic/proposal.js";
 import { transactionCategory } from "../classic/threshold.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
-import { confirmChunk } from "../pool/confirm.js";
+import { type ChunkConfirmation, confirmChunk } from "../pool/confirm.js";
 import {
   applyRevalidation,
   beginChunk,
@@ -44,10 +46,15 @@ const CLASSIC_SLACK_SECONDS = 60;
 export interface RunOptions {
   /**
    * Called with every new version of the proposal and awaited before the next step, so a caller that
-   * stores it durably has the transaction hash on disk before anything is sent.
+   * stores the sent chunk durably (see `sentRecordOf`) has the transaction hash on disk before the
+   * transaction is sent, and can settle it from the chain after a crash. That record is for
+   * recovery; a second payment is prevented by the network (the authorization's nonce for a smart
+   * chunk, the sequence number for a classic one), not by the record.
    */
   readonly onUpdate?: (p: Proposal) => void | Promise<void>;
   readonly now?: () => number;
+  /** Called once per smart chunk with the balance layer's result, before the chunk is sent. */
+  readonly onBalances?: (chunk: number, balances: BalanceCheckSummary) => void;
 }
 
 export class ChunkNotRunnable extends Error {
@@ -154,7 +161,11 @@ export async function executeNextSmartChunk(
   const ready = await prepareExecution(run.server, signable, approvals, {
     payer: run.payer.publicKey(),
     ...(run.batchContracts ? { batchContracts: run.batchContracts } : {}),
+    // The classic accounts behind delegated signers, read just now, so their thresholds are checked
+    // before the transaction is built and not only by the enforcing simulation.
+    ...(state.delegateAccounts ? { delegateAccounts: state.delegateAccounts } : {}),
   });
+  opts.onBalances?.(chunk.index, ready.balances);
   try {
     const out = await submitExecution(run.server, ready, run.payer, async (hash) => {
       const at = clock();
@@ -187,7 +198,9 @@ export async function executeNextSmartChunk(
       if (sent?.state === "submitted") await publish(releaseChunk(p, chunk.index, clock(), true));
     }
     // A TransactionUnknown leaves the chunk marked as sent on purpose: the transaction may still
-    // land, so it is reconciled later by its hash and never sent again blindly.
+    // land, so it is settled later from the chain by its recorded hash (reconcileSent) before
+    // anything is sent again. Sending it again could not pay twice, because the authorization's
+    // nonce is spent once, but it would waste a fee.
     throw e;
   }
   return p;
@@ -225,19 +238,56 @@ export async function executeSmartProposal(
 export type ReconcileOutcome =
   /** The chain shows the chunk's transaction succeeded and carries the chunk's authorization. */
   | "executed"
-  /** The transaction landed and failed; the chunk can be tried again. */
+  /** The transaction landed and failed. A smart chunk can be tried again; a classic one has used its sequence number. */
   | "failed"
   /** The transaction cannot land any more and left no trace; the chunk can be tried again. */
   | "released"
   /** Not on the chain yet and still able to land: ask again later. */
   | "waiting"
-  /** Not on the chain, and the RPC no longer remembers the period it was sent in: look the hash up elsewhere. */
+  /**
+   * Nothing can be concluded: the RPC no longer remembers the period it was sent in, or the
+   * transaction is on the chain but its result could not be read. Look the hash up elsewhere.
+   */
   | "unknown";
 
 export interface Reconciled {
   readonly proposal: Proposal;
   readonly outcome: ReconcileOutcome;
   readonly detail?: string;
+}
+
+/**
+ * Settle or release a chunk from what `confirmChunk` found. A transaction that is on the chain but
+ * could not be read is never released: nothing can be concluded from it.
+ */
+function settleFromConfirmation(
+  p: Proposal,
+  index: number,
+  txHash: string,
+  conf: ChunkConfirmation,
+  now: number,
+): Reconciled | undefined {
+  switch (conf.state) {
+    case "executed":
+      return {
+        proposal: settleChunk(p, index, { ok: true, txHash, ledger: conf.ledger }, now),
+        outcome: "executed",
+      };
+    case "failed":
+      return {
+        proposal: settleChunk(p, index, { ok: false, reason: conf.reason, txHash }, now),
+        outcome: "failed",
+      };
+    case "mismatch":
+      if (conf.unreadable) return { proposal: p, outcome: "unknown", detail: conf.reason };
+      return {
+        proposal: releaseChunk(p, index, now, true),
+        outcome: "released",
+        detail: conf.reason,
+      };
+    case "pending":
+      return undefined;
+  }
 }
 
 /**
@@ -254,52 +304,25 @@ export async function reconcileSmartChunk(
   const chunk = p.chunks[index];
   if (chunk?.state !== "submitted" || !chunk.txHash) return { proposal: p, outcome: "waiting" };
   const conf = await confirmChunk({ rpc: server }, network, chunk, chunk.txHash);
-  switch (conf.state) {
-    case "executed":
-      return {
-        proposal: settleChunk(
-          p,
-          index,
-          { ok: true, txHash: chunk.txHash, ledger: conf.ledger },
-          now,
-        ),
-        outcome: "executed",
-      };
-    case "failed":
-      return {
-        proposal: settleChunk(
-          p,
-          index,
-          { ok: false, reason: conf.reason, txHash: chunk.txHash },
-          now,
-        ),
-        outcome: "failed",
-      };
-    case "mismatch":
-      return {
-        proposal: releaseChunk(p, index, now, true),
-        outcome: "released",
-        detail: conf.reason,
-      };
-    case "pending": {
-      if (
-        conf.oldestLedgerCloseTime !== undefined &&
-        chunk.submittedAt !== undefined &&
-        chunk.submittedAt < conf.oldestLedgerCloseTime
-      ) {
-        return {
-          proposal: p,
-          outcome: "unknown",
-          detail:
-            "The network no longer remembers the period this was sent in. Look the transaction up in an explorer and give the pool its hash.",
-        };
-      }
-      if (chunk.validUntil !== undefined && now > chunk.validUntil) {
-        return { proposal: releaseChunk(p, index, now), outcome: "released" };
-      }
-      return { proposal: p, outcome: "waiting" };
-    }
+  const settled = settleFromConfirmation(p, index, chunk.txHash, conf, now);
+  if (settled) return settled;
+  if (
+    conf.state === "pending" &&
+    conf.oldestLedgerCloseTime !== undefined &&
+    chunk.submittedAt !== undefined &&
+    chunk.submittedAt < conf.oldestLedgerCloseTime
+  ) {
+    return {
+      proposal: p,
+      outcome: "unknown",
+      detail:
+        "The network no longer remembers the period this was sent in. Look the transaction up in an explorer and give the pool its hash.",
+    };
   }
+  if (chunk.validUntil !== undefined && now > chunk.validUntil) {
+    return { proposal: releaseChunk(p, index, now), outcome: "released" };
+  }
+  return { proposal: p, outcome: "waiting" };
 }
 
 export interface ClassicRunParams {
@@ -307,6 +330,7 @@ export interface ClassicRunParams {
   readonly network: NetworkConfig;
   /** Optional separate fee payer; its key signs only the fee wrapper. */
   readonly feePayer?: Keypair;
+  /** Stroops per operation the fee wrapper offers. Without it the network's recent fees decide (see chooseBaseFee). */
   readonly baseFee?: string;
 }
 
@@ -348,9 +372,18 @@ export async function executeNextClassicChunk(
     state.account.thresholds[transactionCategory(parseClassicProposal(signable))],
   );
   const tx = mergeClassicSignatures(signable, needed);
-  const toSend = run.feePayer
-    ? feeBump(tx, run.feePayer, run.baseFee ?? "1000", run.network.passphrase)
-    : tx;
+  let toSend: Transaction | FeeBumpTransaction = tx;
+  if (run.feePayer) {
+    // The wrapper pays the fee at today's rate and never below what the inner transaction already offers.
+    const innerRate = Math.ceil(Number(tx.fee) / Math.max(1, tx.operations.length));
+    const chosen = await chooseBaseFee(run.horizon, run.baseFee);
+    toSend = feeBump(
+      tx,
+      run.feePayer,
+      String(Math.max(innerRate, Number(chosen.baseFee))),
+      run.network.passphrase,
+    );
+  }
   const at = clock();
   // The chunk's own hash is what is recorded, also when a fee bump wraps it: it is the hash every
   // signer approved and the one the chain reports as the inner transaction.
@@ -368,26 +401,67 @@ export async function executeNextClassicChunk(
       settleChunk(p, chunk.index, { ok: true, txHash: chunkHash, ledger: sent.ledger }, clock()),
     );
   } catch (e) {
-    const codes = (e as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response
-      ?.data?.extras?.result_codes;
-    const reason = codes ? JSON.stringify(codes) : e instanceof Error ? e.message : String(e);
-    // A rejection with result codes means the network looked at it and said no.
-    if (codes) {
+    const outcome = classifyClassicSubmitError(e);
+    if (outcome.kind === "landed-failed") {
+      // The transaction was in a ledger and failed. Its sequence number is used, so it can never be
+      // sent again; revalidation will end the proposal as sequence-moved.
       await publish(
         settleChunk(
           p,
           chunk.index,
-          { ok: false, reason: `Rejected by the network: ${reason}` },
+          { ok: false, reason: `Landed and failed: ${outcome.reason}`, txHash: chunkHash },
           clock(),
         ),
       );
+      throw new Error(
+        `The transaction was included in a ledger and failed (${outcome.reason}). Its sequence number is used, so it cannot be sent again: draft a new proposal.`,
+      );
     }
-    throw new Error(`Submission failed: ${reason}`);
+    if (outcome.kind === "rejected") {
+      // The network looked at it and refused it before any ledger: nothing landed and nothing is spent.
+      await publish(releaseChunk(p, chunk.index, clock(), true));
+      throw new Error(
+        `The network refused the transaction before it entered a ledger (${outcome.reason}); nothing was spent and the chunk can be sent again.`,
+      );
+    }
+    // No answer: the transaction may still land. It stays marked as sent and is settled from the
+    // chain by its hash the next time.
+    throw new Error(`Submission failed: ${outcome.reason}`);
   }
   return p;
 }
 
-/** The classic counterpart of reconcileSmartChunk. Horizon remembers every transaction, so there is no "unknown". */
+/** The result codes Horizon puts on a rejected or failed submission, if any. */
+const resultCodes = (e: unknown): { transaction?: string; operations?: string[] } | undefined =>
+  (
+    e as {
+      response?: {
+        data?: { extras?: { result_codes?: { transaction?: string; operations?: string[] } } };
+      };
+    }
+  ).response?.data?.extras?.result_codes;
+
+/** Transaction codes of a transaction that was included in a ledger and failed there (the fee was charged). */
+const LANDED_FAILURES = ["tx_failed", "tx_fee_bump_inner_failed"];
+
+/**
+ * Tell a classic submission error apart: a transaction that landed and failed, one the network
+ * refused before any ledger (bad sequence, too late, fee too low, bad signatures), or no answer at all.
+ */
+export function classifyClassicSubmitError(e: unknown): {
+  readonly kind: "landed-failed" | "rejected" | "no-answer";
+  readonly reason: string;
+} {
+  const codes = resultCodes(e);
+  if (!codes) return { kind: "no-answer", reason: e instanceof Error ? e.message : String(e) };
+  const reason = JSON.stringify(codes);
+  return {
+    kind: LANDED_FAILURES.includes(codes.transaction ?? "") ? "landed-failed" : "rejected",
+    reason,
+  };
+}
+
+/** The classic counterpart of reconcileSmartChunk. Horizon remembers every transaction, so there is no "unknown" for age. */
 export async function reconcileClassicChunk(
   horizon: Horizon.Server,
   network: NetworkConfig,
@@ -396,39 +470,12 @@ export async function reconcileClassicChunk(
   now: number = nowSeconds(),
 ): Promise<Reconciled> {
   const chunk = p.chunks[index];
-  if (chunk?.state !== "submitted") return { proposal: p, outcome: "waiting" };
-  const conf = await confirmChunk({ horizon }, network, chunk, chunk.txHash ?? "");
-  switch (conf.state) {
-    case "executed":
-      return {
-        proposal: settleChunk(
-          p,
-          index,
-          { ok: true, txHash: chunk.txHash as string, ledger: conf.ledger },
-          now,
-        ),
-        outcome: "executed",
-      };
-    case "failed":
-      return {
-        proposal: settleChunk(
-          p,
-          index,
-          { ok: false, reason: conf.reason, txHash: chunk.txHash as string },
-          now,
-        ),
-        outcome: "failed",
-      };
-    case "mismatch":
-      return {
-        proposal: releaseChunk(p, index, now, true),
-        outcome: "released",
-        detail: conf.reason,
-      };
-    case "pending":
-      if (chunk.validUntil !== undefined && now > chunk.validUntil) {
-        return { proposal: releaseChunk(p, index, now), outcome: "released" };
-      }
-      return { proposal: p, outcome: "waiting" };
+  if (chunk?.state !== "submitted" || !chunk.txHash) return { proposal: p, outcome: "waiting" };
+  const conf = await confirmChunk({ horizon }, network, chunk, chunk.txHash);
+  const settled = settleFromConfirmation(p, index, chunk.txHash, conf, now);
+  if (settled) return settled;
+  if (chunk.validUntil !== undefined && now > chunk.validUntil) {
+    return { proposal: releaseChunk(p, index, now), outcome: "released" };
   }
+  return { proposal: p, outcome: "waiting" };
 }

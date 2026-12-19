@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   canonicalJson,
+  draftOf,
   exportBundle,
   importBundle,
+  newProposal,
   PoolClient,
   PoolError,
   PoolTampered,
@@ -260,7 +262,6 @@ test("an approval proof survives export and import, and a signer who has left is
   const two = boot(world);
   const [a, b] = world.keys;
   assert.ok(a && b);
-  const { newProposal, draftOf } = await import("@motion-carried/core");
   const mine = newProposal({
     kind: "smart",
     network: "testnet",

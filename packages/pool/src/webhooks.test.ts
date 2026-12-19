@@ -5,11 +5,9 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  actionChallenge,
   externalSigner,
   messageChallenge,
   proofFromAssertion,
-  signerId,
   signMessage,
   TESTNET_CONTRACTS,
   type WebhookRegistered,
@@ -24,8 +22,6 @@ import { createPool, type Pool, type PoolOptions } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
 import type { OutgoingRequest, WebhookIo } from "./ssrf.js";
 import { call } from "./testkit.js";
-
-void actionChallenge;
 
 class FakeIo implements WebhookIo {
   answers = new Map<string, string[]>();
@@ -301,9 +297,7 @@ test("a passkey signer registers and removes a webhook with a WebAuthn assertion
       { ...rule, signers: [...rule.signers, ref], signerIds: [...(rule.signerIds ?? []), 99] },
     ],
   };
-  void signerId;
   const { treasury } = world.smartDraft().proposal;
-  const cred = { publicKey65: passkey.publicKey65, credentialId: passkey.credentialId };
   const proofFor = (
     action: "register" | "remove",
     at: number,
@@ -316,7 +310,6 @@ test("a passkey signer registers and removes a webhook with a WebAuthn assertion
       verifier,
       p.answer(messageChallenge(webhookMessage(action, { network: NET, treasury, target, at }))),
     );
-  void cred;
 
   const stranger = makePasskey();
   const refused = await call(pool, "POST", `/v1/treasuries/${treasury}/webhooks`, {

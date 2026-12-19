@@ -1,3 +1,4 @@
+import type { Horizon } from "@stellar/stellar-sdk";
 import type { ClassicAccountInfo, ClassicSignerInfo } from "./threshold.js";
 
 /**
@@ -18,11 +19,76 @@ export interface XrayFinding {
     | "signer-without-account"
     | "preimage-signer"
     | "preauth-signer"
+    | "hash-signer-controls"
+    | "clawback-enabled"
+    | "auth-revocable"
+    | "auth-required"
+    | "auth-immutable"
+    | "home-domain"
+    | "sponsored-account"
+    | "sponsored-signer"
     | "one-key-can-invalidate"
     | "single-key-account"
     | "threshold-order"
     | "no-signers";
   readonly message: string;
+}
+
+/**
+ * What an account record holds beside signers and thresholds: its authorization flags, home
+ * domain and sponsors. Read from Horizon with `loadClassicDetails`.
+ */
+export interface ClassicAccountDetails {
+  readonly flags: {
+    readonly authRequired: boolean;
+    readonly authRevocable: boolean;
+    readonly authImmutable: boolean;
+    readonly authClawbackEnabled: boolean;
+  };
+  /** The home domain the account names; empty when it names none. */
+  readonly homeDomain: string;
+  /** The account that pays this account's reserve, when sponsored. */
+  readonly sponsor?: string;
+  /** Signer key to the account that sponsors it, for the signers that are sponsored. */
+  readonly signerSponsors: Readonly<Record<string, string>>;
+}
+
+/** The part of Horizon's account response this reads; anything missing counts as not set. */
+interface HorizonAccountLike {
+  readonly flags?: {
+    readonly auth_required?: boolean;
+    readonly auth_revocable?: boolean;
+    readonly auth_immutable?: boolean;
+    readonly auth_clawback_enabled?: boolean;
+  };
+  readonly home_domain?: string;
+  readonly sponsor_id?: string;
+  readonly signers?: readonly { readonly key: string; readonly sponsor?: string }[];
+}
+
+export function classicDetailsFrom(record: HorizonAccountLike): ClassicAccountDetails {
+  const f = record.flags ?? {};
+  return {
+    flags: {
+      authRequired: f.auth_required === true,
+      authRevocable: f.auth_revocable === true,
+      authImmutable: f.auth_immutable === true,
+      authClawbackEnabled: f.auth_clawback_enabled === true,
+    },
+    homeDomain: record.home_domain ?? "",
+    ...(record.sponsor_id ? { sponsor: record.sponsor_id } : {}),
+    signerSponsors: Object.fromEntries(
+      (record.signers ?? []).flatMap((s) => (s.sponsor ? [[s.key, s.sponsor] as const] : [])),
+    ),
+  };
+}
+
+/** Read the flags, home domain and sponsors of an account from Horizon. */
+export async function loadClassicDetails(
+  horizon: Horizon.Server,
+  id: string,
+): Promise<ClassicAccountDetails> {
+  return classicDetailsFrom((await horizon.loadAccount(id)) as unknown as HorizonAccountLike);
 }
 
 export interface XraySigner {
@@ -54,6 +120,8 @@ export interface XrayReport {
   readonly totalWeight: number;
   readonly categories: readonly XrayCategory[];
   readonly findings: readonly XrayFinding[];
+  /** Flags, home domain and sponsors, when they were read. */
+  readonly details?: ClassicAccountDetails;
   /** Plain sentences, in reading order. */
   readonly summary: readonly string[];
 }
@@ -83,8 +151,16 @@ export function smallestGroup(signers: readonly XraySigner[], need: number): Xra
 const list = (xs: readonly string[]): string =>
   xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 
-const who = (s: XraySigner): string =>
-  `${s.master ? "the account's own key" : short(s.key)} (weight ${s.weight})`;
+/** A signer named by what it is: a key, the account's own key, a hash signer or a pre-authorized transaction. */
+const who = (s: XraySigner): string => {
+  if (s.type === "sha256_hash") return `a hash signer ${short(s.key)} (weight ${s.weight})`;
+  if (s.type === "preauth_tx") {
+    return `a pre-authorized transaction signer ${short(s.key)} (weight ${s.weight})`;
+  }
+  return `${s.master ? "the account's own key" : short(s.key)} (weight ${s.weight})`;
+};
+
+const isKey = (s: XraySigner): boolean => s.type === "ed25519_public_key";
 
 /**
  * Examine a classic account. `exists` maps each ordinary signer key to whether an account with that
@@ -93,6 +169,7 @@ const who = (s: XraySigner): string =>
 export function xrayAccount(
   info: ClassicAccountInfo,
   exists?: Readonly<Record<string, boolean>>,
+  details?: ClassicAccountDetails,
 ): XrayReport {
   const signers: XraySigner[] = info.signers.map((s: ClassicSignerInfo) => ({
     key: s.key,
@@ -166,11 +243,26 @@ export function xrayAccount(
       // The low threshold is read under "one-key-can-invalidate" below.
       if (c.threshold === 0 || c.category === "low") continue;
       for (const s of c.alone) {
-        findings.push({
-          severity: "critical",
-          code: "single-key-controls",
-          message: `${who(s)} meets the ${c.category} threshold of ${c.threshold} alone, so the other ${active.length - 1} signer${active.length - 1 === 1 ? " does" : "s do"} not decide ${c.covers}.`,
-        });
+        const others = `the other ${active.length - 1} signer${active.length - 1 === 1 ? " does" : "s do"} not decide ${c.covers}`;
+        if (isKey(s)) {
+          findings.push({
+            severity: "critical",
+            code: "single-key-controls",
+            message: `${who(s)} meets the ${c.category} threshold of ${c.threshold} alone, so ${others}.`,
+          });
+        } else if (s.type === "sha256_hash") {
+          findings.push({
+            severity: "critical",
+            code: "hash-signer-controls",
+            message: `${who(s)} meets the ${c.category} threshold of ${c.threshold} alone. It is not a key: it counts for anyone who knows the secret value behind it, and once that value is revealed in a transaction anyone who saw it can use it again, so ${others}.`,
+          });
+        } else {
+          findings.push({
+            severity: "warning",
+            code: "preauth-signer",
+            message: `${who(s)} meets the ${c.category} threshold of ${c.threshold} alone. It is not a key: it authorizes exactly one prepared transaction and is removed when that runs, so for that one transaction ${others}.`,
+          });
+        }
       }
     }
   }
@@ -224,14 +316,14 @@ export function xrayAccount(
       findings.push({
         severity: "warning",
         code: "preimage-signer",
-        message: `A hash signer (weight ${s.weight}) counts for anyone who knows the secret value behind it.`,
+        message: `${who(s)} is not a key. It counts for anyone who knows the secret value behind it.`,
       });
     }
     if (s.type === "preauth_tx" && s.weight > 0) {
       findings.push({
         severity: "info",
         code: "preauth-signer",
-        message: `A pre-authorized transaction signer (weight ${s.weight}) authorizes exactly one prepared transaction, and is removed when that runs.`,
+        message: `${who(s)} is not a key. It authorizes exactly one prepared transaction, and is removed when that runs.`,
       });
     }
   }
@@ -253,9 +345,85 @@ export function xrayAccount(
     });
   }
 
+  if (details) findings.push(...detailFindings(details, signers));
+
   const order: Record<XraySeverity, number> = { critical: 0, warning: 1, info: 2 };
   findings.sort((a, b) => order[a.severity] - order[b.severity]);
-  return { account: info.id, signers, totalWeight: total, categories, findings, summary };
+  return {
+    account: info.id,
+    signers,
+    totalWeight: total,
+    categories,
+    findings,
+    ...(details ? { details } : {}),
+    summary,
+  };
+}
+
+/** Findings from the flags, home domain and sponsors: what each one allows, in plain words. */
+function detailFindings(d: ClassicAccountDetails, signers: readonly XraySigner[]): XrayFinding[] {
+  const out: XrayFinding[] = [];
+  const f = d.flags;
+  if (f.authClawbackEnabled) {
+    out.push({
+      severity: "warning",
+      code: "clawback-enabled",
+      message:
+        "Clawback is enabled on this account. For any asset this account issues, it can take that asset back from any holder, without the holder's signature. It does not affect assets this account only holds.",
+    });
+  }
+  if (f.authRevocable) {
+    out.push({
+      severity: "info",
+      code: "auth-revocable",
+      message:
+        "Authorization is revocable. For any asset this account issues, it can freeze a holder's balance by withdrawing the holder's authorization.",
+    });
+  }
+  if (f.authRequired) {
+    out.push({
+      severity: "info",
+      code: "auth-required",
+      message:
+        "Authorization is required. A holder of an asset this account issues needs this account's approval before the asset can be held.",
+    });
+  }
+  if (f.authImmutable) {
+    out.push({
+      severity: f.authClawbackEnabled || f.authRevocable ? "warning" : "info",
+      code: "auth-immutable",
+      message: `The authorization flags are locked and can never be changed again${
+        f.authClawbackEnabled || f.authRevocable
+          ? ", so the clawback or revocation above can never be turned off"
+          : ", so clawback and revocation can never be turned on later"
+      }.`,
+    });
+  }
+  if (d.homeDomain !== "") {
+    out.push({
+      severity: "info",
+      code: "home-domain",
+      message: `The account names the home domain ${d.homeDomain}. Wallets and explorers look up its published information there. The name is only a claim by whoever set it: nothing here checks that the domain's owner agrees.`,
+    });
+  }
+  if (d.sponsor) {
+    out.push({
+      severity: "info",
+      code: "sponsored-account",
+      message: `This account's reserve is paid by ${d.sponsor}. That account can withdraw the sponsorship, after which this account must hold the reserve itself.`,
+    });
+  }
+  for (const s of signers) {
+    const sponsor = d.signerSponsors[s.key];
+    if (sponsor) {
+      out.push({
+        severity: "info",
+        code: "sponsored-signer",
+        message: `${who(s)} is sponsored by ${sponsor}: that account paid for it to be a signer and can withdraw the sponsorship.`,
+      });
+    }
+  }
+  return out;
 }
 
 export function renderXray(r: XrayReport): string {
@@ -265,6 +433,7 @@ export function renderXray(r: XrayReport): string {
       `  weight ${String(s.weight).padStart(3)}  ${s.master ? "the account's own key" : s.key}${s.type === "ed25519_public_key" ? "" : ` (${s.type})`}`,
     );
   }
+  if (r.details) out.push("", ...detailLines(r.details));
   out.push("", ...r.summary, "");
   if (r.findings.length === 0) out.push("Findings: none.");
   else {
@@ -276,4 +445,18 @@ export function renderXray(r: XrayReport): string {
     }
   }
   return out.join("\n");
+}
+
+function detailLines(d: ClassicAccountDetails): string[] {
+  const on = [
+    d.flags.authRequired ? "authorization required" : "",
+    d.flags.authRevocable ? "authorization revocable" : "",
+    d.flags.authImmutable ? "flags locked (immutable)" : "",
+    d.flags.authClawbackEnabled ? "clawback enabled" : "",
+  ].filter((x) => x !== "");
+  return [
+    `Flags: ${on.length === 0 ? "none set" : on.join(", ")}`,
+    `Home domain: ${d.homeDomain === "" ? "none" : d.homeDomain}`,
+    `Sponsor: ${d.sponsor ?? "none"}`,
+  ];
 }

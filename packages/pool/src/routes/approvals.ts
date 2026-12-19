@@ -3,13 +3,22 @@ import {
   applyRevalidation,
   OPEN_STATUSES,
   POOL_LIMITS,
+  type Proposal,
   revalidateProposal,
+  sessionPasskeyProblem,
   signerAllowed,
 } from "@motion-carried/core";
 import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
 import { infoFor } from "../events.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
 import { sessionOf } from "./session.js";
+
+/** An earlier approval stops a signer approving again, unless it is a delegate's signed entry, which lapses. */
+const blocksReapproval = (p: Proposal, signer: string): boolean =>
+  p.approvals.some(
+    (a) =>
+      a.signer === signer && !(a.data.scheme === "smart" && a.data.approval.kind === "delegated"),
+  );
 
 export async function approvals(ctx: PoolContext, req: Request, id: string): Promise<Response> {
   const raw = await readBody(req);
@@ -20,27 +29,35 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
   if (!OPEN_STATUSES.includes(p0.status)) {
     return fail("wrong_state", `This proposal is ${p0.status} and takes no more approvals.`);
   }
-  if (p0.chunks.some((c) => c.state === "executed")) {
-    return fail(
-      "wrong_state",
-      "Part of this proposal has already been paid, so approvals can no longer be added.",
-    );
-  }
-  if (session.approvals.length !== p0.chunks.length || session.approvals.some((a) => a === null)) {
+  // A chunk that already ran needs no approval (its authorization is spent), so a signer can still
+  // approve the chunks that are left: this is how a signer who left after the first chunk is replaced.
+  if (session.approvals.length !== p0.chunks.length) {
     return fail(
       "invalid_approval",
-      `This proposal has ${p0.chunks.length} chunks and a session must approve every one of them.`,
+      `This proposal has ${p0.chunks.length} chunks and a session lists one entry for each of them.`,
     );
   }
   if (new Set(p0.approvals.map((a) => a.signer)).size >= POOL_LIMITS.sessions) {
     return fail("wrong_state", `This proposal already holds ${POOL_LIMITS.sessions} approvers.`);
   }
-  if (p0.approvals.some((a) => a.signer === session.signer)) {
+  // A delegate whose signed entry has lapsed may approve again; whether it has is decided from the
+  // ledger, so those signers are checked after the chain is read, everyone else right away.
+  if (blocksReapproval(p0, session.signer)) {
     return fail("wrong_state", "This signer has already approved this proposal.");
   }
+  const renewing = p0.approvals.some((a) => a.signer === session.signer);
+  const early = renewing ? await chainCall(() => ctx.chain.state(p0.kind, p0.treasury)) : undefined;
+  // A passkey approval must have been made on one of the sites this pool serves (the sites it
+  // already lets write from a browser): its own origin and relying party id are checked here, since
+  // the chain's verifier does not look at them.
+  const wrongSite = sessionPasskeyProblem(session, { origins: ctx.allowedOrigins });
+  if (wrongSite) return fail("invalid_approval", `The approval does not verify: ${wrongSite}.`);
   // Cryptography first: a forged approval costs the pool no network reads.
   try {
-    await addApprovalSession(p0, session, { now: ctx.now() });
+    await addApprovalSession(p0, session, {
+      now: ctx.now(),
+      ...(early && "ledger" in early ? { ledger: early.ledger } : {}),
+    });
   } catch (e) {
     return fail(
       "invalid_approval",
@@ -48,16 +65,17 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
     );
   }
   const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+  // Only the chunks still to run count: a rule an executed chunk used may be gone by now.
   if (
     !signerAllowed(
       state,
-      p0.chunks.map((c) => c.signable),
+      p0.chunks.filter((c) => c.state !== "executed").map((c) => c.signable),
       session.signer,
     )
   ) {
     return fail(
       "not_a_signer",
-      "This signer is not a current signer for every rule this proposal uses, so the approval is refused.",
+      "This signer is not a current signer for every rule the chunks still to run use, so the approval is refused.",
     );
   }
   const t = ctx.now();
@@ -68,7 +86,7 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
       let p = s.proposal;
       if (!OPEN_STATUSES.includes(p.status))
         fail("wrong_state", `This proposal is ${p.status} and takes no more approvals.`);
-      if (p.approvals.some((a) => a.signer === session.signer))
+      if (blocksReapproval(p, session.signer))
         fail("wrong_state", "This signer has already approved this proposal.");
       try {
         p = await addApprovalSession(p, session, {
@@ -82,9 +100,7 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
           `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
         );
       }
-      if (p.chunks.every((c) => c.state === "pending"))
-        p = applyRevalidation(p, revalidateProposal(p, state), t);
-      return p;
+      return applyRevalidation(p, revalidateProposal(p, state), t);
     },
     (next) => infoFor(next, state),
   );

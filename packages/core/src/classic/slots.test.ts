@@ -100,3 +100,22 @@ test("a new payout on an occupied slot is named before it is created; free numbe
   assert.equal(highestOpen(open, 10n, NOW), 12n);
   assert.equal(highestOpen([], 10n, NOW), 10n);
 });
+
+test("X11: the way out names a cancelled proposal that still holds the number, with the exact revoke line", () => {
+  const cancelled = "c".repeat(64);
+  const waiting = "b".repeat(64);
+  const rows = slotsOf(
+    [
+      { ...chunk(cancelled, 1, 11n, { closed: true }), proposal: cancelled },
+      { ...chunk(waiting, 1, 12n), proposal: waiting },
+    ],
+    10n,
+    NOW,
+  );
+  const advice = slotAdvice(rows);
+  assert.equal(advice.actions[0]?.command, `carried revoke ${cancelled} --key NAME`);
+  assert.match(advice.actions[0]?.why ?? "", /sequence number 11/);
+  // Nobody holds the number at all: the way out is to cancel and draft again, with full ids.
+  const none = slotAdvice(slotsOf([{ ...chunk(waiting, 1, 13n), proposal: waiting }], 10n, NOW));
+  assert.equal(none.actions[0]?.command, `carried cancel ${waiting} --key NAME`);
+});

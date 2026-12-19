@@ -2,6 +2,7 @@ import {
   type Approval,
   approvalFromAssertion,
   type PasskeyCredential,
+  plain,
   type SmartProposal,
   toHex,
 } from "@motion-carried/core";
@@ -96,7 +97,7 @@ export function useApprovalHost(
       <div>
         Approvals: <span id="approval-count">{pending.approvals.length}</span> of {pending.needed}
       </div>
-      {pending.error && <div className="warn">{pending.error}</div>}
+      {pending.error && <div className="warn">{plain(pending.error)}</div>}
       <button type="button" id="btn-approve" onClick={() => approve()}>
         Approve with a passkey (pick from the browser's list)
       </button>

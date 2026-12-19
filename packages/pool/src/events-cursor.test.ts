@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { PoolClient, PoolError, type PoolEvent, signAction } from "@motion-carried/core";
+import { PoolClient, PoolError, type PoolEvent } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { makeContext } from "./context.js";
 import { makeWorld, T0 } from "./fixtures.js";
@@ -12,7 +12,7 @@ import { createPool } from "./handlers.js";
 import { sentence } from "./messages.js";
 import { events } from "./routes/feed.js";
 import { SqliteStore } from "./sqlite.js";
-import { call, setup } from "./testkit.js";
+import { call, setup, signed } from "./testkit.js";
 
 const NET = "testnet" as const;
 
@@ -29,7 +29,7 @@ test("withdrawing an approval writes its own event, and not a second 'ready'", a
   const id = { id: proposal.id, network: NET, treasury: proposal.treasury };
   const out = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
     signer: world.signerIdOf(b),
-    proof: signAction("withdraw", id, b),
+    ...signed("withdraw", id, b),
   });
   assert.equal(out.status, 200, JSON.stringify(out.json));
   const log = await store.listEvents({ network: NET, treasury: proposal.treasury, limit: 50 });

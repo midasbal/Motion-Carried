@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Keypair,
+  StrKey,
+  type Transaction,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { signEd25519 } from "../accounts/approvals.js";
+import { spendingLimitParams } from "../accounts/deploy.js";
 import type { Headroom } from "../accounts/headroom.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "../accounts/proposal.js";
+import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { ed25519Signer, type SignerRef } from "../accounts/signers.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
 import { TESTNET } from "../network.js";
-import { address, i128 } from "../scval.js";
+import { address, i128, u32 } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { canonicalJson } from "./canonical.js";
 import { createClassicPayout, createClassicProposal } from "./create.js";
@@ -32,6 +41,7 @@ import {
   type Proposal,
   parseProposal,
   serializeProposal,
+  verifyApprovals,
   verifyProposal,
 } from "./model.js";
 import { type ClassicState, revalidateProposal, type SmartState } from "./revalidate.js";
@@ -43,8 +53,14 @@ const ACCOUNT = StrKey.encodeContract(raw(1));
 const PAYEE = StrKey.encodeEd25519PublicKey(raw(9));
 const NOW = 1_800_000_000;
 
-function chunkFor(nonce: number, stroops: bigint, ruleId = 0, expiry = 6_000_000): SmartProposal {
-  const call: SmartCall = {
+function chunkFor(
+  nonce: number,
+  stroops: bigint,
+  ruleId = 0,
+  expiry = 6_000_000,
+  callOver?: SmartCall,
+): SmartProposal {
+  const call: SmartCall = callOver ?? {
     contract: C.nativeAsset,
     function: "transfer",
     args: [address(ACCOUNT), address(PAYEE), i128(stroops)],
@@ -179,7 +195,7 @@ test("one approval session covers every chunk and nothing less", async () => {
   const half = session(p, keys[1] as Keypair);
   await assert.rejects(
     addApprovalSession(p, { ...half, approvals: half.approvals.slice(0, 2) }, { now: NOW }),
-    /approve all of them/,
+    /lists one entry for each/,
   );
   await assert.rejects(
     addApprovalSession(full, session(p, keys[0] as Keypair), { now: NOW }),
@@ -618,7 +634,227 @@ test("a rule whose policy cannot be counted is never shown as ready, and a rule 
   assert.equal(unknown.chunks[0]?.rules[0]?.met, false);
   assert.ok(unknown.chunks[0]?.findings.some((f) => f.code === "unknown-requirement"));
   const ending = revalidateProposal(p, state([{ ...rule(keys), validUntil: 5_000_000 }]));
-  assert.equal(ending.invalid, true, "it would land in the next ledger, after the rule ended");
+  assert.equal(ending.ready, false, "it would land in the next ledger, after the rule ended");
+  assert.equal(ending.held, true, "and a renewal can lift that, so it is held, not ended");
+  assert.equal(ending.invalid, false);
   const later = revalidateProposal(p, state([{ ...rule(keys), validUntil: 5_000_001 }]));
   assert.equal(later.invalid, false);
+});
+
+/** Three chunks, threshold 2: A and B approved, chunk 1 ran, then B left the rule. */
+async function afterFirstChunk(): Promise<{ p: Proposal; a: Keypair; b: Keypair; c: Keypair }> {
+  const [a, b, c] = keys as [Keypair, Keypair, Keypair];
+  let p = await smartProposal(3);
+  p = await addApprovalSession(p, session(p, a), { now: NOW });
+  p = await addApprovalSession(p, session(p, b), { now: NOW });
+  p = applyRevalidation(p, revalidateProposal(p, state([rule([a, b, c])])), NOW);
+  assert.equal(p.status, "ready");
+  p = beginChunk(p, 0, { txHash: "aa", at: NOW, validUntil: NOW + 130 });
+  p = settleChunk(p, 0, { ok: true, txHash: "aa", ledger: 10 }, NOW);
+  return { p, a, b, c };
+}
+
+test("M27: an approval can be added after a chunk ran, so a signer who was offboarded can be replaced for the chunks still open", async () => {
+  let { p, a, b, c } = await afterFirstChunk();
+  // B is offboarded: the rule is now A and C. The remaining chunks have one counting approval of two.
+  const after = state([rule([a, c], 0)]);
+  const stuck = revalidateProposal(p, after);
+  assert.equal(stuck.ready, false);
+  assert.equal(
+    stuck.chunks[1]?.approvals.find((x) => x.signer === idOf(b))?.code,
+    "signer-removed",
+  );
+  p = applyRevalidation(p, stuck, NOW + 1);
+  assert.equal(p.status, "partially-executed");
+  // C approves the open chunks only: no signature is needed for the chunk that ran.
+  const full = session(p, c);
+  const openOnly = {
+    signer: full.signer,
+    approvals: [null, full.approvals[1] as ApprovalData, full.approvals[2] as ApprovalData],
+  };
+  p = await addApprovalSession(p, openOnly, { now: NOW + 2 });
+  assert.deepEqual(
+    p.approvals.filter((x) => x.signer === idOf(c)).map((x) => x.chunk),
+    [1, 2],
+  );
+  verifyProposal(p);
+  await verifyApprovals(p);
+  const rv = revalidateProposal(p, after);
+  assert.equal(rv.ready, true, "A and C meet the threshold on both remaining chunks");
+  assert.equal(rv.chunks[0]?.executed, true);
+  assert.equal(applyRevalidation(p, rv, NOW + 3).status, "partially-executed");
+  // The remaining chunks can still run, in order.
+  assert.equal(nextChunk(p)?.index, 1);
+});
+
+test("M27: a session after a chunk ran may sign every chunk (the executed one is ignored), but must cover the open ones", async () => {
+  const { p, c } = await afterFirstChunk();
+  const everything = await addApprovalSession(p, session(p, c), { now: NOW });
+  assert.equal(everything.approvals.filter((x) => x.signer === idOf(c)).length, 2);
+  const full = session(p, c);
+  await assert.rejects(
+    addApprovalSession(
+      p,
+      { signer: full.signer, approvals: [null, full.approvals[1], null] as never },
+      { now: NOW },
+    ),
+    /Chunk 3 has not run yet/,
+  );
+  // A record with a gap is not a valid session: the signer covers the last chunks or all of them.
+  const gap: Proposal = {
+    ...everything,
+    approvals: everything.approvals.filter((x) => !(x.signer === idOf(c) && x.chunk === 1)),
+  };
+  assert.throws(() => verifyProposal(gap), /left out a chunk that had not run/);
+});
+
+test("M27: a rule whose end has passed holds the proposal, and extending the rule lifts the hold", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let p = await smartProposal(2);
+  p = await addApprovalSession(p, session(p, a), { now: NOW });
+  p = await addApprovalSession(p, session(p, b), { now: NOW });
+  const ended = state([{ ...rule(keys), validUntil: 4_999_000 }]);
+  const held = revalidateProposal(p, ended);
+  assert.equal(held.held, true);
+  assert.equal(held.invalid, false, "an ended rule does not end the proposal");
+  assert.equal(held.ready, false);
+  const f = held.chunks[0]?.findings.find((x) => x.code === "rule-expired");
+  assert.equal(f?.permanent, false);
+  assert.match(f?.message ?? "", /^Held:/);
+  const view = inspectProposal(p, ended);
+  assert.deepEqual(
+    view.holds?.map((h) => h.code),
+    ["rule-expired"],
+    "the view names what holds it",
+  );
+  const q = applyRevalidation(p, held, NOW);
+  assert.equal(q.status, "collecting", "not invalidated, and the approvals are kept");
+  assert.equal(q.approvals.length, 4);
+  // Renewed on chain: the next revalidation lifts the hold and the old approvals count again.
+  const renewed = revalidateProposal(q, state([{ ...rule(keys), validUntil: 9_000_000 }]));
+  assert.equal(renewed.ready, true);
+  assert.equal(applyRevalidation(q, renewed, NOW + 1).status, "ready");
+  // After a chunk ran, a held remainder is shown as stopped, and revives the same way.
+  let r = applyRevalidation(p, revalidateProposal(p, state([rule(keys)])), NOW);
+  r = beginChunk(r, 0, { txHash: "aa", at: NOW, validUntil: NOW + 130 });
+  r = settleChunk(r, 0, { ok: true, txHash: "aa", ledger: 10 }, NOW);
+  r = applyRevalidation(r, revalidateProposal(r, ended), NOW + 1);
+  assert.equal(r.status, "partially-executed");
+  assert.equal(r.history.at(-1)?.code, "held");
+  assert.equal(
+    revalidateProposal(r, state([{ ...rule(keys), validUntil: 9_000_000 }])).ready,
+    true,
+  );
+});
+
+test("M27: a removed rule and replaced code stay permanent", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let p = await smartProposal(1);
+  p = await addApprovalSession(p, session(p, a), { now: NOW });
+  p = await addApprovalSession(p, session(p, b), { now: NOW });
+  const removed = revalidateProposal(p, state([]));
+  assert.equal(removed.invalid, true);
+  assert.equal(applyRevalidation(p, removed, NOW).status, "invalidated");
+  const replaced = revalidateProposal(p, state([rule(keys)], { wasmHash: "cd".repeat(32) }));
+  assert.equal(replaced.invalid, true);
+  assert.equal(applyRevalidation(p, replaced, NOW).history.at(-1)?.code, "code-replaced");
+});
+
+test("M27: the same offboarding works for a classic proposal", async () => {
+  let p = classicProposal();
+  const [a, b, c] = signers as [Keypair, Keypair, Keypair];
+  p = await addApprovalSession(p, classicSession(p, a), { now: NOW });
+  p = await addApprovalSession(p, classicSession(p, b), { now: NOW });
+  p = applyRevalidation(p, revalidateProposal(p, classicState("100", signers)), NOW);
+  p = beginChunk(p, 0, { txHash: "aa", at: NOW, validUntil: NOW + 100 });
+  p = settleChunk(p, 0, { ok: true, txHash: "aa", ledger: 1 }, NOW);
+  const withoutB = classicState("101", [a, c]);
+  assert.equal(revalidateProposal(p, withoutB).ready, false);
+  const full = classicSession(p, c);
+  p = await addApprovalSession(
+    p,
+    { signer: full.signer, approvals: [null, full.approvals[1], full.approvals[2]] as never },
+    { now: NOW + 2 },
+  );
+  assert.equal(revalidateProposal(p, withoutB).ready, true);
+});
+
+test("M29: a classic transaction that already carries a signature is refused everywhere a proposal is read", () => {
+  const p = classicProposal();
+  const chunk = p.chunks[0]?.signable as { txXdr: string; networkPassphrase: string };
+  const signed = TransactionBuilder.fromXDR(chunk.txXdr, chunk.networkPassphrase);
+  (signed as Transaction).sign(signers[0] as Keypair);
+  const forged = {
+    ...p,
+    chunks: p.chunks.map((c, i) =>
+      i === 0 ? { ...c, signable: { ...c.signable, txXdr: signed.toXDR() } } : c,
+    ),
+  } as Proposal;
+  assert.throws(() => verifyProposal(forged), /already carries signatures/);
+  assert.throws(
+    () =>
+      newProposal({
+        kind: "classic",
+        network: "testnet",
+        creator: PAYEE,
+        createdAt: NOW,
+        chunks: [forged.chunks[0]?.signable as never],
+      }),
+    /already carries signatures/,
+  );
+});
+
+test("L7: two chunks that are the same transaction, or an approval that does not verify, are refused", async () => {
+  const p = await smartProposal(2);
+  const one = p.chunks[0]?.signable as SmartProposal;
+  const twice = newProposal({
+    kind: "smart",
+    network: "testnet",
+    creator: PAYEE,
+    createdAt: NOW,
+    chunks: [one, one],
+  });
+  assert.throws(() => verifyProposal(twice), /same transaction or authorization/);
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  const signed = await addApprovalSession(p, session(p, a), { now: NOW });
+  await verifyApprovals(signed);
+  const other = session(p, b);
+  const forged: Proposal = {
+    ...signed,
+    approvals: signed.approvals.map((x, i) =>
+      i === 0 ? { ...x, data: other.approvals[0] as ApprovalData } : x,
+    ),
+  };
+  await assert.rejects(verifyApprovals(forged), /names a different signer|does not verify/);
+});
+
+test("the view compares the contracts a proposal names with their pinned code, using the hashes in the live state", () => {
+  const add = chunkFor(8, 0n, 0, 6_000_000, {
+    contract: ACCOUNT,
+    function: "add_policy",
+    args: [u32(0), address(C.spendingLimitPolicy), spendingLimitParams(5_0000000n, 100)],
+  });
+  const p = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: ACCOUNT,
+      createdAt: NOW,
+      chunks: [add],
+    }),
+    NOW,
+  );
+  const codes = (wasmHashes?: Record<string, string>): (string | undefined)[] =>
+    inspectProposal(
+      p,
+      state([rule([keys[0] as Keypair, keys[1] as Keypair])], wasmHashes ? { wasmHashes } : {}),
+    ).chunks[0]?.decode.warnings.map((w) => w.code) ?? [];
+  const pinned = PINNED_TESTNET_CONTRACTS.find((c) => c.address === C.spendingLimitPolicy);
+  assert.ok(
+    !codes({ [C.spendingLimitPolicy]: pinned?.wasmHash ?? "" }).includes("pinned-contract-changed"),
+  );
+  assert.ok(
+    codes({ [C.spendingLimitPolicy]: "ee".repeat(32) }).includes("pinned-contract-changed"),
+  );
+  assert.ok(codes({}).includes("pinned-contract-unchecked"));
 });

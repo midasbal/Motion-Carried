@@ -9,7 +9,6 @@ import {
   approvalFromAssertion,
   externalSigner,
   type SmartProposal,
-  signAction,
   signerId,
   TESTNET_CONTRACTS,
   verifySmartProposal,
@@ -19,7 +18,7 @@ import { type Loose, T0 } from "./fixtures.js";
 import { createPool } from "./handlers.js";
 import { listen } from "./http.js";
 import { RateLimiter } from "./limits.js";
-import { call, setup } from "./testkit.js";
+import { call, setup, signed } from "./testkit.js";
 
 test("a creation attempt by a stranger does not use up the treasury's creation budget", async () => {
   const { world, pool } = setup({ createsPerTreasuryPerHour: 1, createsPerCreatorPerHour: 5 });
@@ -82,13 +81,13 @@ test("the creator or a current signer can cancel; a stranger and a bad signature
   const path = `/v1/proposals/${proposal.id}/cancel`;
   const id = { id: proposal.id, network: "testnet" as const, treasury: proposal.treasury };
   const stranger = await call(pool, "POST", path, {
-    proof: signAction("cancel", id, world.outsider),
+    ...signed("cancel", id, world.outsider),
   });
   assert.equal(stranger.status, 403);
-  const wrongKind = await call(pool, "POST", path, { proof: signAction("withdraw", id, a) });
+  const wrongKind = await call(pool, "POST", path, { ...signed("withdraw", id, a) });
   assert.equal(wrongKind.status, 401, "a withdraw signature is not a cancel signature");
   const bySigner = await call(pool, "POST", path, {
-    proof: signAction("cancel", id, c),
+    ...signed("cancel", id, c),
     reason: "wrong payee",
   });
   assert.equal(bySigner.status, 200);
@@ -100,10 +99,7 @@ test("the creator or a current signer can cancel; a stranger and a bad signature
     "it is recorded who cancelled and why",
   );
   assert.equal(bySigner.json.proposal.approvals.length, 1, "the record keeps what was signed");
-  assert.equal(
-    (await call(pool, "POST", path, { proof: signAction("cancel", id, a) })).status,
-    409,
-  );
+  assert.equal((await call(pool, "POST", path, { ...signed("cancel", id, a) })).status, 409);
   // The chain is still the truth: a verified execution is recorded after a cancel.
   world.chain.outcomes.set("ee".repeat(32), { state: "executed", ledger: 5 });
   const after = await call(pool, "POST", `/v1/proposals/${proposal.id}/executions`, {
@@ -128,16 +124,16 @@ test("an approver can withdraw their own approval and nobody else's, and the pro
   const bId = world.signerIdOf(b);
   const forged = await call(pool, "POST", path, {
     signer: bId,
-    proof: signAction("withdraw", id, c),
+    ...signed("withdraw", id, c),
   });
   assert.equal(forged.status, 403, "c cannot withdraw b's approval");
-  const ok = await call(pool, "POST", path, { signer: bId, proof: signAction("withdraw", id, b) });
+  const ok = await call(pool, "POST", path, { signer: bId, ...signed("withdraw", id, b) });
   assert.equal(ok.status, 200);
   assert.equal(ok.json.proposal.approvals.length, 1);
   assert.equal(ok.json.proposal.status, "collecting", "no longer enough approvals");
   const again = await call(pool, "POST", path, {
     signer: bId,
-    proof: signAction("withdraw", id, b),
+    ...signed("withdraw", id, b),
   });
   assert.equal(again.status, 404);
 });
@@ -435,7 +431,7 @@ test("a passkey signer can withdraw their approval and cancel with a WebAuthn as
   };
   const posted = await call(pool, "POST", `/v1/proposals/${proposal.id}/approvals`, { session });
   assert.equal(posted.status, 200, JSON.stringify(posted.json));
-  const id = { id: proposal.id, network: "testnet" as const, treasury: proposal.treasury };
+  const id = { id: proposal.id, network: "testnet" as const, treasury: proposal.treasury, at: T0 };
   const proofFor = (kind: "cancel" | "withdraw", p = passkey) =>
     actionProofFromAssertion(
       kind,
@@ -449,22 +445,26 @@ test("a passkey signer can withdraw their approval and cancel with a WebAuthn as
   const other = makePasskey();
   const stranger = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
     signer: passkeyId,
+    at: T0,
     proof: await proofFor("withdraw", other),
   });
   assert.equal(stranger.status, 403);
   const wrong = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
     signer: passkeyId,
+    at: T0,
     proof: await proofFor("cancel"),
   });
   assert.equal(wrong.status, 401);
   const unknownVerifier = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
     signer: passkeyId,
+    at: T0,
     proof: { ...(await proofFor("withdraw")), verifier: world.verifier },
   });
   assert.equal(unknownVerifier.status, 401);
 
   const out = await call(pool, "POST", `/v1/proposals/${proposal.id}/withdraw`, {
     signer: passkeyId,
+    at: T0,
     proof: await proofFor("withdraw"),
   });
   assert.equal(out.status, 200, JSON.stringify(out.json));
@@ -472,10 +472,12 @@ test("a passkey signer can withdraw their approval and cancel with a WebAuthn as
 
   // A passkey of a signer cancels; a passkey that is not a signer cannot.
   const noMember = await call(pool, "POST", `/v1/proposals/${proposal.id}/cancel`, {
+    at: T0,
     proof: await proofFor("cancel", other),
   });
   assert.equal(noMember.status, 403);
   const cancelled = await call(pool, "POST", `/v1/proposals/${proposal.id}/cancel`, {
+    at: T0,
     proof: await proofFor("cancel"),
     reason: "lost the device",
   });

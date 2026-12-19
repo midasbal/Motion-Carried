@@ -33,22 +33,28 @@ export function proposerMessage(p: {
   return `Motion Carried proposal ${p.id} on ${p.network} for ${p.treasury}`;
 }
 
-/** What a signer signs to cancel a proposal in the pool. */
+/**
+ * What a signer signs to cancel a proposal in the pool. It carries the time it was made (`at`,
+ * unix seconds): the pool refuses a proof whose time is far from its own clock and accepts each
+ * proof once, so a copy of it cannot be replayed later.
+ */
 export function cancelMessage(p: {
   readonly id: string;
   readonly network: NetworkName;
   readonly treasury: string;
+  readonly at: number;
 }): string {
-  return `Motion Carried cancel proposal ${p.id} on ${p.network} for ${p.treasury}`;
+  return `Motion Carried cancel proposal ${p.id} on ${p.network} for ${p.treasury} at ${p.at}`;
 }
 
-/** What a signer signs to withdraw their approval of a proposal from the pool. */
+/** What a signer signs to withdraw their approval of a proposal from the pool. Carries its time like a cancel. */
 export function withdrawMessage(p: {
   readonly id: string;
   readonly network: NetworkName;
   readonly treasury: string;
+  readonly at: number;
 }): string {
-  return `Motion Carried withdraw approval of proposal ${p.id} on ${p.network} for ${p.treasury}`;
+  return `Motion Carried withdraw approval of proposal ${p.id} on ${p.network} for ${p.treasury} at ${p.at}`;
 }
 
 export function sep53Hash(message: string): Uint8Array {
@@ -115,6 +121,8 @@ type ActionTarget = {
   readonly id: string;
   readonly network: NetworkName;
   readonly treasury: string;
+  /** Unix seconds when the proof is made. */
+  readonly at: number;
 };
 
 const actionMessage = (kind: "cancel" | "withdraw", p: ActionTarget): string =>

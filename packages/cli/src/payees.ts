@@ -1,7 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { KnownPayee } from "@motion-carried/core";
+import { assertPlainText, type KnownPayee } from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
+import { replaceAtomically } from "./files.js";
 
 /**
  * The payee book: names for the addresses a treasury pays, kept on this machine only.
@@ -32,15 +34,29 @@ export function payeesDirectory(explicit?: string, env: NodeJS.ProcessEnv = proc
   return join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "motion-carried", "payees");
 }
 
-const file = (dir: string, network: string, treasury: string): string =>
-  join(dir, `${network}-${treasury}.json`);
+/**
+ * The book's file name is made of the network and the treasury, both typed by the person: each is
+ * checked, so a value such as "../../x" can never name a file outside the book's directory.
+ */
+function file(dir: string, network: string, treasury: string): string {
+  if (!/^[a-z]+$/.test(network)) throw new Error(`"${network}" is not a network name.`);
+  if (!StrKey.isValidEd25519PublicKey(treasury) && !StrKey.isValidContract(treasury)) {
+    throw new Error(`"${treasury}" is not a treasury address (a G or C address).`);
+  }
+  return join(dir, `${network}-${treasury}.json`);
+}
 
 export function loadBook(dir: string, network: string, treasury: string): Book {
   const path = file(dir, network, treasury);
   if (!existsSync(path)) {
     return { format: "motion-carried-payees", version: 1, network, treasury, payees: {} };
   }
-  const b = JSON.parse(readFileSync(path, "utf8")) as Book;
+  let b: Book;
+  try {
+    b = JSON.parse(readFileSync(path, "utf8")) as Book;
+  } catch (e) {
+    throw new Error(`${path} cannot be read as a payee book (${(e as Error).message}).`);
+  }
   if (b.format !== "motion-carried-payees" || b.version !== 1 || b.treasury !== treasury) {
     throw new Error(`${path} is not a payee book for this treasury.`);
   }
@@ -50,10 +66,7 @@ export function loadBook(dir: string, network: string, treasury: string): Book {
 export function saveBook(dir: string, book: Book): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
-  const path = file(dir, book.network, book.treasury);
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(book, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, path);
+  replaceAtomically(file(dir, book.network, book.treasury), `${JSON.stringify(book, null, 2)}\n`);
 }
 
 export function withPayee(
@@ -62,6 +75,7 @@ export function withPayee(
   name: string | undefined,
   now: number,
 ): Book {
+  if (name !== undefined) assertPlainText(name, "A payee name");
   const prior = book.payees[address];
   return {
     ...book,

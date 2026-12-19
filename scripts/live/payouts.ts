@@ -2,16 +2,28 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  addApprovalSession,
   address,
+  applyRevalidation,
   TESTNET_CONTRACTS as C,
   createHorizon,
+  createSmartPayout,
   deployContract,
   ed25519Signer,
+  executeSmartProposal,
+  gatherFacts,
   i128,
   invokeAsSource,
   loadClassicAccount,
+  openProposal,
+  parsePayeeArgs,
+  readContract,
   readSmartState,
+  revalidateProposal,
   setupSafeTreasury,
+  signEd25519,
+  signerId,
+  smartPayoutOf,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
   uploadWasm,
@@ -24,9 +36,10 @@ import {
   nativeToScVal,
   Operation,
   StrKey,
+  scValToNative,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
-import { carried, carriedOk } from "./carried-driver.js";
+import { carried, carriedOk, carriedTyped } from "./carried-driver.js";
 import { startPool, stopPools } from "./localpool.js";
 import {
   ed25519Approver,
@@ -933,14 +946,16 @@ await step(
 );
 
 await step(
-  "reconciliation at execution: a token that behaved when the proposal was drafted and changed afterwards is stopped before anything is sent",
+  "reconciliation at execution: a token that took no fee when the proposal was drafted and announces one afterwards (as transfer events, which is what the event layer reads) is stopped before anything is sent",
   async () => {
     await invokeAsSource(server, network, funder, {
       contract: feeToken,
       function: "set_fee",
       args: [nativeToScVal(0, { type: "u32" })],
     });
-    const made = await carriedOk(
+    // The token is unknown to the product, so the decode carries a warning and --yes is refused:
+    // the creator reads the screen and answers on a terminal, as a person would.
+    const typed = await carriedTyped(
       [
         "propose",
         "smart",
@@ -954,15 +969,25 @@ await step(
         "--payee",
         `${feePayee.publicKey()}:10`,
         ...book,
-        ...feeAnn.args,
-        "--yes",
+        "--key",
+        "ann",
+        "--keys-dir",
+        keys,
       ],
-      { stdin: feeAnn.stdin },
+      [
+        { expect: /Passphrase for key/, send: PASS },
+        { expect: /\[y\/N\]/, send: "y" },
+        { expect: /Type its last 8 characters/, send: feePayee.publicKey().slice(-8) },
+      ],
     );
-    const id = made.id as string;
+    const id = /Posted proposal ([0-9a-f]{64})/.exec(typed.screen)?.[1];
+    if (typed.code !== 0 || !id)
+      throw new Error(`the proposal was not posted:\n${typed.screen.slice(-600)}`);
     for (const k of ["ben", "cai"]) {
       const a = as(k);
-      await carriedOk(["approve", id, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+      await carriedOk(["approve", id, ...where, ...a.args, "--expect", id.slice(0, 12)], {
+        stdin: a.stdin,
+      });
     }
     const flip = await invokeAsSource(server, network, funder, {
       contract: feeToken,
@@ -977,6 +1002,258 @@ await step(
     if (r.code === 0 || !/does not match what the signers approved/.test(msg))
       throw new Error(`${r.code}: ${msg || r.stdout}`);
     return `proposal ${id.slice(0, 12)} was drafted with the fee off; the fee was switched on ${explorer(flip.hash)}; the execution was refused: ${msg.replace(/\n/g, " | ")}`;
+  },
+);
+
+// ------------------------------------------------------------------ a payout closes, two lines to one payee
+
+await step(
+  "a destination that was closed after drafting is refused at execution, before anything is sent: no fee is burned",
+  async () => {
+    const closing = await funded("small");
+    const file = csvOf([`${closing.publicKey()},3,,`]);
+    const ann = as("ann");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classic,
+        "--payees-file",
+        file,
+        "--after-open",
+        ...book,
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const id = made.id as string;
+    for (const k of ["ben", "cai"]) {
+      const a = as(k);
+      await carriedOk(["approve", id, ...where, ...a.args, "--yes"], { stdin: a.stdin });
+    }
+    const merge = await classicTx(closing, [
+      Operation.accountMerge({ destination: funder.publicKey() }) as never,
+    ]);
+    const before = (await loadClassicAccount(horizon, classic)).sequence;
+    const r = await carried(["execute", id, ...where, "--expect", id.slice(0, 12), "--json"]);
+    const msg = (r.json.error as { message: string } | undefined)?.message ?? r.stderr;
+    if (r.code === 0 || !/would fail now/.test(msg + r.stderr))
+      throw new Error(`${r.code}: ${msg}`);
+    if (!/closed since the proposal was drafted/.test(r.stderr + msg))
+      throw new Error(`the finding does not say the account was closed: ${r.stderr}`);
+    const after = (await loadClassicAccount(horizon, classic)).sequence;
+    if (before !== after) throw new Error(`the treasury's sequence moved: ${before} to ${after}`);
+    return `proposal ${id.slice(0, 12)}; the payee was merged away ${explorer(merge)}; execute refused and the treasury's sequence stayed ${after}`;
+  },
+);
+
+await step(
+  "two lines to one missing account create it once, and two lines to one trustline are judged together against its limit",
+  async () => {
+    const fresh = Keypair.random();
+    const twice = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payee",
+      `${fresh.publicKey()}:3`,
+      "--payee",
+      `${fresh.publicKey()}:4`,
+      "--create-accounts",
+      ...book,
+      "--json",
+    ]);
+    const second = (twice.json.lines as { findings: { code: string }[] }[])[1];
+    if (twice.code !== 0 || !second?.findings.some((f) => f.code === "created-earlier"))
+      throw new Error(`two lines to one new account: ${twice.code} ${twice.stderr}`);
+    const limited = await funded("small");
+    await classicTx(limited, [Operation.changeTrust({ asset: USD, limit: "100" }) as never]);
+    await classicTx(issuer, [
+      Operation.setTrustLineFlags({
+        trustor: limited.publicKey(),
+        asset: USD,
+        flags: { authorized: true },
+      }) as never,
+    ]);
+    const sixty = await carried([
+      "preflight",
+      "classic",
+      ...where,
+      "--treasury",
+      classic,
+      "--payee",
+      `${limited.publicKey()},60,${asset}`,
+      "--payee",
+      `${limited.publicKey()},60,${asset}`,
+      ...book,
+      "--json",
+    ]);
+    const codes = (sixty.json.lines as { findings: { code: string }[] }[]).map((l) =>
+      l.findings.map((f) => f.code),
+    );
+    if (sixty.code !== 1 || !codes[1]?.includes("line-full") || codes[0]?.includes("line-full"))
+      throw new Error(
+        `two lines of 60 against a limit of 100: ${sixty.code} ${JSON.stringify(codes)}`,
+      );
+    return `the second of two new-account lines follows the first; of two lines of 60 to a payee trusting 100 only the second is blocked`;
+  },
+);
+
+// ------------------------------------------------------------------ a token with six decimals
+
+let sixToken = "";
+let sixTreasury = "";
+let sixRule = 0;
+const sixPayee = await funded("small");
+await setup(
+  "a test-only token with 6 decimals (not 7), and a smart treasury that holds 5000 of it",
+  async () => {
+    const wasm = readFileSync(
+      join(repo, "contracts", "test-artifacts", "motion_carried_test_token_decimals.wasm"),
+    );
+    const up = await uploadWasm(server, network, funder, wasm);
+    const dep = await deployContract(server, network, funder, up.wasmHash);
+    sixToken = dep.contract;
+    await invokeAsSource(server, network, funder, {
+      contract: sixToken,
+      function: "init",
+      args: [nativeToScVal(6, { type: "u32" })],
+    });
+    const keyList = Object.values(signers);
+    const r = await setupSafeTreasury(server, network, {
+      template: {
+        signers: keyList.map((k) => ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+        tokens: [{ contract: sixToken, label: "SIX", limit: 100_000n * 1_000_000n }],
+      },
+      deployer: funder,
+      approve: ed25519Approver(keyList, C.ed25519Verifier, 3),
+    });
+    sixTreasury = r.account;
+    const state = await readSmartState(
+      server,
+      network,
+      sixTreasury,
+      TESTNET_READ_SOURCE,
+      TESTNET_POLICIES,
+      {},
+    );
+    sixRule = (state.rules.find((x) => x.name === "payout SIX") as { id: number }).id;
+    const mint = await invokeAsSource(server, network, funder, {
+      contract: sixToken,
+      function: "mint",
+      args: [address(sixTreasury), i128(5000n * 1_000_000n)],
+    });
+    return `token ${sixToken}, treasury ${sixTreasury} rule ${sixRule}, minted ${explorer(mint.hash)}`;
+  },
+);
+
+await step(
+  "an amount with more places than the token has decimals is refused before anything is created, and a wrong --decimals is refused",
+  async () => {
+    const base = [
+      "preflight",
+      "smart",
+      ...where,
+      "--treasury",
+      sixTreasury,
+      "--rule",
+      String(sixRule),
+      "--token",
+      sixToken,
+      ...book,
+      "--json",
+    ];
+    const tooFine = await carried([...base, "--payee", `${sixPayee.publicKey()}:100.1234567`]);
+    const codes = (tooFine.json.lines as { findings: { code: string }[] }[])[0]?.findings.map(
+      (f) => f.code,
+    );
+    if (tooFine.code !== 1 || !codes?.includes("decimals-mismatch"))
+      throw new Error(`7 places on a 6-decimal token: ${tooFine.code} ${tooFine.stderr}`);
+    const wrong = await carried([
+      ...base,
+      "--payee",
+      `${sixPayee.publicKey()}:100`,
+      "--decimals",
+      "7",
+    ]);
+    const msg = (wrong.json.error as { message: string } | undefined)?.message ?? "";
+    if (wrong.code === 0 || !/does not match the token: it reports 6 decimals/.test(msg))
+      throw new Error(`--decimals 7: ${wrong.code} ${msg}`);
+    const fine = await carried([...base, "--payee", `${sixPayee.publicKey()}:100`]);
+    if (fine.code !== 0) throw new Error(`"100" was refused: ${fine.stderr}`);
+    return `100.1234567 refused (${codes.join("+")}); --decimals 7 refused: ${msg.split("\n")[0]}; "100" accepted and read as 100 tokens at the token's own scale`;
+  },
+);
+
+await step(
+  "a payout of 100 of a 6-decimal token moves exactly 100 tokens (100000000 base units), read with the token's own decimals",
+  async () => {
+    const parsed = parsePayeeArgs([`${sixPayee.publicKey()}:100`], {
+      kind: "smart",
+      defaultAsset: { kind: "contract", contract: sixToken },
+    });
+    const facts = await gatherFacts(server, {
+      lines: parsed.lines,
+      treasury: sixTreasury,
+      kind: "smart",
+      network,
+      source: TESTNET_READ_SOURCE,
+    });
+    const dec = facts.decimals.get(sixToken);
+    if (dec !== 6) throw new Error(`decimals read as ${dec}`);
+    const payout = smartPayoutOf(parsed.lines, network.passphrase, dec);
+    const now = (): number => Math.floor(Date.now() / 1000);
+    const live = () =>
+      readSmartState(server, network, sixTreasury, TESTNET_READ_SOURCE, TESTNET_POLICIES, {});
+    let p = openProposal(
+      await createSmartPayout(server, network, {
+        account: sixTreasury,
+        creator: funder.publicKey(),
+        sourceAccount: TESTNET_READ_SOURCE,
+        token: payout.token,
+        lines: payout.lines,
+        payoutRuleId: sixRule,
+        now: now(),
+        directory: TESTNET_POLICIES,
+        units: {},
+      }),
+      now(),
+    );
+    for (const k of Object.values(signers).slice(0, 2)) {
+      const state = await live();
+      p = await addApprovalSession(
+        p,
+        {
+          signer: signerId(ed25519Signer(C.ed25519Verifier, k.rawPublicKey())),
+          approvals: p.chunks.map((c) => ({
+            scheme: "smart" as const,
+            approval: signEd25519(c.signable as never, k, C.ed25519Verifier),
+          })),
+        },
+        { now: now(), ledger: state.ledger, rules: state.rules },
+      );
+    }
+    p = applyRevalidation(p, revalidateProposal(p, await live()), now());
+    p = await executeSmartProposal(p, {
+      server,
+      network,
+      directory: TESTNET_POLICIES,
+      payer: funder,
+      units: {},
+    });
+    if (p.status !== "executed") throw new Error(`status ${p.status}`);
+    const held = scValToNative(
+      await readContract(server, network, TESTNET_READ_SOURCE, sixToken, "balance", [
+        address(sixPayee.publicKey()),
+      ]),
+    ) as bigint;
+    if (held !== 100_000_000n) throw new Error(`the payee holds ${held} base units`);
+    return `proposal ${p.id.slice(0, 12)}: the payee holds ${held} base units of a 6-decimal token, which is 100 tokens; ${p.chunks.map((c) => (c.txHash ? explorer(c.txHash) : "")).join(" ")}`;
   },
 );
 

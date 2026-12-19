@@ -1,17 +1,23 @@
-import type { DecodedClassic, DecodedProposal, ProposalView } from "@motion-carried/core";
+import type { DecodedClassic, DecodedProposal } from "@motion-carried/core";
 import { UsageError } from "./args.js";
 import type { Io } from "./io.js";
 
 /**
- * Every command that signs shows what it is about to sign and asks first. The rule:
+ * Every command that signs shows what it is about to sign, in full, and asks first. The rules:
  *
  *   routine action (a payout approval, a creator proof, a webhook): a terminal asks "y/N";
- *       --yes answers it for automation.
+ *       --yes answers it for automation, unless the decode carries ANY warning, which --yes
+ *       refuses.
  *   governance action (a rule, signer or policy change, an upgrade, a token approval, a sequence
  *       revocation) and every execute: a terminal asks for the proposal's short id to be typed;
- *       --yes is REFUSED. Automation can still run them, but only by naming what it expects with
- *       --expect ID, where ID is the short id the command itself recomputed from the proposal: a
- *       script that was handed a different proposal than it thinks fails here instead of signing.
+ *       --yes is REFUSED.
+ *   a payee the treasury has never paid: after the question, a terminal asks for the last 8
+ *       characters of that address to be typed, one payee at a time.
+ *
+ * --expect ID is the unattended way past the warning and governance gates. ID is the short id the
+ * command recomputed from the proposal, and a script derives it from the proposal id it already
+ * holds, so it is a speed bump that catches a script handed the wrong proposal. It is not review:
+ * nobody has read the decode. Only a person at a terminal reviews.
  */
 export interface ConfirmOptions {
   readonly yes?: boolean;
@@ -21,12 +27,12 @@ export interface ConfirmOptions {
 export const CONFIRM_OPTIONS = {
   yes: {
     type: "boolean",
-    help: "do not ask before a routine action (refused for governance and for execute)",
+    help: "answer the y/N question without asking; refused when the decode has any warning, for governance and execute, and it does not answer the typed checks",
   },
   expect: {
     type: "string",
     value: "ID",
-    help: "the short proposal id this command must be about; the only unattended way to run a governance action or execute",
+    help: "the short proposal id this command must be about: the unattended way past warnings, governance and execute. It is derived from the proposal id, so it is a speed bump against running on the wrong proposal, not review",
   },
 } as const;
 
@@ -47,6 +53,34 @@ export interface ActionSummary {
   readonly question: string;
   /** Why this is governance, when it is, to explain a refusal. */
   readonly reasons?: readonly string[];
+  /** The decode's warnings, as text. Any of them makes --yes refuse. */
+  readonly warnings?: readonly string[];
+  /** Full addresses of payees the treasury has never paid: each needs its last 8 characters typed. */
+  readonly firstPayees?: readonly string[];
+}
+
+/** How many characters of a never-paid payee a person types. */
+const TYPED_TAIL = 8;
+
+/**
+ * Ask for the last characters of each address, one at a time. A person who types them has looked
+ * at the end of the address, which is where a look-alike differs. A wrong answer stops everything.
+ */
+export async function requireTypedTail(io: Io, addresses: readonly string[]): Promise<void> {
+  for (const address of new Set(addresses)) {
+    if (!io.terminal) {
+      throw new UsageError(
+        "There is no terminal to type the end of a first-time payee's address on. Run it on a terminal, or name the proposal with --expect.",
+      );
+    }
+    const tail = address.slice(-TYPED_TAIL);
+    const typed = (
+      await io.terminal.ask(
+        `${address}\nThis treasury has never paid this address. Type its last ${TYPED_TAIL} characters to go on, anything else stops: `,
+      )
+    ).trim();
+    if (typed !== tail) throw new Declined();
+  }
 }
 
 export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: Io): Promise<void> {
@@ -65,6 +99,11 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
         `--yes is not accepted for this action (${a.reasons?.join("; ") || a.verb}). Run it on a terminal and type the id, or name it with --expect ${a.token}.`,
       );
     }
+    if (a.warnings && a.warnings.length > 0) {
+      throw new UsageError(
+        `--yes is not accepted: the decode carries ${a.warnings.length === 1 ? "a warning" : `${a.warnings.length} warnings`} (${a.warnings.join("; ")}). Read the decode above and run it on a terminal, or, once you have read it, name the proposal with --expect ${a.token}.`,
+      );
+    }
     return;
   }
   if (!io.terminal) {
@@ -77,10 +116,11 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
       await io.terminal.ask(`${a.question}\nType ${a.token} to ${a.verb}, anything else stops: `)
     ).trim();
     if (typed !== a.token) throw new Declined();
-    return;
+  } else {
+    const answer = (await io.terminal.ask(`${a.question} [y/N] `)).trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") throw new Declined();
   }
-  const answer = (await io.terminal.ask(`${a.question} [y/N] `)).trim().toLowerCase();
-  if (answer !== "y" && answer !== "yes") throw new Declined();
+  await requireTypedTail(io, a.firstPayees ?? []);
 }
 
 type Decoded = DecodedProposal | DecodedClassic;
@@ -99,6 +139,7 @@ export function governanceReasons(decodes: readonly Decoded[]): string[] {
   return [...reasons];
 }
 
-export function viewGovernance(view: ProposalView): string[] {
-  return governanceReasons(view.chunks.map((c) => c.decode));
+/** The decode's warnings as text, any severity. */
+export function warningTexts(decodes: readonly Decoded[]): string[] {
+  return decodes.flatMap((d) => d.warnings.map((w) => w.code));
 }

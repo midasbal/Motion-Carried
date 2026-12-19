@@ -1,6 +1,10 @@
 import { describeRecipient } from "./accounts/payout.js";
 
-/** Abbreviation for display only. Anything a signer relies on is carried in full next to it. */
+/**
+ * An abbreviation for listings and summaries, where nothing is being confirmed. It is not enough
+ * to tell two addresses apart (about 45 bits are shown), so it is never used on a line a person
+ * confirms or signs on: those carry the whole address.
+ */
 export const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 /** A rough wait in words. */
@@ -12,8 +16,9 @@ export const approxTime = (seconds: number): string => {
 };
 
 /**
- * One value of a decoded line in full, next to the short text the line shows. A consumer that
- * needs the exact address or key reads `full`; `short` and the line text are display only.
+ * One value of a decoded line in full, next to the text the line shows. A consumer that needs the
+ * exact address or key reads `full`. `short` is for listings; a screen a person confirms on prints
+ * `full` (the CLI does this under every line).
  */
 export interface DecodedValue {
   readonly role:
@@ -67,11 +72,14 @@ export function recipient(to: string): DecodedValue {
   }
 }
 
-/** A recipient as one line of text (abbreviated address, muxed id spelled out). */
+/**
+ * A recipient as one line of text: the whole receiving address (a payee is what a signer must be
+ * able to compare character by character) with any muxed id spelled out.
+ */
 export function recipientText(to: string): string {
   try {
     const r = describeRecipient(to);
-    const base = short(r.base);
+    const base = r.base;
     const kind = r.kind === "contract" || r.kind === "muxed-contract" ? "contract " : "";
     return r.muxId === undefined
       ? `${kind}${base}`

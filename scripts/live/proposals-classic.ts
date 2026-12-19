@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type ApprovalData,
   addApprovalSession,
@@ -7,20 +10,40 @@ import {
   classicPaymentOperations,
   createClassicProposal,
   createHorizon,
+  draftOf,
   executeNextClassicChunk,
   inspectProposal,
   loadClassicAccount,
   nextChunk,
   openProposal,
+  PoolClient,
   type Proposal,
   readClassicState,
   removeClassicSigner,
   revalidateProposal,
+  signAction,
   signClassic,
+  signProposer,
   verifyProposal,
 } from "@motion-carried/core";
-import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { explorer, finish, funded, network, setup, step, submitClassic } from "./support.js";
+import {
+  Account,
+  Keypair,
+  Operation,
+  type Transaction,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import { startPool, stopPool } from "./localpool.js";
+import {
+  explorer,
+  finish,
+  funded,
+  network,
+  refusal,
+  setup,
+  step,
+  submitClassic,
+} from "./support.js";
 
 /**
  * The same proposal model on a classic multisig account: payments in chunks on consecutive
@@ -165,6 +188,153 @@ await step(
     if (second.status !== "invalidated" || !rv.invalid)
       throw new Error(`second is ${second.status}`);
     return `${rv.chunks[0]?.findings[0]?.message} (status ${second.status})`;
+  },
+);
+
+await refusal(
+  "a classic proposal whose transaction already carries a signature is refused (M29)",
+  async () => {
+    const q = createClassicProposal({
+      account,
+      creator: account,
+      accountSequence: await sequence(),
+      groups: [payment(payees[0]?.publicKey() ?? "", "1")],
+      networkPassphrase: network.passphrase,
+      network: "testnet",
+      now: now(),
+    });
+    const chunk = q.chunks[0]?.signable as ClassicProposal;
+    const signed = TransactionBuilder.fromXDR(chunk.txXdr, network.passphrase) as Transaction;
+    signed.sign(treasury);
+    verifyProposal({
+      ...q,
+      chunks: q.chunks.map((c) => ({ ...c, signable: { ...chunk, txXdr: signed.toXDR() } })),
+    });
+  },
+  /already carries signatures/,
+);
+
+await step(
+  "a payment that lands and fails is final: the chunk is failed with its hash and the proposal ends (L4)",
+  async () => {
+    const make = async (to: string, label: string, seq?: string): Promise<Proposal> => {
+      let q = openProposal(
+        createClassicProposal({
+          account,
+          creator: account,
+          accountSequence: seq ?? (await sequence()),
+          groups: [payment(to, "1")],
+          networkPassphrase: network.passphrase,
+          network: "testnet",
+          now: now(),
+          label,
+        }),
+        now(),
+      );
+      q = await approve(q, treasury);
+      q = await approve(q, keyC);
+      return (await refresh(q)).p;
+    };
+    // A payment to an account that does not exist is included in a ledger and fails there.
+    const doomed = await make(Keypair.random().publicKey(), "payment to nobody");
+    let kept = doomed;
+    let landed = "";
+    try {
+      await executeNextClassicChunk(
+        doomed,
+        { horizon, network },
+        {
+          onUpdate: (x) => {
+            kept = x;
+          },
+        },
+      );
+    } catch (e) {
+      landed = (e as Error).message;
+    }
+    if (!/included in a ledger and failed/.test(landed)) throw new Error(`unexpected: ${landed}`);
+    const chunk = kept.chunks[0];
+    if (chunk?.state !== "failed" || !chunk.txHash) throw new Error(`chunk is ${chunk?.state}`);
+    const ended = await refresh(kept);
+    if (ended.p.status !== "invalidated")
+      throw new Error(`a landed failure left the proposal ${ended.p.status}`);
+    return `landed and failed: ${explorer(chunk.txHash)}; ${landed.slice(0, 140)} (proposal ${ended.p.status})`;
+  },
+);
+
+await step(
+  "a withdraw or cancel proof works once: a replay is refused and a withdrawn approval given again stays (P15)",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "carried-live-proofs-"));
+    const pool = await startPool(dir);
+    try {
+      const client = new PoolClient({ baseUrl: pool.url, chain: false });
+      const q = openProposal(
+        createClassicProposal({
+          account,
+          creator: account,
+          accountSequence: await sequence(),
+          groups: [payment(payees[0]?.publicKey() ?? "", "1")],
+          networkPassphrase: network.passphrase,
+          network: "testnet",
+          now: now(),
+          label: "proof replay",
+        }),
+        now(),
+      );
+      await client.create(draftOf(q), signProposer(q, treasury));
+      const session = (k: Keypair) => ({
+        signer: k.publicKey(),
+        approvals: q.chunks.map((c) => ({
+          scheme: "classic" as const,
+          signature: signClassic(c.signable as ClassicProposal, k),
+        })),
+      });
+      await client.postApprovals(q.id, session(keyC));
+      const target = (at: number) => ({
+        id: q.id,
+        network: "testnet" as const,
+        treasury: account,
+        at,
+      });
+      const at = now();
+      const proof = signAction("withdraw", target(at), keyC);
+      await client.withdraw(q.id, keyC.publicKey(), proof, at);
+      await client.postApprovals(q.id, session(keyC));
+      let replay = "";
+      try {
+        await client.withdraw(q.id, keyC.publicKey(), proof, at);
+      } catch (e) {
+        replay = (e as Error).message;
+      }
+      if (!/already used/.test(replay)) throw new Error(`the replay was not refused: ${replay}`);
+      const held = (await client.fetch(q.id)).proposal.approvals.some(
+        (a) => a.signer === keyC.publicKey(),
+      );
+      if (!held) throw new Error("the replayed proof removed the approval again");
+      const cancelAt = now();
+      const cancelProof = signAction("cancel", target(cancelAt), treasury);
+      await client.cancel(q.id, cancelProof, cancelAt, "live check");
+      let second = "";
+      try {
+        await client.cancel(q.id, cancelProof, cancelAt);
+      } catch (e) {
+        second = (e as Error).message;
+      }
+      if (!second) throw new Error("a cancel proof was accepted twice");
+      const old = await fetch(`${pool.url}/v1/proposals/${q.id}/cancel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ proof: cancelProof }),
+      });
+      const text = await old.text();
+      if (old.status !== 400 || !/update your client/.test(text))
+        throw new Error(`a proof without a time: ${old.status} ${text.slice(0, 120)}`);
+      return `replayed withdraw: ${replay.slice(0, 80)}; replayed cancel: ${second.slice(0, 80)}; no time: ${old.status}`;
+    } finally {
+      await stopPool(pool);
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
 );
 

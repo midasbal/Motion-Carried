@@ -1,4 +1,5 @@
-import { describeRecipient } from "@motion-carried/core";
+import { assertPlainText, describeRecipient } from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { loadBook, payeesDirectory, saveBook, withoutPayee, withPayee } from "../payees.js";
 import type { Command } from "./command.js";
@@ -16,6 +17,8 @@ const COMMON = {
 const treasuryOf = (o: Record<string, unknown>): string => {
   const t = o.treasury as string | undefined;
   if (!t) throw new UsageError("--treasury is required.");
+  if (!StrKey.isValidEd25519PublicKey(t) && !StrKey.isValidContract(t))
+    throw new UsageError(`"${t}" is not a treasury address (a G or C address).`);
   return t;
 };
 
@@ -42,6 +45,13 @@ export const payeeAdd: Command = {
     })();
     const dir = payeesDirectory(args.options["payees-dir"] as string | undefined);
     const treasury = treasuryOf(args.options);
+    if (args.options.name !== undefined) {
+      try {
+        assertPlainText(args.options.name as string, "The name");
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
+    }
     saveBook(
       dir,
       withPayee(
@@ -97,10 +107,14 @@ export const payeeRemove: Command = {
     if (!address) throw new UsageError("Give the payee's address.");
     const dir = payeesDirectory(args.options["payees-dir"] as string | undefined);
     const treasury = treasuryOf(args.options);
-    saveBook(
-      dir,
-      withoutPayee(loadBook(dir, ctx.network.name, treasury), describeRecipient(address).base),
-    );
+    const base = (() => {
+      try {
+        return describeRecipient(address).base;
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
+    })();
+    saveBook(dir, withoutPayee(loadBook(dir, ctx.network.name, treasury), base));
     emit(ctx, `Forgot ${address} for ${treasury}.`, { removed: address });
     return 0;
   },

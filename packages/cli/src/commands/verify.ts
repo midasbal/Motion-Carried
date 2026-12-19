@@ -98,6 +98,7 @@ export const verify: Command = {
         independent: {
           available: independent.available,
           failed: independent.failed,
+          ...(independent.reason ? { reason: independent.reason } : {}),
           checks: independent.checks,
         },
         recomputed: recomputedSummary(p),

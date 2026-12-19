@@ -1,5 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   AUDIT_LIMITS,
   bookMessage,
@@ -21,6 +20,7 @@ import {
   loadBooks,
   treasuryAddress,
 } from "../books.js";
+import { writeOutput } from "../files.js";
 import { renderStatement } from "../render-books.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -30,11 +30,6 @@ const LINES = {
   lines: { type: "number", value: "N", help: "movements shown per asset (default 15)" },
   all: { type: "boolean", help: "show every movement" },
 } as const;
-
-function writeOut(path: string, text: string): void {
-  mkdirSync(dirname(path) || ".", { recursive: true });
-  writeFileSync(path, text, { mode: 0o644 });
-}
 
 export const books: Command = {
   name: "books",
@@ -81,7 +76,7 @@ export const booksExport: Command = {
     const csv = statementCsv(loaded.statement);
     const out = args.options.out as string | undefined;
     if (out) {
-      writeOut(out, csv);
+      writeOutput(out, csv);
       emit(
         ctx,
         `Wrote ${csv.split("\n").length - 2} rows to ${out}. ${loaded.statement.proven ? "The statement is proven against the chain." : "The statement is NOT fully proven; run carried books for why."}`,
@@ -123,7 +118,7 @@ export const booksCheckpoint: Command = {
       args.options,
       (args.options.token as string[] | undefined) ?? [],
     );
-    writeOut(out, `${JSON.stringify({ ledger: cp.ledger, balances: cp.balances }, null, 2)}\n`);
+    writeOutput(out, `${JSON.stringify({ ledger: cp.ledger, balances: cp.balances }, null, 2)}\n`);
     emit(
       ctx,
       `Wrote a checkpoint at ledger ${cp.ledger} with ${Object.keys(cp.balances).length} asset${Object.keys(cp.balances).length === 1 ? "" : "s"} to ${out}.\nUse it with: carried books ${treasury} --opening-file ${out}\nIt states these balances as the opening; nothing before ledger ${cp.ledger} is proved.`,
@@ -164,7 +159,7 @@ export const auditPack: Command = {
       proposals,
       createdAt: ctx.now(),
     });
-    writeOut(out, `${JSON.stringify(pack, null, 2)}\n`);
+    writeOutput(out, `${JSON.stringify(pack, null, 2)}\n`);
     emit(
       ctx,
       `Wrote the audit pack to ${out}: ${loaded.statement.assets.length} asset${loaded.statement.assets.length === 1 ? "" : "s"}, ${proposals.length} proposal${proposals.length === 1 ? "" : "s"}, ${loaded.provenance.length} transaction${loaded.provenance.length === 1 ? "" : "s"} with approvers. ${loaded.statement.proven ? "The statement is proven against the chain." : "The statement is NOT fully proven; the pack says why."}\nCheck it again any time with: carried audit verify ${out}`,

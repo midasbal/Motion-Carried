@@ -95,10 +95,18 @@ export function slotsOf(
   });
 }
 
+/** One exact command for a way out, and what it does. */
+export interface SlotAction {
+  readonly command: string;
+  readonly why: string;
+}
+
 export interface SlotAdvice {
   readonly stuck: readonly SlotRow[];
   /** The two ways out for the abandoned slots; empty when nothing is stuck. */
   readonly options: readonly string[];
+  /** The exact commands, with full proposal ids, for the chunks listed. */
+  readonly actions: readonly SlotAction[];
 }
 
 /** Chunks that can never run, or can only run after a slot nothing is prepared for, with the two ways out. */
@@ -111,9 +119,43 @@ export function slotAdvice(rows: readonly SlotRow[]): SlotAdvice {
       r.status !== "competes" &&
       (r.status !== "waits" || /no open proposal is prepared/.test(r.message)),
   );
-  if (stuck.length === 0) return { stuck, options: [] };
+  if (stuck.length === 0) return { stuck, options: [], actions: [] };
+  const actions: SlotAction[] = [];
+  const add = (a: SlotAction): void => {
+    if (!actions.some((x) => x.command === a.command)) actions.push(a);
+  };
+  for (const r of stuck) {
+    const missing = /Waits for slots? ([\d, ]+), which no open proposal is prepared for/.exec(
+      r.message,
+    );
+    if (missing) {
+      for (const n of (missing[1] as string).split(",").map((x) => Number(x.trim()))) {
+        // A cancelled or lapsed proposal that still holds the number can be revoked: its signed copies stop working.
+        const holder = rows.find(
+          (o) => o.slot === n && (o.status === "closed" || o.status === "expired"),
+        );
+        if (holder) {
+          add({
+            command: `carried revoke ${holder.proposal} --key NAME`,
+            why: `consumes sequence number ${holder.sequence} (slot ${n}, ${ref(holder)}, ${holder.status}), which ${ref(r)} waits on`,
+          });
+        } else {
+          add({
+            command: `carried cancel ${r.proposal} --key NAME`,
+            why: `${ref(r)} waits on slot ${n}, which no proposal known to the pool holds; cancel it, then draft it again with carried rerun ${r.proposal} --key NAME`,
+          });
+        }
+      }
+    } else if (r.status === "expired") {
+      add({
+        command: `carried revoke ${r.proposal} --key NAME`,
+        why: `consumes sequence number ${r.sequence} of ${ref(r)}, whose time bound has passed`,
+      });
+    }
+  }
   return {
     stuck,
+    actions,
     options: [
       "Consume the abandoned sequence number: propose a revocation (carried revoke) whose only operation uses that number. It needs the account's low threshold, and it frees every proposal waiting behind it.",
       "Or rebuild the waiting proposals: cancel them and propose them again, so they take the numbers that are free now. Nothing is lost but the signatures already collected.",

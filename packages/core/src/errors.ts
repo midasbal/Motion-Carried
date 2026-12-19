@@ -385,6 +385,8 @@ const HOST_ACCOUNT_AUTH_CODE = 5;
 export interface ExplainOptions {
   /** Batch payout contracts of the treasury; codes 1 to 3 raised by one of them are named as batch codes. */
   readonly batchContracts?: readonly string[];
+  /** Smart accounts of the call: the host logs its built-in classic account refusal (code 5) in their frame. */
+  readonly accounts?: readonly string[];
 }
 
 /** Explain an error message from a simulation or a transaction result. */
@@ -423,7 +425,10 @@ export function explainError(text: string, opts: ExplainOptions = {}): Explained
         };
       }
     }
-    if (code === HOST_ACCOUNT_AUTH_CODE && raisedBy === undefined) {
+    if (
+      code === HOST_ACCOUNT_AUTH_CODE &&
+      (raisedBy === undefined || opts.accounts?.includes(raisedBy))
+    ) {
       return {
         kind: "contract",
         code,

@@ -1,5 +1,7 @@
 import { closeSync, openSync } from "node:fs";
 import { ReadStream } from "node:tty";
+import { plain } from "@motion-carried/core";
+import { UsageError } from "./args.js";
 
 /**
  * Everything the commands need from the outside world, so tests can run them without a terminal:
@@ -66,7 +68,7 @@ function askOn(stream: ReadStream, prompt: string, hidden: boolean): Promise<str
 }
 
 /** The controlling terminal: stdin when it is a terminal, otherwise /dev/tty when there is one. */
-export function openTerminal(): Terminal | undefined {
+function openTerminal(): Terminal | undefined {
   if (process.stdin.isTTY) {
     return {
       ask: (prompt, opts) => askOn(process.stdin as ReadStream, prompt, opts?.hidden === true),
@@ -89,7 +91,32 @@ export function openTerminal(): Terminal | undefined {
   };
 }
 
-export function processIo(): Io {
+/**
+ * What reaches a terminal passes through here last, whatever a command printed: control sequences
+ * and invisible direction marks in any text (a label, a memo, a server's error) become visible
+ * escapes. Newlines and tabs stay, because the commands print their own lines; a field that is
+ * data is made one line earlier, by plain() in the renderer. With `json`, standard output is
+ * JSON, so the escape is the JSON one and parses back to the same text.
+ */
+export function plainIo(io: Io, json: boolean): Io {
+  const keep = "\n\t";
+  const terminal = io.terminal;
+  return {
+    out: (t) => io.out(plain(t, { keep, json })),
+    err: (t) => io.err(plain(t, { keep })),
+    terminal: terminal
+      ? { ask: (prompt, opts) => terminal.ask(plain(prompt, { keep }), opts) }
+      : undefined,
+    stdinLine: () => io.stdinLine(),
+  };
+}
+
+/**
+ * The real process. Standard input is read only when it is a pipe or a file: a terminal would echo
+ * a secret key or passphrase as it is typed, so reading one from a terminal is refused (the
+ * prompts for a key and a passphrase use the terminal without echo instead).
+ */
+export function processIo(stdin: AsyncIterable<Buffer> & { isTTY?: boolean } = process.stdin): Io {
   let buffered: string[] | undefined;
   return {
     out: (t) => void process.stdout.write(t),
@@ -97,9 +124,14 @@ export function processIo(): Io {
     terminal: openTerminal(),
     async stdinLine() {
       if (!buffered) {
+        if (stdin.isTTY) {
+          throw new UsageError(
+            "Standard input is a terminal, and what you type there would show on the screen. --key-stdin and --passphrase-stdin read a piped line (for example from a file or a pipe). To type a secret, leave them out: the key and passphrase prompts do not echo.",
+          );
+        }
         const chunks: Buffer[] = [];
         let size = 0;
-        for await (const c of process.stdin as AsyncIterable<Buffer>) {
+        for await (const c of stdin) {
           size += c.length;
           if (size > MAX_STDIN)
             throw new Error("Standard input is larger than any key or passphrase");

@@ -1,11 +1,16 @@
+import { StrKey } from "@stellar/stellar-sdk";
 import { utf8 } from "../bytes.js";
+import { knownVerifierWasm } from "./registry.js";
 import {
   approvalsRequired,
   hasLimit,
   isGovernanceScope,
   type RuleView,
+  requirementText,
   ruleLabel,
+  weightedRequirement,
 } from "./rules.js";
+import { signerId } from "./signers.js";
 
 /** Limits the account contract enforces (OpenZeppelin stellar-accounts, smart_account/mod.rs). */
 export const MAX_RULE_NAME_BYTES = 20;
@@ -30,9 +35,16 @@ export interface Finding {
 export interface LintContext {
   /** The treasury account itself. */
   readonly account: string;
-  /** Contracts that batch payouts, whose rule covers only the batch root call. */
+  /**
+   * Contracts that batch payouts, whose rule covers only the batch root call. A reader of a live
+   * account must pass them (see `liveLintContext`): without them a batch rule looks like a payout
+   * rule with no limit.
+   */
   readonly batchContracts?: readonly string[];
-  /** Current ledger, used to spot rules that have expired. Omit for a template. */
+  /**
+   * Current ledger, used to spot rules that have expired. Omit it only for a template: without it an
+   * expired governance rule counts as active and the account can look sound when it is locked.
+   */
   readonly ledger?: number;
 }
 
@@ -142,12 +154,57 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
           `Rule ${label} has a spending limit but is not tied to one token contract. The limit policy only works on a rule for a single token, and the account refuses to install it here.`,
         );
       }
+      if (p.kind === "weighted-threshold") {
+        const w = weightedRequirement(r);
+        if (w && w.fewestSigners === null) {
+          add(
+            "weighted-unreachable",
+            "error",
+            [r.id],
+            `Rule ${label} needs a total weight of ${w.threshold} but its signers' weights add up to ${w.totalWeight}, so it can never authorize anything.`,
+          );
+        } else if (w) {
+          add("weighted-requirement", "info", [r.id], `Rule ${label} needs ${requirementText(r)}.`);
+        } else {
+          add(
+            "weighted-unread",
+            "warning",
+            [r.id],
+            `Rule ${label} uses a weighted threshold policy whose weights could not be read, so what it needs is not shown.`,
+          );
+        }
+        if (w && w.unweighted > 0) {
+          add(
+            "signer-without-weight",
+            "warning",
+            [r.id],
+            `Rule ${label} has ${w.unweighted} signer${w.unweighted === 1 ? "" : "s"} with no weight in its weighted policy, so ${w.unweighted === 1 ? "that approval counts" : "those approvals count"} for nothing.`,
+          );
+        }
+      }
       if (p.kind === "unknown") {
         add(
           "unknown-policy",
           "warning",
           [r.id],
           `Rule ${label} uses a policy contract this product does not know (${p.address.slice(0, 8)}...), so what it enforces cannot be checked.`,
+        );
+      }
+    }
+    for (const sg of r.signers) {
+      if (sg.kind === "external" && knownVerifierWasm(sg.verifier) === undefined) {
+        add(
+          "unknown-verifier",
+          "warning",
+          [r.id],
+          `Rule ${label} has a signer whose key is checked by the verifier contract ${sg.verifier}, which is not one this product has reviewed. A verifier that always answers yes would make that signer anyone.`,
+        );
+      } else if (sg.kind === "delegated" && StrKey.isValidContract(sg.address)) {
+        add(
+          "contract-delegate",
+          "warning",
+          [r.id],
+          `Rule ${label} has the contract ${sg.address} as a signer (${signerId(sg)}). That contract's own code decides whether an approval counts, and a contract that always agrees would make the signer anyone.`,
         );
       }
     }

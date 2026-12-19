@@ -302,42 +302,112 @@ export function buildStatement(input: StatementInput): Statement {
   };
 }
 
-/**
- * Addresses that appear in the statement only as the sender of dust: they sent tiny incoming
- * transfers and never anything else, and the treasury never sent to them. This is the footprint of
- * address poisoning, where a look-alike of a known address is planted in the history to be copied
- * by mistake. Such an address is never a safe payee.
- */
-export function dustOnlySenders(st: Statement): string[] {
-  const dust = new Set<string>();
-  const other = new Set<string>();
-  for (const a of st.assets) {
-    for (const l of a.lines) {
-      const who = l.movement.counterparty;
-      if (!who) continue;
-      if (l.dust) dust.add(who);
-      else other.add(who);
-    }
-  }
-  return [...dust].filter((x) => !other.has(x)).sort();
+/** How much non-dust a dust sender may have sent in total, per asset, and still be flagged: this many times the dust threshold. */
+export const DUST_SENDER_ALLOWANCE = 10n;
+
+/** One address flagged as a likely poisoning source, and why. */
+export interface DustSuspect {
+  readonly address: string;
+  /** A plain sentence for the person: what this address did in the history. */
+  readonly reason: string;
 }
 
-/** The same finding from raw movements, for callers that have no statement (a payout check). Token decimals other than seven are not known here. */
-export function dustOnlySendersOfMovements(
+interface Flow {
+  readonly who: string | undefined;
+  readonly asset: AssetKey;
+  readonly delta: bigint;
+  /** A tiny incoming transfer, or a row that stands for many of them. */
+  readonly dust: boolean;
+  /** The dust threshold of this asset in base units. */
+  readonly threshold: bigint;
+}
+
+/**
+ * The rule behind both dust-sender checks. A counterparty is flagged when the treasury never paid
+ * it (no movement out to it), it sent at least one dust transfer, and everything else it sent
+ * adds up to no more than ten times the dust threshold in each asset. Dust itself is never
+ * counted against it, so a flood cannot unflag it; one transfer just above the threshold cannot
+ * either (the earlier rule dropped an address at its first non-dust transfer).
+ */
+function dustSuspectsOf(flows: readonly Flow[]): DustSuspect[] {
+  const info = new Map<
+    string,
+    { dust: number; paid: boolean; other: Map<AssetKey, bigint>; threshold: Map<AssetKey, bigint> }
+  >();
+  for (const f of flows) {
+    if (!f.who) continue;
+    const x = info.get(f.who) ?? {
+      dust: 0,
+      paid: false,
+      other: new Map<AssetKey, bigint>(),
+      threshold: new Map<AssetKey, bigint>(),
+    };
+    x.threshold.set(f.asset, f.threshold);
+    if (f.delta < 0n) x.paid = true;
+    else if (f.dust) x.dust++;
+    else x.other.set(f.asset, (x.other.get(f.asset) ?? 0n) + f.delta);
+    info.set(f.who, x);
+  }
+  const out: DustSuspect[] = [];
+  for (const [address, x] of info) {
+    if (x.paid || x.dust === 0) continue;
+    const small = [...x.other].every(
+      ([asset, total]) => total <= DUST_SENDER_ALLOWANCE * (x.threshold.get(asset) ?? 0n),
+    );
+    if (!small) continue;
+    const extra = [...x.other].filter(([, t]) => t > 0n).length;
+    out.push({
+      address,
+      reason: `${x.dust} dust transfer${x.dust === 1 ? "" : "s"}${extra > 0 ? `, and other transfers that add up to no more than ${DUST_SENDER_ALLOWANCE} times the dust threshold in each asset` : ""}`,
+    });
+  }
+  return out.sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
+}
+
+/**
+ * Addresses that look like address poisoning in a statement: they sent dust and little else, and
+ * the treasury never sent to them (see DUST_SENDER_ALLOWANCE). A look-alike of a known address is
+ * planted in the history this way to be copied by mistake. Such an address is never a safe payee.
+ */
+export function dustSendersOfStatement(st: Statement): DustSuspect[] {
+  const flows: Flow[] = [];
+  for (const a of st.assets) {
+    for (const l of a.lines) {
+      flows.push({
+        who: l.movement.counterparty,
+        asset: a.asset,
+        delta: BigInt(l.movement.delta),
+        dust: l.dust,
+        threshold: BigInt(a.dust.threshold),
+      });
+    }
+  }
+  return dustSuspectsOf(flows);
+}
+
+export const dustOnlySenders = (st: Statement): string[] =>
+  dustSendersOfStatement(st).map((d) => d.address);
+
+/**
+ * The same finding from raw movements, for callers that have no statement (a payout check), with
+ * the reason for each address. Token decimals other than seven are not known here.
+ */
+export function dustSendersOfMovements(
   movements: readonly Movement[],
   dustAt: (asset: AssetKey, decimals: number) => bigint = defaultDustAtMost,
-): string[] {
-  const dust = new Set<string>();
-  const other = new Set<string>();
-  for (const m of movements) {
-    if (!m.counterparty) continue;
-    const isDust =
-      m.kind === "transfer" &&
-      m.delta > 0n &&
-      (m.folded !== undefined || m.delta <= dustAt(m.asset, 7));
-    (isDust ? dust : other).add(m.counterparty);
-  }
-  return [...dust].filter((x) => !other.has(x)).sort();
+): DustSuspect[] {
+  return dustSuspectsOf(
+    movements.map((m) => ({
+      who: m.counterparty,
+      asset: m.asset,
+      delta: m.delta,
+      dust:
+        m.kind === "transfer" &&
+        m.delta > 0n &&
+        (m.folded !== undefined || m.delta <= dustAt(m.asset, 7)),
+      threshold: dustAt(m.asset, 7),
+    })),
+  );
 }
 
 function assetOrder(a: AssetKey, b: AssetKey): number {

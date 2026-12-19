@@ -1,7 +1,9 @@
 import {
+  assertPlainText,
   composeClassicPayout,
   createClassicRevocation,
-  createSmartPayout,
+  createSmartPayoutChecked,
+  describeBalanceCheck,
   draftOf,
   highestOpen,
   isClassicChunk,
@@ -12,6 +14,8 @@ import {
   type Proposal,
   payeeLinesOf,
   planClassicChunks,
+  proposalPayments,
+  readContractDecimals,
   signProposer,
   slotCollision,
   smartPayoutOf,
@@ -77,6 +81,18 @@ export const propose: Command = {
   ],
   async run(args, ctx) {
     const o = args.options;
+    if (ctx.offline) {
+      throw new UsageError(
+        "carried propose cannot run with --offline: its checks (the funds, the destination accounts and trustlines, first-time payees, look-alike and dust-sender guards) read the chain and the pool, and a proposal posted without them would skip every one. Run it without --offline. To look at a list without posting, use carried preflight, which also reads the chain.",
+      );
+    }
+    if (o.label !== undefined) {
+      try {
+        assertPlainText(o.label as string, "The label");
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
+    }
     const from = o.from as string | undefined;
     let kind = args.positionals[0];
     let treasury = o.treasury as string | undefined;
@@ -88,7 +104,23 @@ export const propose: Command = {
       const prior = (await ctx.client(true).fetch(from)).proposal;
       kind = prior.kind;
       treasury = prior.treasury;
-      lines = payeeLinesOf(prior, (o.decimals as number | undefined) ?? 7);
+      // The amounts are written at the token's own scale, read from the chain, not at seven places.
+      const priorToken = proposalPayments(prior).find((x) => x.asset.kind === "contract")?.asset;
+      const priorDecimals =
+        priorToken?.kind === "contract"
+          ? await readContractDecimals(
+              ctx.rpc(),
+              ctx.network,
+              TESTNET_READ_SOURCE,
+              priorToken.contract,
+            )
+          : 7;
+      if (priorDecimals === undefined) {
+        throw new UsageError(
+          "The token of that proposal did not report its decimals, so its amounts cannot be written again. Nothing was created.",
+        );
+      }
+      lines = payeeLinesOf(prior, priorDecimals);
       if (lines.length === 0)
         throw new UsageError("That proposal pays nobody, so there is nothing to run again.");
       ctx.io.err(
@@ -109,43 +141,43 @@ export const propose: Command = {
       throw new UsageError("A smart treasury is a C address.");
     if (kind === "classic" && !treasury.startsWith("G"))
       throw new UsageError("A classic treasury is a G address.");
-    const decimals = (o.decimals as number | undefined) ?? 7;
     const batchContract = o["batch-contract"] as string | undefined;
     // One token per smart payout: a mixed list is refused before the chain is asked anything.
-    if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, decimals);
+    if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, 7);
     for (const w of duplicates) ctx.io.err(`NOTE  ${w}\n`);
-    let create = new Set<string>();
-    let reasons: string[] = [];
-    if (!ctx.offline) {
-      const run = await preflightPayout(ctx, {
-        kind,
-        treasury,
-        lines,
-        allowCreate: o["create-accounts"] === true,
-        ...(o.rule !== undefined ? { rule: o.rule as number } : {}),
-        ...(batchContract ? { batchContract } : {}),
-        decimals,
-        ...(o["payees-dir"] ? { payeesDir: o["payees-dir"] as string } : {}),
-        ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
-      });
-      ctx.io.err(`${run.text}\n`);
-      if (!run.report.ok) {
-        throw new Error(
-          `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"}: nothing was created. Fix or remove them and run the same command again.`,
-        );
-      }
-      create = new Set(run.report.create);
-      reasons = run.report.payees.filter((x) => x.severity === "critical").map((x) => x.message);
-    } else {
-      ctx.io.err("Offline: the payout is not checked against the chain.\n");
+    const run = await preflightPayout(ctx, {
+      kind,
+      treasury,
+      lines,
+      allowCreate: o["create-accounts"] === true,
+      ...(o.rule !== undefined ? { rule: o.rule as number } : {}),
+      ...(batchContract ? { batchContract } : {}),
+      ...(o.decimals !== undefined ? { decimals: o.decimals as number } : {}),
+      ...(o["payees-dir"] ? { payeesDir: o["payees-dir"] as string } : {}),
+      ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
+    });
+    ctx.io.err(`${run.text}\n`);
+    if (!run.report.ok) {
+      throw new Error(
+        `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"}: nothing was created. Fix or remove them and run the same command again.`,
+      );
     }
+    // The amounts are read with the token's own decimals, as the chain reports them.
+    const decimals = run.decimals;
+    const create = new Set(run.report.create);
+    const reasons: string[] = run.report.payees
+      .filter((x) => x.severity === "critical")
+      .map((x) => x.message);
+    const firstPayees = [
+      ...new Set(run.report.payees.filter((x) => x.code === "first-payment").map((x) => x.address)),
+    ];
     const signer = await loadSigner(o, ctx.network, ctx.io);
     const kp = signer.keypair;
     const now = ctx.now();
     let p: Proposal;
     if (kind === "smart") {
       const smart = smartPayoutOf(lines, ctx.network.passphrase, decimals);
-      p = await createSmartPayout(ctx.rpc(), ctx.network, {
+      const drafted = await createSmartPayoutChecked(ctx.rpc(), ctx.network, {
         account: treasury,
         creator: kp.publicKey(),
         sourceAccount: TESTNET_READ_SOURCE,
@@ -165,6 +197,8 @@ export const propose: Command = {
         units: NATIVE_UNITS,
         ...(o.label ? { label: o.label as string } : {}),
       });
+      p = drafted.proposal;
+      for (const l of describeBalanceCheck(drafted.balances)) ctx.io.err(`${l}\n`);
     } else {
       const acct = await loadClassicAccount(ctx.horizon(), treasury);
       const open = await openSlots(ctx, treasury);
@@ -208,6 +242,7 @@ export const propose: Command = {
         verb: "propose",
         question: `Post this proposal to the pool as ${kp.publicKey()}?`,
         ...(reasons.length > 0 ? { reasons } : {}),
+        ...(firstPayees.length > 0 ? { firstPayees } : {}),
       },
       o,
     );

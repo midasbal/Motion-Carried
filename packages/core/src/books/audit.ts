@@ -2,8 +2,8 @@ import { sha256 } from "../accounts/digest.js";
 import { toHex, utf8 } from "../bytes.js";
 import { type ProposalBundle, parseBundle } from "../pool/bundle.js";
 import { canonicalJson } from "../proposals/canonical.js";
-import type { Proposal } from "../proposals/model.js";
 import {
+  type AuthorityEvent,
   type AuthoritySigner,
   classicProvenance,
   type Provenance,
@@ -231,32 +231,31 @@ const sumMap = (ms: readonly Movement[]): Map<string, bigint> => {
   return out;
 };
 
-/**
- * Check a pack against the chain and say, check by check, what still holds and what can no longer
- * be checked. Nothing here trusts the pack's own proof text: the arithmetic is redone, the
- * movements are read again, the approvers are recovered again from the transactions, and the
- * balance is read now and shown to follow from the pack's closing balance and what happened since.
- */
-export async function verifyAuditPack(
-  pack: AuditPack,
-  deps: AuditDeps,
-): Promise<AuditVerification> {
-  const checks: AuditCheck[] = [];
-  const add = (id: string, status: CheckStatus, text: string): void => {
-    checks.push({ id, status, text });
-  };
-  const st = pack.statement;
+type Add = (id: string, status: CheckStatus, text: string) => void;
 
+/** What reading the treasury's movements again from the chain gave. */
+interface Fresh {
+  readonly movements: readonly Movement[];
+  readonly through: number;
+  /** The first ledger the read covers (older movements cannot be compared). */
+  readonly from: number;
+  readonly authority: readonly AuthorityEvent[];
+}
+
+function checkDigest(pack: AuditPack, add: Add): void {
   const { digest, ...rest } = pack;
+  const same = digestOf(rest as AuditBody) === digest;
   add(
     "pack-unchanged",
-    digestOf(rest as AuditBody) === digest ? "holds" : "failed",
-    digestOf(rest as AuditBody) === digest
+    same ? "holds" : "failed",
+    same
       ? "The file is internally consistent: its digest matches its content. This shows no part was changed on its own; it is not a signature, and anyone can make a file that matches its own digest."
       : "The file's content does not match its digest: part of it was changed after it was made.",
   );
+}
 
-  // Arithmetic: every running balance and every total follows from the opening and the movements.
+/** Every running balance and every total follows from the opening and the movements. */
+function checkArithmetic(st: Statement, add: Add): void {
   let arithmetic = true;
   const why: string[] = [];
   for (const a of st.assets) {
@@ -285,9 +284,10 @@ export async function verifyAuditPack(
       ? "Every running balance and closing balance follows from the opening balance and the movements in the pack."
       : `The pack's own arithmetic is wrong: ${why.join("; ")}.`,
   );
+}
 
-  // Every field of the statement is derived again from the movements, the opening and the balances
-  // the pack itself records, with the same rules that made it, and compared with what the pack says.
+/** Every field of the statement is derived again from the pack's own data and compared. */
+function checkRederived(st: Statement, add: Add): void {
   const rebuilt = rebuild(st);
   add(
     "rederived",
@@ -298,16 +298,18 @@ export async function verifyAuditPack(
         ? "Building the statement again from the pack's movements, opening and recorded balances gives the same totals, dust, running balances, proof results and verdict."
         : `Building the statement again gives different results from the pack's: ${rebuilt.slice(0, 6).join("; ")}.`,
   );
+}
 
-  // Proposals: each bundle verifies on its own (id, digests, every approval), and its transactions match the pack.
-  const verified: Proposal[] = [];
-  let badProposals = 0;
+/** Each proposal bundle verifies on its own: id, digests and every approval are recomputed. */
+async function checkProposals(pack: AuditPack, add: Add): Promise<void> {
+  let verified = 0;
+  let bad = 0;
   for (const b of pack.proposals) {
     try {
-      const v = await parseBundle(canonicalJson(b));
-      verified.push(v.proposal);
+      await parseBundle(canonicalJson(b));
+      verified += 1;
     } catch (e) {
-      badProposals += 1;
+      bad += 1;
       add(
         "proposal",
         "failed",
@@ -315,52 +317,212 @@ export async function verifyAuditPack(
       );
     }
   }
-  if (pack.proposals.length > 0 && badProposals === 0) {
+  if (pack.proposals.length === 0) add("proposals", "cannot-check", "The pack holds no proposals.");
+  else if (bad === 0) {
     add(
       "proposals",
       "holds",
-      `${verified.length} proposal${verified.length === 1 ? "" : "s"} in the pack verify on their own: ids, digests and every approval were recomputed.`,
+      `${verified} proposal${verified === 1 ? "" : "s"} in the pack verify on their own: ids, digests and every approval were recomputed.`,
     );
-  } else if (pack.proposals.length === 0) {
-    add("proposals", "cannot-check", "The pack holds no proposals.");
   }
+}
 
-  // Movements and the balance now.
-  const movementsInPack: Movement[] = st.assets.flatMap((a) =>
+/** Read the treasury's movements again; undefined when a smart treasury has no RPC to read from. */
+async function readFresh(st: Statement, deps: AuditDeps): Promise<Fresh | undefined> {
+  if (st.kind === "classic") {
+    const scan = await scanClassicAccount(deps.horizon, st.treasury);
+    return {
+      movements: scan.movements,
+      through: scan.throughLedger,
+      from: 0,
+      authority: scan.authority,
+    };
+  }
+  if (!deps.rpc) return undefined;
+  const scan = await scanTreasuryEvents(
+    deps.rpc,
+    st.treasury,
+    deps.passphrase,
+    st.coverage.fromLedger,
+  );
+  return {
+    movements: scan.movements,
+    through: scan.throughLedger,
+    from: scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : st.coverage.fromLedger,
+    authority: [],
+  };
+}
+
+/** The pack's movements are exactly the chain's, for the part of the history the chain still shows. */
+function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): void {
+  const inPackList: Movement[] = st.assets.flatMap((a) =>
     a.lines.map((l) => movementFromJson(l.movement as MovementJson)),
   );
+  const lo = st.opening.ledger;
+  const key = (m: Movement): string => `${m.id}|${m.asset}|${m.delta}`;
+  const inPack = new Map(inPackList.map((m) => [key(m), m]));
+  const onChain = new Map(
+    fresh.movements
+      .filter((m) => m.ledger > lo && m.ledger <= asOf && m.ledger >= fresh.from)
+      .map((m) => [key(m), m]),
+  );
+  const checkable = [...inPack.values()].filter((m) => m.ledger >= fresh.from);
+  const older = inPackList.length - checkable.length;
+  const absent = checkable.filter((m) => !onChain.has(key(m)));
+  const extra = [...onChain.values()].filter((m) => !inPack.has(key(m)));
+  if (absent.length === 0 && extra.length === 0) {
+    add(
+      "movements",
+      "holds",
+      `${checkable.length} movement${checkable.length === 1 ? "" : "s"} were read again from the chain and are exactly the ones in the pack.`,
+    );
+  } else {
+    add(
+      "movements",
+      "failed",
+      `${absent.length} movement${absent.length === 1 ? " in the pack is" : "s in the pack are"} not on the chain and ${extra.length} on the chain ${extra.length === 1 ? "is" : "are"} not in the pack.`,
+    );
+  }
+  if (older > 0) {
+    add(
+      "movements-older",
+      "cannot-check",
+      `${older} movement${older === 1 ? "" : "s"} are older than the RPC keeps (it begins at ledger ${fresh.from}); they are covered by the pack's arithmetic and signed proposals only.`,
+    );
+  }
+}
+
+/** The balance now follows from the pack's closing balance plus what happened after it. */
+async function checkBalanceNow(
+  st: Statement,
+  fresh: Fresh,
+  asOf: number,
+  deps: AuditDeps,
+  add: Add,
+): Promise<void> {
+  const closing = new Map(st.assets.map((a) => [a.asset, BigInt(a.closing)]));
+  const delta = sumMap(fresh.movements.filter((m) => m.ledger > asOf));
+  const assets = [...new Set([...closing.keys(), ...delta.keys()])];
+  let now: { balances: readonly ChainBalance[]; ledger: number } | undefined;
+  if (st.kind === "classic") now = await readClassicBalances(deps.horizon, st.treasury);
+  else if (deps.rpc) {
+    const r = await readSmartBalances(deps.rpc, deps.passphrase, st.treasury, assets);
+    now = { balances: r.balances, ledger: Math.max(...r.balances.map((b) => b.ledger)) };
+  }
+  if (!now) {
+    add("balance-now", "cannot-check", "The balance now could not be read.");
+    return;
+  }
+  if (fresh.through < now.ledger) {
+    add(
+      "balance-now",
+      "cannot-check",
+      `The chain's balance was read at ledger ${now.ledger} but movements are known through ${fresh.through}; try again.`,
+    );
+    return;
+  }
+  const bad: string[] = [];
+  for (const b of now.balances) {
+    if (b.error) continue;
+    const upto = fresh.movements
+      .filter((m) => m.ledger > asOf && m.ledger <= b.ledger && m.asset === b.asset)
+      .reduce((n, m) => n + m.delta, 0n);
+    const expected = (closing.get(b.asset) ?? 0n) + upto;
+    if (expected.toString() !== b.balance)
+      bad.push(`${b.asset}: expected ${expected}, chain ${b.balance}`);
+  }
+  add(
+    "balance-now",
+    bad.length === 0 ? "holds" : "failed",
+    bad.length === 0
+      ? `The balance on the chain at ledger ${now.ledger} equals the pack's closing balance (ledger ${asOf}) plus every movement since.`
+      : `The balance now does not follow from the pack: ${bad.join("; ")}.`,
+  );
+}
+
+/** The approvers are recovered again from the transactions and compared. */
+async function checkProvenance(
+  pack: AuditPack,
+  fresh: Fresh,
+  deps: AuditDeps,
+  add: Add,
+): Promise<void> {
+  const st = pack.statement;
+  if (pack.provenance.length === 0) {
+    add("provenance", "cannot-check", "The pack names no approvers.");
+    return;
+  }
+  let failed = 0;
+  let checked = 0;
+  for (const p of pack.provenance) {
+    try {
+      const tx = await deps.horizon.get<{ envelope_xdr: string; paging_token: string }>(
+        `/transactions/${p.txHash}`,
+      );
+      const again =
+        p.kind === "smart"
+          ? smartProvenance(tx.envelope_xdr, deps.passphrase, p.txHash, st.treasury, deps.verifiers)
+          : classicProvenance(
+              tx.envelope_xdr,
+              deps.passphrase,
+              p.txHash,
+              signersAtTx(st.treasury, fresh.authority, tx.paging_token),
+            );
+      checked += 1;
+      const names = (xs: readonly { signer: string }[]): string =>
+        xs
+          .map((x) => x.signer)
+          .sort()
+          .join(",");
+      if (names(again.approvers) !== names(p.approvers)) failed += 1;
+    } catch {
+      // A transaction Horizon cannot return is counted as not checked below.
+    }
+  }
+  if (failed > 0) {
+    add(
+      "provenance",
+      "failed",
+      `${failed} of ${checked} transactions have different approvers on the chain than in the pack.`,
+    );
+  } else if (checked === pack.provenance.length) {
+    add(
+      "provenance",
+      "holds",
+      `The approvers of ${checked} transaction${checked === 1 ? "" : "s"} were recovered again from the chain and match.`,
+    );
+  } else {
+    add(
+      "provenance",
+      "cannot-check",
+      `${checked} of ${pack.provenance.length} transactions could be read again.`,
+    );
+  }
+}
+
+/**
+ * Check a pack against the chain and say, check by check, what still holds and what can no longer
+ * be checked. Nothing here trusts the pack's own proof text: the arithmetic is redone, the
+ * statement is built again from the pack's own data, the movements are read again, the approvers
+ * are recovered again from the transactions, and the balance is read now and shown to follow from
+ * the pack's closing balance and what happened since.
+ */
+export async function verifyAuditPack(
+  pack: AuditPack,
+  deps: AuditDeps,
+): Promise<AuditVerification> {
+  const checks: AuditCheck[] = [];
+  const add: Add = (id, status, text) => {
+    checks.push({ id, status, text });
+  };
+  const st = pack.statement;
+  checkDigest(pack, add);
+  checkArithmetic(st, add);
+  checkRederived(st, add);
+  await checkProposals(pack, add);
   const asOf = Math.max(0, ...st.assets.map((a) => a.proof.chain?.ledger ?? 0));
-  const target = { treasury: st.treasury };
   try {
-    const fresh =
-      st.kind === "classic"
-        ? await (async () => {
-            const scan = await scanClassicAccount(deps.horizon, target.treasury);
-            return {
-              movements: scan.movements,
-              through: scan.throughLedger,
-              from: 0,
-              gaps: scan.gaps,
-              authority: scan.authority,
-            };
-          })()
-        : deps.rpc
-          ? await (async () => {
-              const scan = await scanTreasuryEvents(
-                deps.rpc as JsonRpc,
-                target.treasury,
-                deps.passphrase,
-                st.coverage.fromLedger,
-              );
-              return {
-                movements: scan.movements,
-                through: scan.throughLedger,
-                from: scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : st.coverage.fromLedger,
-                gaps: scan.gaps,
-                authority: [],
-              };
-            })()
-          : undefined;
+    const fresh = await readFresh(st, deps);
     if (!fresh) {
       add(
         "movements",
@@ -368,142 +530,9 @@ export async function verifyAuditPack(
         "No Soroban RPC was given, so a smart treasury's movements could not be read again.",
       );
     } else {
-      const lo = st.opening.ledger;
-      const key = (m: Movement): string => `${m.id}|${m.asset}|${m.delta}`;
-      const inPack = new Map(movementsInPack.map((m) => [key(m), m]));
-      const onChain = new Map(
-        fresh.movements
-          .filter((m) => m.ledger > lo && m.ledger <= asOf && m.ledger >= fresh.from)
-          .map((m) => [key(m), m]),
-      );
-      const checkable = [...inPack.values()].filter((m) => m.ledger >= fresh.from);
-      const older = movementsInPack.length - checkable.length;
-      const absent = checkable.filter((m) => !onChain.has(key(m)));
-      const extra = [...onChain.values()].filter((m) => !inPack.has(key(m)));
-      if (absent.length === 0 && extra.length === 0) {
-        add(
-          "movements",
-          "holds",
-          `${checkable.length} movement${checkable.length === 1 ? "" : "s"} were read again from the chain and are exactly the ones in the pack.`,
-        );
-      } else {
-        add(
-          "movements",
-          "failed",
-          `${absent.length} movement${absent.length === 1 ? " in the pack is" : "s in the pack are"} not on the chain and ${extra.length} on the chain ${extra.length === 1 ? "is" : "are"} not in the pack.`,
-        );
-      }
-      if (older > 0) {
-        add(
-          "movements-older",
-          "cannot-check",
-          `${older} movement${older === 1 ? "" : "s"} are older than the RPC keeps (it begins at ledger ${fresh.from}); they are covered by the pack's arithmetic and signed proposals only.`,
-        );
-      }
-
-      // The balance now follows from the pack's closing balance plus what happened after it.
-      const after = fresh.movements.filter((m) => m.ledger > asOf);
-      const closing = new Map(st.assets.map((a) => [a.asset, BigInt(a.closing)]));
-      const delta = sumMap(after);
-      const assets = [...new Set([...closing.keys(), ...delta.keys()])];
-      const now =
-        st.kind === "classic"
-          ? await readClassicBalances(deps.horizon, target.treasury)
-          : deps.rpc
-            ? await readSmartBalances(deps.rpc, deps.passphrase, target.treasury, assets).then(
-                (r) => ({
-                  balances: r.balances,
-                  ledger: Math.max(...r.balances.map((b) => b.ledger)),
-                }),
-              )
-            : undefined;
-      if (!now) {
-        add("balance-now", "cannot-check", "The balance now could not be read.");
-      } else if (fresh.through < now.ledger) {
-        add(
-          "balance-now",
-          "cannot-check",
-          `The chain's balance was read at ledger ${now.ledger} but movements are known through ${fresh.through}; try again.`,
-        );
-      } else {
-        const bad: string[] = [];
-        for (const b of now.balances) {
-          if (b.error) continue;
-          const upto = fresh.movements
-            .filter((m) => m.ledger > asOf && m.ledger <= b.ledger && m.asset === b.asset)
-            .reduce((n, m) => n + m.delta, 0n);
-          const expected = (closing.get(b.asset) ?? 0n) + upto;
-          if (expected.toString() !== b.balance)
-            bad.push(`${b.asset}: expected ${expected}, chain ${b.balance}`);
-        }
-        add(
-          "balance-now",
-          bad.length === 0 ? "holds" : "failed",
-          bad.length === 0
-            ? `The balance on the chain at ledger ${now.ledger} equals the pack's closing balance (ledger ${asOf}) plus every movement since.`
-            : `The balance now does not follow from the pack: ${bad.join("; ")}.`,
-        );
-      }
-
-      // Approvers: recover them again from the transactions.
-      let provFailed = 0;
-      let provChecked = 0;
-      const authority = fresh.authority;
-      for (const p of pack.provenance) {
-        try {
-          const tx = await deps.horizon.get<{ envelope_xdr: string; paging_token: string }>(
-            `/transactions/${p.txHash}`,
-          );
-          const again =
-            p.kind === "smart"
-              ? smartProvenance(
-                  tx.envelope_xdr,
-                  deps.passphrase,
-                  p.txHash,
-                  st.treasury,
-                  deps.verifiers,
-                )
-              : classicProvenance(
-                  tx.envelope_xdr,
-                  deps.passphrase,
-                  p.txHash,
-                  signersAtTx(st.treasury, authority, tx.paging_token),
-                );
-          provChecked += 1;
-          const a = again.approvers
-            .map((x) => x.signer)
-            .sort()
-            .join(",");
-          const b = p.approvers
-            .map((x) => x.signer)
-            .sort()
-            .join(",");
-          if (a !== b) provFailed += 1;
-        } catch {
-          // A transaction Horizon cannot return is counted as not checked below.
-        }
-      }
-      if (pack.provenance.length === 0) {
-        add("provenance", "cannot-check", "The pack names no approvers.");
-      } else if (provFailed > 0) {
-        add(
-          "provenance",
-          "failed",
-          `${provFailed} of ${provChecked} transactions have different approvers on the chain than in the pack.`,
-        );
-      } else if (provChecked === pack.provenance.length) {
-        add(
-          "provenance",
-          "holds",
-          `The approvers of ${provChecked} transaction${provChecked === 1 ? "" : "s"} were recovered again from the chain and match.`,
-        );
-      } else {
-        add(
-          "provenance",
-          "cannot-check",
-          `${provChecked} of ${pack.provenance.length} transactions could be read again.`,
-        );
-      }
+      checkMovements(st, fresh, asOf, add);
+      await checkBalanceNow(st, fresh, asOf, deps, add);
+      await checkProvenance(pack, fresh, deps, add);
     }
   } catch (e) {
     add(
@@ -586,7 +615,7 @@ function rebuild(st: Statement): string[] | undefined {
 
 function signersAtTx(
   treasury: string,
-  authority: readonly import("./provenance.js").AuthorityEvent[],
+  authority: readonly AuthorityEvent[],
   pagingToken: string,
 ): AuthoritySigner[] {
   return signersBefore(treasury, authority, BigInt(pagingToken));

@@ -62,6 +62,11 @@ export interface ChainFacts {
   readonly contractBalances: ReadonlyMap<string, { readonly authorized: boolean } | null>;
   /** Balance of the treasury in each smart token, by token contract; read with the token's own `balance`. */
   readonly tokenBalances: ReadonlyMap<string, bigint>;
+  /**
+   * Decimals of every token contract named in the payout, read from the token itself (`decimals()`);
+   * seven for a Stellar Asset Contract. A token that did not answer has no entry.
+   */
+  readonly decimals: ReadonlyMap<string, number>;
 }
 
 export const trustKey = (g: string, a: PayeeAsset): string => `${g}|${assetKey(a)}`;
@@ -136,6 +141,23 @@ async function readKeys(server: rpc.Server, keys: readonly xdr.LedgerKey[]) {
   return { entries: out, ledger };
 }
 
+/** The decimals a token contract reports, or undefined when it does not answer with a sensible number. */
+export async function readContractDecimals(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  token: string,
+): Promise<number | undefined> {
+  try {
+    const d = Number(
+      scValToNative(await readContract(server, network, source, token, "decimals", [])),
+    );
+    return Number.isInteger(d) && d >= 0 && d <= 38 ? d : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface FactsRequest {
   readonly lines: readonly PayeeLine[];
   /** The treasury: its own account (classic) is read too. */
@@ -190,6 +212,17 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
       }
     }
   }
+  // The scale an amount is read with: a Stellar Asset Contract has seven decimals; any other token says its own.
+  const decimals = new Map<string, number>();
+  for (const c of tokenContracts) {
+    if (tokenAssets.has(c)) {
+      decimals.set(c, 7);
+      continue;
+    }
+    const d = await readContractDecimals(server, req.network, req.source, c);
+    // A token that does not answer has no entry: the preflight then refuses amounts in it, because the scale is unknown.
+    if (d !== undefined) decimals.set(c, d);
+  }
   for (const a of tokenAssets.values()) assets.set(assetKey(a), a);
   // An issuer's flags decide whether a contract holder needs the issuer's authorization.
   for (const a of assets.values()) if (a.kind === "issued") gAddresses.add(a.issuer);
@@ -226,7 +259,14 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
   for (const c of cAddresses) add(`c|${c}`, new Contract(c).getFootprint());
   // A contract holder's balance in a Stellar Asset Contract: it decides whether an issuer that requires authorization has approved it.
   const sacTokens = new Set<string>([...tokenAssets.keys()]);
-  for (const c of cAddresses) for (const t of sacTokens) add(`b|${c}|${t}`, balanceKey(t, c));
+  for (const a of assets.values()) {
+    if (a.kind === "issued")
+      sacTokens.add((sdkAsset(a) as Asset).contractId(req.network.passphrase));
+  }
+  // The smart treasury's own balance entry too: an issuer that froze it makes every transfer fail.
+  const holders = new Set<string>(cAddresses);
+  if (req.kind === "smart") holders.add(req.treasury);
+  for (const c of holders) for (const t of sacTokens) add(`b|${c}|${t}`, balanceKey(t, c));
 
   const { entries, ledger } = await readKeys(server, keys);
   const found = new Map<string, Loose>();
@@ -290,5 +330,6 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
     tokenAssets,
     contractBalances,
     tokenBalances,
+    decimals,
   };
 }

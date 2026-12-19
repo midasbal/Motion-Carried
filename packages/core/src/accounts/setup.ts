@@ -4,9 +4,10 @@ import type { NetworkConfig } from "../network.js";
 import { u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { Approval } from "./approvals.js";
-import { deploySmartAccount, policiesMap } from "./deploy.js";
+import { deploySmartAccount, policiesMap, reliedOn } from "./deploy.js";
 import { prepareExecution, submitExecution } from "./execute.js";
 import { errorsOf, type Finding, lintRules } from "./linter.js";
+import { assertPinned, chainReader, type WasmHashReader } from "./pins.js";
 import { draftSmartProposal, type SmartProposal } from "./proposal.js";
 import {
   approvalsRequired,
@@ -24,6 +25,7 @@ import {
   type RuleSpec,
   TESTNET_POLICIES,
   type TemplateParams,
+  THIS_ACCOUNT,
   templateRules,
 } from "./template.js";
 
@@ -197,6 +199,8 @@ export interface SetupParams {
   readonly deployer: Keypair;
   readonly approve: Approver;
   readonly wasmHash?: string;
+  /** Reads the code of the contracts the treasury relies on; the default asks the network. */
+  readonly readWasmHashes?: WasmHashReader;
   readonly onStep?: (step: SetupStep) => void;
   /**
    * Called as soon as the account exists, with the ledger its books begin at, so the caller can
@@ -212,7 +216,9 @@ export interface SetupParams {
 }
 
 /**
- * Create a treasury in the safe shape and leave it with no Default rule.
+ * Create a treasury in the safe shape and leave it with no Default rule. Before anything is sent
+ * it checks that every policy, verifier and the batch contract runs the pinned code, and refuses
+ * otherwise.
  *
  * Order, and why it cannot lock the account:
  *  1. Deploy. The constructor makes rule 0 (the bootstrap rule) with the governance
@@ -241,13 +247,25 @@ export async function setupSafeTreasury(
     params.onStep?.(s);
   };
   const payer = params.deployer.publicKey();
+  const read = params.readWasmHashes ?? chainReader(server);
 
   const bootstrap = bootstrapRule(params.template);
+  const trusted = [
+    ...reliedOn(params.template.signers, [
+      ...bootstrap.policies,
+      ...templateRules(params.template, THIS_ACCOUNT).flatMap((r) => policyInstalls(r, directory)),
+    ]),
+    ...(params.template.batchContract
+      ? [{ address: params.template.batchContract, role: "batch" as const }]
+      : []),
+  ];
+  await assertPinned(read, trusted);
   const startLedger = (await server.getLatestLedger()).sequence;
   const deployed = await deploySmartAccount(server, network, params.deployer, {
     wasmHash: params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash,
     signers: bootstrap.signers,
     policies: bootstrap.policies,
+    readWasmHashes: read,
   });
   const account = deployed.account;
   note({
@@ -283,7 +301,10 @@ export async function setupSafeTreasury(
       sourceAccount: payer,
     });
     const approvals = await params.approve(proposal, purpose);
-    const ready = await prepareExecution(server, proposal, approvals, { payer });
+    const ready = await prepareExecution(server, proposal, approvals, {
+      payer,
+      readWasmHashes: read,
+    });
     const out = await submitExecution(server, ready, params.deployer);
     if (out.status !== "SUCCESS") throw new Error(`${purpose} failed on chain (${out.hash})`);
     return out;
@@ -314,9 +335,9 @@ export async function setupSafeTreasury(
       note({ step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
     }
 
-    const read = (): Promise<RuleView[]> =>
+    const readRules = (): Promise<RuleView[]> =>
       readAccountRules(server, network, directory, account, payer);
-    const afterAdd = await read();
+    const afterAdd = await readRules();
     const problems = diffRules(afterAdd, intended, directory);
     if (problems.length > 0) {
       throw new Error(
@@ -355,10 +376,11 @@ export async function setupSafeTreasury(
     bootstrapRemoved = true;
     note({ step: "remove bootstrap rule 0 under the governance rule", txHash: removed.hash });
 
-    const finalRules = await read();
+    const finalRules = await readRules();
     const findings = lintRules(finalRules, {
       account,
       batchContracts: params.template.batchContract ? [params.template.batchContract] : [],
+      ledger: (await server.getLatestLedger()).sequence,
     });
     const bad = errorsOf(findings);
     if (bad.length > 0)

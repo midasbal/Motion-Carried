@@ -1,4 +1,5 @@
 import { type Memo, Operation, type rpc, type xdr } from "@stellar/stellar-sdk";
+import type { BalanceCheckSummary } from "../accounts/balances.js";
 import { crossCheckDigest } from "../accounts/digest.js";
 import {
   batchRuleIds,
@@ -26,6 +27,7 @@ import {
   buildClassicProposal,
   type ClassicProposal,
   DEFAULT_CLASSIC_LIFETIME_SECONDS,
+  MAX_CLASSIC_LIFETIME_SECONDS,
   MAX_CLASSIC_OPERATIONS,
 } from "../classic/proposal.js";
 import type { NetworkConfig } from "../network.js";
@@ -63,6 +65,22 @@ export async function createSmartProposal(
   network: NetworkConfig,
   p: SmartCreateParams,
 ): Promise<Proposal> {
+  return (await createSmartProposalChecked(server, network, p)).proposal;
+}
+
+/** A drafted proposal and what the balance layer did while drafting it, to print beside the confirm screen. */
+export interface CheckedProposal {
+  readonly proposal: Proposal;
+  /** Over every chunk: tokens compared by balance, tokens checked by events only, and whether the RPC gave no state changes. */
+  readonly balances: BalanceCheckSummary;
+}
+
+/** createSmartProposal, also returning the balance-check result (see describeBalanceCheck). */
+export async function createSmartProposalChecked(
+  server: rpc.Server,
+  network: NetworkConfig,
+  p: SmartCreateParams,
+): Promise<CheckedProposal> {
   if (p.calls.length === 0) throw new Error("A proposal needs at least one call");
   if (p.ruleIds.length !== p.calls.length) {
     throw new Error("Give one rule id entry for each call");
@@ -70,6 +88,9 @@ export async function createSmartProposal(
   const wasmHash = await fetchContractWasmHash(server, p.account);
   requireSupportedWasm(wasmHash);
   const chunks = [];
+  const checked = new Set<string>();
+  const eventsOnly = new Set<string>();
+  let unavailable = false;
   for (let i = 0; i < p.calls.length; i++) {
     const draft = await draftSmartProposal(server, network, {
       account: p.account,
@@ -81,6 +102,9 @@ export async function createSmartProposal(
       ...(p.expiryAheadLedgers === undefined ? {} : { expiryAheadLedgers: p.expiryAheadLedgers }),
     });
     const s = draft.proposal;
+    for (const t of draft.balances?.checked ?? []) checked.add(t);
+    for (const t of draft.balances?.eventsOnly ?? []) eventsOnly.add(t);
+    if (draft.balances?.unavailable) unavailable = true;
     const cross = await crossCheckDigest(server, network.passphrase, {
       account: p.account,
       ruleIds: s.ruleIds,
@@ -105,7 +129,7 @@ export async function createSmartProposal(
     (x) => x.fit.fitsFromLedger === null || x.fit.fitsFromLedger > expiry,
   );
   if (problems.length > 0) throw new PayoutRefused(problems.map((x) => x.fit.message));
-  return newProposal({
+  const proposal = newProposal({
     kind: "smart",
     network: network.name,
     creator: p.creator,
@@ -114,6 +138,10 @@ export async function createSmartProposal(
     ...(p.label === undefined ? {} : { label: p.label }),
     headroom: check.records,
   });
+  return {
+    proposal,
+    balances: { checked: [...checked], eventsOnly: [...eventsOnly], unavailable },
+  };
 }
 
 export interface SmartPayoutParams {
@@ -140,6 +168,15 @@ export async function createSmartPayout(
   network: NetworkConfig,
   p: SmartPayoutParams,
 ): Promise<Proposal> {
+  return (await createSmartPayoutChecked(server, network, p)).proposal;
+}
+
+/** createSmartPayout, also returning the balance-check result (see describeBalanceCheck). */
+export async function createSmartPayoutChecked(
+  server: rpc.Server,
+  network: NetworkConfig,
+  p: SmartPayoutParams,
+): Promise<CheckedProposal> {
   const check = checkRecipients(
     { account: p.account, token: p.token, batchContracts: p.batch ? [p.batch.contract] : [] },
     p.lines,
@@ -161,7 +198,7 @@ export async function createSmartPayout(
     calls = p.lines.map((l) => transferCall(p.token, p.account, l));
     ruleIds = p.lines.map(() => p.payoutRuleId);
   }
-  return createSmartProposal(server, network, {
+  return createSmartProposalChecked(server, network, {
     account: p.account,
     creator: p.creator,
     sourceAccount: p.sourceAccount,
@@ -187,8 +224,10 @@ export interface ClassicCreateParams {
   readonly network: "testnet" | "mainnet";
   /** Unix seconds. */
   readonly now: number;
-  /** How long the signed transaction stays valid. Defaults to 72 hours. */
+  /** How long the signed transaction stays valid. Defaults to 72 hours; at most 30 days. */
   readonly lifetimeSeconds?: number;
+  /** Stroops per operation the transaction offers (see chooseBaseFee). Defaults to the network minimum, 100. */
+  readonly baseFee?: string;
   readonly memo?: Memo;
   /** A memo for each group (a transaction has one memo, so payees with different memos are in different groups). Wins over `memo`. */
   readonly memos?: readonly (Memo | undefined)[];
@@ -200,7 +239,13 @@ const memoFor = (p: ClassicCreateParams, k: number): Memo | undefined =>
 
 /** Build a classic proposal: one transaction per group, on consecutive sequence numbers. */
 export function createClassicProposal(p: ClassicCreateParams): Proposal {
-  const maxTime = p.now + (p.lifetimeSeconds ?? DEFAULT_CLASSIC_LIFETIME_SECONDS);
+  const lifetime = p.lifetimeSeconds ?? DEFAULT_CLASSIC_LIFETIME_SECONDS;
+  if (!(lifetime > 0) || lifetime > MAX_CLASSIC_LIFETIME_SECONDS) {
+    throw new Error(
+      `A classic proposal stays valid for at most ${MAX_CLASSIC_LIFETIME_SECONDS / 86400} days: anyone who holds the signed pieces can submit them until then.`,
+    );
+  }
+  const maxTime = p.now + lifetime;
   const chunks = p.groups.map((ops, k) =>
     buildClassicProposal({
       account: p.account,
@@ -209,6 +254,7 @@ export function createClassicProposal(p: ClassicCreateParams): Proposal {
       networkPassphrase: p.networkPassphrase,
       minTime: 0,
       maxTime,
+      ...(p.baseFee === undefined ? {} : { baseFee: p.baseFee }),
       ...(memoFor(p, k) === undefined ? {} : { memo: memoFor(p, k) as Memo }),
     }),
   );

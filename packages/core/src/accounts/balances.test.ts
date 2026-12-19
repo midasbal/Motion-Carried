@@ -12,6 +12,8 @@ import {
 import {
   type BalanceChange,
   balanceChangesOf,
+  checkSimulatedBalances,
+  describeBalanceCheck,
   reconcileBalances,
   type StateChangeLike,
 } from "./balances.js";
@@ -152,4 +154,36 @@ test("a token that is not a Stellar Asset Contract is checked by its events only
   assert.equal(r.ok, true);
   assert.deepEqual(r.eventsOnly, [token]);
   assert.deepEqual(r.checked, []);
+});
+
+test("X10: a payment to the asset's issuer is not a mismatch: the issuer holds no balance of it", () => {
+  const issuerG = G();
+  const r = reconcileBalances(
+    [fact(issuerG, 10n)],
+    [moved(treasury, -10n)],
+    treasury,
+    sac,
+    new Map([[token, issuerG]]),
+  );
+  assert.equal(r.ok, true, r.mismatches.join("|"));
+  const without = reconcileBalances([fact(issuerG, 10n)], [moved(treasury, -10n)], treasury, sac);
+  assert.equal(without.ok, false);
+});
+
+test("M6: the balance layer is described per token, and an RPC without state changes says so", async () => {
+  assert.deepEqual(describeBalanceCheck({ checked: [token], eventsOnly: [] }), [
+    `balance check: passed (token ${token})`,
+  ]);
+  assert.deepEqual(describeBalanceCheck({ checked: [], eventsOnly: [token] }), [
+    `balance check: events only (token ${token}, not a Stellar Asset Contract)`,
+  ]);
+  assert.deepEqual(describeBalanceCheck({ checked: [], eventsOnly: [token], unavailable: true }), [
+    "balance check: unavailable (the RPC gave no state changes)",
+  ]);
+  const none = await checkSimulatedBalances({} as never, PASS, {}, [fact(G(), 1n)], treasury);
+  assert.equal(none.unavailable, true);
+  assert.deepEqual(none.checked, []);
+  assert.deepEqual(describeBalanceCheck(none), [
+    "balance check: unavailable (the RPC gave no state changes)",
+  ]);
 });

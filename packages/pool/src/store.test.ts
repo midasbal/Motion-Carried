@@ -410,9 +410,7 @@ async function webhooksContract(store: PoolStore): Promise<void> {
   assert.deepEqual(await store.claimDeliveries(NOW + 100_000, 50, 60), [], "finished is finished");
 
   // Eight failures in a row disable the hook and cancel what is queued for it.
-  const second = world.smartDraft(T0 + 10).proposal;
   const next = entry(world, T0 + 10);
-  void second;
   await store.put(next, null);
   let claimed = await store.claimDeliveries(NOW + 200_000, 50, 60);
   const mine = claimed.find((d) => d.webhook.id === first.id);

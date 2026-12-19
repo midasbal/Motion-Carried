@@ -114,9 +114,41 @@ export async function invokeAsSource(
   const prepared = await server.prepareTransaction(built);
   prepared.sign(source);
   const sent = await server.sendTransaction(prepared);
-  if (sent.status === "ERROR")
-    throw new Error(`Submission refused: ${sent.errorResult?.toXDR("base64") ?? "unknown error"}`);
+  refuseUnlessAccepted(sent);
   return waitForTransaction(server, sent.hash);
+}
+
+/**
+ * Throw unless the network took the transaction. Only PENDING and DUPLICATE mean it did; ERROR and
+ * TRY_AGAIN_LATER mean nothing was accepted, and any other answer is not trusted as acceptance.
+ */
+export function refuseUnlessAccepted(sent: {
+  readonly status: string;
+  readonly errorResult?: xdr.TransactionResult;
+}): void {
+  if (sent.status === "PENDING" || sent.status === "DUPLICATE") return;
+  if (sent.status === "TRY_AGAIN_LATER") {
+    throw new Error(
+      "Submission refused: the network is busy and did not take it. Nothing was sent; try again shortly.",
+    );
+  }
+  throw new Error(
+    `Submission refused: ${sent.errorResult?.toXDR("base64") ?? `status ${sent.status}`}`,
+  );
+}
+
+/**
+ * An Error when a simulation says an entry it needs has been archived, else undefined. A read that
+ * needs a restore must not look like an empty or failed answer: the entry exists and a paid restore brings it back.
+ */
+export function archivedReadError(sim: unknown, what: string): Error | undefined {
+  const s = sim as { restorePreamble?: { minResourceFee?: string } };
+  if (s.restorePreamble === undefined || s.restorePreamble.minResourceFee === undefined) {
+    return undefined;
+  }
+  return new Error(
+    `${what} needs data that has been archived (its rent ran out). It must be restored first, which costs about ${s.restorePreamble.minResourceFee} stroops.`,
+  );
 }
 
 export function addressOf(value: xdr.ScVal): string {
@@ -149,6 +181,8 @@ export async function readContract(
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
     throw new Error(`${fn} could not be read: ${why.message} (${why.name})`);
   }
+  const archived = archivedReadError(sim, `Reading ${fn}`);
+  if (archived) throw archived;
   if (!sim.result) throw new Error(`${fn} returned nothing`);
   return sim.result.retval;
 }

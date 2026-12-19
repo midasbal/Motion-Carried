@@ -1,4 +1,4 @@
-import { EVENTS_PAGE_MAX, type PoolEvent } from "@motion-carried/core";
+import { EVENTS_PAGE_MAX, type PoolEvent, plain } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
@@ -9,8 +9,13 @@ const approvalsText = (e: PoolEvent): string => {
   return a.need === null ? `${a.have} approvals` : `${a.have} of ${a.need} approvals`;
 };
 
-/** One line about an event, from its numbers only (an event never carries a payee, amount or label). */
-export function describeEvent(e: PoolEvent): string {
+/**
+ * One line about an event, from its numbers only (an event never carries a payee, amount or
+ * label). The pool wrote the event, so every field is filtered before it is printed.
+ */
+export const describeEvent = (e: PoolEvent): string => plain(describeRaw(e));
+
+function describeRaw(e: PoolEvent): string {
   const p = `Proposal ${e.short}`;
   const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} payments` : "";
   switch (e.type) {
@@ -40,7 +45,7 @@ export function describeEvent(e: PoolEvent): string {
 }
 
 const explorerUrl = (network: string, tx: string): string =>
-  `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
+  plain(`https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`);
 
 const iso = (seconds: number): string =>
   new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -87,12 +92,12 @@ export const watch: Command = {
         seq: e.seq,
         updated: iso(e.at),
         type: e.type,
-        title: describeEvent(e),
+        title: ctx.json ? describeRaw(e) : describeEvent(e),
       };
       ctx.io.out(
         ctx.json
           ? `${JSON.stringify({ ...line, ...(link ? { link } : {}) })}\n`
-          : `${line.updated}  ${e.type.padEnd(20)} ${line.title}${link ? `  ${link}` : ""}\n`,
+          : `${line.updated}  ${plain(e.type).padEnd(20)} ${line.title}${link ? `  ${link}` : ""}\n`,
       );
     };
     // The cursor is the highest seq printed. Each poll asks for what came after it, a page at a time.

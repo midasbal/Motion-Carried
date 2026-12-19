@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
+import { toHex } from "../bytes.js";
+import { type Approval, passkeyContextProblem, sessionPasskeyProblem } from "./approvals.js";
 import {
   decodeWebAuthnSignature,
   derToRawP256,
@@ -134,4 +136,58 @@ test("a valid assertion with a high S value is refused at verification", async (
   const refused = await check(high);
   assert.equal(refused.valid, false);
   assert.match(refused.reason ?? "", /high S/);
+});
+
+test("a passkey approval made for another site than the ones accepted is refused, by origin and by relying party id", () => {
+  const approvalOf = (opts: { rpId?: string; origin?: string }): Approval => {
+    const { pub, assertion } = makeAssertion(digest, opts);
+    return {
+      kind: "webauthn",
+      verifier: "C".repeat(56),
+      keyData: toHex(pub),
+      signature: toHex(encodeWebAuthnSignature(assertion)),
+    };
+  };
+  const where = { origins: ["https://app.example.test", "http://localhost:5173"] };
+  const good = approvalOf({ origin: "https://app.example.test", rpId: "app.example.test" });
+  assert.equal(passkeyContextProblem(good, where), undefined);
+  assert.equal(
+    passkeyContextProblem(
+      approvalOf({ origin: "http://localhost:5173", rpId: "localhost" }),
+      where,
+    ),
+    undefined,
+  );
+  assert.match(
+    passkeyContextProblem(approvalOf({ origin: "https://evil.test", rpId: "evil.test" }), where) ??
+      "",
+    /not one of the sites/,
+  );
+  // The right origin with an authenticator that signed for another relying party id.
+  assert.match(
+    passkeyContextProblem(
+      approvalOf({ origin: "https://app.example.test", rpId: "evil.test" }),
+      where,
+    ) ?? "",
+    /relying party id/,
+  );
+  // Other kinds of approval are not passkeys and are left to their own checks.
+  assert.equal(
+    passkeyContextProblem(
+      { kind: "ed25519", verifier: "C", publicKey: "00", signature: "00" } as Approval,
+      where,
+    ),
+    undefined,
+  );
+  const session = {
+    approvals: [
+      { scheme: "smart", approval: good },
+      { scheme: "smart", approval: approvalOf({ origin: "https://evil.test", rpId: "evil.test" }) },
+    ],
+  };
+  assert.match(sessionPasskeyProblem(session, where) ?? "", /evil\.test/);
+  assert.equal(
+    sessionPasskeyProblem({ approvals: [session.approvals[0] ?? null] }, where),
+    undefined,
+  );
 });

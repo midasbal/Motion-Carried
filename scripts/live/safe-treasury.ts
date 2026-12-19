@@ -8,23 +8,27 @@ import {
   checkPayoutFits,
   deployContract,
   deploySmartAccount,
+  describeProposal,
   diffRules,
   draftBatchPayout,
   draftSmartProposal,
   draftTransferPayout,
   ed25519Signer,
-  fetchEnforcedSpends,
-  headroomFromEvents,
+  freshAccount,
   i128,
   lintRules,
+  liveLintContext,
   type PayoutLine,
+  PINNED_TESTNET_CONTRACTS,
   parseAccountEntry,
+  pinProblems,
   policiesMap,
   prepareExecution,
   type RuleView,
   readAccountRules,
+  readContract,
   readHeadroom,
-  SpendingHistoryIncomplete,
+  readWasmHashes,
   scopeScVal,
   setupSafeTreasury,
   signerScVal,
@@ -41,7 +45,7 @@ import {
   voidVal,
   xdrString,
 } from "@motion-carried/core";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { Keypair, Operation, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import {
   createAccounts,
   ed25519Approver,
@@ -49,8 +53,8 @@ import {
   finish,
   funded,
   network,
+  observed,
   refusal,
-  Skip,
   sendNative,
   server,
   setup,
@@ -92,7 +96,6 @@ const template = {
 };
 
 let account = "";
-const startLedger = (await server.getLatestLedger()).sequence;
 await setup("set up the treasury from the safe template (no Default rule at the end)", async () => {
   const r = await setupSafeTreasury(server, network, {
     template,
@@ -118,7 +121,7 @@ await step(
     if (rules.some((r) => r.scope.kind === "default")) throw new Error("a Default rule is present");
     const problems = diffRules(rules, templateRules(template, account), TESTNET_POLICIES);
     if (problems.length > 0) throw new Error(problems.join("; "));
-    const f = lintRules(rules, { account, batchContracts: [batch] });
+    const f = lintRules(rules, await liveLintContext(server, account, rules));
     const bad = f.filter((x) => x.severity !== "info");
     if (bad.length > 0) throw new Error(`linter findings: ${bad.map((x) => x.code).join(", ")}`);
     return rules
@@ -247,7 +250,8 @@ await refusal(
 await step(
   "linter on this account: no findings; linter on an account with a Default rule: the bypass",
   async () => {
-    const clean = lintRules(await readRules(), { account, batchContracts: [batch] }).filter(
+    const liveRules = await readRules();
+    const clean = lintRules(liveRules, await liveLintContext(server, account, liveRules)).filter(
       (f) => f.severity !== "info",
     );
     if (clean.length > 0)
@@ -290,7 +294,7 @@ await step(
       old.account,
       sourceAccount,
     );
-    const findings = lintRules(oldRules, { account: old.account, batchContracts: [] });
+    const findings = lintRules(oldRules, await liveLintContext(server, old.account, oldRules));
     const bypass = findings.find((f) => f.code === "default-bypasses-limit");
     if (!bypass) throw new Error("the linter did not report the bypass");
     // And the bypass is real: 150 XLM under the Default rule passes while the limit is 100.
@@ -361,39 +365,16 @@ await step(
 );
 
 // Headroom.
-await step(
-  "headroom: the policy view and the event fallback agree, and 80 XLM is counted",
-  async () => {
-    const h = await readHeadroom(server, network, {
-      policy: C.spendingLimitPolicy,
-      account,
-      ruleId: payoutId,
-      source: sourceAccount,
-    });
-    if (h.spent !== 80n * XLM) throw new Error(`policy view says ${h.spent} spent`);
-    let spends: Awaited<ReturnType<typeof fetchEnforcedSpends>>;
-    try {
-      spends = await fetchEnforcedSpends(server, {
-        policy: C.spendingLimitPolicy,
-        account,
-        ruleId: payoutId,
-        startLedger,
-      });
-    } catch (e) {
-      // The node holds too little history to cross-check; the policy's own view above is the answer.
-      if (e instanceof SpendingHistoryIncomplete) {
-        throw new Skip(
-          `the policy view says ${h.spent / XLM} XLM spent, but the node holds too little history for the event cross-check: ${e.message}`,
-        );
-      }
-      throw e;
-    }
-    const viaEvents = headroomFromEvents(spends, h.limit, h.periodLedgers, h.ledger);
-    if (viaEvents.spent !== h.spent)
-      throw new Error(`events say ${viaEvents.spent}, the policy view says ${h.spent}`);
-    return `limit ${h.limit / XLM} XLM, spent ${h.spent / XLM} XLM, remaining ${h.remaining / XLM} XLM (${h.source}); events agree (${spends.length} events)`;
-  },
-);
+await step("headroom: the policy view counts the 80 XLM spent", async () => {
+  const h = await readHeadroom(server, network, {
+    policy: C.spendingLimitPolicy,
+    account,
+    ruleId: payoutId,
+    source: sourceAccount,
+  });
+  if (h.spent !== 80n * XLM) throw new Error(`policy view says ${h.spent} spent`);
+  return `limit ${h.limit / XLM} XLM, spent ${h.spent / XLM} XLM, remaining ${h.remaining / XLM} XLM (${h.source})`;
+});
 await step(
   "headroom: a 3-chunk payout of 150 XLM is refused before any signature, with how much fits and when",
   async () => {
@@ -484,5 +465,161 @@ await refuseRecipient(
   "a muxed address of the batch contract",
   StrKey.encodeMuxedContract(Buffer.concat([StrKey.decodeContract(batch), idBytes(5n)])),
   /lost forever/,
+);
+
+// The signer's screen on this treasury: the policy setters trust the rule they are handed (M22), and a
+// change that removes the last governance rule is flagged before anyone signs it (M23).
+const liveFacts = async () => ({
+  rules: await readRules(),
+  ledger: (await server.getLatestLedger()).sequence,
+});
+/** The real payout rule as the account returns it, with the name and signer list replaced by a made-up one. */
+async function fabricatedRule(): Promise<{ real: xdr.ScVal; fake: xdr.ScVal; extra: number }> {
+  const real = await readContract(server, network, sourceAccount, account, "get_context_rule", [
+    u32(payoutId),
+  ]);
+  if (real.type !== "scvMap") throw new Error("the rule is not a struct");
+  const entries = real.map ?? [];
+  const signersEntry = entries.find((e) => e.key.type === "scvSymbol" && e.key.value === "signers");
+  const realSigners = signersEntry?.val.type === "scvVec" ? (signersEntry.val.vec ?? []) : [];
+  const extra = [1, 2, 3].map(() =>
+    signerScVal(ed25519Signer(C.ed25519Verifier, Keypair.random().rawPublicKey())),
+  );
+  const fake = xdr.ScVal.scvMap(
+    entries.map(
+      (e) =>
+        new xdr.ScMapEntry({
+          key: e.key,
+          val:
+            e.key.type !== "scvSymbol"
+              ? e.val
+              : e.key.value === "name"
+                ? xdrString("fabricated name")
+                : e.key.value === "signers"
+                  ? xdr.ScVal.scvVec([...realSigners, ...extra])
+                  : e.key.value === "signer_ids"
+                    ? xdr.ScVal.scvVec(
+                        Array.from({ length: realSigners.length + extra.length }, (_, i) => u32(i)),
+                      )
+                    : e.val,
+        }),
+    ),
+  );
+  return { real, fake, extra: extra.length };
+}
+const simulateSetThreshold = async (threshold: number, rule: xdr.ScVal): Promise<string> => {
+  const tx = new TransactionBuilder(await freshAccount(server, sourceAccount), {
+    fee: "10000000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: C.thresholdPolicy,
+        function: "set_threshold",
+        args: [u32(threshold), rule, address(account)],
+      }),
+    )
+    .setTimeout(60)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  return "error" in sim ? `refused: ${sim.error.slice(0, 80)}` : "accepted";
+};
+await observed(
+  "M22: the threshold policy checks a threshold against the rule it is handed, not against the account's own rule",
+  async () => {
+    const { real, fake, extra } = await fabricatedRule();
+    const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
+    const above = live.signers.length + 1;
+    const withReal = await simulateSetThreshold(above, real);
+    const withFake = await simulateSetThreshold(above, fake);
+    return `rule ${payoutId} has ${live.signers.length} signers; set_threshold(${above}) with the real rule: ${withReal}; with a made-up rule of ${live.signers.length + extra} signers named "fabricated name": ${withFake}`;
+  },
+);
+await step(
+  "M22: the decode shows the account's own rule for a set_threshold that carries a made-up rule, and calls a threshold above the real signer count critical",
+  async () => {
+    const { fake } = await fabricatedRule();
+    const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
+    const above = live.signers.length + 1;
+    const { proposal } = await draftSmartProposal(server, network, {
+      account,
+      call: {
+        contract: C.thresholdPolicy,
+        function: "set_threshold",
+        args: [u32(above), fake, address(account)],
+      },
+      ruleIds: payoutId,
+      sourceAccount,
+    });
+    const d = describeProposal(proposal, undefined, await liveFacts());
+    const line = d.lines[0]?.text ?? "";
+    if (!line.includes(`"${live.name}"`) || line.includes("fabricated name"))
+      throw new Error(`the decode shows: ${line}`);
+    const crit = d.warnings.find((w) => w.code === "threshold-above-signers");
+    if (crit?.severity !== "critical") throw new Error("no critical warning for the threshold");
+    if (!d.warnings.some((w) => w.code === "policy-rule-differs"))
+      throw new Error("the made-up rule was not reported as different");
+    return `${line} | ${crit.message}`;
+  },
+);
+await step(
+  "M25: every pinned shared contract and this treasury's batch contract run their pinned code on the chain",
+  async () => {
+    const hashes = await readWasmHashes(server, [
+      ...PINNED_TESTNET_CONTRACTS.map((c) => c.address),
+      batch,
+    ]);
+    const problems = pinProblems(
+      [
+        ...PINNED_TESTNET_CONTRACTS.map((c) => ({ address: c.address, role: c.role })),
+        { address: batch, role: "batch" as const },
+      ],
+      hashes,
+    );
+    if (problems.length > 0) throw new Error(problems.map((p) => p.message).join(" "));
+    return `${PINNED_TESTNET_CONTRACTS.length} shared contracts and the batch contract match their pins`;
+  },
+);
+await step(
+  "M23: a proposal that removes the last governance rule is flagged as a critical lockout in the decode",
+  async () => {
+    const { proposal } = await draftSmartProposal(server, network, {
+      account,
+      call: { contract: account, function: "remove_context_rule", args: [u32(govId)] },
+      ruleIds: govId,
+      sourceAccount,
+    });
+    const d = describeProposal(proposal, undefined, await liveFacts());
+    const lock = d.warnings.find((w) => w.code === "lockout");
+    if (lock?.severity !== "critical")
+      throw new Error("the removal of the governance rule was not flagged");
+    return lock.message;
+  },
+);
+await step(
+  "M23: removing the payout rule's spending limit names the policy by kind and address",
+  async () => {
+    const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
+    const limitPolicy = live.policies.find((p) => p.kind === "spending-limit");
+    if (limitPolicy?.policyId === undefined)
+      throw new Error("the rules reader dropped the policy id");
+    const { proposal } = await draftSmartProposal(server, network, {
+      account,
+      call: {
+        contract: account,
+        function: "remove_policy",
+        args: [u32(payoutId), u32(limitPolicy.policyId)],
+      },
+      ruleIds: govId,
+      sourceAccount,
+    });
+    const d = describeProposal(proposal, undefined, await liveFacts());
+    const line = d.lines[0]?.text ?? "";
+    if (!line.includes(`spending limit at ${C.spendingLimitPolicy}`))
+      throw new Error(`the decode shows: ${line}`);
+    if (!d.warnings.some((w) => w.code === "removes-spending-limit"))
+      throw new Error("removing the limit was not flagged");
+    return line;
+  },
 );
 finish("safe treasury");

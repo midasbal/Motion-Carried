@@ -1,3 +1,5 @@
+import { signAction } from "@motion-carried/core";
+import type { Keypair } from "@stellar/stellar-sdk";
 import { type Loose, makeWorld, T0, type World } from "./fixtures.js";
 import { createPool, type Pool, type RuntimeLimits } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
@@ -40,4 +42,14 @@ export function setup(
   const store = new SqliteStore(":memory:");
   const pool = createPool({ store, chain: world.chain, now: () => clock.t, limits });
   return { world, pool, store, clock };
+}
+
+/** The body fields of a cancel or withdraw request: a G key's proof over the message made at `at`, and `at` itself. */
+export function signed(
+  kind: "cancel" | "withdraw",
+  target: { id: string; network: "testnet" | "mainnet"; treasury: string },
+  key: Keypair,
+  at: number = T0,
+): { proof: ReturnType<typeof signAction>; at: number } {
+  return { proof: signAction(kind, { ...target, at }, key), at };
 }

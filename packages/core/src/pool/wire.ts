@@ -34,7 +34,8 @@
  * shows a successful transaction that carries this chunk's authorization (smart) or is this
  * chunk's transaction (classic). Anything else changes nothing.
  *
- * A signature on cancel or withdraw proves control of a G key and nothing more. An approval that
+ * A signature on cancel or withdraw proves control of a G key and nothing more. It covers the time it
+ * was made (`at`): the pool refuses one far from its clock and accepts each proof once. An approval that
  * was shared is a bearer authorization until its expiry: cancelling or withdrawing removes it from
  * this pool, it does not unsign it.
  */
@@ -146,6 +147,8 @@ export const isPasskeyProof = (p: ActionProof): p is PasskeyActionProof =>
 
 /** Cancel: the creator or any current signer, by message signature with a G key or a passkey. */
 export interface CancelRequest {
+  /** Unix seconds when the proof was made; it is part of what is signed. The pool refuses a proof far from its clock, and one it has seen. */
+  readonly at: number;
   readonly proof: ActionProof;
   readonly reason?: string;
 }
@@ -154,6 +157,8 @@ export interface CancelRequest {
 export interface WithdrawRequest {
   /** The signer id of the approval to remove. */
   readonly signer: string;
+  /** Unix seconds when the proof was made; see CancelRequest. */
+  readonly at: number;
   readonly proof: ActionProof;
 }
 

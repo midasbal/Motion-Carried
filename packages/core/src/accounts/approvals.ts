@@ -3,7 +3,7 @@ import { fromBase64, fromHex, fromUtf8, toHex } from "../bytes.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { networkByName, signingNetwork } from "../network.js";
 import { compareBytes } from "../scval.js";
-import { signaturePayload } from "./digest.js";
+import { sha256, signaturePayload } from "./digest.js";
 import {
   buildNestedEntry,
   nestedEntryMatches,
@@ -230,7 +230,76 @@ function readKeySignatures(value: xdr.ScVal): { publicKey: Uint8Array; signature
   });
 }
 
+/**
+ * The sites a passkey approval may have been made on: the origins the product's web app is served
+ * from. A passkey is bound to one site by the authenticator itself, and the chain's verifier does
+ * not look at which; a verifier that knows the product's origins can. The relying party id is the
+ * host of the origin, which is how the web app asks for it.
+ */
+export interface PasskeyOrigins {
+  readonly origins: readonly string[];
+}
+
+/** Why a passkey approval's own origin or relying party id is not one of `where`, or undefined when it is. */
+export function passkeyContextProblem(a: Approval, where: PasskeyOrigins): string | undefined {
+  if (a.kind !== "webauthn") return undefined;
+  let assertion: WebAuthnAssertion;
+  try {
+    assertion = decodeWebAuthnSignature(fromHex(a.signature));
+  } catch (e) {
+    return e instanceof Error ? e.message : "The passkey signature is malformed";
+  }
+  let origin: unknown;
+  try {
+    origin = (JSON.parse(fromUtf8(assertion.clientDataJson)) as { origin?: unknown }).origin;
+  } catch {
+    return "The passkey's client data is not valid JSON";
+  }
+  if (typeof origin !== "string" || !where.origins.includes(origin)) {
+    return `The passkey approval was made on ${typeof origin === "string" ? origin : "an unknown site"}, which is not one of the sites this service accepts passkey approvals from`;
+  }
+  let host: string;
+  try {
+    host = new URL(origin).hostname;
+  } catch {
+    return "The passkey approval's origin is not a web address";
+  }
+  const expected = sha256(new TextEncoder().encode(host));
+  if (
+    assertion.authenticatorData.length < 32 ||
+    compareBytes(assertion.authenticatorData.slice(0, 32), expected) !== 0
+  ) {
+    return `The passkey approval's relying party id is not ${host}, the host of the site it says it was made on`;
+  }
+  return undefined;
+}
+
+/**
+ * The first reason an approval session holds a passkey approval made for another site than the
+ * given ones, or undefined. A service that takes approvals from the web app (the pool) calls this
+ * before it stores them; the signatures themselves are verified separately.
+ */
+export function sessionPasskeyProblem(
+  session: {
+    readonly approvals: readonly ({
+      readonly scheme: string;
+      readonly approval?: Approval;
+    } | null)[];
+  },
+  where: PasskeyOrigins,
+): string | undefined {
+  for (const a of session.approvals) {
+    if (a?.scheme === "smart" && a.approval) {
+      const problem = passkeyContextProblem(a.approval, where);
+      if (problem) return problem;
+    }
+  }
+  return undefined;
+}
+
 export interface VerifyOptions {
+  /** When given, a passkey approval must have been made on one of these sites. */
+  readonly passkey?: PasskeyOrigins;
   /**
    * The classic account record (as Horizon returns it) of a delegate that is a G
    * account. With it, a classic multisig delegate is also checked for membership
@@ -286,6 +355,8 @@ export async function verifyApproval(
     } catch (e) {
       return bad(e instanceof Error ? e.message : "The passkey signature is malformed");
     }
+    const wrongSite = opts.passkey ? passkeyContextProblem(a, opts.passkey) : undefined;
+    if (wrongSite) return bad(wrongSite);
     return await verifyWebAuthnAssertion({
       publicKey65: keyData.slice(0, 65),
       digest: v.digest,

@@ -4,17 +4,31 @@ import {
   type Keypair,
   Operation,
   type rpc,
+  type SorobanDataBuilder,
   type Transaction,
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromBase64, toHex } from "../bytes.js";
 import { freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
+import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
-import { type Approval, assembleAuthEntries } from "./approvals.js";
-import { checkSimulatedBalances } from "./balances.js";
-import { type SmartProposal, verifySmartProposal } from "./proposal.js";
+import {
+  type Approval,
+  approvalSigner,
+  assembleAuthEntries,
+  classicDelegateShortfall,
+} from "./approvals.js";
+import { type BalanceCheckSummary, checkSimulatedBalances } from "./balances.js";
+import {
+  assertPinned,
+  chainReader,
+  type PinTarget,
+  policiesOfRules,
+  type WasmHashReader,
+} from "./pins.js";
+import { type ContextSummary, type SmartProposal, verifySmartProposal } from "./proposal.js";
 import {
   type EventLike,
   expectedTransfers,
@@ -22,6 +36,7 @@ import {
   reconcileTransfers,
   transferEventsOf,
 } from "./reconcile.js";
+import { TESTNET_POLICIES } from "./template.js";
 
 /**
  * Simulation discipline. A recording-mode simulation (the one run when a proposal
@@ -33,8 +48,15 @@ import {
  */
 const ISSUER = Symbol("ReadyToSubmit");
 
-/** Extra headroom on the simulated resource fee. */
+/**
+ * Extra headroom on the simulated resource fee and on the instruction, read and write budgets the
+ * transaction asks for (a transaction that runs a little over its budget is trapped on chain and
+ * still pays the fee). The budgets are capped at the network's per-transaction limits.
+ */
 export const RESOURCE_FEE_MARGIN_PERCENT = 20;
+const MAX_INSTRUCTIONS = 100_000_000;
+const MAX_READ_BYTES = 200_000;
+const MAX_WRITE_BYTES = 132_096;
 const INCLUSION_FEE_STROOPS = 100_000n;
 
 /** What the enforcing simulation measured. Events are the contract events that count toward the per-transaction cap. */
@@ -70,6 +92,8 @@ export class ReadyToSubmit {
   readonly proposalDigest: string;
   readonly minResourceFee: string;
   readonly cost: ExecutionCost;
+  /** What the balance layer did for this execution; print it with describeBalanceCheck. */
+  readonly balances: BalanceCheckSummary;
   /** Unsigned transaction ready for the fee payer's signature. */
   readonly transaction: Transaction;
   private readonly rebuild: (account: Account) => Transaction;
@@ -81,6 +105,7 @@ export class ReadyToSubmit {
       proposalDigest: string;
       minResourceFee: string;
       cost: ExecutionCost;
+      balances: BalanceCheckSummary;
       transaction: Transaction;
       rebuild: (account: Account) => Transaction;
     },
@@ -92,6 +117,7 @@ export class ReadyToSubmit {
     this.proposalDigest = parts.proposalDigest;
     this.minResourceFee = parts.minResourceFee;
     this.cost = parts.cost;
+    this.balances = parts.balances;
     this.transaction = parts.transaction;
     this.rebuild = parts.rebuild;
   }
@@ -149,6 +175,13 @@ function describeArchived(keys: readonly xdr.LedgerKey[]): string[] {
 const withMargin = (fee: bigint): bigint =>
   (fee * BigInt(100 + RESOURCE_FEE_MARGIN_PERCENT) + 99n) / 100n;
 
+/** A budget raised by the margin, but never above the network's cap (and never below what was measured). */
+const budgetWithMargin = (measured: number, cap: number): number =>
+  Math.max(
+    measured,
+    Math.min(cap, Math.ceil((measured * (100 + RESOURCE_FEE_MARGIN_PERCENT)) / 100)),
+  );
+
 function hostFunctionFor(p: SmartProposal): xdr.HostFunction {
   return xdr.HostFunction.hostFunctionTypeInvokeContract(
     new xdr.InvokeContractArgs({
@@ -164,6 +197,66 @@ export interface PrepareOptions {
   readonly payer: string;
   /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
   readonly batchContracts?: readonly string[];
+  /**
+   * Current records of classic accounts used as Delegated signers (G address to account). With a
+   * record, a classic multisig delegate whose keys no longer reach its medium threshold is refused
+   * here with the account's numbers; without one the enforcing simulation decides.
+   */
+  readonly delegateAccounts?: Readonly<Record<string, ClassicAccountInfo>>;
+  /** Reads the code of the contracts the execution relies on; the default asks the network (remembered per node). */
+  readonly readWasmHashes?: WasmHashReader;
+  /** The policy contracts of the rules the proposal uses; the default reads the rules from the account. */
+  readonly readRulePolicies?: (ruleIds: readonly number[]) => Promise<readonly string[]>;
+}
+
+/** The contracts an execution trusts: the account, the batch contracts it calls, the verifiers and the rules' policies. */
+async function checkPinnedCode(
+  server: rpc.Server,
+  proposal: SmartProposal,
+  contexts: readonly ContextSummary[],
+  approvals: readonly Approval[],
+  options: PrepareOptions,
+): Promise<void> {
+  const network = networkByName(proposal.network);
+  const read = options.readWasmHashes ?? chainReader(server);
+  const policies = await (options.readRulePolicies?.(proposal.ruleIds) ??
+    policiesOfRules(
+      server,
+      network,
+      TESTNET_POLICIES,
+      proposal.account,
+      proposal.ruleIds,
+      options.payer,
+    ));
+  const targets: PinTarget[] = [
+    { address: proposal.account, role: "account" },
+    ...contexts
+      .filter((c) => c.function === "batch_transfer" && c.contract !== proposal.account)
+      .map((c): PinTarget => ({ address: c.contract, role: "batch" })),
+    ...approvals.flatMap((a): PinTarget[] => {
+      const signer = approvalSigner(a);
+      return signer.kind === "external" ? [{ address: signer.verifier, role: "verifier" }] : [];
+    }),
+    ...policies.map((address): PinTarget => ({ address, role: "policy" })),
+  ];
+  await assertPinned(read, targets);
+  const onChain = (await read([proposal.account]))[proposal.account];
+  if (onChain !== undefined && onChain.toLowerCase() !== proposal.wasmHash.toLowerCase()) {
+    throw new ExecutionRefused(
+      "The treasury's code is not the code this proposal was made for: the account was upgraded after it was drafted. Draft the proposal again.",
+      `proposal for ${proposal.wasmHash}, chain runs ${onChain}`,
+    );
+  }
+}
+
+/** Refuse a classic multisig delegate whose keys no longer reach its medium threshold. */
+function checkDelegates(approvals: readonly Approval[], options: PrepareOptions): void {
+  for (const a of approvals) {
+    if (a.kind !== "delegated") continue;
+    const record = options.delegateAccounts?.[a.address];
+    const why = record ? classicDelegateShortfall(a, record) : undefined;
+    if (why) throw new ExecutionRefused(`A delegated approval is no longer enough. ${why}`, why);
+  }
 }
 
 /**
@@ -187,6 +280,8 @@ export async function prepareExecution(
       `expiry ledger ${proposal.expiryLedger}, current ${latest}`,
     );
   }
+  await checkPinnedCode(server, proposal, verified.contexts, approvals, options);
+  checkDelegates(approvals, options);
   const auth = await assembleAuthEntries(proposal, approvals);
   const func = hostFunctionFor(proposal);
   const build = (account: Account, fee: bigint, data?: xdr.SorobanTransactionData): Transaction => {
@@ -201,18 +296,23 @@ export async function prepareExecution(
   };
   const probe = build(await freshAccount(server, options.payer), 10_000_000n);
   const sim = await server.simulateTransaction(probe, undefined, "enforce");
+  // An archived entry is named before any other failure: the failure is usually a consequence of it.
+  const preamble = (
+    sim as { restorePreamble?: { transactionData?: SorobanDataBuilder; minResourceFee: string } }
+  ).restorePreamble;
+  if (preamble?.transactionData) {
+    const footprint = preamble.transactionData.build().resources.footprint;
+    throw new RestoreNeeded(
+      describeArchived([...footprint.readOnly, ...footprint.readWrite]),
+      preamble.minResourceFee,
+    );
+  }
   if ("error" in sim) {
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error, {
       batchContracts: options.batchContracts ?? [],
+      accounts: [proposal.account],
     });
     throw new ExecutionRefused(why.message, sim.error);
-  }
-  if ("restorePreamble" in sim && sim.restorePreamble?.transactionData) {
-    const footprint = sim.restorePreamble.transactionData.build().resources.footprint;
-    throw new RestoreNeeded(
-      describeArchived([...footprint.readOnly, ...footprint.readWrite]),
-      sim.restorePreamble.minResourceFee,
-    );
   }
   // The enforcing simulation runs the token's code against the live chain: its transfers must still equal the decode.
   const expected = expectedTransfers(verified.contexts, proposal.account);
@@ -238,9 +338,16 @@ export async function prepareExecution(
     );
   }
   const resourceFee = withMargin(BigInt(sim.minResourceFee));
-  const dataBuilder = sim.transactionData.setResourceFee(resourceFee);
-  const data = dataBuilder.build();
-  const resources = data.resources;
+  const measured = sim.transactionData.build().resources;
+  const data = sim.transactionData
+    .setResourceFee(resourceFee)
+    .setResources(
+      budgetWithMargin(measured.instructions, MAX_INSTRUCTIONS),
+      budgetWithMargin(measured.diskReadBytes, MAX_READ_BYTES),
+      budgetWithMargin(measured.writeBytes, MAX_WRITE_BYTES),
+    )
+    .build();
+  const resources = measured;
   const total = INCLUSION_FEE_STROOPS + resourceFee;
   const make = (account: Account): Transaction => build(account, total, data);
   return new ReadyToSubmit(ISSUER, {
@@ -255,6 +362,7 @@ export async function prepareExecution(
       writeEntries: resources.footprint.readWrite.length,
       eventBytes,
     },
+    balances: { checked: bal.checked, eventsOnly: bal.eventsOnly, unavailable: bal.unavailable },
     transaction: make(await freshAccount(server, options.payer)),
     rebuild: make,
   });

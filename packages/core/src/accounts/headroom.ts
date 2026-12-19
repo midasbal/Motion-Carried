@@ -1,4 +1,4 @@
-import { type rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import { address, u32 } from "../scval.js";
@@ -22,7 +22,7 @@ export interface Headroom {
   /** Spending that leaves the window later, oldest first. */
   readonly releases: readonly Release[];
   /** How the figure was obtained. */
-  readonly source: "policy-history" | "policy-buckets" | "events";
+  readonly source: "policy-history" | "policy-buckets";
 }
 
 type Native = Record<string, unknown>;
@@ -100,120 +100,6 @@ export async function readHeadroom(
   ) as Native;
   const ledger = (await server.getLatestLedger()).sequence;
   return headroomFromPolicyData(data, ledger);
-}
-
-/** One `spending_limit_enforced` event, reduced to what the window needs. */
-export interface EnforcedSpend {
-  readonly ledger: number;
-  readonly amount: bigint;
-}
-
-/**
- * Fallback when the policy's stored data cannot be read in a known layout: add up
- * the amounts the policy enforced inside the window, from its own events. Trade-off:
- * it depends on the RPC still holding events that old (about a week on public nodes,
- * far more than a one day window), cannot see spending that left no event, and the
- * limit and period must be supplied by the caller (read from the rule or the template).
- */
-export function headroomFromEvents(
-  spends: readonly EnforcedSpend[],
-  limit: bigint,
-  periodLedgers: number,
-  ledger: number,
-): Headroom {
-  const live = spends.filter((s) => s.ledger > ledger - periodLedgers && s.ledger <= ledger);
-  const spent = live.reduce((sum, s) => sum + s.amount, 0n);
-  return {
-    limit,
-    periodLedgers,
-    spent,
-    remaining: limit - spent,
-    ledger,
-    releases: live.map((s) => ({ ledger: s.ledger + periodLedgers, amount: s.amount })),
-    source: "events",
-  };
-}
-
-/** Pages of 200 events one history read may take before it gives up. */
-const MAX_EVENT_PAGES = 50;
-
-/**
- * The spending history could not be read in full: the window starts before the node's
- * retention, or the history is longer than one read will page through. A partial total
- * would understate what was spent, so no total is returned; callers show "unknown"
- * or refuse.
- */
-export class SpendingHistoryIncomplete extends Error {
-  readonly reason: "retention" | "pages";
-  constructor(reason: "retention" | "pages", detail: string) {
-    super(`The spending history is incomplete: ${detail}`);
-    this.name = "SpendingHistoryIncomplete";
-    this.reason = reason;
-  }
-}
-
-/**
- * The enforced spends of one rule since `startLedger`, read from the policy contract's events.
- * Throws `SpendingHistoryIncomplete` rather than return a partial list.
- */
-export async function fetchEnforcedSpends(
-  server: rpc.Server,
-  p: { policy: string; account: string; ruleId: number; startLedger: number },
-): Promise<EnforcedSpend[]> {
-  const name = xdr.ScVal.scvSymbol("spending_limit_enforced").toXDR("base64");
-  // The shared testnet policy emits [name, account]; newer builds add the rule id as a third topic.
-  const filters = [
-    {
-      type: "contract" as const,
-      contractIds: [p.policy],
-      topics: [
-        [name, "*"],
-        [name, "*", "*"],
-      ],
-    },
-  ];
-  const out: EnforcedSpend[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < MAX_EVENT_PAGES; page++) {
-    let res: Awaited<ReturnType<typeof server.getEvents>>;
-    try {
-      res = await server.getEvents(
-        cursor === undefined
-          ? { startLedger: p.startLedger, filters, limit: 200 }
-          : { cursor, filters, limit: 200 },
-      );
-    } catch (e) {
-      if (cursor === undefined && /ledger range|oldest|retention/i.test(String(e))) {
-        throw new SpendingHistoryIncomplete(
-          "retention",
-          `ledger ${p.startLedger} is older than the events this node still holds.`,
-        );
-      }
-      throw e;
-    }
-    if (res.oldestLedger > p.startLedger) {
-      throw new SpendingHistoryIncomplete(
-        "retention",
-        `the window starts at ledger ${p.startLedger} but this node only holds events from ledger ${res.oldestLedger}.`,
-      );
-    }
-    for (const ev of res.events) {
-      const data = scValToNative(ev.value) as Native;
-      const topicAccount = ev.topic[1] ? String(scValToNative(ev.topic[1])) : "";
-      const topicRule = ev.topic[2] ? Number(scValToNative(ev.topic[2])) : undefined;
-      const ruleId =
-        topicRule ?? (data.context_rule_id !== undefined ? Number(data.context_rule_id) : -1);
-      if (topicAccount === p.account && ruleId === p.ruleId) {
-        out.push({ ledger: ev.ledger, amount: BigInt(data.amount as bigint) });
-      }
-    }
-    if (res.events.length < 200) return out;
-    cursor = res.cursor;
-  }
-  throw new SpendingHistoryIncomplete(
-    "pages",
-    `there are more than ${MAX_EVENT_PAGES * 200} events in the window.`,
-  );
 }
 
 export interface FitResult {

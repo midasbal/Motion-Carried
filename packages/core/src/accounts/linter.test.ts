@@ -136,6 +136,25 @@ test("governance must need more approvals than payouts, and payouts without a li
   assert.ok(codes(f, "warning").includes("payout-without-limit"));
 });
 
+test("a threshold that is not a whole number from 1 refuses before anything is deployed (E9)", () => {
+  const base = { signers: team, tokens: [{ contract: TOKEN, label: "XLM", limit: 100n }] };
+  for (const bad of [Number.NaN, 1.5, 0, -1, 2 ** 32]) {
+    assert.throws(
+      () => checkTemplate({ ...base, governanceThreshold: bad }),
+      (e: unknown) =>
+        e instanceof TemplateRefused && e.findings.some((f) => f.code === "invalid-threshold"),
+      `governance threshold ${bad}`,
+    );
+  }
+  assert.throws(
+    () =>
+      checkTemplate({ ...base, tokens: [{ ...base.tokens[0], threshold: Number.NaN }] as never }),
+    TemplateRefused,
+  );
+  assert.throws(() => checkTemplate({ ...base, payoutThreshold: 2.5 }), TemplateRefused);
+  assert.doesNotThrow(() => checkTemplate({ ...base, governanceThreshold: 4, payoutThreshold: 2 }));
+});
+
 test("templates: defaults, shape and refusals", () => {
   assert.deepEqual(defaultThresholds(4), { payout: 3, governance: 4 });
   assert.deepEqual(defaultThresholds(1), { payout: 1, governance: 1 });
@@ -404,4 +423,74 @@ test("a rule without a limit that can call a token is flagged for approve, and t
   );
   const rules = made.map((spec, i) => specView(spec, i + 1, TESTNET_POLICIES));
   assert.ok(!lintRules(rules, ctx).some((x) => x.code === "unlimited-rule-can-approve"));
+});
+
+test("an expired governance rule is seen once the linter is given the ledger, and a batch rule is no payout rule (M26)", () => {
+  const expired = { ...gov, validUntil: 100 };
+  // Without a ledger the expired rule counts as live and the account looks sound.
+  assert.deepEqual(codes(lintRules([expired, payout, batch], ctx), "error"), []);
+  const f = lintRules([expired, payout, batch], { ...ctx, ledger: 200 });
+  assert.ok(codes(f).includes("rule-expired"));
+  assert.ok(codes(f, "error").includes("no-governance"));
+  // Without the batch contract named, the batch rule is wrongly called a payout rule with no limit.
+  assert.ok(
+    lintRules([gov, payout, batch], { account: ACCOUNT }).some(
+      (x) => x.code === "payout-without-limit" && x.ruleIds.includes(3),
+    ),
+  );
+  assert.equal(
+    lintRules([gov, payout, batch], ctx).some((x) => x.code === "payout-without-limit"),
+    false,
+  );
+});
+
+test("a weighted rule shows what it needs and is an error when its weights cannot reach it (M26)", () => {
+  const weights = (list: number[]) => team.map((s, i) => ({ signer: s, weight: list[i] ?? 1 }));
+  const weighted = (threshold: number, w: number[]): RuleView => ({
+    ...gov,
+    policies: [
+      {
+        address: TESTNET_POLICIES.weightedThreshold,
+        kind: "weighted-threshold",
+        threshold,
+        weights: weights(w),
+      },
+    ],
+  });
+  const ok = lintRules([weighted(3, [2, 1, 1, 1]), payout, batch], ctx);
+  const req = ok.find((x) => x.code === "weighted-requirement");
+  assert.equal(req?.severity, "info");
+  assert.match(req?.message ?? "", /total weight of 3 .*add up to 5; as few as 2 of its 4 signers/);
+  const dead = lintRules([weighted(9, [2, 1, 1, 1]), payout, batch], ctx);
+  assert.ok(codes(dead, "error").includes("weighted-unreachable"));
+  const unread = lintRules(
+    [
+      {
+        ...gov,
+        policies: [{ address: TESTNET_POLICIES.weightedThreshold, kind: "weighted-threshold" }],
+      },
+      payout,
+      batch,
+    ],
+    ctx,
+  );
+  assert.ok(codes(unread, "warning").includes("weighted-unread"));
+});
+
+test("a signer behind an unreviewed verifier, or a contract used as a signer, is a warning on the rule (M24)", () => {
+  const stranger: SignerRef = {
+    kind: "external",
+    verifier: contract(7),
+    keyData: new Uint8Array(32),
+  };
+  const odd = rule(
+    4,
+    "odd",
+    { kind: "call", contract: ACCOUNT },
+    [threshold(1)],
+    [stranger, { kind: "delegated", address: contract(8) }],
+  );
+  const f = lintRules([gov, odd, payout, batch], ctx);
+  assert.ok(codes(f, "warning").includes("unknown-verifier"));
+  assert.ok(codes(f, "warning").includes("contract-delegate"));
 });

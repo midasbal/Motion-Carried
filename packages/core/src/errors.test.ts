@@ -116,3 +116,10 @@ test("a refusal from a classic signer account with no contract named reads as to
   );
   assert.equal(other.name, "Unknown");
 });
+
+test("a classic delegate refusal logged in the smart account's own frame is still named as such", () => {
+  const account = `C${"A".repeat(55)}`;
+  const text = `Error(Contract, #5) raised by ${account}`;
+  assert.equal(explainError(text).name, "Unknown");
+  assert.equal(explainError(text, { accounts: [account] }).name, "ClassicSignaturesTooLight");
+});

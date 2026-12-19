@@ -47,6 +47,14 @@ test("a secret is never taken from an argument, however it is spelled", () => {
   }
   assert.throws(() => refuseSecrets([seed]), /looks like a secret key/);
   assert.throws(() => refuseSecrets([`${seed}:1`]), /looks like a secret key/);
+  assert.throws(
+    () => refuseSecrets([`X${seed}`]),
+    /looks like a secret key/,
+    "a capital letter glued in front",
+  );
+  assert.throws(() => refuseSecrets([`${seed}ABC`]), /looks like a secret key/, "and behind");
+  // A pasted transaction whose base64 only fits the shape of a seed is not a key.
+  refuseSecrets([`S${"AAAAAAAAAAF".padEnd(55, "A")}`]);
   assert.throws(() => parseArgs(["--treasury", seed], options), /looks like a secret key/);
   assert.throws(() => parseArgs([`--treasury=${seed}`], options), /looks like a secret key/);
   // A public key or a transaction id is not mistaken for one.

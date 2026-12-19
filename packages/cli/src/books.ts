@@ -15,6 +15,7 @@ import {
   type ProposalBundle,
   type ProposalLink,
   type Provenance,
+  plain,
   poisoningAttempts,
   readClassicBalances,
   readSmartBalances,
@@ -69,7 +70,7 @@ export function treasuryAddress(v: string | undefined): string {
 }
 
 /** A stated checkpoint from a file: a ledger and the balances in base units; an asset not listed was zero. */
-export function readCheckpoint(path: string): Opening {
+function readCheckpoint(path: string): Opening {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
@@ -227,7 +228,8 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
       registeredAt: ctx.now(),
     });
     const synced = await syncBook(env, store, state);
-    if (synced.lastError) throw new Error(`The chain could not be read: ${synced.lastError}`);
+    if (synced.lastError)
+      throw new Error(`The chain could not be read: ${plain(synced.lastError)}`);
     source = `the chain directly (${smart ? (env.rpc?.url ?? "") : env.horizon.url})`;
   }
   const built = await bookStatement(env, store, network, treasury, {

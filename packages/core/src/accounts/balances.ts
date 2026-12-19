@@ -164,6 +164,8 @@ export function reconcileBalances(
   changes: readonly BalanceChange[],
   account: string,
   isStellarAsset: ReadonlySet<string>,
+  /** The issuer of each Stellar Asset Contract, by token: an issuer holds no balance, so its side is not compared. */
+  issuers: ReadonlyMap<string, string> = new Map(),
 ): BalanceReconciliation {
   const tokens = [...new Set(expected.map((t) => t.token))];
   const checked: string[] = [];
@@ -181,6 +183,8 @@ export function reconcileBalances(
       want.set(t.to, (want.get(t.to) ?? 0n) + t.amount);
     }
     for (const [holder, delta] of want) {
+      // An asset's issuer has no balance of it: a payment to the issuer burns, a payment from it mints.
+      if (issuers.get(token) === holder) continue;
       const seen = changes
         .filter((c) => c.token === token && c.holder === holder)
         .reduce((n, c) => n + (c.after - c.before), 0n);
@@ -194,24 +198,78 @@ export function reconcileBalances(
   return { ok: mismatches.length === 0, checked, eventsOnly, mismatches };
 }
 
-/** Whether a contract is a Stellar Asset Contract, read from its instance on the ledger. A read that fails says no. */
-export async function readStellarAssetContracts(
+/** The issuer named in a Stellar Asset Contract's instance storage (its asset info, or its metadata name "CODE:ISSUER"), if any. */
+function issuerOfInstance(
+  storage: readonly { key: xdr.ScVal; val: xdr.ScVal }[] | null | undefined,
+): string | undefined {
+  for (const e of storage ?? []) {
+    const key = sym(e.key);
+    try {
+      const v = scValToNative(e.val) as unknown;
+      if (key === "METADATA") {
+        const name = (v as { name?: unknown } | null)?.name;
+        const issuer = typeof name === "string" ? name.split(":")[1] : undefined;
+        if (issuer && StrKey.isValidEd25519PublicKey(issuer)) return issuer;
+      }
+      if (key === "AssetInfo") {
+        const found = findIssuer(v);
+        if (found) return found;
+      }
+    } catch {
+      // An entry this cannot read says nothing about the issuer.
+    }
+  }
+  return undefined;
+}
+
+function findIssuer(v: unknown, depth = 0): string | undefined {
+  if (depth > 4 || v === null || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const i = o.issuer;
+  if (i instanceof Uint8Array && i.length === 32) return StrKey.encodeEd25519PublicKey(i as never);
+  if (typeof i === "string" && StrKey.isValidEd25519PublicKey(i)) return i;
+  for (const x of Array.isArray(v) ? v : Object.values(o)) {
+    const found = findIssuer(x, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Which of these contracts are Stellar Asset Contracts, read from their instances on the ledger,
+ * with the issuer of each when it has one (XLM has none). A read that fails says no.
+ */
+export async function readStellarAssets(
   server: rpc.Server,
   tokens: readonly string[],
-): Promise<Set<string>> {
-  const out = new Set<string>();
+): Promise<Map<string, { readonly issuer?: string }>> {
+  const out = new Map<string, { readonly issuer?: string }>();
   for (const token of tokens) {
     try {
       const res = await server.getLedgerEntries(new Contract(token).getFootprint());
       const data = res.entries[0]?.val as unknown as
         | {
             type: string;
-            contractData?: { val: { type: string; instance?: { executable: { type: string } } } };
+            contractData?: {
+              val: {
+                type: string;
+                instance?: {
+                  executable: { type: string };
+                  storage?: { key: xdr.ScVal; val: xdr.ScVal }[] | null;
+                };
+              };
+            };
           }
         | undefined;
-      const exec = data?.contractData?.val.instance?.executable.type;
-      if (data?.type === "contractData" && exec === "contractExecutableStellarAsset")
-        out.add(token);
+      const instance = data?.contractData?.val.instance;
+      if (
+        data?.type !== "contractData" ||
+        data.contractData?.val.type !== "scvContractInstance" ||
+        instance?.executable.type !== "contractExecutableStellarAsset"
+      )
+        continue;
+      const issuer = issuerOfInstance(instance.storage);
+      out.set(token, issuer ? { issuer } : {});
     } catch {
       // Unknown means events only, which is the safe direction: nothing is claimed that was not checked.
     }
@@ -244,7 +302,44 @@ export async function checkSimulatedBalances(
   if (!changes) {
     return { ok: true, checked: [], eventsOnly: tokens, mismatches: [], unavailable: true };
   }
-  const sacs = await readStellarAssetContracts(server, tokens);
-  const rec = reconcileBalances(expected, balanceChangesOf(changes, passphrase), account, sacs);
+  const sacs = await readStellarAssets(server, tokens);
+  const issuers = new Map<string, string>();
+  for (const [token, info] of sacs) if (info.issuer) issuers.set(token, info.issuer);
+  const rec = reconcileBalances(
+    expected,
+    balanceChangesOf(changes, passphrase),
+    account,
+    new Set(sacs.keys()),
+    issuers,
+  );
   return { ...rec, unavailable: false };
+}
+
+/** What the balance layer did for a draft or an execution, as the lines a person reads. */
+export interface BalanceCheckSummary {
+  readonly checked: readonly string[];
+  readonly eventsOnly: readonly string[];
+  readonly unavailable?: boolean;
+  readonly mismatches?: readonly string[];
+}
+
+/**
+ * The balance layer's outcome, one line per token. "passed" means the simulation's balance changes
+ * equalled the decode (Stellar Asset Contracts only); "events only" means the token keeps its own
+ * balances, so only what it announced was compared; "unavailable" means the RPC returned no state
+ * changes, so nothing was compared at that layer. Say these words on every screen that confirms a
+ * payout: a silence reads as a pass.
+ */
+export function describeBalanceCheck(r: BalanceCheckSummary): string[] {
+  const out: string[] = [];
+  for (const m of r.mismatches ?? []) out.push(`balance check: FAILED (${m})`);
+  if (r.unavailable === true) {
+    out.push("balance check: unavailable (the RPC gave no state changes)");
+    return out;
+  }
+  for (const t of r.checked) out.push(`balance check: passed (token ${t})`);
+  for (const t of r.eventsOnly) {
+    out.push(`balance check: events only (token ${t}, not a Stellar Asset Contract)`);
+  }
+  return out;
 }

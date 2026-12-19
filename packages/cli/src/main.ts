@@ -7,7 +7,7 @@ import { findCommand } from "./commands/registry.js";
 import { Declined } from "./confirm.js";
 import { GLOBAL_OPTIONS, type GlobalOptions, makeContext } from "./context.js";
 import { commandHelp, overview } from "./help.js";
-import { type Io, processIo } from "./io.js";
+import { type Io, plainIo, processIo } from "./io.js";
 import { KeystoreError } from "./keystore.js";
 
 const version = (): string => {
@@ -24,9 +24,11 @@ const version = (): string => {
 /** Run one command line. Returns the exit status: 0 done, 1 failed or declined, 2 misuse. */
 export async function run(
   argv: readonly string[],
-  io: Io,
+  rawIo: Io,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
+  // Everything printed passes the render-boundary filter, whatever command printed it.
+  const io = plainIo(rawIo, argv.includes("--json"));
   try {
     if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h") {
       const target = argv[0] === "help" ? findCommand(argv.slice(1)) : undefined;

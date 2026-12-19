@@ -1,71 +1,95 @@
 import {
   type DecodedClassic,
+  type DecodedLine,
   type DecodedProposal,
   isClassicChunk,
   isSmartChunk,
   type Proposal,
   type ProposalView,
+  plain,
 } from "@motion-carried/core";
 import type { IndependentReport } from "./independent.js";
 
 const rule = "-".repeat(72);
 
-function decodeText(d: DecodedProposal | DecodedClassic, indent: string): string[] {
+type Decode = DecodedProposal | DecodedClassic;
+
+/**
+ * Every string below that did not come from this program (a label, a memo, a data entry, a rule
+ * name, a chain or pool text) goes through plain() on its way to the screen: one field, one line,
+ * no control sequence, no direction override.
+ */
+const t = (s: string | undefined | null): string => plain(s ?? "");
+
+function decodeText(d: Decode, indent: string, full: boolean): string[] {
   const out: string[] = [];
   for (const w of [...d.warnings].sort((a) => (a.severity === "critical" ? -1 : 1))) {
-    out.push(`${indent}${w.severity === "critical" ? "CRITICAL" : "warning"}: ${w.message}`);
+    out.push(`${indent}${w.severity === "critical" ? "CRITICAL" : "warning"}: ${t(w.message)}`);
   }
-  for (const l of d.lines) out.push(`${indent}${"  ".repeat(l.depth ?? 0)}${l.text}`);
+  for (const l of d.lines) {
+    const pad = `${indent}${"  ".repeat(l.depth ?? 0)}`;
+    out.push(`${pad}${t(l.text)}`);
+    if (full) out.push(...fullValues(l, `${pad}    `));
+  }
   return out;
 }
 
-/** Full values behind abbreviated lines, so nothing a signer approves is only shown shortened. */
-function fullValues(d: DecodedProposal | DecodedClassic, indent: string): string[] {
+/**
+ * The values behind a line, in full and never shortened: on a screen a person confirms on, every
+ * payee, token, contract and signer address is printed whole, under the line that names it. A
+ * value the line already shows whole is not repeated.
+ */
+function fullValues(line: DecodedLine, indent: string): string[] {
   const out: string[] = [];
-  for (const l of d.lines) {
-    for (const v of l.values ?? [])
-      out.push(`${indent}${v.role}${v.label ? ` (${v.label})` : ""}: ${v.full}`);
+  for (const v of line.values ?? []) {
+    if (line.text.includes(v.full)) continue;
+    const base = v.base && v.base !== v.full ? `   (funds go to ${t(v.base)})` : "";
+    out.push(`${indent}${v.role}${v.label ? ` (${t(v.label)})` : ""}: ${t(v.full)}${base}`);
   }
   return out;
 }
 
 export interface RenderOptions {
-  /** Print the full address, key and hash behind every abbreviation. */
+  /**
+   * Print the full address, key and hash behind every line, under it. The screens a person signs
+   * or confirms on (propose, approve, sign, execute, adopt, revoke, webhook) always set this; it
+   * is off only where nothing is being confirmed, such as a listing.
+   */
   readonly full?: boolean;
   readonly independent?: IndependentReport;
 }
 
 export function renderView(view: ProposalView, opts: RenderOptions = {}): string {
   const l: string[] = [];
+  const full = opts.full === true;
   l.push(rule);
   l.push(`Proposal ${view.id}`);
   l.push(`  short id   ${view.shortId}`);
-  l.push(`  status     ${view.status}${view.label ? `   label: ${view.label}` : ""}`);
+  l.push(`  status     ${view.status}${view.label ? `   label: ${t(view.label)}` : ""}`);
   l.push(
-    `  network    ${view.network}   kind ${view.kind}   chunks ${view.chunks.length} (${view.executed} executed)`,
+    `  network    ${t(view.network)}   kind ${view.kind}   chunks ${view.chunks.length} (${view.executed} executed)`,
   );
-  l.push(`  treasury   ${view.treasury}`);
-  l.push(`  created by ${view.creator}`);
+  l.push(`  treasury   ${t(view.treasury)}`);
+  l.push(`  created by ${t(view.creator)}`);
   for (const c of view.chunks) {
     l.push("");
     l.push(
-      `Chunk ${c.index + 1} of ${view.chunks.length}   state ${c.state}${c.txHash ? `   tx ${c.txHash}` : ""}`,
+      `Chunk ${c.index + 1} of ${view.chunks.length}   state ${c.state}${c.txHash ? `   tx ${t(c.txHash)}` : ""}`,
     );
-    l.push(...decodeText(c.decode, "  "));
+    l.push(...decodeText(c.decode, "  ", full));
     if ("rules" in c.decode) {
-      for (const r of c.decode.rules) l.push(`  ${r.text}`);
-      for (const h of c.decode.headroom) l.push(`  ${h.text}`);
-      l.push(`  ${c.decode.expiry.text}`);
+      for (const r of c.decode.rules) l.push(`  ${t(r.text)}`);
+      for (const h of c.decode.headroom) l.push(`  ${t(h.text)}`);
+      l.push(`  ${t(c.decode.expiry.text)}`);
     } else {
-      l.push(`  ${c.decode.requirement.text}`);
-      l.push(`  ${c.decode.expiry.text}`);
-      l.push(`  Sequence: ${c.decode.sequence.text}   Memo: ${c.decode.memo.text}`);
+      l.push(`  ${t(c.decode.requirement.text)}`);
+      l.push(`  ${t(c.decode.expiry.text)}`);
+      l.push(`  Sequence: ${t(c.decode.sequence.text)}   Memo: ${t(c.decode.memo.text)}`);
     }
-    if (opts.full) l.push(...fullValues(c.decode, "    "));
-    l.push(`  Fingerprint to compare on another device: ${c.decode.fingerprint}`);
+    l.push(`  Fingerprint to compare on another device: ${t(c.decode.fingerprint)}`);
     for (const w of c.decode.walletChecks) {
-      l.push(`  ${w.title}: ${w.shows}`);
-      for (const f of w.fields) l.push(`      ${f.name} ${f.value}`);
+      l.push(`  ${t(w.title)}: ${t(w.shows)}`);
+      for (const f of w.fields) l.push(`      ${t(f.name)} ${t(f.value)}`);
     }
   }
   if (view.signers.length > 0) {
@@ -73,7 +97,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(`Approvals (${view.signers.length}):`);
     for (const s of view.signers)
       l.push(
-        `  ${s.signer}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${s.counts}` : ""}${s.revived ? " (revived)" : ""}`,
+        `  ${t(s.signer)}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.revived ? " (revived)" : ""}`,
       );
   }
   if (view.revalidation) {
@@ -89,7 +113,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
 export function renderIndependent(r: IndependentReport): string[] {
   if (!r.available) {
     return [
-      "Independent check (second implementation in Rust): NOT RUN. Build it once with `npm run digest:build` (needs the Rust toolchain).",
+      `Independent check (second implementation in Rust): NOT RUN${r.reason ? `, ${r.reason}` : ""}. Build it once with \`npm run digest:build\` (needs the Rust toolchain).`,
     ];
   }
   const l = [
@@ -98,7 +122,7 @@ export function renderIndependent(r: IndependentReport): string[] {
   for (const c of r.checks)
     l.push(`  chunk ${c.chunk + 1} ${c.what}: ${c.ok ? "OK" : "MISMATCH"} ${c.detail}`);
   l.push(
-    "  Independent: the hash preimage structures, the encoding and the network id. Not independent: the transfer wording above (read by the TypeScript decode only) and the inputs it was given.",
+    "  Independent: the hash preimage structures, the encoding, the network id, and for a smart entry the account, expiry and context count read from the signed entry. Not independent: the transfer wording above (read by the TypeScript decode only), the rule ids and the entry itself, which it was given.",
   );
   return l;
 }

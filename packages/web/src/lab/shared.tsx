@@ -2,6 +2,7 @@ import {
   type DecodedProposal,
   describeProposal,
   digestFingerprint,
+  plain,
   type SmartProposal,
 } from "@motion-carried/core";
 import { useCallback, useRef, useState } from "react";
@@ -67,7 +68,7 @@ export function Log({ entries, busy }: { entries: readonly LogEntry[]; busy: boo
             className={`log ${e.ok === true ? "pass" : e.ok === false ? "fail" : ""}`}
           >
             {e.ok === true ? "PASS " : e.ok === false ? "FAIL " : ""}
-            {e.text}
+            {plain(e.text, { keep: "\n" })}
           </div>
         ))}
       </div>
@@ -89,7 +90,7 @@ export function Decode({
   try {
     decoded = describeProposal(proposal);
   } catch (e) {
-    return <div className="warn">The proposal could not be read: {String(e)}</div>;
+    return <div className="warn">The proposal could not be read: {plain(String(e))}</div>;
   }
   return (
     <div className="card" id="decode">
@@ -98,7 +99,7 @@ export function Decode({
         .filter((w) => w.severity === "critical")
         .map((w) => (
           <div key={`${w.code}:${w.message}`} className="warn">
-            {w.message}
+            {plain(w.message)}
           </div>
         ))}
       <ul>
@@ -106,7 +107,15 @@ export function Decode({
           // The list is static for a given proposal, so the position is a stable key.
           // biome-ignore lint/suspicious/noArrayIndexKey: static list
           <li key={i} style={{ marginLeft: `${l.depth}rem` }}>
-            {l.text}
+            {plain(l.text)}
+            {/* Confirm screen: every address behind the line in full, never shortened. */}
+            {(l.values ?? [])
+              .filter((v) => !l.text.includes(v.full))
+              .map((v) => (
+                <div key={`${v.role}:${v.full}`} className="note">
+                  {v.role}: <code>{plain(v.full)}</code>
+                </div>
+              ))}
           </li>
         ))}
       </ul>
@@ -114,21 +123,22 @@ export function Decode({
         .filter((w) => w.severity === "warning")
         .map((w) => (
           <div key={`${w.code}:${w.message}`} className="warn">
-            {w.message}
+            {plain(w.message)}
           </div>
         ))}
       <div className="note">
-        Account {proposal.account}. Rule ids {proposal.ruleIds.join(", ")}. {decoded.expiry.text}
+        Account {proposal.account}. Rule ids {proposal.ruleIds.join(", ")}.{" "}
+        {plain(decoded.expiry.text)}
       </div>
       {decoded.walletChecks
         .filter((w) => w.wallet === wallet)
         .map((w) => (
           <div key={w.wallet} className="card" id="wallet-check">
-            <strong>Check on {w.title}</strong>
-            <div>{w.shows}</div>
+            <strong>Check on {plain(w.title)}</strong>
+            <div>{plain(w.shows)}</div>
             {w.fields.map((f) => (
               <div key={f.name} className="note">
-                {f.name}: <code>{f.value}</code>
+                {plain(f.name)}: <code>{plain(f.value)}</code>
               </div>
             ))}
           </div>
@@ -136,7 +146,7 @@ export function Decode({
       <div className="note">
         Our digest fingerprint (the value a key file or passkey signs, a separate check):{" "}
         <code>{digestFingerprint(proposal.digest)}</code>
-        {extra ? <div>{extra}</div> : null}
+        {extra ? <div>{plain(extra)}</div> : null}
       </div>
     </div>
   );

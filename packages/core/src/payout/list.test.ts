@@ -224,3 +224,37 @@ test("a smart payout moves one token: a mixed list is refused with the way out, 
   );
   assert.equal(smartPayoutOf(custom.lines, "Test SDF Network ; September 2015", 2).token, token);
 });
+
+test("X15: strict CSV: text after a closing quote, hidden characters, trimmed memos and the size cap", () => {
+  assert.throws(() => splitCsvLine('"abc"def,1'), /after a closing quote/);
+  assert.deepEqual(splitCsvLine('"a,b",1'), ["a,b", "1"]);
+  const to = G();
+  // A memo keeps its spaces exactly; nothing is trimmed silently.
+  const kept = parsePayeeCsv(`${to},1,XLM, hello `, classic);
+  assert.equal(kept.errors.length, 0);
+  assert.deepEqual(kept.lines[0]?.memo, { type: "text", value: " hello " });
+  // Zero width and control characters are refused in every cell.
+  for (const cell of [`${to}\u200b`, "1\u202e", "x\u0007y"]) {
+    const bad = parsePayeeCsv(
+      `${cell === `${to}\u200b` ? cell : to},${cell.startsWith("1") ? cell : "1"},XLM,${cell.startsWith("x") ? cell : ""}`,
+      classic,
+    );
+    assert.equal(bad.errors.length > 0, true, JSON.stringify(cell));
+  }
+  assert.match(
+    parsePayeeCsv(`${to},1,XLM,a\u200bb`, classic).errors[0]?.message ?? "",
+    /hidden or control|invisible/,
+  );
+  const big = parsePayeeCsv(`${to},1\n`.repeat(10_001), classic);
+  assert.equal(big.lines.length, 0);
+  assert.match(big.errors[0]?.message ?? "", /At most 10000 lines/);
+});
+
+test("X12: command-line entries continue the numbering of a file, so no two lines share a number", () => {
+  const a = G();
+  const b = G();
+  const file = parsePayeeCsv(`# comment\n\n${a},1\n`, classic);
+  assert.equal(file.lines[0]?.line, 3);
+  const args = parsePayeeArgs([`${b}:2`], { ...classic, firstLine: 4 });
+  assert.equal(args.lines[0]?.line, 4);
+});

@@ -2,10 +2,15 @@ import {
   amountText,
   assetTitle,
   gapText,
+  plain,
   type Statement,
   type StatementLine,
 } from "@motion-carried/core";
 
+/** Text from a proposal, the pool or the chain: one line, no control characters. */
+const t = (s: string | undefined | null): string => plain(s ?? "");
+
+/** An abbreviation, for a listing only: nothing in a statement is confirmed or signed on it. */
 const short = (a: string): string => (a.length > 14 ? `${a.slice(0, 5)}...${a.slice(-5)}` : a);
 const when = (t: number): string =>
   `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -14,7 +19,7 @@ function lineText(l: StatementLine, decimals: number): string {
   const m = l.movement;
   const d = BigInt(m.delta);
   const sign = d >= 0n ? "+" : "";
-  const who = m.counterparty ? ` ${d >= 0n ? "from" : "to"} ${short(m.counterparty)}` : "";
+  const who = m.counterparty ? ` ${d >= 0n ? "from" : "to"} ${t(short(m.counterparty))}` : "";
   const parts = [
     `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? (m.folded !== undefined && m.folded > 1 ? `  [dust, ${m.folded} transfers folded]` : "  [dust]") : ""}`,
     `balance ${amountText(l.balanceAfter, decimals)}`,
@@ -22,15 +27,15 @@ function lineText(l: StatementLine, decimals: number): string {
   const extra: string[] = [];
   if (l.proposal) {
     extra.push(
-      `proposal ${l.proposal.number === undefined ? "" : `#${l.proposal.number} `}(${l.proposal.id.slice(0, 8)})${l.proposal.label ? ` "${l.proposal.label}"` : ""}`,
+      `proposal ${l.proposal.number === undefined ? "" : `#${l.proposal.number} `}(${l.proposal.id.slice(0, 8)})${l.proposal.label ? ` "${t(l.proposal.label)}"` : ""}`,
     );
   }
   if (l.approvers && l.approvers.length > 0) {
     extra.push(
-      `approved by ${l.approvers.map((a) => `${short(a.signer)}${a.weight === undefined ? "" : ` (weight ${a.weight})`}`).join(", ")}`,
+      `approved by ${l.approvers.map((a) => `${t(short(a.signer))}${a.weight === undefined ? "" : ` (weight ${a.weight})`}`).join(", ")}`,
     );
   }
-  if (l.approversNote) extra.push(l.approversNote);
+  if (l.approversNote) extra.push(t(l.approversNote));
   return `    ${parts.join("   ")}${extra.length > 0 ? `\n      ${extra.join("; ")}` : ""}`;
 }
 
@@ -38,7 +43,7 @@ function lineText(l: StatementLine, decimals: number): string {
 export function renderStatement(st: Statement, lines: number | "all"): string {
   const out: string[] = [];
   out.push(
-    `Books for ${st.treasury} (${st.network}, ${st.kind === "smart" ? "smart account" : "classic account"})`,
+    `Books for ${t(st.treasury)} (${t(st.network)}, ${st.kind === "smart" ? "smart account" : "classic account"})`,
     `Coverage: ledgers ${st.coverage.fromLedger} to ${st.coverage.throughLedger}. Opening: ${
       st.opening.kind === "stated"
         ? `a stated checkpoint at ledger ${st.opening.ledger}; nothing before it is proved`
@@ -54,15 +59,15 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
   for (const a of st.assets) {
     const d = a.meta.decimals;
     out.push(
-      `${assetTitle(a)}`,
+      t(assetTitle(a)),
       `  opening ${amountText(a.opening, d)}   received ${amountText(a.totals.received, d)}   sent ${amountText(a.totals.sent, d)}   fees ${amountText(a.totals.fees, d)}   closing ${amountText(a.closing, d)}`,
-      `  proof ${a.proof.status.toUpperCase()}: ${a.proof.text}`,
+      `  proof ${a.proof.status.toUpperCase()}: ${t(a.proof.text)}`,
     );
     if (a.dust.count > 0) {
       out.push(
         `  dust: ${a.dust.count} incoming transfer${a.dust.count === 1 ? "" : "s"} of at most ${amountText(a.dust.threshold, d)}, ${amountText(a.dust.total, d)} in all (counted in every sum above), from ${a.dust.senders.length} sender${a.dust.senders.length === 1 ? "" : "s"}: ${a.dust.senders
           .slice(0, 5)
-          .map((s) => `${short(s.address)} x${s.count}`)
+          .map((s) => `${t(short(s.address))} x${s.count}`)
           .join(", ")}${a.dust.senders.length > 5 ? ", ..." : ""}`,
       );
     }
@@ -78,8 +83,8 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
     out.push("");
   }
   if (st.coverage.gaps.length > 0) {
-    out.push("Not covered:", ...st.coverage.gaps.map((g) => `  ${gapText(g)}`), "");
+    out.push("Not covered:", ...st.coverage.gaps.map((g) => `  ${t(gapText(g))}`), "");
   }
-  if (st.notes.length > 0) out.push("Notes:", ...st.notes.map((n) => `  ${n}`));
+  if (st.notes.length > 0) out.push("Notes:", ...st.notes.map((n) => `  ${t(n)}`));
   return `${out.join("\n")}\n`;
 }

@@ -81,7 +81,7 @@ test("a changed file, a relabelled file and a weakened cost are all refused", as
     edit((j) => {
       j.kdf.N = 2 ** 10;
     });
-    await assert.rejects(() => openKey(dir, "a", PASS), /cost outside/);
+    await assert.rejects(() => openKey(dir, "a", PASS), /outside what is accepted/);
     writeFileSync(path, original, { mode: 0o600 });
     assert.ok(await openKey(dir, "a", PASS));
   } finally {

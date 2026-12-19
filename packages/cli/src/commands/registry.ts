@@ -1,5 +1,5 @@
 import { adopt } from "./adopt.js";
-import { approve, cancel, sign, withdraw } from "./approve.js";
+import { approve, sign } from "./approve.js";
 import {
   auditPack,
   auditVerify,
@@ -8,6 +8,7 @@ import {
   booksExport,
   treasuryRegister,
 } from "./books.js";
+import { cancel, withdraw } from "./cancel.js";
 import type { Command } from "./command.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";

@@ -8,6 +8,11 @@
 //!  * `payload_of_entry`: the signature payload the network derives from an unsigned authorization
 //!    entry, its expiry and the network passphrase (the HashIdPreimage the host hashes).
 //!
+//! Nothing is taken from a recorded field when the signed entry itself says it: the account and
+//! the expiry ledger are read out of the entry's credentials and reported, and the number of rule
+//! ids must equal the number of authorization contexts the entry's call tree has. The rule ids
+//! themselves are not in an unsigned entry (the signers choose them), so they stay an input.
+//!
 //! What this does not cover: how the transfer in the invocation reads to a person (the decode stays
 //! in TypeScript), and that the account contract itself computes the same value (a read-only
 //! simulation of `auth_digest` checks that separately).
@@ -16,11 +21,34 @@ use sha2::{Digest, Sha256};
 use stellar_xdr::{
     Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
     HashIdPreimageSorobanAuthorizationWithAddress, Limits, ReadXdr, ScAddress, ScMap, ScMapEntry,
-    ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanCredentials, TransactionEnvelope,
-    TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction, WriteXdr,
+    ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedInvocation, SorobanCredentials,
+    TransactionEnvelope, TransactionSignaturePayload,
+    TransactionSignaturePayloadTaggedTransaction, WriteXdr,
 };
 
 pub type Error = String;
+
+/// Bounds for every XDR read here: the entry and the envelope come from a proposal, which anyone
+/// who can post to a pool wrote, so nothing is parsed without a depth and a length limit.
+fn limits() -> Limits {
+    Limits {
+        depth: 128,
+        len: 1 << 20,
+    }
+}
+
+/// The longest request line this program answers.
+const MAX_LINE: usize = 1 << 21;
+
+/// A stamp of the source this binary was built from: sha256 of `lib.rs` then `main.rs`, embedded at
+/// build time. The caller computes the same hash over the files it sees and refuses a binary whose
+/// stamp differs, so a checker built before the last change is never mistaken for the current one.
+pub fn source_stamp() -> String {
+    let mut h = Sha256::new();
+    h.update(include_str!("lib.rs").as_bytes());
+    h.update(include_str!("main.rs").as_bytes());
+    hex::encode(h.finalize())
+}
 
 fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -78,37 +106,58 @@ pub fn digest(
     signature_payload: &[u8; 32],
 ) -> Result<[u8; 32], Error> {
     let v = auth_digest_preimage(account, rule_ids, signature_payload)?;
-    let xdr = v.to_xdr(Limits::none()).map_err(|e| format!("xdr: {e}"))?;
+    let xdr = v.to_xdr(limits()).map_err(|e| format!("xdr: {e}"))?;
     Ok(sha256(&xdr))
 }
 
-/// The signature payload the network computes for an unsigned authorization entry. Address
-/// credentials hash the plain preimage; address-bound (v2) credentials also bind the address.
-pub fn payload_of_entry(
+/// What an unsigned account authorization entry says about itself.
+pub struct EntryFacts {
+    pub payload: [u8; 32],
+    /// The account the entry authorizes for, from its credentials.
+    pub account: ScAddress,
+    /// The ledger the entry's signatures expire at, from its credentials.
+    pub expiry_ledger: u32,
+    /// How many authorization contexts the call tree has: the root and every sub-invocation.
+    pub contexts: usize,
+}
+
+fn count_contexts(inv: &SorobanAuthorizedInvocation) -> usize {
+    1 + inv.sub_invocations.iter().map(count_contexts).sum::<usize>()
+}
+
+/// Read an unsigned authorization entry and compute the signature payload the network derives from
+/// it and the network passphrase. Address credentials hash the plain preimage; address-bound (v2)
+/// credentials also bind the address. The expiry is the one in the entry.
+pub fn facts_of_entry(
     entry_xdr_base64: &str,
-    expiry_ledger: u32,
     network_passphrase: &str,
-) -> Result<[u8; 32], Error> {
-    let entry = SorobanAuthorizationEntry::from_xdr_base64(entry_xdr_base64, Limits::none())
+) -> Result<EntryFacts, Error> {
+    let entry = SorobanAuthorizationEntry::from_xdr_base64(entry_xdr_base64, limits())
         .map_err(|e| format!("entry: {e}"))?;
     let network_id = Hash(sha256(network_passphrase.as_bytes()));
-    let preimage = match &entry.credentials {
-        SorobanCredentials::Address(c) => {
+    let (preimage, account, expiry_ledger) = match &entry.credentials {
+        SorobanCredentials::Address(c) => (
             HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
                 network_id,
                 nonce: c.nonce,
-                signature_expiration_ledger: expiry_ledger,
+                signature_expiration_ledger: c.signature_expiration_ledger,
                 invocation: entry.root_invocation.clone(),
-            })
-        }
-        SorobanCredentials::AddressV2(c) => HashIdPreimage::SorobanAuthorizationWithAddress(
-            HashIdPreimageSorobanAuthorizationWithAddress {
-                network_id,
-                nonce: c.nonce,
-                signature_expiration_ledger: expiry_ledger,
-                address: c.address.clone(),
-                invocation: entry.root_invocation.clone(),
-            },
+            }),
+            c.address.clone(),
+            c.signature_expiration_ledger,
+        ),
+        SorobanCredentials::AddressV2(c) => (
+            HashIdPreimage::SorobanAuthorizationWithAddress(
+                HashIdPreimageSorobanAuthorizationWithAddress {
+                    network_id,
+                    nonce: c.nonce,
+                    signature_expiration_ledger: c.signature_expiration_ledger,
+                    address: c.address.clone(),
+                    invocation: entry.root_invocation.clone(),
+                },
+            ),
+            c.address.clone(),
+            c.signature_expiration_ledger,
         ),
         SorobanCredentials::SourceAccount => {
             return Err("source-account credentials carry no payload".into())
@@ -117,10 +166,21 @@ pub fn payload_of_entry(
             return Err("an account entry never carries delegated credentials".into())
         }
     };
-    let xdr = preimage
-        .to_xdr(Limits::none())
-        .map_err(|e| format!("xdr: {e}"))?;
-    Ok(sha256(&xdr))
+    let xdr = preimage.to_xdr(limits()).map_err(|e| format!("xdr: {e}"))?;
+    Ok(EntryFacts {
+        payload: sha256(&xdr),
+        account,
+        expiry_ledger,
+        contexts: count_contexts(&entry.root_invocation),
+    })
+}
+
+/// The signature payload the network computes for an unsigned authorization entry.
+pub fn payload_of_entry(
+    entry_xdr_base64: &str,
+    network_passphrase: &str,
+) -> Result<[u8; 32], Error> {
+    Ok(facts_of_entry(entry_xdr_base64, network_passphrase)?.payload)
 }
 
 /// The hash every signer of a classic transaction signs: sha256 of the network id, the envelope
@@ -129,7 +189,7 @@ pub fn classic_hash(
     envelope_xdr_base64: &str,
     network_passphrase: &str,
 ) -> Result<[u8; 32], Error> {
-    let env = TransactionEnvelope::from_xdr_base64(envelope_xdr_base64, Limits::none())
+    let env = TransactionEnvelope::from_xdr_base64(envelope_xdr_base64, limits())
         .map_err(|e| format!("envelope: {e}"))?;
     let tagged = match env {
         TransactionEnvelope::Tx(v1) => TransactionSignaturePayloadTaggedTransaction::Tx(v1.tx),
@@ -142,9 +202,7 @@ pub fn classic_hash(
         network_id: Hash(sha256(network_passphrase.as_bytes())),
         tagged_transaction: tagged,
     };
-    let xdr = payload
-        .to_xdr(Limits::none())
-        .map_err(|e| format!("xdr: {e}"))?;
+    let xdr = payload.to_xdr(limits()).map_err(|e| format!("xdr: {e}"))?;
     Ok(sha256(&xdr))
 }
 
@@ -168,14 +226,28 @@ pub fn parse_payload(text: &str) -> Result<[u8; 32], Error> {
         .map_err(|_| "the payload must be 32 bytes".to_string())
 }
 
+fn pass_of(pass_hex: &str) -> Result<String, Error> {
+    String::from_utf8(hex::decode(pass_hex).map_err(|e| format!("passphrase hex: {e}"))?)
+        .map_err(|e| format!("passphrase: {e}"))
+}
+
 /// One request line in, one answer line out. Fields are separated by single spaces.
 ///
-///   digest <account> <ids|-> <payloadHex>                      -> <digestHex>
-///   entry <passphraseHex> <account> <ids|-> <expiry> <entryB64> -> <payloadHex> <digestHex>
-///   classic <passphraseHex> <envelopeB64>                       -> <txHashHex>
+///   version                                              -> <source stamp hex>
+///   digest <account> <ids|-> <payloadHex>                -> <digestHex>
+///   entry <passphraseHex> <ids|-> <entryB64>             -> <payloadHex> <digestHex> <account> <expiry> <contexts>
+///   classic <passphraseHex> <envelopeB64>                -> <txHashHex>
+///
+/// For `entry` the account and the expiry are read from the entry, not given; the answer reports
+/// them so the caller compares them with what it recorded. The rule ids must be as many as the
+/// entry's authorization contexts.
 pub fn answer(line: &str) -> Result<String, Error> {
+    if line.len() > MAX_LINE {
+        return Err("the request is too long".into());
+    }
     let f: Vec<&str> = line.split(' ').collect();
     match f.as_slice() {
+        ["version"] => Ok(source_stamp()),
         ["digest", account, ids, payload] => {
             let d = digest(
                 &parse_address(account)?,
@@ -184,22 +256,28 @@ pub fn answer(line: &str) -> Result<String, Error> {
             )?;
             Ok(hex::encode(d))
         }
-        ["entry", pass_hex, account, ids, expiry, entry] => {
-            let pass = String::from_utf8(
-                hex::decode(pass_hex).map_err(|e| format!("passphrase hex: {e}"))?,
-            )
-            .map_err(|e| format!("passphrase: {e}"))?;
-            let expiry: u32 = expiry.parse().map_err(|e| format!("expiry: {e}"))?;
-            let payload = payload_of_entry(entry, expiry, &pass)?;
-            let d = digest(&parse_address(account)?, &parse_ids(ids)?, &payload)?;
-            Ok(format!("{} {}", hex::encode(payload), hex::encode(d)))
+        ["entry", pass_hex, ids, entry] => {
+            let facts = facts_of_entry(entry, &pass_of(pass_hex)?)?;
+            let ids = parse_ids(ids)?;
+            if ids.len() != facts.contexts {
+                return Err(format!(
+                    "the entry has {} authorization contexts but {} rule ids were given",
+                    facts.contexts,
+                    ids.len()
+                ));
+            }
+            let d = digest(&facts.account, &ids, &facts.payload)?;
+            Ok(format!(
+                "{} {} {} {} {}",
+                hex::encode(facts.payload),
+                hex::encode(d),
+                facts.account,
+                facts.expiry_ledger,
+                facts.contexts
+            ))
         }
         ["classic", pass_hex, envelope] => {
-            let pass = String::from_utf8(
-                hex::decode(pass_hex).map_err(|e| format!("passphrase hex: {e}"))?,
-            )
-            .map_err(|e| format!("passphrase: {e}"))?;
-            Ok(hex::encode(classic_hash(envelope, &pass)?))
+            Ok(hex::encode(classic_hash(envelope, &pass_of(pass_hex)?)?))
         }
         _ => Err("unknown request".into()),
     }
@@ -245,8 +323,13 @@ mod tests {
 
     #[test]
     fn recorded_smart_entry_gives_the_recorded_payload_and_digest() {
-        let payload = payload_of_entry(RECORDED_ENTRY, RECORDED_EXPIRY, PASSPHRASE).unwrap();
+        let facts = facts_of_entry(RECORDED_ENTRY, PASSPHRASE).unwrap();
+        let payload = facts.payload;
         assert_eq!(hex::encode(payload), RECORDED_PAYLOAD);
+        // The account and the expiry are read from the entry itself and equal what was recorded.
+        assert_eq!(facts.account.to_string(), RECORDED_ACCOUNT);
+        assert_eq!(facts.expiry_ledger, RECORDED_EXPIRY);
+        assert_eq!(facts.contexts, 1);
         let d = digest(&parse_address(RECORDED_ACCOUNT).unwrap(), &[0], &payload).unwrap();
         assert_eq!(hex::encode(d), RECORDED_DIGEST);
     }
@@ -254,12 +337,16 @@ mod tests {
     #[test]
     fn recorded_request_lines_are_answered_as_recorded() {
         let pass_hex = hex::encode(PASSPHRASE);
-        let line =
-            format!("entry {pass_hex} {RECORDED_ACCOUNT} 0 {RECORDED_EXPIRY} {RECORDED_ENTRY}");
+        let line = format!("entry {pass_hex} 0 {RECORDED_ENTRY}");
         assert_eq!(
             answer(&line).unwrap(),
-            format!("{RECORDED_PAYLOAD} {RECORDED_DIGEST}")
+            format!(
+                "{RECORDED_PAYLOAD} {RECORDED_DIGEST} {RECORDED_ACCOUNT} {RECORDED_EXPIRY} 1"
+            )
         );
+        // Rule ids must be as many as the contexts: nothing is guessed.
+        let wrong = format!("entry {pass_hex} 0,0 {RECORDED_ENTRY}");
+        assert!(answer(&wrong).unwrap_err().contains("authorization contexts"));
         let digest_line = format!("digest {RECORDED_ACCOUNT} 0 {RECORDED_PAYLOAD}");
         assert_eq!(answer(&digest_line).unwrap(), RECORDED_DIGEST);
     }
@@ -283,6 +370,23 @@ mod tests {
         assert!(answer("digest").is_err());
         assert!(parse_payload("abcd").is_err());
         assert!(parse_ids("1,x").is_err());
-        assert!(payload_of_entry("AAAA", 1, "x").is_err());
+        assert!(payload_of_entry("AAAA", "x").is_err());
+    }
+
+    #[test]
+    fn the_stamp_is_the_hash_of_the_two_source_files() {
+        let mut h = Sha256::new();
+        h.update(include_str!("lib.rs").as_bytes());
+        h.update(include_str!("main.rs").as_bytes());
+        assert_eq!(answer("version").unwrap(), hex::encode(h.finalize()));
+    }
+
+    #[test]
+    fn untrusted_xdr_is_read_with_bounds() {
+        // Garbage and oversized requests are refused with an error, never a panic or an unbounded read.
+        let deep = "AAAA".repeat(10);
+        assert!(classic_hash(&deep, "x").is_err());
+        let long = "A".repeat((1 << 21) + 1);
+        assert!(answer(&format!("classic 00 {long}")).is_err());
     }
 }

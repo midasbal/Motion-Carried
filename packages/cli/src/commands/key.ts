@@ -2,7 +2,14 @@ import { assertSigningAllowed } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import type { Ctx } from "../context.js";
-import { describeKey, keysDirectory, listKeys, removeKey, validName } from "../keystore.js";
+import {
+  describeKey,
+  keysDirectory,
+  openKey,
+  removeKey,
+  scanKeys,
+  validName,
+} from "../keystore.js";
 import { askPassphrase, createStoredKey, KEY_OPTIONS } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit } from "./shared.js";
@@ -19,7 +26,7 @@ const store = {
 } as const;
 
 /** Fund a testnet account from the faucet, retrying a few times: the faucet drops a request now and then. */
-export async function fundFromFriendbot(ctx: Ctx, address: string): Promise<void> {
+async function fundFromFriendbot(ctx: Ctx, address: string): Promise<void> {
   assertSigningAllowed(ctx.network);
   const url = ctx.network.friendbotUrl;
   if (!url) throw new UsageError("This network has no faucet.");
@@ -99,15 +106,16 @@ export const keyList: Command = {
   options: { "keys-dir": KEY_OPTIONS["keys-dir"] },
   examples: ["carried key list"],
   async run(args, ctx) {
-    const keys = listKeys(dirOf(args.options));
-    emit(
-      ctx,
-      keys.length === 0
-        ? `No keys in ${dirOf(args.options)}. Make one with: carried key new NAME`
-        : keys.map((k) => `${k.name.padEnd(20)} ${k.publicKey}`).join("\n"),
-      { keys },
-    );
-    return 0;
+    const { keys, broken } = scanKeys(dirOf(args.options));
+    const lines = [
+      ...(keys.length === 0 && broken.length === 0
+        ? [`No keys in ${dirOf(args.options)}. Make one with: carried key new NAME`]
+        : keys.map((k) => `${k.name.padEnd(20)} ${k.publicKey}`)),
+      ...broken.map((b) => `Could not read ${b.file}: ${b.reason}`),
+    ];
+    emit(ctx, lines.join("\n"), { keys, broken });
+    // A damaged file is reported, not hidden: the other keys are listed and the exit says so.
+    return broken.length > 0 ? 1 : 0;
   },
 };
 
@@ -136,7 +144,6 @@ export const keyRemove: Command = {
   examples: ["carried key remove old-key"],
   async run(args, ctx) {
     const name = nameArg(args.positionals[0]);
-    const { openKey } = await import("../keystore.js");
     await openKey(
       dirOf(args.options),
       name,

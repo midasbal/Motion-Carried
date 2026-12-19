@@ -1,3 +1,4 @@
+import type { PasskeyOrigins } from "../accounts/approvals.js";
 import { canonicalJson } from "../proposals/canonical.js";
 import { type ApprovalSession, addApprovalSession, type Proposal } from "../proposals/model.js";
 import type { PoolClient } from "./client.js";
@@ -34,7 +35,10 @@ export function exportBundle(view: PoolProposal, now: number): string {
 }
 
 /** Parse a bundle and verify all of it (id, signables, every approval, the proof). */
-export async function parseBundle(text: string): Promise<PoolProposal> {
+export async function parseBundle(
+  text: string,
+  opts: { readonly passkey?: PasskeyOrigins } = {},
+): Promise<PoolProposal> {
   if (text.length > POOL_LIMITS.bodyBytes * 2) {
     throw new PoolTampered("This file is larger than any proposal the pool accepts");
   }
@@ -48,12 +52,10 @@ export async function parseBundle(text: string): Promise<PoolProposal> {
   if (!b || b.format !== BUNDLE_FORMAT || b.version !== 1 || !Number.isSafeInteger(b.exportedAt)) {
     throw new PoolTampered("This file is not a Motion Carried proposal file");
   }
-  return verifyPoolProposal({
-    proposal: b.proposal,
-    proof: b.proof,
-    version: 1,
-    serverTime: b.exportedAt,
-  });
+  return verifyPoolProposal(
+    { proposal: b.proposal, proof: b.proof, version: 1, serverTime: b.exportedAt },
+    opts.passkey ? { passkey: opts.passkey } : {},
+  );
 }
 
 export interface ImportResult {

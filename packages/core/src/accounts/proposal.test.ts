@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { proposalFromFixture } from "../fixtures.js";
-import { authDigest, authDigestPreimage, UnsupportedSchemeError } from "./digest.js";
+import { authDigest, authDigestPreimage } from "./digest.js";
 import { digestFingerprint, summarizeContexts, verifySmartProposal } from "./proposal.js";
-import {
-  listMappedWasm,
-  lookupWasm,
-  requireSupportedWasm,
-  UnsupportedAccountError,
-} from "./registry.js";
+import { lookupWasm, requireSupportedWasm, UnsupportedAccountError } from "./registry.js";
 
 const ed = () => proposalFromFixture("smart-ed25519.json").proposal;
 const del = () => proposalFromFixture("smart-delegated.json").proposal;
@@ -56,22 +51,14 @@ test("the rule ids are part of the digest", () => {
   assert.throws(() => authDigestPreimage(p.account, [0], new Uint8Array(31)), /32 bytes/);
 });
 
-test("the legacy digest is a typed placeholder that refuses", () => {
-  const p = ed();
-  assert.throws(
-    () => authDigest("legacy-concat", p.account, [0], Buffer.from(p.payload, "hex")),
-    UnsupportedSchemeError,
-  );
-});
-
 test("the registry fails closed on unknown and unverified hashes", () => {
   assert.equal(requireSupportedWasm(ed().wasmHash).scheme, "preimage-v1");
   assert.equal(requireSupportedWasm(ed().wasmHash.toUpperCase()).status, "supported");
   assert.throws(() => requireSupportedWasm("00".repeat(32)), UnsupportedAccountError);
-  const legacy = listMappedWasm().find((m) => m.scheme === "legacy-concat");
-  assert.ok(legacy);
-  assert.throws(() => requireSupportedWasm(legacy.hash), /not verified/);
-  assert.ok(lookupWasm(legacy.hash));
+  // A recognised build that is not verified end to end is named, and still refused.
+  const planned = "1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a";
+  assert.throws(() => requireSupportedWasm(planned), /not verified/);
+  assert.equal(lookupWasm(planned)?.status, "planned");
   assert.throws(
     () => verifySmartProposal({ ...ed(), wasmHash: "00".repeat(32) }),
     UnsupportedAccountError,

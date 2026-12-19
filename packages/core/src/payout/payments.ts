@@ -47,7 +47,7 @@ export function proposalPayments(p: Proposal): ProposalPayment[] {
       const s = chunk.signable as Parameters<typeof verifySmartProposal>[0];
       for (const c of verifySmartProposal(s).contexts) {
         if (c.function !== "transfer" || c.args.length !== 3) continue;
-        const [from, to, amount] = c.args.map((a) => scValToNative(a));
+        const [from, , amount] = c.args.map((a) => scValToNative(a));
         if (from !== s.account || typeof amount !== "bigint") continue;
         out.push({
           chunk: index,
@@ -56,7 +56,6 @@ export function proposalPayments(p: Proposal): ProposalPayment[] {
           asset: { kind: "contract", contract: c.contract },
           createsAccount: false,
         });
-        void to;
       }
       return;
     }

@@ -29,7 +29,12 @@ export type ChunkConfirmation =
       readonly oldestLedger?: number;
       readonly oldestLedgerCloseTime?: number;
     }
-  | { readonly state: "mismatch"; readonly reason: string };
+  /**
+   * The transaction is not this chunk's execution, or it could not be judged. `unreadable` is set when
+   * the transaction is on the chain but its body or its ledger changes could not be read here, so
+   * nothing may be concluded from it: such a chunk is never released.
+   */
+  | { readonly state: "mismatch"; readonly reason: string; readonly unreadable?: true };
 
 const sameXdr = (a: { toXDR(): Uint8Array }, b: { toXDR(): Uint8Array }): boolean => {
   const x = a.toXDR();
@@ -62,7 +67,13 @@ export async function confirmChunk(
       };
     }
     const envelope = (res as { envelopeXdr?: xdr.TransactionEnvelope }).envelopeXdr;
-    if (!envelope) return { state: "mismatch", reason: "The network returned no transaction body" };
+    if (!envelope) {
+      return {
+        state: "mismatch",
+        reason: "The network returned no transaction body",
+        unreadable: true,
+      };
+    }
     const attempt = attemptAtChunk(envelope, network, signable);
     if (!attempt) {
       return {
@@ -77,7 +88,11 @@ export async function confirmChunk(
     const nonces = consumedNonces(res.resultMetaXdr);
     if (!entry) return { state: "mismatch", reason: "The chunk has no account authorization" };
     if (nonces === undefined) {
-      return { state: "mismatch", reason: "The transaction's ledger changes could not be read" };
+      return {
+        state: "mismatch",
+        reason: "The transaction's ledger changes could not be read",
+        unreadable: true,
+      };
     }
     const account = Address.fromScAddress(entry.address).toString();
     if (!nonces.some((n) => n.address === account && n.nonce === entry.nonce.toString())) {

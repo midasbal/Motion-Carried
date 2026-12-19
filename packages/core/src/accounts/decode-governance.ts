@@ -1,0 +1,851 @@
+import { scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { toHex } from "../bytes.js";
+import { approxTime, type DecodedValue, fullValue } from "../format.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import {
+  addr,
+  amountOf,
+  type CallEnv,
+  type DecodeContext,
+  type Effect,
+  liveRule,
+  mapEntries,
+  type Pieces,
+  readSigner,
+  readSignerRef,
+  readSignerScVal,
+  type SignerReading,
+  show,
+  signerConcern,
+  structFields,
+  tokenAmount,
+  validUntilText,
+  wholeNumber,
+} from "./decode-support.js";
+import {
+  isGovernanceScope,
+  type PolicyView,
+  policyKind,
+  type RuleView,
+  type Scope,
+  weightedRequirement,
+} from "./rules.js";
+import { type SignerRef, signerId } from "./signers.js";
+import { TESTNET_POLICIES } from "./template.js";
+
+/** The policy contracts this product knows how to read, by address. */
+export const KNOWN_POLICIES: Readonly<Record<string, string>> = {
+  [TESTNET_CONTRACTS.thresholdPolicy]: "approval threshold",
+  [TESTNET_CONTRACTS.weightedThresholdPolicy]: "weighted approval threshold",
+  [TESTNET_CONTRACTS.spendingLimitPolicy]: "spending limit",
+};
+
+const POWER_EXECUTE =
+  "Runs a call as the treasury itself. This can move any amount from the treasury: no spending limit applies to it.";
+const POWER_UPGRADE =
+  "Replaces the treasury's code. The new code decides who can spend and how much; none of the current rules or limits apply to it afterwards.";
+
+// ---------------------------------------------------------------- policies
+
+interface PolicyReading {
+  readonly name: string;
+  readonly known: boolean;
+  /** What the install parameters mean, in words. */
+  readonly params: string;
+  /** For a threshold policy: the number the parameters ask for. */
+  readonly threshold?: number;
+}
+
+/** Read the install parameters of a policy the way the account stores them. */
+function readPolicy(
+  policy: string,
+  params: xdr.ScVal | undefined,
+  token: string | undefined,
+  env: CallEnv,
+): PolicyReading {
+  const name = KNOWN_POLICIES[policy];
+  if (!name) {
+    return {
+      name: `unknown policy ${policy}`,
+      known: false,
+      params: `parameters ${params ? show(params) : "(none)"}`,
+    };
+  }
+  try {
+    const f = structFields(params);
+    const threshold = f.get("threshold");
+    const thresholdValue = wholeNumber(threshold);
+    if (policy === TESTNET_CONTRACTS.thresholdPolicy) {
+      return {
+        name,
+        known: true,
+        params: `${threshold ? show(threshold) : "?"} approvals needed`,
+        ...(thresholdValue === undefined ? {} : { threshold: thresholdValue }),
+      };
+    }
+    if (policy === TESTNET_CONTRACTS.spendingLimitPolicy) {
+      const limit = amountOf(f.get("spending_limit"));
+      const periodValue = f.get("period_ledgers");
+      const period = Number(periodValue ? show(periodValue) : 0);
+      const seconds = period * (env.dctx.ledgerSeconds ?? 5);
+      const amount =
+        limit === undefined ? "an unreadable amount" : tokenAmount(token, limit, env.units);
+      return {
+        name,
+        known: true,
+        params: `at most ${amount} per period of ${period} ledgers (${approxTime(seconds)})`,
+      };
+    }
+    const weights = mapEntries(f.get("signer_weights")).map(
+      (e) => `${readSignerScVal(e.key).text} weight ${show(e.val)}`,
+    );
+    return {
+      name,
+      known: true,
+      params: `total weight ${threshold ? show(threshold) : "?"} needed; ${weights.join("; ") || "no signers listed"}`,
+    };
+  } catch {
+    return { name, known: true, params: `parameters ${params ? show(params) : "(none)"}` };
+  }
+}
+
+/** Remember that a policy contract is named, for the pinned-code check, and warn when it is not a known one. */
+function notePolicy(env: CallEnv, policy: string, known: boolean): void {
+  env.into.named.push({ address: policy, role: "policy" });
+  if (!known) {
+    env.warn(
+      "warning",
+      "unknown-policy",
+      `The policy ${policy} is not one this product knows how to read. It decides what the rule allows; read its code before approving.`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------- scope of a new rule
+
+interface NewRule {
+  readonly scope: string;
+  readonly scopeValues: DecodedValue[];
+  readonly scopeRef: Scope | undefined;
+  readonly isDefault: boolean;
+  readonly callToken: string | undefined;
+}
+
+/** The `ContextRuleType` argument: Default, CallContract(c), CreateContract(hash) or an external ref. */
+function readScope(v: xdr.ScVal | undefined, account: string): NewRule {
+  try {
+    const raw = v ? (scValToNative(v) as unknown) : undefined;
+    if (Array.isArray(raw)) {
+      switch (raw[0]) {
+        case "Default":
+          return {
+            scope: "Default: every call that no more specific rule covers",
+            scopeValues: [],
+            scopeRef: { kind: "default" },
+            isDefault: true,
+            callToken: undefined,
+          };
+        case "CallContract": {
+          const c = String(raw[1]);
+          return {
+            scope: `only calls to ${c === account ? "the treasury itself" : "contract"} ${c}`,
+            scopeValues: [fullValue("contract", c)],
+            scopeRef: { kind: "call", contract: c },
+            isDefault: false,
+            callToken: c,
+          };
+        }
+        case "CreateContract": {
+          const hash = raw[1] instanceof Uint8Array ? toHex(raw[1]) : String(raw[1]);
+          return {
+            scope: `only creating contracts from code ${hash}`,
+            scopeValues: [fullValue("hash", hash)],
+            scopeRef: { kind: "create", wasmHash: hash },
+            isDefault: false,
+            callToken: undefined,
+          };
+        }
+        case "CreateContractExternalRef":
+          return {
+            scope: `only creating contracts for owner ${String(raw[1])} with tag ${String(raw[2])}`,
+            scopeValues: [fullValue("contract", String(raw[1]))],
+            scopeRef: { kind: "create-ref", owner: String(raw[1]), tag: String(raw[2]) },
+            isDefault: false,
+            callToken: undefined,
+          };
+      }
+    }
+  } catch {
+    // fall through to the raw text
+  }
+  return {
+    scope: `an unreadable scope ${v ? show(v) : "(missing)"}`,
+    scopeValues: [],
+    scopeRef: undefined,
+    isDefault: false,
+    callToken: undefined,
+  };
+}
+
+// ---------------------------------------------------------------- signers added or removed
+
+/** Add a critical warning for each added signer whose approval is decided by code nobody has reviewed. */
+function warnAddedSigners(env: CallEnv, readings: readonly SignerReading[], where: string): void {
+  for (const s of readings) {
+    const concern = s.ref ? signerConcern(s.ref) : undefined;
+    if (!concern || !s.ref) continue;
+    if (s.ref.kind === "external")
+      env.into.named.push({ address: s.ref.verifier, role: "verifier" });
+    env.warn(
+      "critical",
+      concern.code === "unknown-verifier" ? "unknown-verifier-signer" : "contract-delegate-signer",
+      `Governance adds the signer ${s.text} to ${where}, but ${concern.why}`,
+    );
+  }
+}
+
+function describeRemovedSigner(
+  env: CallEnv,
+  ruleArg: xdr.ScVal | undefined,
+  idArg: xdr.ScVal | undefined,
+): { text: string; values: DecodedValue[] } {
+  const idText = idArg ? show(idArg) : "?";
+  const rule = liveRule(wholeNumber(ruleArg), env.dctx);
+  const at = rule?.signerIds?.findIndex((x) => String(x) === idText) ?? -1;
+  const signer = at >= 0 ? rule?.signers[at] : undefined;
+  if (!signer) {
+    if (env.dctx.rules !== undefined) {
+      env.warn(
+        "warning",
+        "signer-not-found",
+        `No signer with number ${idText} is on ${ruleLabelOf(ruleArg, env.dctx)} as the account stores it, so this call would fail or remove something other than what it names.`,
+      );
+    }
+    return { text: `signer number ${idText}`, values: [] };
+  }
+  const reading = readSignerRef(signer);
+  return { text: `signer number ${idText} (${reading.text})`, values: [reading.value] };
+}
+
+function ruleLabelOf(id: xdr.ScVal | undefined, dctx: DecodeContext): string {
+  const rule = liveRule(wholeNumber(id), dctx);
+  return rule ? `rule ${rule.id} "${rule.name}"` : `rule ${id ? show(id) : "?"}`;
+}
+
+// ---------------------------------------------------------------- calls on the treasury itself
+
+type Describer = (env: CallEnv) => void;
+
+const describeExecute: Describer = (env) => {
+  const a = env.args;
+  const target = addr(a[0]);
+  const targetFn = a[1] ? show(a[1]).replaceAll('"', "") : "(missing)";
+  env.push("power", `POWER CALL: execute ${targetFn} on ${target} as the treasury.${env.under}`, [
+    fullValue("contract", target),
+  ]);
+  env.warn(
+    "critical",
+    "execute-moves-any-amount",
+    `${POWER_EXECUTE} This proposal runs ${targetFn} on ${target} with arguments ${a[2] ? show(a[2]) : "(none)"}.`,
+  );
+};
+
+const describeUpgrade: Describer = (env) => {
+  const hash = env.args[0] ? show(env.args[0]).replaceAll('"', "") : "(missing)";
+  env.push("power", `POWER CALL: replace the treasury's code with ${hash}.${env.under}`, [
+    fullValue("hash", hash),
+  ]);
+  env.warn("critical", "upgrade-replaces-code", `${POWER_UPGRADE} New code hash: ${hash}.`);
+};
+
+const describeAddSigner: Describer = (env) => {
+  const a = env.args;
+  const s = readSignerScVal(a[1]);
+  env.push("governance", `Add signer ${s.text} to ${ruleLabelOf(a[0], env.dctx)}.${env.under}`, [
+    s.value,
+  ]);
+  warnAddedSigners(env, [s], ruleLabelOf(a[0], env.dctx));
+  const ruleId = wholeNumber(a[0]);
+  if (s.ref && ruleId !== undefined) {
+    env.into.effects.push({ kind: "add-signer", ruleId, signer: s.ref });
+  }
+};
+
+const describeBatchAddSigner: Describer = (env) => {
+  const a = env.args;
+  let readings: SignerReading[] = [];
+  try {
+    const items = a[1] ? (scValToNative(a[1]) as unknown[]) : [];
+    readings = items.map((x) => readSigner(x));
+  } catch {
+    // keep the generic wording
+  }
+  const list = readings.length > 0 ? readings.map((r) => r.text).join(", ") : "several signers";
+  env.push(
+    "governance",
+    `Add signers ${list} to ${ruleLabelOf(a[0], env.dctx)}.${env.under}`,
+    readings.map((r) => r.value),
+  );
+  warnAddedSigners(env, readings, ruleLabelOf(a[0], env.dctx));
+  const ruleId = wholeNumber(a[0]);
+  if (ruleId !== undefined) {
+    for (const r of readings) {
+      if (r.ref) env.into.effects.push({ kind: "add-signer", ruleId, signer: r.ref });
+    }
+  }
+};
+
+const describeRemoveSigner: Describer = (env) => {
+  const a = env.args;
+  const r = describeRemovedSigner(env, a[0], a[1]);
+  env.push(
+    "governance",
+    `Remove ${r.text} from ${ruleLabelOf(a[0], env.dctx)}.${env.under}`,
+    r.values,
+  );
+  const ruleId = wholeNumber(a[0]);
+  const registryId = wholeNumber(a[1]);
+  if (ruleId !== undefined && registryId !== undefined) {
+    env.into.effects.push({ kind: "remove-signer", ruleId, signerRegistryId: registryId });
+  }
+  env.into.uncheckedGovernance = true;
+};
+
+const describeAddPolicy: Describer = (env) => {
+  const a = env.args;
+  const policy = addr(a[1]);
+  const rule = liveRule(wholeNumber(a[0]), env.dctx);
+  const token = rule?.scope.kind === "call" ? rule.scope.contract : undefined;
+  const p = readPolicy(policy, a[2], token, env);
+  env.push(
+    "governance",
+    `Add ${p.name}${p.known ? ` ${policy}` : ""} to ${ruleLabelOf(a[0], env.dctx)}: ${p.params}.${env.under}`,
+    [fullValue("policy", policy, p.name)],
+  );
+  notePolicy(env, policy, p.known);
+  const ruleId = wholeNumber(a[0]);
+  if (ruleId !== undefined) {
+    env.into.effects.push({
+      kind: "add-policy",
+      ruleId,
+      policy,
+      ...(p.threshold === undefined ? {} : { threshold: p.threshold }),
+    });
+  }
+};
+
+/** The policy a `remove_policy` names: by kind and address when the live rule is known. */
+const describeRemovePolicy: Describer = (env) => {
+  const a = env.args;
+  const policyId = wholeNumber(a[1]);
+  const rule = liveRule(wholeNumber(a[0]), env.dctx);
+  const found = rule?.policies.find((p) => p.policyId === policyId);
+  const label = ruleLabelOf(a[0], env.dctx);
+  if (found) {
+    const name = KNOWN_POLICIES[found.address] ?? "unknown policy";
+    env.push(
+      "governance",
+      `Remove the ${name} at ${found.address} (policy number ${policyId}) from ${label}.${env.under}`,
+      [fullValue("policy", found.address, name)],
+    );
+    if (found.kind === "spending-limit") {
+      env.warn(
+        "warning",
+        "removes-spending-limit",
+        `Removing the spending limit from ${label} leaves that rule with no limit: its approvers could move any amount of the token.`,
+      );
+    }
+    if (policyId !== undefined && rule) {
+      env.into.effects.push({ kind: "remove-policy", ruleId: rule.id, policyId });
+    }
+  } else {
+    env.push(
+      "governance",
+      `Remove policy number ${a[1] ? show(a[1]) : "?"} from ${label}.${env.under}`,
+    );
+    if (env.dctx.rules !== undefined) {
+      env.warn(
+        "warning",
+        "policy-not-found",
+        `No policy with number ${a[1] ? show(a[1]) : "?"} is on ${label} as the account stores it, so this call would fail or remove something other than what it names.`,
+      );
+    }
+  }
+  env.into.uncheckedGovernance = true;
+};
+
+const describeAddContextRule: Describer = (env) => {
+  const a = env.args;
+  const scope = readScope(a[0], env.account);
+  const name = a[1] ? show(a[1]) : "(unnamed)";
+  const signers: SignerReading[] = [];
+  try {
+    for (const s of a[3] ? (scValToNative(a[3]) as unknown[]) : []) signers.push(readSigner(s));
+  } catch {
+    // an unreadable list is shown as no signers and flagged below
+  }
+  env.push(
+    "governance",
+    `Add a new rule named ${name}. Scope: ${scope.scope}. ${validUntilText(a[2], env.dctx)}.${env.under}`,
+    scope.scopeValues,
+  );
+  for (const s of signers) env.push("governance", `Signer: ${s.text}`, [s.value], 1);
+  if (signers.length === 0) env.push("governance", "Signers: none", [], 1);
+  warnAddedSigners(env, signers, `the new rule ${name}`);
+  const readings = mapEntries(a[4]).map((e) => {
+    const policy = addr(e.key);
+    return { policy, ...readPolicy(policy, e.val, scope.callToken, env) };
+  });
+  for (const r of readings) {
+    env.push(
+      "governance",
+      `Policy: ${r.name} (${r.policy}): ${r.params}`,
+      [fullValue("policy", r.policy, r.name)],
+      1,
+    );
+    notePolicy(env, r.policy, r.known);
+  }
+  if (readings.length === 0) env.push("governance", "Policies: none", [], 1);
+  if (scope.isDefault && signers.length > 0) {
+    env.warn(
+      "critical",
+      readings.length === 0 ? "default-rule-without-policy" : "default-rule-scope",
+      readings.length === 0
+        ? `This rule has the Default scope and no policy, so its signers can authorize any call: it applies to every call that no more specific rule covers, with no approval threshold and no spending limit. Signers: ${signers.map((s) => s.text).join(", ")}.`
+        : "This rule has the Default scope: it applies to every call that no more specific rule covers, including the treasury's own execute and upgrade and a token approve, which no spending limit stops. Its policies decide only how many of its signers must agree. Scope it to the account or to one token instead.",
+    );
+  }
+  if (scope.scopeRef !== undefined) {
+    const until = a[2] && a[2].type !== "scvVoid" ? wholeNumber(a[2]) : undefined;
+    const policies: PolicyView[] = readings.map((r) => ({
+      address: r.policy,
+      kind: policyKind(TESTNET_POLICIES, r.policy),
+      ...(r.threshold === undefined ? {} : { threshold: r.threshold }),
+    }));
+    env.into.effects.push({
+      kind: "add-rule",
+      rule: {
+        id: -1 - env.into.effects.length,
+        name: a[1] ? show(a[1]).replaceAll('"', "") : "",
+        scope: scope.scopeRef,
+        validUntil: until ?? null,
+        signers: signers.flatMap((s) => (s.ref ? [s.ref] : [])),
+        policies,
+      },
+    });
+  }
+};
+
+const describeRemoveContextRule: Describer = (env) => {
+  const a = env.args;
+  env.push("governance", `Remove ${ruleLabelOf(a[0], env.dctx)}.${env.under}`);
+  const ruleId = wholeNumber(a[0]);
+  if (ruleId !== undefined) env.into.effects.push({ kind: "remove-rule", ruleId });
+  env.into.uncheckedGovernance = true;
+};
+
+const describeRename: Describer = (env) => {
+  const a = env.args;
+  env.push(
+    "governance",
+    `Rename ${ruleLabelOf(a[0], env.dctx)} to ${a[1] ? show(a[1]) : "?"}.${env.under}`,
+  );
+};
+
+const describeValidUntil: Describer = (env) => {
+  const a = env.args;
+  env.push(
+    "governance",
+    `Change the expiry of ${ruleLabelOf(a[0], env.dctx)}: ${validUntilText(a[1], env.dctx)}.${env.under}`,
+  );
+  const ruleId = wholeNumber(a[0]);
+  if (ruleId !== undefined) {
+    const ledger = a[1] && a[1].type !== "scvVoid" ? wholeNumber(a[1]) : undefined;
+    env.into.effects.push({ kind: "set-expiry", ruleId, ledger: ledger ?? null });
+  }
+  env.into.uncheckedGovernance = true;
+};
+
+const SELF_CALLS: Readonly<Record<string, Describer>> = {
+  execute: describeExecute,
+  upgrade: describeUpgrade,
+  add_signer: describeAddSigner,
+  batch_add_signer: describeBatchAddSigner,
+  remove_signer: describeRemoveSigner,
+  add_policy: describeAddPolicy,
+  remove_policy: describeRemovePolicy,
+  add_context_rule: describeAddContextRule,
+  remove_context_rule: describeRemoveContextRule,
+  update_context_rule_name: describeRename,
+  update_context_rule_valid_until: describeValidUntil,
+};
+
+/** Read a call the treasury makes on itself: signers, rules, policies, upgrade and execute. */
+export function describeSelfCall(env: CallEnv): void {
+  const describer = SELF_CALLS[env.fn];
+  if (describer) {
+    describer(env);
+    return;
+  }
+  env.push(
+    "governance",
+    `Call ${env.fn} on the treasury itself with ${env.args.map(show).join(", ") || "no arguments"}.${env.under}`,
+  );
+}
+
+// ---------------------------------------------------------------- calls on a policy contract
+
+/** The rule a policy call is given as an argument, as far as it can be read. */
+interface ArgRule {
+  readonly id?: number;
+  readonly name?: string;
+  readonly signers?: readonly SignerRef[];
+  readonly policies?: readonly string[];
+}
+
+function readArgRule(v: xdr.ScVal | undefined): ArgRule {
+  try {
+    const n = v ? (scValToNative(v) as Record<string, unknown>) : {};
+    const signers = Array.isArray(n.signers)
+      ? (n.signers as unknown[]).flatMap((s) => {
+          const ref = readSigner(s).ref;
+          return ref ? [ref] : [];
+        })
+      : undefined;
+    return {
+      ...(n.id === undefined ? {} : { id: Number(n.id) }),
+      ...(n.name === undefined ? {} : { name: String(n.name) }),
+      ...(signers === undefined ? {} : { signers }),
+      ...(Array.isArray(n.policies) ? { policies: (n.policies as unknown[]).map(String) } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
+
+/** How the rule given in a policy call differs from the rule as the account stores it. */
+function ruleDifferences(arg: ArgRule, live: RuleView): string[] {
+  const out: string[] = [];
+  if (arg.name !== undefined && arg.name !== live.name) {
+    out.push(`it is named "${arg.name}" where the account names it "${live.name}"`);
+  }
+  if (arg.signers !== undefined) {
+    const mine = arg.signers.map(signerId);
+    const theirs = live.signers.map(signerId);
+    if (!sameSet(mine, theirs)) {
+      out.push(
+        mine.length === theirs.length
+          ? "it lists a different set of signers than the account has"
+          : `it lists ${mine.length} signers where the account has ${theirs.length}`,
+      );
+    }
+  }
+  if (arg.policies !== undefined) {
+    const mine = arg.policies.map((p) => p.toUpperCase());
+    const theirs = live.policies.map((p) => p.address.toUpperCase());
+    if (!sameSet(mine, theirs)) out.push("it lists different policies than the account has");
+  }
+  return out;
+}
+
+const POLICY_CALLS = new Set(["set_threshold", "set_spending_limit", "set_signer_weight"]);
+
+/** True when the call is a setter of a policy contract this product knows. */
+export const isPolicySetter = (contract: string, fn: string): boolean =>
+  KNOWN_POLICIES[contract] !== undefined && POLICY_CALLS.has(fn);
+
+/**
+ * `set_threshold`, `set_spending_limit` and `set_signer_weight` take the rule as an argument and
+ * the policy trusts it: the name, the signer list and the signer count it checks a threshold
+ * against are whatever the caller wrote. So the decode looks the rule up by its id in the live
+ * rules, shows the account's own name, says where the argument differs, and refuses a threshold
+ * above the rule's real signer count.
+ */
+export function describePolicyCall(env: CallEnv): void {
+  const a = env.args;
+  const policyName = KNOWN_POLICIES[env.contract] ?? "policy";
+  env.into.named.push({ address: env.contract, role: "policy" });
+  const arg = readArgRule(a[1]);
+  const id = arg.id;
+  const live = liveRule(id, env.dctx);
+  const known = env.dctx.rules !== undefined;
+  let target: string;
+  if (live) target = `rule ${live.id} "${live.name}"`;
+  else if (known) target = `rule ${id ?? "?"} (the account has no such rule)`;
+  else {
+    target = `rule ${id ?? "?"} (named "${arg.name ?? "?"}" in the call itself; not checked against the account)`;
+  }
+  const account = addr(a[2]);
+  const values: DecodedValue[] = [fullValue("policy", env.contract, policyName)];
+
+  if (env.fn === "set_threshold") {
+    const value = a[0] ? show(a[0]) : "?";
+    env.push(
+      "governance",
+      `Change the approvals needed by ${target} to ${value}.${env.under}`,
+      values,
+    );
+    const threshold = wholeNumber(a[0]);
+    if (live && threshold !== undefined) {
+      const weighted = env.contract === TESTNET_CONTRACTS.weightedThresholdPolicy;
+      const w = weightedRequirement(live);
+      const limit = weighted ? w?.totalWeight : live.signers.length;
+      if (limit !== undefined && threshold > limit) {
+        env.warn(
+          "critical",
+          "threshold-above-signers",
+          weighted
+            ? `This would set a threshold above the rule's real total signer weight: ${target} has weights adding up to ${limit} and the call asks for ${threshold}, so the rule could never authorize anything again.`
+            : `This would set a threshold above the rule's real signer count: ${target} has ${limit} signer${limit === 1 ? "" : "s"} and the call asks for ${threshold}, so the rule could never authorize anything again.`,
+        );
+        env.into.flaggedRules.add(live.id);
+      }
+      env.into.effects.push({
+        kind: "set-threshold",
+        ruleId: live.id,
+        policy: env.contract,
+        threshold,
+      });
+    }
+  } else if (env.fn === "set_spending_limit") {
+    const limit = amountOf(a[0]);
+    const token = live?.scope.kind === "call" ? live.scope.contract : undefined;
+    env.push(
+      "governance",
+      `Change the spending limit of ${target} to ${limit === undefined ? "an unreadable amount" : tokenAmount(token, limit, env.units)} per period.${env.under}`,
+      values,
+    );
+    if (
+      live &&
+      !live.policies.some((p) => p.address.toUpperCase() === env.contract.toUpperCase())
+    ) {
+      env.warn(
+        "warning",
+        "policy-not-on-rule",
+        `${target} does not use the spending limit policy ${env.contract}, so this call changes a limit that rule does not have.`,
+      );
+    }
+  } else {
+    const signer = readSignerScVal(a[0]);
+    env.push(
+      "governance",
+      `Change the weight of ${signer.text} in ${target} to ${a[1] ? show(a[1]) : "?"}.${env.under}`,
+      [...values, signer.value],
+    );
+  }
+
+  if (!known) {
+    env.warn(
+      "warning",
+      "rule-argument-unchecked",
+      `The rule this call carries (name, signers, policies) is written by whoever drafted it, and the policy trusts it. It was not compared with the account's real rule ${id ?? "?"} because the live rules were not read, so the name shown is not confirmed.`,
+    );
+  } else if (!live) {
+    env.warn(
+      "warning",
+      "rule-argument-unknown",
+      `The call names rule ${id ?? "?"}, which the account does not have. The policy would store a value for a rule that does not exist.`,
+    );
+  } else {
+    const diffs = ruleDifferences(arg, live);
+    if (diffs.length > 0) {
+      env.warn(
+        "warning",
+        "policy-rule-differs",
+        `The rule given in this call is not rule ${live.id} as the account stores it: ${diffs.join("; ")}. The policy trusts the rule it is given, so a made-up signer list can pass a threshold check the real rule would fail. This screen shows the account's own rule.`,
+      );
+    }
+  }
+  if (account !== env.account) {
+    env.warn(
+      "warning",
+      "policy-call-other-account",
+      `The call changes the policy's settings for ${account}, which is not this treasury (${env.account}).`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------- what the changes do together
+
+const rulesNow = (rules: readonly RuleView[]): Map<number, RuleView> =>
+  new Map(rules.map((r) => [r.id, r]));
+
+/** Why a rule could never authorize anything, or undefined when it can. Without a ledger, expiry is not judged. */
+export function ruleUnusable(rule: RuleView, ledger: number | undefined): string | undefined {
+  if (ledger !== undefined && rule.validUntil !== null && rule.validUntil < ledger) {
+    return `it expired at ledger ${rule.validUntil}`;
+  }
+  const thresholds = rule.policies.filter((p) => p.kind === "threshold");
+  const weighted = weightedRequirement(rule);
+  if (
+    rule.signers.length === 0 &&
+    (thresholds.length > 0 || weighted !== undefined || rule.policies.length === 0)
+  ) {
+    return "it would have no signers";
+  }
+  for (const p of thresholds) {
+    if (p.threshold !== undefined && p.threshold > rule.signers.length) {
+      return `it needs ${p.threshold} approvals but would have only ${rule.signers.length} signer${rule.signers.length === 1 ? "" : "s"}`;
+    }
+  }
+  if (weighted && weighted.fewestSigners === null) {
+    return `it needs a total weight of ${weighted.threshold} but its signers' weights add up to ${weighted.totalWeight}`;
+  }
+  return undefined;
+}
+
+/** Apply the changes a proposal makes to a copy of the live rules, in order. */
+export function projectRules(rules: readonly RuleView[], effects: readonly Effect[]): RuleView[] {
+  const byId = rulesNow(rules);
+  for (const e of effects) {
+    if (e.kind === "add-rule") {
+      byId.set(e.rule.id, e.rule);
+      continue;
+    }
+    if (e.kind === "remove-rule") {
+      byId.delete(e.ruleId);
+      continue;
+    }
+    const rule = byId.get(e.ruleId);
+    if (!rule) continue;
+    switch (e.kind) {
+      case "set-expiry":
+        byId.set(rule.id, { ...rule, validUntil: e.ledger });
+        break;
+      case "add-signer":
+        if (!rule.signers.some((s) => signerId(s) === signerId(e.signer))) {
+          byId.set(rule.id, { ...rule, signers: [...rule.signers, e.signer] });
+        }
+        break;
+      case "remove-signer": {
+        const at = rule.signerIds?.indexOf(e.signerRegistryId) ?? -1;
+        if (at < 0) break;
+        byId.set(rule.id, {
+          ...rule,
+          signers: rule.signers.filter((_, i) => i !== at),
+          ...(rule.signerIds ? { signerIds: rule.signerIds.filter((_, i) => i !== at) } : {}),
+        });
+        break;
+      }
+      case "remove-policy":
+        byId.set(rule.id, {
+          ...rule,
+          policies: rule.policies.filter((p) => p.policyId !== e.policyId),
+        });
+        break;
+      case "add-policy":
+        byId.set(rule.id, {
+          ...rule,
+          policies: [
+            ...rule.policies,
+            {
+              address: e.policy,
+              kind: policyKind(TESTNET_POLICIES, e.policy),
+              ...(e.threshold === undefined ? {} : { threshold: e.threshold }),
+            },
+          ],
+        });
+        break;
+      case "set-threshold":
+        byId.set(rule.id, {
+          ...rule,
+          policies: rule.policies.map((p) =>
+            p.address.toUpperCase() === e.policy.toUpperCase()
+              ? { ...p, threshold: e.threshold }
+              : p,
+          ),
+        });
+        break;
+    }
+  }
+  return [...byId.values()];
+}
+
+const nameOf = (r: RuleView): string =>
+  r.id >= 0 ? `rule ${r.id} "${r.name}"` : `the new rule "${r.name}"`;
+
+/**
+ * After every call of the proposal is read: say what the changes do together to the rules. A rule
+ * that could no longer authorize anything, and above all the loss of the last rule that can change
+ * the treasury itself, are critical. Without the live rules this cannot be judged and says so.
+ */
+export function finishGovernance(dctx: DecodeContext, into: Pieces, account: string): void {
+  const warn = (severity: "critical" | "warning", code: string, message: string): void => {
+    into.warnings.push({ severity, code, message });
+  };
+  if (into.effects.length === 0 && !into.uncheckedGovernance) return;
+  if (dctx.rules === undefined) {
+    if (into.uncheckedGovernance) {
+      warn(
+        "warning",
+        "governance-unchecked",
+        "The live rules of the treasury were not read, so whether this change could lock the treasury out (remove its last governance rule, or leave a rule that can never be satisfied) is not checked.",
+      );
+    }
+    return;
+  }
+  const before = dctx.rules;
+  const after = projectRules(before, into.effects);
+  const afterById = rulesNow(after);
+  const usable = (r: RuleView): boolean => ruleUnusable(r, dctx.ledger) === undefined;
+  const govBefore = before.filter((r) => isGovernanceScope(r.scope, account) && usable(r));
+  const govAfter = after.filter((r) => isGovernanceScope(r.scope, account) && usable(r));
+  if (govBefore.length > 0 && govAfter.length === 0) {
+    const causes = govBefore.map((r) => {
+      const now = afterById.get(r.id);
+      return now
+        ? `${nameOf(r)}: ${ruleUnusable(now, dctx.ledger)}`
+        : `${nameOf(r)}: it is removed`;
+    });
+    warn(
+      "critical",
+      "lockout",
+      `LOCKOUT: after this proposal no rule could authorize calls to the treasury itself, so its signers, rules and policies could never be changed again. ${causes.join("; ")}. Add a replacement governance rule first, in an earlier proposal.`,
+    );
+  } else if (
+    into.effects.some((e) => e.kind === "set-expiry" && e.ledger !== null) &&
+    govBefore.some((r) => r.validUntil === null) &&
+    govAfter.length > 0 &&
+    govAfter.every((r) => r.validUntil !== null)
+  ) {
+    const last = Math.max(...govAfter.map((r) => r.validUntil as number));
+    warn(
+      "critical",
+      "lockout",
+      `LOCKOUT: after this proposal every rule that can change the treasury itself expires (the last at ledger ${last}), and from then on its signers, rules and policies could never be changed again unless another governance rule is added first.`,
+    );
+  }
+  for (const b of before) {
+    const now = afterById.get(b.id);
+    if (!now || !usable(b) || usable(now) || into.flaggedRules.has(b.id)) continue;
+    if (govBefore.some((g) => g.id === b.id) && govAfter.length === 0) continue;
+    warn(
+      "critical",
+      "rule-unreachable",
+      `${nameOf(b)} would stop working: ${ruleUnusable(now, dctx.ledger)}. No set of its signers could authorize anything under it.`,
+    );
+  }
+}
+
+/**
+ * The rules a proposal is approved under, checked for signers decided by unreviewed code. A
+ * warning, because the rule already exists; it is critical when governance adds such a signer.
+ */
+export function warnRuleSigners(rules: readonly RuleView[], into: Pieces): void {
+  for (const rule of rules) {
+    for (const s of rule.signers) {
+      const concern = signerConcern(s);
+      if (!concern) continue;
+      if (s.kind === "external") into.named.push({ address: s.verifier, role: "verifier" });
+      into.warnings.push({
+        severity: "warning",
+        code:
+          concern.code === "unknown-verifier" ? "rule-unknown-verifier" : "rule-contract-delegate",
+        message: `${nameOf(rule)} has the signer ${readSignerRef(s).text}, but ${concern.why}`,
+      });
+    }
+  }
+}

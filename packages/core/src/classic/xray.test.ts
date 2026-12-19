@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { ClassicAccountInfo } from "./threshold.js";
-import { renderXray, smallestGroup, xrayAccount } from "./xray.js";
+import { classicDetailsFrom, renderXray, smallestGroup, xrayAccount } from "./xray.js";
 
 const G = (): string => Keypair.random().publicKey();
 const ED = "ed25519_public_key";
@@ -128,4 +128,76 @@ test("smallestGroup is exact: heaviest first, empty when the total is short", ()
   assert.deepEqual(smallestGroup([s(1), s(1)], 3), []);
   assert.deepEqual(smallestGroup([s(1)], 0), []);
   assert.match(renderXray(xrayAccount(account([{ weight: 1 }], [1, 1, 1]))), /Findings:/);
+});
+
+test("a hash signer and a pre-authorized transaction signer are not called keys, and say what they are (X17)", () => {
+  const preimage = `X${"A".repeat(55)}`;
+  const info = account(
+    [
+      { weight: 1 },
+      { weight: 1 },
+      { key: preimage, weight: 5, type: "sha256_hash" },
+      { key: `T${"B".repeat(55)}`, weight: 2, type: "preauth_tx" },
+    ],
+    [1, 3, 5],
+  );
+  const r = xrayAccount(info);
+  const hash = r.findings.find((f) => f.code === "hash-signer-controls");
+  assert.equal(hash?.severity, "critical");
+  assert.match(
+    hash?.message ?? "",
+    /a hash signer .* \(weight 5\) meets the medium threshold of 3 alone. It is not a key/,
+  );
+  assert.equal(
+    r.findings.some((f) => f.code === "single-key-controls"),
+    false,
+    "no plain key meets a threshold alone",
+  );
+  const pre = r.findings.find((f) => f.code === "preauth-signer");
+  assert.match(pre?.message ?? "", /pre-authorized transaction signer .* is not a key/);
+  assert.match(renderXray(r), /\(sha256_hash\)/);
+});
+
+test("flags, home domain and sponsors are read and each says what it allows (X17)", () => {
+  const info = account([{ weight: 1 }, { weight: 1 }], [2, 2, 2]);
+  const sponsored = info.signers[1]?.key ?? "";
+  const details = classicDetailsFrom({
+    flags: {
+      auth_required: true,
+      auth_revocable: true,
+      auth_immutable: true,
+      auth_clawback_enabled: true,
+    },
+    home_domain: "example.org",
+    sponsor_id: "GSPONSOR",
+    signers: [{ key: sponsored, sponsor: "GOTHER" }],
+  });
+  const r = xrayAccount(info, undefined, details);
+  const byCode = (c: string) => r.findings.find((f) => f.code === c);
+  assert.equal(byCode("clawback-enabled")?.severity, "warning");
+  assert.match(
+    byCode("clawback-enabled")?.message ?? "",
+    /take that asset back from any holder, without the holder's signature/,
+  );
+  assert.ok(byCode("auth-revocable"));
+  assert.ok(byCode("auth-required"));
+  assert.equal(byCode("auth-immutable")?.severity, "warning");
+  assert.match(byCode("auth-immutable")?.message ?? "", /can never be turned off/);
+  assert.match(byCode("home-domain")?.message ?? "", /example\.org.*only a claim/);
+  assert.match(byCode("sponsored-account")?.message ?? "", /paid by GSPONSOR/);
+  assert.match(byCode("sponsored-signer")?.message ?? "", /sponsored by GOTHER/);
+  const text = renderXray(r);
+  assert.match(
+    text,
+    /Flags: authorization required, authorization revocable, flags locked \(immutable\), clawback enabled/,
+  );
+  assert.match(text, /Home domain: example\.org/);
+  assert.match(text, /Sponsor: GSPONSOR/);
+  // An account with nothing set shows none and no flag findings.
+  const plain = xrayAccount(info, undefined, classicDetailsFrom({}));
+  assert.equal(
+    plain.findings.some((f) => f.code === "clawback-enabled"),
+    false,
+  );
+  assert.match(renderXray(plain), /Flags: none set\nHome domain: none\nSponsor: none/);
 });

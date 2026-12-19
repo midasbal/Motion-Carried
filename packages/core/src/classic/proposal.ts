@@ -15,6 +15,12 @@ import { assertSigningPassphrase } from "../network.js";
 /** Protocol limit on operations in one classic transaction. */
 export const MAX_CLASSIC_OPERATIONS = 100;
 /**
+ * The longest a classic proposal may stay valid, 30 days. Anyone who holds the signed pieces can
+ * submit them until the time bound, and it cannot be shortened afterwards, so a proposal taken in
+ * from elsewhere or made with a long lifetime is capped here.
+ */
+export const MAX_CLASSIC_LIFETIME_SECONDS = 30 * 24 * 3600;
+/**
  * Default lifetime of a classic proposal: 72 hours. Anyone who holds the signed pieces can submit them
  * until this time, and the time bound cannot be shortened afterwards, so it is kept short by default.
  */
@@ -82,6 +88,37 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
 }
 
 /**
+ * Preconditions beyond the time bounds change when or by whom a transaction can run, which the
+ * product's checks (sequence order, expiry, signatures) do not model, so a transaction that uses
+ * one is refused rather than shown as if it were plain:
+ * - ledger bounds end or start the transaction by ledger, not by the time shown as its expiry;
+ * - a minimum sequence number, age or ledger gap lets it run out of the usual order;
+ * - an extra signer needs a signature no approval can supply, so it could never run.
+ */
+function refusePreconditions(tx: Transaction): void {
+  const lb = tx.ledgerBounds;
+  if (lb && (Number(lb.minLedger) > 0 || Number(lb.maxLedger) > 0)) {
+    throw new Error(
+      "This transaction has ledger bounds. Its expiry here is a time, so a transaction that is limited by ledger is refused: rebuild it with time bounds only.",
+    );
+  }
+  if (
+    tx.minAccountSequence !== undefined ||
+    Number(tx.minAccountSequenceAge ?? 0) > 0 ||
+    Number(tx.minAccountSequenceLedgerGap ?? 0) > 0
+  ) {
+    throw new Error(
+      "This transaction has a minimum-sequence precondition, which lets it run out of the usual sequence order. It is refused: rebuild it without one.",
+    );
+  }
+  if ((tx.extraSigners?.length ?? 0) > 0) {
+    throw new Error(
+      "This transaction needs an extra signer that the treasury's approvals cannot supply, so it could never run. It is refused.",
+    );
+  }
+}
+
+/**
  * Read a classic proposal and check that every stated field is what the transaction says: hash,
  * source, sequence number and both time bounds. The state of a proposal is decided from these
  * fields, so a field that disagrees with the signed transaction is refused. Pass the network
@@ -101,6 +138,15 @@ export function parseClassicProposal(p: ClassicProposal, expectedPassphrase?: st
   if (tx.sequence !== p.sequence) {
     throw new Error("The stated sequence number is not the one in the transaction");
   }
+  // The proposal is the unsigned transaction: signatures are added from the approvals at execution.
+  // A signature already inside it would be counted twice or make the network refuse the extra one,
+  // so a creator could post a proposal that shows ready and can never run.
+  if (tx.signatures.length > 0) {
+    throw new Error(
+      "This transaction already carries signatures. A proposal holds the unsigned transaction; the signers' approvals are added to it later.",
+    );
+  }
+  refusePreconditions(tx);
   const bounds = tx.timeBounds;
   if (!bounds) throw new Error("The transaction has no time bounds");
   if (Number(bounds.minTime) !== p.minTime) {

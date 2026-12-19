@@ -1,3 +1,4 @@
+import type { PasskeyOrigins } from "../accounts/approvals.js";
 import type { Statement } from "../books/statement.js";
 import type { MovementJson } from "../books/types.js";
 import { createRpc, type NetworkConfig, type NetworkName, networkByName } from "../network.js";
@@ -50,6 +51,11 @@ export interface PoolClientOptions {
    * is still verified from the data itself.
    */
   readonly chain?: ChainCheck | false;
+  /**
+   * The sites passkey approvals are accepted from. With it, every approval the pool sends is also
+   * checked for the site it was made on, the same check the pool makes on the way in.
+   */
+  readonly passkey?: PasskeyOrigins;
 }
 
 /** How a client reads the chain to check an executed chunk. */
@@ -71,6 +77,7 @@ export class PoolClient {
   private readonly base: string;
   private readonly doFetch: typeof fetch;
   private readonly chain: ChainCheck | false | undefined;
+  private readonly passkey: PasskeyOrigins | undefined;
   private readonly defaults = new Map<string, ChainCheck>();
   /** Highest version seen per proposal: a pool that goes backwards is refused. */
   private readonly seen = new Map<string, number>();
@@ -81,11 +88,15 @@ export class PoolClient {
     this.base = opts.baseUrl.replace(/\/+$/, "");
     this.doFetch = opts.fetch ?? ((input, init) => fetch(input, init));
     this.chain = opts.chain;
+    this.passkey = opts.passkey;
   }
 
   /** Verify an answer, then refuse a version older than one already seen, and check executed chunks on the chain. */
   private async accept(json: unknown, expect: Parameters<typeof verifyPoolProposal>[1]) {
-    const view = await verifyPoolProposal(json, expect);
+    const view = await verifyPoolProposal(json, {
+      ...expect,
+      ...(this.passkey ? { passkey: this.passkey } : {}),
+    });
     const id = view.proposal.id;
     const before = this.seen.get(id) ?? 0;
     if (view.version < before) {
@@ -336,17 +347,27 @@ export class PoolClient {
   }
 
   /** Cancel a proposal in the pool (the creator or a current signer). Approvals already shared stay valid until expiry. */
-  async cancel(id: string, proof: ActionProof, reason?: string): Promise<PoolProposal> {
+  async cancel(id: string, proof: ActionProof, at: number, reason?: string): Promise<PoolProposal> {
     const { json } = await this.call("POST", `/v1/proposals/${id}/cancel`, {
       proof,
+      at,
       ...(reason === undefined ? {} : { reason }),
     });
     return this.accept(json, { id });
   }
 
   /** Remove one's own approval from the pool. A copy someone already took can still be used until expiry. */
-  async withdraw(id: string, signer: string, proof: ActionProof): Promise<PoolProposal> {
-    const { json } = await this.call("POST", `/v1/proposals/${id}/withdraw`, { signer, proof });
+  async withdraw(
+    id: string,
+    signer: string,
+    proof: ActionProof,
+    at: number,
+  ): Promise<PoolProposal> {
+    const { json } = await this.call("POST", `/v1/proposals/${id}/withdraw`, {
+      signer,
+      proof,
+      at,
+    });
     return this.accept(json, { id });
   }
 

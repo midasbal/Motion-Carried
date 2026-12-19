@@ -7,7 +7,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, toHex } from "../bytes.js";
-import { freshAccount, readContract } from "../chain.js";
+import { archivedReadError, freshAccount, readContract } from "../chain.js";
 import { contractCodeOf, contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkConfig } from "../network.js";
 import { address, sym, u32, vec } from "../scval.js";
@@ -22,11 +22,21 @@ export type Scope =
 
 export type PolicyKind = "threshold" | "weighted-threshold" | "spending-limit" | "unknown";
 
+/** One signer of a weighted threshold policy and the weight its approval carries. */
+export interface SignerWeight {
+  readonly signer: SignerRef;
+  readonly weight: number;
+}
+
 export interface PolicyView {
   readonly address: string;
   readonly kind: PolicyKind;
-  /** Threshold policies: how many approvals (or how much weight) the rule needs. */
+  /** The account's id for this policy on this rule, as `remove_policy` names it; absent for a template. */
+  readonly policyId?: number;
+  /** Threshold policies: how many approvals (or how much total weight) the rule needs. */
   readonly threshold?: number;
+  /** Weighted threshold policies: the weight of each signer, as the policy stores it. */
+  readonly weights?: readonly SignerWeight[];
   /** Spending limit policies: the cap per period, in token base units. */
   readonly limit?: bigint;
   readonly periodLedgers?: number;
@@ -103,7 +113,8 @@ export const isGovernanceScope = (scope: Scope, account: string): boolean =>
 
 /**
  * How many distinct approvals the rule needs, or null when that cannot be known
- * from the stored data (a weighted threshold, an unknown policy).
+ * as a plain count (a weighted threshold needs a total weight, not a count; an unknown policy
+ * cannot be read). `requirementOf` says what a weighted rule needs.
  * - a threshold policy: its threshold;
  * - no policy at all: every signer of the rule (the account requires all of them);
  * - only a spending limit: one signer (the policy accepts any single authenticated signer).
@@ -118,6 +129,68 @@ export function approvalsRequired(rule: RuleView): number | null {
   }
   if (rule.policies.length === 0) return rule.signers.length;
   return 1;
+}
+
+/** What a rule with a weighted threshold policy needs, worked out from the weights the policy stores. */
+export interface WeightedRequirement {
+  /** The total weight the approvals must reach. */
+  readonly threshold: number;
+  /** The sum of every signer's weight. Below the threshold, the rule can never authorize anything. */
+  readonly totalWeight: number;
+  /** The fewest signers whose weights reach the threshold (heaviest first); null when none can. */
+  readonly fewestSigners: number | null;
+  /** True when a signer of the rule has no weight in the policy (it counts for nothing). */
+  readonly unweighted: number;
+}
+
+/** The weighted requirement of a rule, or undefined when it has no readable weighted threshold policy. */
+export function weightedRequirement(rule: RuleView): WeightedRequirement | undefined {
+  const p = rule.policies.find((q) => q.kind === "weighted-threshold");
+  if (!p || p.threshold === undefined || p.weights === undefined) return undefined;
+  const weights = p.weights.map((w) => w.weight).sort((a, b) => b - a);
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  let sum = 0;
+  let fewest: number | null = null;
+  for (let i = 0; i < weights.length; i++) {
+    sum += weights[i] as number;
+    if (sum >= p.threshold) {
+      fewest = i + 1;
+      break;
+    }
+  }
+  const weighted = new Set(p.weights.map((w) => signerId(w.signer)));
+  return {
+    threshold: p.threshold,
+    totalWeight,
+    fewestSigners: p.threshold < 1 ? 0 : fewest,
+    unweighted: rule.signers.filter((s) => !weighted.has(signerId(s))).length,
+  };
+}
+
+/**
+ * What the rule needs, in a sentence: a count for a threshold (or no policy), the total weight for
+ * a weighted threshold with the fewest signers that reach it, and an honest "cannot be read" for
+ * a policy this product does not know. Never empty.
+ */
+export function requirementText(rule: RuleView): string {
+  const w = weightedRequirement(rule);
+  if (w) {
+    const reach =
+      w.fewestSigners === null
+        ? "no combination of its signers can reach that"
+        : `as few as ${w.fewestSigners} of its ${rule.signers.length} signers can reach it`;
+    return `a total weight of ${w.threshold} (the signers' weights add up to ${w.totalWeight}; ${reach})`;
+  }
+  if (rule.policies.some((p) => p.kind === "weighted-threshold")) {
+    return "a total weight its weighted policy decides (the weights could not be read)";
+  }
+  if (rule.policies.some((p) => p.kind === "unknown")) {
+    return "whatever its policy contract decides (a policy this product does not know)";
+  }
+  const n = approvalsRequired(rule);
+  return n === null
+    ? "an amount that could not be worked out"
+    : `${n} of ${rule.signers.length} approvals`;
 }
 
 export const hasLimit = (rule: RuleView): boolean =>
@@ -161,9 +234,15 @@ function decodeScope(raw: unknown): Scope {
 /** Decode the account's `ContextRule` value. Policy parameters are filled in by `readAccountRules`. */
 export function decodeContextRule(value: xdr.ScVal, directory: PolicyDirectory): RuleView {
   const n = scValToNative(value) as Native;
-  const policies = (n.policies as unknown[]).map((p) => {
+  const policyIds = Array.isArray(n.policy_ids) ? (n.policy_ids as unknown[]).map(Number) : [];
+  const policies = (n.policies as unknown[]).map((p, i) => {
     const addr = String(p);
-    return { address: addr, kind: policyKind(directory, addr) } satisfies PolicyView;
+    const policyId = policyIds[i];
+    return {
+      address: addr,
+      kind: policyKind(directory, addr),
+      ...(policyId === undefined ? {} : { policyId }),
+    } satisfies PolicyView;
   });
   return {
     id: Number(n.id),
@@ -177,6 +256,15 @@ export function decodeContextRule(value: xdr.ScVal, directory: PolicyDirectory):
   };
 }
 
+/** The signer weights a weighted threshold policy stores for a rule (it takes the rule as an argument). */
+function decodeWeights(value: xdr.ScVal): SignerWeight[] {
+  if (value.type !== "scvMap") throw new Error("The signer weights are not a map");
+  return (value.map ?? []).map((e) => ({
+    signer: decodeSigner(scValToNative(e.key)),
+    weight: Number(scValToNative(e.val)),
+  }));
+}
+
 /** Read a rule's policy parameters from the policy contracts. */
 async function withPolicyParams(
   server: rpc.Server,
@@ -184,10 +272,21 @@ async function withPolicyParams(
   source: string,
   account: string,
   rule: RuleView,
+  ruleValue: xdr.ScVal,
 ): Promise<RuleView> {
   const policies: PolicyView[] = [];
   for (const p of rule.policies) {
-    if (p.kind === "threshold") {
+    if (p.kind === "weighted-threshold") {
+      const t = await readContract(server, network, source, p.address, "get_threshold", [
+        u32(rule.id),
+        address(account),
+      ]);
+      const w = await readContract(server, network, source, p.address, "get_signer_weights", [
+        ruleValue,
+        address(account),
+      ]);
+      policies.push({ ...p, threshold: Number(scValToNative(t)), weights: decodeWeights(w) });
+    } else if (p.kind === "threshold") {
       const t = await readContract(server, network, source, p.address, "get_threshold", [
         u32(rule.id),
         address(account),
@@ -246,12 +345,31 @@ async function readRuleValue(
     const why = explainError(text);
     throw new Error(`get_context_rule could not be read: ${why.message} (${why.name})`);
   }
+  const archived = archivedReadError(sim, "Reading a rule of the account");
+  if (archived) throw archived;
   if (!sim.result) throw new Error("get_context_rule returned nothing");
   return sim.result.retval;
 }
 
 /**
- * Every rule of an account, with the parameters of the policies this product knows.
+ * One rule by id, with its policy addresses and kinds but without the policies' parameters, or
+ * undefined when no rule has that id. For callers that only need to know which contracts a rule trusts.
+ */
+export async function readRule(
+  server: rpc.Server,
+  network: NetworkConfig,
+  directory: PolicyDirectory,
+  account: string,
+  id: number,
+  source: string,
+): Promise<RuleView | undefined> {
+  const value = await readRuleValue(server, network, source, account, id);
+  return value === undefined ? undefined : decodeContextRule(value, directory);
+}
+
+/**
+ * Every rule of an account, with the parameters of the policies this product knows (threshold,
+ * weighted threshold with its signer weights, and spending limit).
  * Rule ids are never reused, so removed rules leave gaps; the scan stops once it has
  * found as many rules as the account counts.
  */
@@ -274,7 +392,14 @@ export async function readAccountRules(
     const value = await readRuleValue(server, network, source, account, id);
     if (value === undefined) continue;
     rules.push(
-      await withPolicyParams(server, network, source, account, decodeContextRule(value, directory)),
+      await withPolicyParams(
+        server,
+        network,
+        source,
+        account,
+        decodeContextRule(value, directory),
+        value,
+      ),
     );
   }
   if (rules.length < count) {

@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { authDigest, signaturePayload, TESTNET, toHex } from "@motion-carried/core";
+import {
+  authDigest,
+  type Proposal,
+  signaturePayload,
+  summarizeContexts,
+  TESTNET,
+  toHex,
+} from "@motion-carried/core";
 import {
   Account,
   Address,
@@ -17,9 +26,12 @@ import {
 import {
   askChecker,
   classicRequest,
+  currentSourceStamp,
   digestBinaryPath,
   digestRequest,
   entryRequest,
+  independentCheck,
+  refuseOnIndependent,
   repositoryRoot,
 } from "./independent.js";
 
@@ -78,19 +90,20 @@ function invocation(depth: number): xdr.SorobanAuthorizedInvocation {
   });
 }
 
-function entry(v2: boolean): { b64: string; expiry: number } {
+function entry(v2: boolean): { b64: string; expiry: number; account: string } {
   const expiry = Math.floor(Math.random() * 2 ** 31);
+  const account = StrKey.encodeContract(randomBytes(32));
   const creds = new xdr.SorobanAddressCredentials({
-    address: new Address(StrKey.encodeContract(randomBytes(32))).toScAddress(),
+    address: new Address(account).toScAddress(),
     nonce: xdr.Int64.fromString(String(BigInt(`0x${randomBytes(7).toString("hex")}`))),
-    signatureExpirationLedger: 0,
+    signatureExpirationLedger: expiry,
     signature: xdr.ScVal.scvVoid(),
   });
   const credentials = v2
     ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(creds)
     : xdr.SorobanCredentials.sorobanCredentialsAddress(creds);
   const e = new xdr.SorobanAuthorizationEntry({ credentials, rootInvocation: invocation(2) });
-  return { b64: e.toXDR("base64"), expiry };
+  return { b64: e.toXDR("base64"), expiry, account };
 }
 
 test("Rust and TypeScript agree on the digest of 300 generated preimages", { skip }, async () => {
@@ -113,26 +126,18 @@ test("Rust and TypeScript agree on the digest of 300 generated preimages", { ski
   });
 });
 
-test("Rust and TypeScript agree on the signature payload and digest of generated authorization entries, both credential kinds", {
+test("Rust and TypeScript agree on the signature payload and digest of generated authorization entries, both credential kinds, and the checker reads account, expiry and contexts out of the entry", {
   skip,
 }, async () => {
   assert.ok(bin);
-  const cases = Array.from({ length: 120 }, (_, i) => ({
-    ...entry(i % 2 === 1),
-    account: randomAccount(),
-    ids: randomIds(),
-  }));
+  const cases = Array.from({ length: 120 }, (_, i) => {
+    const e = entry(i % 2 === 1);
+    const n = summarizeContexts(xdr.SorobanAuthorizationEntry.fromXDR(e.b64, "base64")).length;
+    return { ...e, ids: Array.from({ length: n }, () => Math.floor(Math.random() * 2 ** 32)) };
+  });
   const answers = await askChecker(
     bin,
-    cases.map((c) =>
-      entryRequest({
-        passphrase: pass,
-        account: c.account,
-        ruleIds: c.ids,
-        expiryLedger: c.expiry,
-        accountEntry: c.b64,
-      }),
-    ),
+    cases.map((c) => entryRequest({ passphrase: pass, ruleIds: c.ids, accountEntry: c.b64 })),
   );
   cases.forEach((c, i) => {
     const e = xdr.SorobanAuthorizationEntry.fromXDR(c.b64, "base64");
@@ -140,10 +145,19 @@ test("Rust and TypeScript agree on the signature payload and digest of generated
     const digest = authDigest("preimage-v1", c.account, c.ids, payload);
     assert.equal(
       answers[i],
-      `${toHex(payload)} ${toHex(digest)}`,
+      `${toHex(payload)} ${toHex(digest)} ${c.account} ${c.expiry} ${c.ids.length}`,
       `case ${i} (${i % 2 === 1 ? "v2" : "v1"})`,
     );
   });
+  // A wrong number of rule ids is refused by the checker, not guessed.
+  const [wrong] = await askChecker(bin, [
+    entryRequest({
+      passphrase: pass,
+      ruleIds: [],
+      accountEntry: (cases[0] as { b64: string }).b64,
+    }),
+  ]);
+  assert.match(wrong ?? "", /^error: .*authorization contexts/);
 });
 
 test("Rust and TypeScript agree on the hash of generated classic transactions", {
@@ -197,15 +211,13 @@ test("Rust recomputes every recorded testnet proposal exactly as it was recorded
       digest: string;
     };
     const [answer] = await askChecker(bin, [
-      entryRequest({
-        passphrase: pass,
-        account: p.account,
-        ruleIds: p.ruleIds,
-        expiryLedger: p.expiryLedger,
-        accountEntry: p.accountEntry,
-      }),
+      entryRequest({ passphrase: pass, ruleIds: p.ruleIds, accountEntry: p.accountEntry }),
     ]);
-    assert.equal(answer, `${p.payload} ${p.digest}`, name);
+    assert.equal(
+      answer,
+      `${p.payload} ${p.digest} ${p.account} ${p.expiryLedger} ${p.ruleIds.length}`,
+      name,
+    );
   }
 });
 
@@ -213,7 +225,7 @@ test("the checker refuses what it cannot read and does not stop", { skip }, asyn
   assert.ok(bin);
   const answers = await askChecker(bin, [
     "digest nope - 00",
-    "entry zz x - 1 AAAA",
+    "entry zz - AAAA",
     "classic 00 AAAA",
     "what is this",
     digestRequest(randomAccount(), [], toHex(randomBytes(32))),
@@ -243,4 +255,62 @@ test("TypeScript computes the recorded vectors that the Rust tests also assert",
     toHex(tx.hash()),
     "74910a2106461ecd3acf588fdc0e16bc03addf9b863d5c99bd37c54a02dac5f8",
   );
+});
+
+/** A stand-in checker: answers `stamp` to the version line and the given lines to the rest. */
+function fakeChecker(stamp: string, answers: string[]): { bin: string; done: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "carried-fake-checker-"));
+  const bin = join(dir, "digest-check");
+  const script = `#!/bin/sh\ni=0\nwhile IFS= read -r line; do\n  if [ "$line" = version ]; then echo ${stamp}; else\n    case $i in\n${answers.map((a, n) => `      ${n}) echo '${a}';;`).join("\n")}\n    esac\n    i=$((i+1))\n  fi\ndone\n`;
+  writeFileSync(bin, script);
+  chmodSync(bin, 0o755);
+  return { bin, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+const classicProposal = (hash: string): Proposal =>
+  ({
+    chunks: [{ signable: { txXdr: "AAAA", txHash: hash, networkPassphrase: pass } }],
+  }) as unknown as Proposal;
+
+test("a checker built from other source than the repository's is refused as stale, not trusted", async () => {
+  const stamp = currentSourceStamp();
+  assert.match(stamp ?? "", /^[0-9a-f]{64}$/);
+  const hash = "ab".repeat(32);
+  const old = fakeChecker("0".repeat(64), [hash]);
+  const none = fakeChecker("not a stamp", [hash]);
+  const good = fakeChecker(stamp as string, [hash]);
+  try {
+    const stale = await independentCheck(classicProposal(hash), old.bin);
+    assert.equal(stale.available, false);
+    assert.match(stale.reason ?? "", /other source/);
+    const unstamped = await independentCheck(classicProposal(hash), none.bin);
+    assert.equal(unstamped.available, false);
+    assert.match(unstamped.reason ?? "", /older source/);
+    const ok = await independentCheck(classicProposal(hash), good.bin);
+    assert.equal(ok.available, true);
+    assert.equal(ok.failed, 0);
+  } finally {
+    old.done();
+    none.done();
+    good.done();
+  }
+});
+
+test("a failed independent check never reaches a signature, and a required one that did not run does not either", async () => {
+  const stamp = currentSourceStamp() as string;
+  const hash = "ab".repeat(32);
+  const liar = fakeChecker(stamp, ["cd".repeat(32)]);
+  try {
+    const report = await independentCheck(classicProposal(hash), liar.bin);
+    assert.equal(report.available, true);
+    assert.equal(report.failed, 1);
+    assert.throws(() => refuseOnIndependent(report, false), /disagrees.*Nothing was signed/);
+    assert.throws(() => refuseOnIndependent(report, true), /disagrees/);
+  } finally {
+    liar.done();
+  }
+  const absent = await independentCheck(classicProposal(hash), undefined);
+  assert.equal(absent.available, false);
+  refuseOnIndependent(absent, false);
+  assert.throws(() => refuseOnIndependent(absent, true), /--require-independent/);
 });

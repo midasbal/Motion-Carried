@@ -10,7 +10,7 @@ export const preflight: Command = {
   summary: "Check a payee list against the chain, line by line, without creating anything",
   usage: "carried preflight <smart|classic> --treasury ADDRESS --payees-file FILE.csv",
   description:
-    "Reads the payee list (strictly: every problem is named with its line), then asks the chain, in a few batched reads, whether each payment would go through: the destination account, the trustline and its authorization, a required memo, an issuer or contract destination, the treasury's funds after reserves and fees (classic) or its spending-limit headroom (smart), and whether each payee has been paid before or looks like one that has. It signs and posts nothing and needs no key. The answer is advisory until the transaction runs.",
+    "Reads the payee list (strictly: every problem is named with its line), then asks the chain, in a few batched reads, whether each payment would go through: the destination account, the trustline and its authorization, a required memo, an issuer or contract destination, the treasury's funds after reserves and fees (classic) or its spending-limit headroom (smart), and whether each payee has been paid before or looks like one that has. A token's amounts are read with the decimals the token itself reports (a different --decimals is refused). It signs and posts nothing and needs no key. The answer is advisory until the transaction runs.",
   positionals: [
     { name: "kind", help: "smart (a C address treasury) or classic (a G address multisig)" },
   ],
@@ -69,6 +69,8 @@ export const preflight: Command = {
       failures: run.report.failures,
       ledger: run.report.ledger,
       needsConfirmation: run.report.needsConfirmation,
+      notes: run.notes,
+      decimals: run.decimals,
       lines: run.report.lines,
       treasury: run.report.treasury,
       payees: run.report.payees,

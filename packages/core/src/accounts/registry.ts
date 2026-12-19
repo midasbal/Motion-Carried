@@ -1,5 +1,3 @@
-import type { rpc } from "@stellar/stellar-sdk";
-import { fetchContractWasmHash } from "../chain.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 
 /**
@@ -7,7 +5,10 @@ import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
  * has verified; any other hash fails closed, because a wrapper or another
  * version can change the digest or the admin paths in ways nothing here can see.
  */
-export type DigestScheme = "preimage-v1" | "legacy-concat";
+export type DigestScheme = "preimage-v1";
+
+/** How an account's code computes the digest its signers approve. Only `preimage-v1` is implemented. */
+export type AccountScheme = DigestScheme | "legacy-concat";
 
 export type SupportStatus =
   /** Digest verified against the account's own auth_digest; proposing and signing allowed. */
@@ -18,7 +19,7 @@ export type SupportStatus =
 export interface MappedWasm {
   readonly hash: string;
   readonly name: string;
-  readonly scheme: DigestScheme;
+  readonly scheme: AccountScheme;
   readonly status: SupportStatus;
   readonly notes: string;
 }
@@ -65,6 +66,12 @@ const MAPPED: readonly MappedWasm[] = [
 
 const BY_HASH: ReadonlyMap<string, MappedWasm> = new Map(MAPPED.map((m) => [m.hash, m]));
 
+/** A mapped account code that is verified end to end: the only kind the product operates. */
+export type SupportedWasm = MappedWasm & {
+  readonly scheme: DigestScheme;
+  readonly status: "supported";
+};
+
 export class UnsupportedAccountError extends Error {
   readonly wasmHash: string;
   constructor(wasmHash: string, reason: string) {
@@ -80,16 +87,11 @@ export function lookupWasm(hash: string): MappedWasm | undefined {
   return BY_HASH.get(normalize(hash));
 }
 
-/** All mapped hashes, for display. */
-export function listMappedWasm(): readonly MappedWasm[] {
-  return MAPPED;
-}
-
 /**
  * The account code must be mapped and verified before the product proposes or
  * signs anything for it. Unknown hashes and planned ones are refused.
  */
-export function requireSupportedWasm(hash: string): MappedWasm {
+export function requireSupportedWasm(hash: string): SupportedWasm {
   const found = lookupWasm(hash);
   if (!found) {
     throw new UnsupportedAccountError(
@@ -103,7 +105,7 @@ export function requireSupportedWasm(hash: string): MappedWasm {
       `${found.name} is recognised but not verified yet. ${found.notes}`,
     );
   }
-  return found;
+  return found as SupportedWasm;
 }
 
 // ---------------------------------------------------------------- pinned shared contracts
@@ -112,8 +114,10 @@ export function requireSupportedWasm(hash: string): MappedWasm {
  * The shared contracts a treasury leans on besides its own account: the policies and
  * verifiers deployed on testnet by others, which can be upgraded or replaced behind
  * the same address. Each is pinned by the wasm hash it ran when it was reviewed.
- * `verifyPinnedContracts` reads the chain and reports any that changed, and an
- * address or hash that is not listed here is not trusted.
+ * The pins are enforced where the product builds on or relies on these contracts (see pins.ts):
+ * before a treasury is created on them, before a proposal is executed, and as a critical warning
+ * in the decode when the chain's code is not the pinned one. An address or hash that is not listed
+ * here is not trusted.
  */
 export type PinnedRole = "policy" | "verifier";
 
@@ -186,12 +190,6 @@ export function pinnedContract(address: string): PinnedContract | undefined {
   return PINNED_TESTNET_CONTRACTS.find((c) => sameAddress(c.address, address));
 }
 
-/** The pinned wasm hash of a known policy contract. Undefined means the policy is not trusted. */
-export function knownPolicyWasm(address: string): string | undefined {
-  const c = pinnedContract(address);
-  return c?.role === "policy" ? c.wasmHash : undefined;
-}
-
 /** The pinned wasm hash of a known verifier contract. Undefined means the verifier is not trusted. */
 export function knownVerifierWasm(address: string): string | undefined {
   const c = pinnedContract(address);
@@ -201,80 +199,4 @@ export function knownVerifierWasm(address: string): string | undefined {
 /** True when the hash is a reviewed build of the batch contract. Anything else fails closed. */
 export function isKnownBatchWasm(hash: string): boolean {
   return BATCH_WASM_HASHES.includes(normalize(hash));
-}
-
-export interface PinnedCheck {
-  readonly name: string;
-  readonly address: string;
-  readonly expected: string;
-  /** The hash on chain; absent when it could not be read. */
-  readonly actual?: string;
-  readonly status: "match" | "mismatch" | "unreadable" | "unknown-batch";
-  readonly detail?: string;
-}
-
-export interface PinnedReport {
-  /** True only when every check matched. An unreadable contract is not ok. */
-  readonly ok: boolean;
-  readonly checks: readonly PinnedCheck[];
-}
-
-/**
- * Read the chain and compare every pinned shared contract (and, when given, the
- * treasury's batch contracts) with its pinned hash. Fails closed: a contract that
- * cannot be read counts as a problem, not as a pass.
- */
-export async function verifyPinnedContracts(
-  server: rpc.Server,
-  opts: { readonly batchContracts?: readonly string[] } = {},
-): Promise<PinnedReport> {
-  const checks: PinnedCheck[] = [];
-  const read = async (address: string): Promise<{ hash?: string; error?: string }> => {
-    try {
-      return { hash: normalize(await fetchContractWasmHash(server, address)) };
-    } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
-    }
-  };
-  for (const c of PINNED_TESTNET_CONTRACTS) {
-    const got = await read(c.address);
-    checks.push(
-      got.hash === undefined
-        ? {
-            name: c.name,
-            address: c.address,
-            expected: c.wasmHash,
-            status: "unreadable",
-            detail: got.error ?? "unreadable",
-          }
-        : {
-            name: c.name,
-            address: c.address,
-            expected: c.wasmHash,
-            actual: got.hash,
-            status: got.hash === c.wasmHash ? "match" : "mismatch",
-          },
-    );
-  }
-  for (const address of opts.batchContracts ?? []) {
-    const got = await read(address);
-    checks.push(
-      got.hash === undefined
-        ? {
-            name: "batch contract",
-            address,
-            expected: BATCH_WASM_HASHES.join(" or "),
-            status: "unreadable",
-            detail: got.error ?? "unreadable",
-          }
-        : {
-            name: "batch contract",
-            address,
-            expected: BATCH_WASM_HASHES.join(" or "),
-            actual: got.hash,
-            status: isKnownBatchWasm(got.hash) ? "match" : "unknown-batch",
-          },
-    );
-  }
-  return { ok: checks.every((c) => c.status === "match"), checks };
 }
