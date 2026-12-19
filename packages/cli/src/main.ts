@@ -54,6 +54,9 @@ export async function run(
       ...(parsed.options.pool !== undefined ? { pool: parsed.options.pool as string } : {}),
       json: parsed.options.json === true,
       offline: parsed.options.offline === true,
+      ...(Array.isArray(parsed.options["passkey-origin"])
+        ? { passkeyOrigins: parsed.options["passkey-origin"] as string[] }
+        : {}),
     };
     return await command.run(parsed, makeContext(globals, io, env));
   } catch (e) {

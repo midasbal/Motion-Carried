@@ -2,7 +2,7 @@ import {
   Address,
   type Keypair,
   Operation,
-  type rpc,
+  rpc,
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
@@ -145,4 +145,80 @@ export async function deployContract(
   const outcome = await sendPrepared(server, network, funder, op);
   if (!outcome.returnValue) throw new Error("The deployment returned no address");
   return { contract: addressOf(outcome.returnValue), outcome };
+}
+
+/** The fee every transaction pays for being included, per operation, in stroops. */
+const INCLUSION_FEE = 100n;
+
+/**
+ * What the network says one contract-creating operation will cost, from a simulation: the
+ * resource fee (which includes the rent the new entries pay) plus the inclusion fee. Nothing is
+ * signed or sent. The amount charged can be lower, because part of the resource fee is refunded.
+ */
+async function simulateCreationFee(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  operation: xdr.Operation,
+): Promise<bigint> {
+  const account = await freshAccount(server, source);
+  const tx = new TransactionBuilder(account, {
+    fee: "10000000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(operation)
+    .setTimeout(120)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`The network would refuse this deployment: ${sim.error}`);
+  }
+  if (rpc.Api.isSimulationRestore(sim)) {
+    throw new Error(
+      "The deployment needs contract code that has expired and must be restored first; the network would refuse it as it stands",
+    );
+  }
+  return BigInt(sim.minResourceFee) + INCLUSION_FEE;
+}
+
+/** The simulated fee of `deploySmartAccount` with the same parameters, in stroops. Sends nothing. */
+export async function estimateSmartAccountDeploy(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  params: DeployAccountParams,
+): Promise<bigint> {
+  requireSupportedWasm(params.wasmHash);
+  return simulateCreationFee(
+    server,
+    network,
+    source,
+    Operation.createCustomContract({
+      address: new Address(source),
+      wasmHash: fromHex(params.wasmHash),
+      salt: randomBytes(32),
+      constructorArgs: [vec(params.signers.map(signerScVal)), policiesMap(params.policies)],
+    }),
+  );
+}
+
+/** The simulated fee of `deployContract` with the same parameters, in stroops. Sends nothing. */
+export async function estimateContractDeploy(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  wasmHash: string,
+  constructorArgs: readonly xdr.ScVal[] = [],
+): Promise<bigint> {
+  return simulateCreationFee(
+    server,
+    network,
+    source,
+    Operation.createCustomContract({
+      address: new Address(source),
+      wasmHash: fromHex(wasmHash),
+      salt: randomBytes(32),
+      constructorArgs: [...constructorArgs],
+    }),
+  );
 }

@@ -17,6 +17,7 @@ import {
   type DecodedLine,
   type DecodedWarning,
   type DecodeKind,
+  type Effect,
   ledgerText,
   newPieces,
   type Pieces,
@@ -53,6 +54,7 @@ export type {
   DecodedLine,
   DecodedWarning,
   DecodeKind,
+  Effect,
   TokenUnits,
 } from "./decode-support.js";
 export { show } from "./decode-support.js";
@@ -101,6 +103,8 @@ export interface DecodedProposal {
   readonly warnings: readonly DecodedWarning[];
   /** True when any line is a call that can move any amount or replace the code. */
   readonly hasPower: boolean;
+  /** What the calls do to the treasury's rules, in order: the same list the lockout check and the impact preview use. */
+  readonly effects: readonly Effect[];
   /** The rules the proposal is approved under, with what each needs. */
   readonly rules: readonly DecodedRule[];
   readonly expiry: DecodedExpiry;
@@ -599,6 +603,7 @@ export function describeProposal(
     lines: into.lines,
     warnings: into.warnings,
     hasPower: into.lines.some((l) => l.kind === "power"),
+    effects: into.effects,
     rules,
     expiry: describeExpiry(proposal.expiryLedger, dctx.ledger, dctx.ledgerSeconds),
     headroom,

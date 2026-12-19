@@ -57,6 +57,8 @@ export interface ActionSummary {
   readonly warnings?: readonly string[];
   /** Full addresses of payees the treasury has never paid: each needs its last 8 characters typed. */
   readonly firstPayees?: readonly string[];
+  /** Names this machine's payee book has for some of those addresses (shown in the note, never in the pool). */
+  readonly payeeNames?: Readonly<Record<string, string>>;
 }
 
 /** How many characters of a never-paid payee a person types. */
@@ -83,6 +85,20 @@ export async function requireTypedTail(io: Io, addresses: readonly string[]): Pr
   }
 }
 
+/**
+ * Under --yes or --expect the typed last-8 step is skipped (nobody is there to type). A run that
+ * skipped it still leaves a record: one NOTE per first-time payee, whole address, with the name
+ * the payee book holds for it when there is one.
+ */
+export function noteFirstPayees(a: ActionSummary, io: Io): void {
+  for (const address of new Set(a.firstPayees ?? [])) {
+    const name = a.payeeNames?.[address];
+    io.err(
+      `NOTE  First-time payee, not typed back because this ran unattended: ${address}${name ? ` (payee book: ${name})` : ""}. This treasury has never paid this address.\n`,
+    );
+  }
+}
+
 export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: Io): Promise<void> {
   if (opts.expect !== undefined) {
     if (opts.expect !== a.token) {
@@ -91,6 +107,7 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
       );
     }
     io.err(`Confirmed by --expect ${a.token}.\n`);
+    noteFirstPayees(a, io);
     return;
   }
   if (opts.yes) {
@@ -104,6 +121,7 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
         `--yes is not accepted: the decode carries ${a.warnings.length === 1 ? "a warning" : `${a.warnings.length} warnings`} (${a.warnings.join("; ")}). Read the decode above and run it on a terminal, or, once you have read it, name the proposal with --expect ${a.token}.`,
       );
     }
+    noteFirstPayees(a, io);
     return;
   }
   if (!io.terminal) {

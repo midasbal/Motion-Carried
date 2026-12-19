@@ -6,15 +6,20 @@ import { test } from "node:test";
 import {
   createClassicPayout,
   createClassicProposal,
+  ed25519Signer,
   exportBundle,
   hasControls,
   inspectProposal,
+  newProposal,
   type PoolEvent,
   type Proposal,
   type ProposalView,
+  type RuleView,
   signProposer,
   TESTNET,
+  TESTNET_CONTRACTS,
 } from "@motion-carried/core";
+import { proposalFromFixture } from "@motion-carried/core/fixtures";
 import { Keypair, Memo, Operation } from "@stellar/stellar-sdk";
 import { describeEvent } from "./commands/watch.js";
 import { type Io, plainIo } from "./io.js";
@@ -233,4 +238,35 @@ test("a confirm screen prints every payee address in full, under its line, even 
   assert.ok(confirm.includes(a), "the first payee, whole");
   assert.ok(confirm.includes(b), "the second payee, whole");
   assert.ok(!raw(confirm));
+});
+
+test("E10: a rule name read from the chain reaches the screen through the real decode as visible text", () => {
+  const { proposal: chunk } = proposalFromFixture("varial-test-b.json");
+  const p = newProposal({
+    kind: "smart",
+    network: "testnet",
+    creator: creator.publicKey(),
+    createdAt: NOW,
+    chunks: [chunk],
+  });
+  const evil = `${ESC}[2Jpayout${RLO}`;
+  const rule: RuleView = {
+    id: chunk.ruleIds[0] ?? 0,
+    name: evil,
+    scope: { kind: "default" },
+    validUntil: null,
+    signers: [ed25519Signer(TESTNET_CONTRACTS.ed25519Verifier, Keypair.random().rawPublicKey())],
+    signerIds: [0],
+    policies: [{ address: TESTNET_CONTRACTS.thresholdPolicy, kind: "threshold", threshold: 1 }],
+  };
+  const view = inspectProposal(p, {
+    ledger: chunk.expiryLedger - 100,
+    wasmHash: chunk.wasmHash,
+    rules: [rule],
+    headroom: {},
+  });
+  const text = renderView(view, { full: true });
+  assert.ok(text.includes("payout"), "the live rule is shown");
+  assert.ok(!raw(text));
+  assert.match(text, /\\u\{1b\}\[2Jpayout\\u\{202e\}/);
 });

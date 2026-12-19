@@ -80,10 +80,15 @@ export function skip(claim: string, reason: string, ms = 0): void {
  * any other throw a FAIL. The public RPC drops a request now and then, so a network error is
  * retried once; anything else is a real failure.
  */
-async function run(claim: string, fn: () => Promise<string>, onDone: Status): Promise<void> {
+async function run(
+  claim: string,
+  fn: () => Promise<string>,
+  onDone: Status,
+  opts: StepOptions = {},
+): Promise<void> {
   const t0 = Date.now();
   try {
-    const detail = await withRetry(fn);
+    const detail = opts.once ? await fn() : await withRetry(fn);
     note(claim, onDone, detail, Date.now() - t0);
   } catch (e) {
     if (e instanceof Skip) skip(claim, e.message, Date.now() - t0);
@@ -91,9 +96,20 @@ async function run(claim: string, fn: () => Promise<string>, onDone: Status): Pr
   }
 }
 
+export interface StepOptions {
+  /**
+   * Run the check once, never again after a network error. Use it for a check that sends money or
+   * posts a proposal: running it a second time after a partial success would pay a second time.
+   */
+  readonly once?: boolean;
+}
+
 /** A claim and the check behind it: the check must assert the outcome, and throws when it does not hold. */
-export const step = (claim: string, fn: () => Promise<string>): Promise<void> =>
-  run(claim, fn, "PASS");
+export const step = (
+  claim: string,
+  fn: () => Promise<string>,
+  opts: StepOptions = {},
+): Promise<void> => run(claim, fn, "PASS", opts);
 
 /** An experiment: it must run to its end, but what the network answered is only recorded (OBSERVED). */
 export const observed = (claim: string, fn: () => Promise<string>): Promise<void> =>

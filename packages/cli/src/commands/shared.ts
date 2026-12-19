@@ -14,6 +14,7 @@ import {
 import { UsageError } from "../args.js";
 import { type ConfirmOptions, confirmAction, governanceReasons, warningTexts } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
+import { loadBook, payeesDirectory } from "../payees.js";
 import { renderView } from "../render.js";
 
 /** The treasury as it is now, for a decode that names live rules and limits. Absent offline and where there is no reader. */
@@ -49,6 +50,30 @@ export async function viewOf(ctx: Ctx, p: Proposal): Promise<ProposalView> {
     await stateOf(ctx, p),
     ctx.network.name === "testnet" ? NATIVE_UNITS : undefined,
   );
+}
+
+/** Names this machine's payee book holds for the given addresses; a book that cannot be read names nothing. */
+function namesFor(
+  ctx: Ctx,
+  treasury: string,
+  addresses: readonly string[],
+  dir: unknown,
+): Record<string, string> {
+  const names: Record<string, string> = {};
+  try {
+    const book = loadBook(
+      payeesDirectory(typeof dir === "string" ? dir : undefined),
+      ctx.network.name,
+      treasury,
+    );
+    for (const a of addresses) {
+      const name = book.payees[a]?.name;
+      if (name) names[a] = name;
+    }
+  } catch {
+    // the book is a convenience; its absence changes nothing
+  }
+  return names;
 }
 
 /**
@@ -87,7 +112,15 @@ export async function showAndConfirm(
       reasons,
       warnings: warningTexts(decodes),
       ...(action.firstPayees && action.firstPayees.length > 0
-        ? { firstPayees: action.firstPayees }
+        ? {
+            firstPayees: action.firstPayees,
+            payeeNames: namesFor(
+              ctx,
+              p.treasury,
+              action.firstPayees,
+              (opts as Record<string, unknown>)["payees-dir"],
+            ),
+          }
         : {}),
     },
     opts,

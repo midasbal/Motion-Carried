@@ -1,5 +1,6 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { utf8 } from "../bytes.js";
+import { approxTime } from "../format.js";
 import { knownVerifierWasm } from "./registry.js";
 import {
   approvalsRequired,
@@ -21,7 +22,15 @@ export const MAX_POLICIES_PER_RULE = 5;
 export const MAX_SPENDING_LIMIT = (1n << 127n) - 1n;
 export const MAX_PERIOD_LEDGERS = 4_294_967_295;
 
+/**
+ * `error` is the linter's top level: a shape that must be fixed. The finding "critical" in the
+ * create and govern screens is an `error` here (governance that has ended, or ends within
+ * GOVERNANCE_EXPIRY_SOON_LEDGERS, and a setup rule that is weaker than governance).
+ */
 export type Severity = "error" | "warning" | "info";
+
+/** A governance rule that ends within this many ledgers (30 days at five seconds each) is critical. */
+export const GOVERNANCE_EXPIRY_SOON_LEDGERS = 518_400;
 
 export interface Finding {
   /** Stable machine-readable code. */
@@ -357,6 +366,66 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
       }
     }
   }
+  // A governance rule with an end is a clock on the treasury's ability to change: when the last one
+  // ends, signers, rules and policies are frozen. Any end is a warning; one that is near or past is critical.
+  for (const g of rules.filter((r) => isGovernanceScope(r.scope, ctx.account))) {
+    if (g.validUntil === null) continue;
+    const label = ruleLabel(g);
+    if (ctx.ledger === undefined) {
+      add(
+        "governance-expires",
+        "warning",
+        [g.id],
+        `Governance rule ${label} ends at ledger ${g.validUntil}. After it ends it authorizes nothing; renew it before then, or the treasury's signers, rules and policies cannot be changed.`,
+      );
+    } else if (g.validUntil < ctx.ledger) {
+      add(
+        "governance-ended",
+        "error",
+        [g.id],
+        `CRITICAL: governance rule ${label} ended at ledger ${g.validUntil} (the network is at ${ctx.ledger}) and authorizes nothing now. ${governance.length === 0 ? "No other rule can change the treasury, so its signers, rules and policies are frozen." : "Other governance rules still work; renew or replace this one."}`,
+      );
+    } else {
+      const left = g.validUntil - ctx.ledger;
+      const when = `in ${left} ledgers (${approxTime(left * 5)})`;
+      if (left <= GOVERNANCE_EXPIRY_SOON_LEDGERS) {
+        add(
+          "governance-expiry-soon",
+          "error",
+          [g.id],
+          `CRITICAL: governance rule ${label} ends ${when}, at ledger ${g.validUntil}. When it ends the treasury's signers, rules and policies cannot be changed unless another governance rule is in place. Renew it now.`,
+        );
+      } else {
+        add(
+          "governance-expires",
+          "warning",
+          [g.id],
+          `Governance rule ${label} ends ${when}, at ledger ${g.validUntil}. Renew it before then, or the treasury's signers, rules and policies cannot be changed.`,
+        );
+      }
+    }
+  }
+
+  // The setup rule (rule 0, a Default rule the constructor makes) must be gone before the treasury
+  // is funded. While it is still there and needs fewer approvals than governance, those fewer
+  // approvals can do everything governance can, with no spending limit.
+  const bootstrap = rules.find((r) => r.id === 0 && r.scope.kind === "default");
+  if (bootstrap && !expired(bootstrap, ctx.ledger)) {
+    const bNeeds = approvalsRequired(bootstrap);
+    const gNeeds = governance
+      .filter((g) => g.id !== 0 && g.scope.kind === "call")
+      .map(approvalsRequired)
+      .filter((n): n is number => n !== null);
+    if (bNeeds !== null && gNeeds.length > 0 && bNeeds < Math.min(...gNeeds)) {
+      add(
+        "bootstrap-rule-weaker",
+        "error",
+        [bootstrap.id],
+        `CRITICAL: the setup rule ${ruleLabel(bootstrap)} is still in place and needs ${bNeeds} approval${bNeeds === 1 ? "" : "s"}, fewer than the governance rule (${Math.min(...gNeeds)}). Whoever holds ${bNeeds === 1 ? "that one key" : `those ${bNeeds} keys`} can do anything governance can, with no spending limit. Do not fund this treasury until rule 0 is removed.`,
+      );
+    }
+  }
+
   for (const g of governance) {
     add(
       "governance-power",

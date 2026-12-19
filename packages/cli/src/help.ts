@@ -8,6 +8,18 @@ const GROUPS: { title: string; names: string[] }[] = [
     title: "Propose and approve",
     names: ["propose", "rerun", "adopt", "approve", "sign", "cancel", "withdraw", "revoke"],
   },
+  {
+    title: "Change signers and rules",
+    names: [
+      "govern add-signer",
+      "govern remove-signer",
+      "govern threshold",
+      "govern limit",
+      "govern expiry",
+      "govern remove-rule",
+      "govern classic",
+    ],
+  },
   { title: "Run and move", names: ["execute", "export", "import"] },
   {
     title: "Treasuries and payees",
@@ -15,6 +27,9 @@ const GROUPS: { title: string; names: string[] }[] = [
       "treasury add",
       "treasury list",
       "treasury register",
+      "treasury create smart",
+      "treasury create classic",
+      "treasury carryover",
       "payee add",
       "payee list",
       "payee remove",
@@ -39,7 +54,7 @@ export function overview(version: string): string {
     l.push(`${g.title}:`);
     for (const n of g.names) {
       const c = COMMANDS.find((x) => x.name === n);
-      if (c) l.push(`  ${c.name.padEnd(16)} ${c.summary}`);
+      if (c) l.push(`  ${c.name.padEnd(24)} ${c.summary}`);
     }
     l.push("");
   }

@@ -46,6 +46,7 @@ import {
   xdrString,
 } from "@motion-carried/core";
 import { Keypair, Operation, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { decodeEvidence } from "./checks.js";
 import {
   createAccounts,
   ed25519Approver,
@@ -559,7 +560,7 @@ await step(
     if (crit?.severity !== "critical") throw new Error("no critical warning for the threshold");
     if (!d.warnings.some((w) => w.code === "policy-rule-differs"))
       throw new Error("the made-up rule was not reported as different");
-    return `${line} | ${crit.message}`;
+    return `${decodeEvidence(d.lines.map((l) => l.text))} | ${crit.message}`;
   },
 );
 await step(
@@ -619,7 +620,7 @@ await step(
       throw new Error(`the decode shows: ${line}`);
     if (!d.warnings.some((w) => w.code === "removes-spending-limit"))
       throw new Error("removing the limit was not flagged");
-    return line;
+    return decodeEvidence(d.lines.map((l) => l.text));
   },
 );
 finish("safe treasury");

@@ -11,15 +11,6 @@ export type Json = Record<string, unknown>;
 export const isRecord = (v: unknown): v is Json =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Where the web app is served from, and the local dev and preview ports. */
-export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = [
-  "https://motion-carried.vercel.app",
-  "http://localhost:5173",
-  "http://127.0.0.1:5173",
-  "http://localhost:4173",
-  "http://127.0.0.1:4173",
-];
-
 const CORS_COMMON = {
   "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
   "access-control-allow-headers": "content-type, if-none-match",

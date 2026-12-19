@@ -126,3 +126,38 @@ test("requireTypedTail asks once per address and refuses with no terminal", asyn
   await assert.rejects(() => requireTypedTail(io(undefined).io, [a]), /no terminal/);
   await requireTypedTail(io(undefined).io, []);
 });
+
+test("under --yes or --expect a first-time payee is named in a NOTE, and a terminal run adds none", async () => {
+  const payee = `G${"A".repeat(47)}BCDEFGH2`;
+  const other = `G${"B".repeat(47)}BCDEFGH2`;
+  const capture = (): { io: Io; err: string[] } => {
+    const err: string[] = [];
+    const base = io(undefined).io;
+    return { err, io: { ...base, err: (t: string) => void err.push(t) } };
+  };
+  const first: ActionSummary = {
+    ...routine,
+    firstPayees: [payee, other, payee],
+    payeeNames: { [payee]: "Ana" },
+  };
+  const yes = capture();
+  await confirmAction(first, { yes: true }, yes.io);
+  const notes = yes.err.filter((l) => l.startsWith("NOTE"));
+  assert.equal(notes.length, 2, "one per address, whole address each");
+  assert.ok(notes[0]?.includes(payee) && notes[0].includes("Ana"));
+  assert.ok(notes[1]?.includes(other) && !notes[1].includes("payee book"));
+  const expect = capture();
+  await confirmAction({ ...first, governance: true }, { expect: "abc123def456" }, expect.io);
+  assert.equal(expect.err.filter((l) => l.startsWith("NOTE")).length, 2);
+  // A refused --yes records nothing: nothing was signed.
+  const refused = capture();
+  await assert.rejects(() =>
+    confirmAction({ ...first, governance: true }, { yes: true }, refused.io),
+  );
+  assert.equal(refused.err.length, 0);
+  // A terminal run types the tail instead, and prints no note.
+  const terminal = io(["y", payee.slice(-8), other.slice(-8)]);
+  const seen: string[] = [];
+  await confirmAction(first, {}, { ...terminal.io, err: (t: string) => void seen.push(t) });
+  assert.equal(seen.length, 0);
+});

@@ -276,20 +276,30 @@ export function checkTemplate(params: TemplateParams): Finding[] {
 /**
  * The rule the constructor creates as rule 0 while the account is being set up. It
  * has the governance signers and the governance threshold, so during setup it is no
- * weaker than the final governance rule, and it is removed at the end.
+ * weaker than the final governance rule, and it is removed at the end. In a handover it is held
+ * by the creator alone and only the team's governance can remove it.
  */
-export function bootstrapRule(params: TemplateParams): {
+export function bootstrapRule(
+  params: TemplateParams,
+  /**
+   * A handover: the rule is held by these signers (the creator alone) under this threshold
+   * instead of the governance signers, until the team removes it.
+   */
+  override?: { readonly signers: readonly SignerRef[]; readonly threshold: number },
+): {
   signers: readonly SignerRef[];
   policies: PolicyInstall[];
 } {
   const defaults = defaultThresholds(params.signers.length);
   const policies = params.policies ?? TESTNET_POLICIES;
   return {
-    signers: params.governanceSigners ?? params.signers,
+    signers: override?.signers ?? params.governanceSigners ?? params.signers,
     policies: [
       {
         policy: policies.threshold,
-        params: thresholdParams(params.governanceThreshold ?? defaults.governance),
+        params: thresholdParams(
+          override?.threshold ?? params.governanceThreshold ?? defaults.governance,
+        ),
       },
     ],
   };

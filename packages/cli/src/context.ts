@@ -3,7 +3,10 @@ import {
   createRpc,
   type NetworkConfig,
   networkByName,
+  originsFromEnv,
+  type PasskeyOrigins,
   PoolClient,
+  passkeyOriginsWith,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
@@ -18,6 +21,8 @@ export interface GlobalOptions {
   readonly pool?: string;
   readonly json?: boolean;
   readonly offline?: boolean;
+  /** Extra origins passkey approvals are accepted from (a self-hosted web app), on top of the product's own. */
+  readonly passkeyOrigins?: readonly string[];
 }
 
 export const GLOBAL_OPTIONS = {
@@ -31,6 +36,11 @@ export const GLOBAL_OPTIONS = {
     value: "URL",
     help: "signature pool (default: CARRIED_POOL, else the hosted testnet pool)",
   },
+  "passkey-origin": {
+    type: "list",
+    value: "URL",
+    help: "a site passkey approvals are also accepted from, for a self-hosted web app (repeatable; also MOTION_CARRIED_PASSKEY_ORIGINS, comma separated). The product's own sites are always accepted",
+  },
   json: { type: "boolean", help: "print one JSON object instead of text, for scripts" },
   help: { type: "boolean", short: "h", help: "show help for this command" },
 } as const;
@@ -41,6 +51,8 @@ export interface Ctx {
   readonly network: NetworkConfig;
   readonly json: boolean;
   readonly offline: boolean;
+  /** The sites a passkey approval may have been made on; every read of a proposal checks it. */
+  readonly passkey: PasskeyOrigins;
   readonly poolUrl: () => string;
   readonly now: () => number;
   readonly rpc: () => rpc.Server;
@@ -65,6 +77,15 @@ export function makeContext(
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e));
   }
+  let passkey: PasskeyOrigins;
+  try {
+    passkey = passkeyOriginsWith([
+      ...originsFromEnv(env.MOTION_CARRIED_PASSKEY_ORIGINS),
+      ...(g.passkeyOrigins ?? []),
+    ]);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
   let r: rpc.Server | undefined;
   let h: Horizon.Server | undefined;
   let announced = false;
@@ -80,6 +101,7 @@ export function makeContext(
     network,
     json: g.json === true,
     offline: g.offline === true,
+    passkey,
     poolUrl,
     now: overrides.now ?? (() => Math.floor(Date.now() / 1000)),
     rpc: overrides.rpc ?? (() => (r ??= createRpc(network))),
@@ -95,6 +117,7 @@ export function makeContext(
         }
         return new PoolClient({
           baseUrl: url,
+          passkey,
           ...(check
             ? { chain: { network, readers: { rpc: ctx.rpc(), horizon: ctx.horizon() } } }
             : { chain: false }),

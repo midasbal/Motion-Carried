@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   canonicalJson,
+  DEFAULT_ALLOWED_ORIGINS,
   POOL_LIMITS,
   PoolError,
   type PoolProposal,
@@ -10,7 +11,7 @@ import type { PoolBooks } from "./books.js";
 import type { PoolChain } from "./chain.js";
 import type { EventInfo } from "./events.js";
 import { RateLimiter } from "./limits.js";
-import { DEFAULT_ALLOWED_ORIGINS, fail } from "./respond.js";
+import { fail } from "./respond.js";
 import type { WebhookIo } from "./ssrf.js";
 import { type PoolStore, StoreConflict, type StoredProposal } from "./store.js";
 

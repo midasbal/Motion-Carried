@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   describeBalanceCheck,
   executeNextClassicChunk,
+  executeNextSmartChunk,
   executeSmartProposal,
   exportBundle,
   importBundle,
@@ -21,6 +22,36 @@ import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { loadSent, removeSent, sentDirectory, syncSent } from "../sent.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
+
+/** What a partial run did, in words: which chunk it ran (the one that newly shows as sent or executed) and what is left. */
+export function describeNextRun(
+  before: Proposal,
+  after: Proposal,
+): { ran: number | undefined; left: number; text: string } {
+  const total = after.chunks.length;
+  const was = new Map(before.chunks.map((c) => [c.index, c.state]));
+  const changed = after.chunks.find(
+    (c) => c.state === "executed" && was.get(c.index) !== "executed",
+  );
+  const left = after.chunks.filter((c) => c.state !== "executed").length;
+  if (!changed) {
+    return { ran: undefined, left, text: `No chunk ran. ${left} of ${total} still to run.` };
+  }
+  const tail =
+    left === 0
+      ? "That was the last chunk: the proposal is done."
+      : `${left} of ${total} chunk${left === 1 ? "" : "s"} still to run: carried execute ${after.id} runs them, or --next runs the next one only.`;
+  return {
+    ran: changed.index,
+    left,
+    text: `Ran chunk ${changed.index + 1} of ${total}${changed.txHash ? ` (${changed.txHash})` : ""}. ${tail}`,
+  };
+}
+
+/** The whole run, or with --next exactly one chunk (a chunk that cannot run is reported as the error it is). */
+function executeSmartRunner(nextOnly: boolean): typeof executeSmartProposal {
+  return nextOnly ? executeNextSmartChunk : executeSmartProposal;
+}
 
 export const execute: Command = {
   name: "execute",
@@ -45,6 +76,10 @@ export const execute: Command = {
       value: "STROOPS",
       help: "with --fee-payer: stroops per operation to offer (default: twice the network's recent 90th percentile, never below the transaction's own fee)",
     },
+    next: {
+      type: "boolean",
+      help: "smart only: run only the next chunk that is ready, then stop, and say which chunk ran and what is left (approvals can be added between chunks)",
+    },
     "state-dir": {
       type: "string",
       value: "DIR",
@@ -56,6 +91,7 @@ export const execute: Command = {
   examples: [
     "carried execute 3f9a...e1c0 --key ops",
     "carried execute 3f9a...e1c0 --fee-payer ops   # classic: another account pays the fee",
+    "carried execute 3f9a...e1c0 --key ops --next  # smart: run only the next chunk",
     "carried execute 3f9a...e1c0 --key-stdin --expect 3f9a1b2c3d4e < payer.txt",
   ],
   async run(args, ctx) {
@@ -64,6 +100,12 @@ export const execute: Command = {
       throw new UsageError("Give the proposal id (64 hex characters).");
     const client = ctx.client(true);
     let p: Proposal = (await client.fetch(id)).proposal;
+    const nextOnly = args.options.next === true;
+    if (nextOnly && p.kind !== "smart") {
+      throw new UsageError(
+        "--next is for a smart treasury's proposal, whose chunks are separate transactions that can be run one at a time. A classic proposal is one transaction per chunk, run in order by carried execute.",
+      );
+    }
     // A classic transaction is the treasury's own and pays its own fee; only a smart payout needs a payer.
     const payer =
       p.kind === "smart" ? await loadSigner(args.options, ctx.network, ctx.io) : undefined;
@@ -161,6 +203,7 @@ export const execute: Command = {
     for (const name of earlier.unreadable) {
       ctx.io.err(`Could not read the note ${name} in ${stateDir}; it was left alone.\n`);
     }
+    const started = p;
     let stop: string | undefined;
     if (earlier.records.length > 0) {
       const settled = await reconcileSent(
@@ -195,7 +238,8 @@ export const execute: Command = {
     };
     try {
       if (p.kind === "smart") {
-        p = await executeSmartProposal(
+        const run = executeSmartRunner(nextOnly);
+        p = await run(
           p,
           {
             server: ctx.rpc(),
@@ -250,6 +294,23 @@ export const execute: Command = {
       txHash: c.txHash,
       ledger: c.ledger,
     }));
+    if (nextOnly) {
+      const d = describeNextRun(started, p);
+      emit(
+        ctx,
+        `${d.text}\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+        {
+          local: p.status,
+          status: final.status,
+          ran: d.ran === undefined ? null : d.ran + 1,
+          left: d.left,
+          recorded,
+          recordErrors,
+          chunks,
+        },
+      );
+      return d.ran === undefined ? 1 : 0;
+    }
     emit(
       ctx,
       `The pool shows the proposal ${final.status} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,

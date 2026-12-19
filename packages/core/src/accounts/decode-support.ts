@@ -72,6 +72,12 @@ export type Effect =
       readonly policy: string;
       readonly threshold: number;
     }
+  | {
+      readonly kind: "set-limit";
+      readonly ruleId: number;
+      readonly policy: string;
+      readonly limit: bigint;
+    }
   | { readonly kind: "add-rule"; readonly rule: RuleView };
 
 export interface Pieces {

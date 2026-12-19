@@ -26,6 +26,7 @@ import {
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, type Json } from "./carried-driver.js";
+import { decodeEvidence, shownDecode } from "./checks.js";
 import { children, type StartedPool, startPool, stopPool, stopPools } from "./localpool.js";
 import {
   ed25519Approver,
@@ -62,6 +63,8 @@ interface Result {
   approvers: number;
   signer: string;
   lines: string[];
+  /** The decode the command printed before it signed: what the party was shown. */
+  shown: string[];
   recorded: string[];
   recordErrors: string[];
   bytes: number;
@@ -124,6 +127,7 @@ async function agent(
     ready: false,
     approvers: 0,
     signer: "",
+    shown: shownDecode(r.stderr),
     recorded: [],
     recordErrors: [],
     bytes: 0,
@@ -423,7 +427,7 @@ await step(
   "B fetches, recomputes and shows the decode, then posts an approval session",
   async () => {
     const r = ok(await agent("approve", { pool: pool.url, id }, secret(b)));
-    return `status ${r.status}; B saw: ${r.lines.join(" | ")}`;
+    return `status ${r.status}; B saw: ${decodeEvidence(r.shown)}`;
   },
 );
 

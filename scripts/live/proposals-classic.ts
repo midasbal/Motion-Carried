@@ -33,6 +33,7 @@ import {
   type Transaction,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
+import { decodeEvidence } from "./checks.js";
 import { startPool, stopPool } from "./localpool.js";
 import {
   explorer,
@@ -147,7 +148,9 @@ await step(
     const { p: ready } = await refresh(p);
     p = ready;
     if (p.status !== "ready") throw new Error(`status ${p.status}`);
-    return `status ${p.status}; ${view.chunks[0]?.decode.lines[0]?.text} then ${view.chunks[1]?.decode.lines[0]?.text}; ${view.chunks[0]?.decode.warnings.length} warnings`;
+    const first = decodeEvidence((view.chunks[0]?.decode.lines ?? []).map((l) => l.text));
+    const second = decodeEvidence((view.chunks[1]?.decode.lines ?? []).map((l) => l.text));
+    return `status ${p.status}; ${first} then ${second}; ${view.chunks[0]?.decode.warnings.length} warnings`;
   },
 );
 
@@ -373,9 +376,12 @@ await step(
       "payment after the changes",
     );
     waiting = await approve(waiting, keyB);
-    const decodeText = inspectProposal(remove, await readClassicState(horizon, account, now()))
-      .chunks[0]?.decode.lines.map((l) => l.text)
-      .join(" | ");
+    const decodeText = decodeEvidence(
+      (
+        inspectProposal(remove, await readClassicState(horizon, account, now())).chunks[0]?.decode
+          .lines ?? []
+      ).map((l) => l.text),
+    );
     let r = await approve(await approve(remove, treasury), keyC);
     r = (await refresh(r)).p;
     r = await runAll(r);

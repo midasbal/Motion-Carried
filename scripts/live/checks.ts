@@ -60,3 +60,41 @@ export function judgeRefusal(e: unknown, expect: RegExp): RefusalVerdict {
   if (isTransient(text)) return { kind: "network", text };
   return { kind: expect.test(text) ? "refused" : "other", text };
 }
+
+/**
+ * What a party was shown, as claim evidence. The text is split into lines, blank lines and
+ * rules are dropped, each line is kept whole and at most `max` lines are shown, with the number
+ * left out stated. An empty decode is a failure by itself: a claim that "B saw" nothing proves
+ * nothing, and it must not pass with an empty string.
+ */
+export function decodeEvidence(shown: string | readonly string[], max = 12): string {
+  const raw = typeof shown === "string" ? shown.split("\n") : [...shown];
+  const lines = raw
+    .map((l) => l.trim())
+    .filter(
+      (l) => l.length > 0 && !/^[-=_\u2500-\u257f]+$/.test(l) && !/^Fingerprint to compare/.test(l),
+    );
+  if (lines.length === 0) throw new Error("nothing was shown: the decode is empty");
+  const head = lines.slice(0, max).join(" | ");
+  return lines.length > max
+    ? `${head} | (${lines.length - max} more lines not repeated here)`
+    : head;
+}
+
+/**
+ * The decode a command printed on standard error before it asked or signed: from the first
+ * "Chunk n of m" heading to the last line of the proposal screen. Empty when none was printed.
+ */
+export function shownDecode(stderr: string): string[] {
+  const all = stderr.split("\n");
+  const start = all.findIndex((l) => /^Chunk \d+ of \d+/.test(l));
+  if (start < 0) return [];
+  const rest = all.slice(start);
+  const end = rest.findIndex(
+    (l) =>
+      /^Approvals \(/.test(l) ||
+      /^Checked against the chain now/.test(l) ||
+      /^-{10,}$/.test(l.trim()),
+  );
+  return end < 0 ? rest : rest.slice(0, end);
+}

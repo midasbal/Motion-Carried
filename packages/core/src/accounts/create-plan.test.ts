@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import type { ClassicMemberPlan } from "../classic/carryover.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import {
+  buildCreatePlan,
+  type CreateInput,
+  CreateRefused,
+  createSetupParams,
+  decideMode,
+  estimateCreateCost,
+  fundsProblem,
+  memberKeysToSign,
+  memberWeight,
+  NEW_BATCH_CONTRACT,
+  PERIOD_DAY_LEDGERS,
+  PERIOD_WEEK_LEDGERS,
+  type PlanSigner,
+  planBody,
+  renderCreatePlan,
+  SETUP_FEE_ESTIMATES,
+  signingKeyNames,
+  spendableStroops,
+} from "./create-plan.js";
+import { delegatedSigner, ed25519Signer } from "./signers.js";
+import { TemplateRefused } from "./template.js";
+
+const XLM = TESTNET_CONTRACTS.nativeAsset;
+const gAddress = (n: number): string => StrKey.encodeEd25519PublicKey(Buffer.alloc(32, n));
+const edKey = (n: number, keyName?: string): PlanSigner => ({
+  ref: ed25519Signer(TESTNET_CONTRACTS.ed25519Verifier, Buffer.alloc(32, n)),
+  label: keyName ?? gAddress(n),
+  address: gAddress(n),
+  ...(keyName ? { keyName } : {}),
+});
+const delegated = (n: number): PlanSigner => ({
+  ref: delegatedSigner(gAddress(n)),
+  label: gAddress(n),
+  address: gAddress(n),
+});
+const classicMember = (over: Partial<ClassicMemberPlan> = {}): ClassicMemberPlan => ({
+  address: gAddress(50),
+  signers: [
+    { key: gAddress(51), weight: 1 },
+    { key: gAddress(52), weight: 1 },
+    { key: gAddress(53), weight: 1 },
+  ],
+  masterWeight: 0,
+  thresholds: { low: 2, medium: 2, high: 2 },
+  appliedThreshold: 2,
+  reachable: true,
+  lines: ["its own keys decide: 2 of 3 weight"],
+  findings: [],
+  ...over,
+});
+const classicSigner = (member = classicMember()): PlanSigner => ({
+  ref: delegatedSigner(member.address),
+  label: member.address,
+  address: member.address,
+  classic: member,
+});
+const input = (over: Partial<CreateInput> = {}): CreateInput => ({
+  name: "grants",
+  network: "testnet",
+  signers: [edKey(1, "alice"), edKey(2, "bob"), edKey(3, "carol")],
+  tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: 1000n * 10_000_000n }],
+  deployer: { address: gAddress(9), keyName: "deployer" },
+  ...over,
+});
+
+test("the default plan for three keystore signers: thresholds, rules, limit in token units", () => {
+  const plan = buildCreatePlan(input());
+  assert.equal(plan.payoutThreshold, 2);
+  assert.equal(plan.governanceThreshold, 3);
+  assert.deepEqual(
+    plan.rules.map((r) => r.name),
+    ["governance", "payout XLM"],
+  );
+  const text = planBody(plan);
+  assert.match(text, /payout XLM/);
+  assert.match(text, /spending limit 1000 XLM per a day \(17,280 ledgers\)/);
+  assert.ok(text.includes(gAddress(1)), "the whole address of a signer is printed");
+  assert.ok(text.includes(gAddress(9)), "and the paying account's");
+  assert.match(text, /2 of 3 signers must approve/);
+});
+
+test("three signers with governance 3 of 3 and only two keys here is a handover, never a silent partial setup", () => {
+  const plan = buildCreatePlan(input({ signers: [edKey(1, "alice"), edKey(2, "bob"), edKey(3)] }));
+  assert.equal(plan.mode, "handover");
+  assert.deepEqual(plan.signing, []);
+  assert.ok(plan.findings.some((f) => f.code === "handover" && f.severity === "warning"));
+  assert.match(planBody(plan), /NOT SAFE TO FUND/);
+  assert.match(planBody(plan), /Mode: HANDOVER/);
+  assert.equal(
+    plan.steps.some((s) => s.id === "remove-rule-0"),
+    false,
+  );
+  assert.equal(
+    plan.steps.some((s) => s.id === "prove"),
+    false,
+  );
+});
+
+test("full mode when the keystore keys meet the governance threshold, in the order given", () => {
+  const plan = buildCreatePlan(
+    input({
+      governanceThreshold: 2,
+      signers: [edKey(1, "alice"), edKey(2), edKey(3, "carol")],
+    }),
+  );
+  assert.equal(plan.mode, "full");
+  assert.deepEqual(
+    plan.signing.map((s) => s.keyName),
+    ["alice", "carol"],
+  );
+  assert.deepEqual(signingKeyNames(plan), ["alice", "carol"]);
+  assert.ok(plan.steps.some((s) => s.id === "remove-rule-0"));
+  assert.match(planBody(plan), /Mode: FULL/);
+});
+
+test("a delegated signer needs a member key; a classic member needs keys that reach its applied threshold", () => {
+  const solo = [edKey(1, "alice"), delegated(7)];
+  assert.equal(decideMode(solo, 2, []).mode, "handover");
+  assert.equal(decideMode(solo, 2, [gAddress(7)]).mode, "full");
+
+  const member = classicMember();
+  const team = [edKey(1, "alice"), classicSigner(member)];
+  // one of three weight-1 keys does not reach the medium threshold 2
+  assert.equal(decideMode(team, 2, [gAddress(51)]).mode, "handover");
+  assert.equal(decideMode(team, 2, [gAddress(51), gAddress(52)]).mode, "full");
+  assert.deepEqual(memberKeysToSign(member, [gAddress(51), gAddress(52), gAddress(53)]), [
+    gAddress(51),
+    gAddress(52),
+  ]);
+  assert.deepEqual(memberKeysToSign(member, [gAddress(51)]), []);
+  assert.equal(memberWeight(member, [gAddress(51), gAddress(99)]), 1);
+  // the account's own key counts at its master weight when it is not listed among the signers
+  const withMaster = classicMember({ masterWeight: 2 });
+  assert.equal(memberWeight(withMaster, [gAddress(50)]), 2);
+  assert.deepEqual(memberKeysToSign(withMaster, [gAddress(50)]), [gAddress(50)]);
+});
+
+test("a classic member's findings are in the plan; a critical one is flagged", () => {
+  const member = classicMember({
+    reachable: false,
+    findings: [
+      { code: "member-unreachable", severity: "critical", message: "its keys cannot reach 2" },
+    ],
+  });
+  const plan = buildCreatePlan(
+    input({
+      signers: [edKey(1, "alice"), edKey(2, "bob"), classicSigner(member)],
+      governanceThreshold: 2,
+    }),
+  );
+  assert.equal(plan.critical, true);
+  assert.match(renderCreatePlan(plan), /CRITICAL {2}its keys cannot reach 2/);
+  assert.match(planBody(plan), /its own keys decide: 2 of 3 weight/);
+  assert.match(planBody(plan), /classic multisig, one signer/);
+});
+
+test("validation: thresholds above the signers, repeats, a bad limit, no signers, a long label", () => {
+  const refuses = (over: Partial<CreateInput>, re: RegExp): void =>
+    assert.throws(
+      () => buildCreatePlan(input(over)),
+      (e) => e instanceof CreateRefused && re.test(e.message),
+    );
+  refuses({ payoutThreshold: 4 }, /payout threshold is 4 but there are 3 signers/);
+  refuses({ governanceThreshold: 4 }, /governance threshold is 4/);
+  refuses({ governanceThreshold: 0 }, /not a whole number/);
+  refuses({ payoutThreshold: 1.5 }, /not a whole number/);
+  refuses({ signers: [] }, /at least one signer/);
+  refuses({ signers: [edKey(1, "alice"), edKey(1, "alice")] }, /listed twice/);
+  refuses({ signers: [edKey(1, "alice"), edKey(1, "bob")] }, /same key/);
+  refuses(
+    { tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: 0n }] },
+    /limit must be more than zero/,
+  );
+  refuses(
+    { tokens: [{ contract: XLM, label: "ABCDEFGHIJKLMNOP", decimals: 7, limit: 1n }] },
+    /too long/,
+  );
+  refuses({ tokens: [{ contract: XLM, label: "A B", decimals: 7, limit: 1n }] }, /no spaces/);
+  refuses(
+    { tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: 1n, periodLedgers: 0 }] },
+    /period/,
+  );
+  refuses({ tokens: [] }, /at least one token/);
+  // the same token twice is the linter's refusal
+  assert.throws(
+    () =>
+      buildCreatePlan(
+        input({
+          tokens: [
+            { contract: XLM, label: "XLM", decimals: 7, limit: 1n },
+            { contract: XLM, label: "XLM2", decimals: 7, limit: 1n },
+          ],
+        }),
+      ),
+    TemplateRefused,
+  );
+});
+
+test("no limit is allowed on purpose and the plan says so in the rule and in a finding", () => {
+  const plan = buildCreatePlan(
+    input({ tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: null }] }),
+  );
+  assert.match(planBody(plan), /NO spending limit/);
+  assert.ok(plan.findings.some((f) => f.severity === "warning"));
+});
+
+test("periods and token decimals shape the printed limit", () => {
+  const plan = buildCreatePlan(
+    input({
+      tokens: [
+        {
+          contract: XLM,
+          label: "USDC",
+          decimals: 6,
+          limit: 1_500_000n,
+          periodLedgers: PERIOD_WEEK_LEDGERS,
+        },
+      ],
+    }),
+  );
+  assert.match(planBody(plan), /spending limit 1.5 USDC per a week/);
+  assert.equal(PERIOD_DAY_LEDGERS, 17_280);
+  const custom = buildCreatePlan(
+    input({
+      tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: 5n, periodLedgers: 1000 }],
+    }),
+  );
+  assert.match(planBody(custom), /per 1,000 ledgers \(about 83 minutes\)/);
+});
+
+test("a batch contract to be deployed is a placeholder in the plan and a step before the account", () => {
+  const plan = buildCreatePlan(input({ batch: { kind: "deploy" } }));
+  assert.equal(plan.template.batchContract, NEW_BATCH_CONTRACT);
+  assert.equal(plan.steps[0]?.id, "deploy-batch");
+  assert.ok(plan.rules.some((r) => r.name === "batch"));
+  assert.throws(
+    () => createSetupParams(plan, { deployer: Keypair.random(), keys: new Map() }),
+    /batch contract has not been deployed/,
+  );
+  const batch = StrKey.encodeContract(Buffer.alloc(32, 4));
+  const p = createSetupParams(buildCreatePlan(input({ governanceThreshold: 2 })), {
+    deployer: Keypair.random(),
+    keys: new Map(),
+    batchContract: batch,
+  });
+  // not a batch plan: the contract is not added by accident
+  assert.equal(p.template.batchContract, batch);
+  const existing = buildCreatePlan(input({ batch: { kind: "existing", contract: batch } }));
+  assert.equal(existing.template.batchContract, batch);
+  assert.match(planBody(existing), new RegExp(batch));
+});
+
+test("the setup parameters: handover has the creator alone at threshold 1 and stops after the rules", () => {
+  const deployer = Keypair.random();
+  const handover = buildCreatePlan(input({ signers: [edKey(1), edKey(2), edKey(3)] }));
+  const h = createSetupParams(handover, { deployer, keys: new Map() });
+  assert.equal(h.stopAfterRules, true);
+  assert.equal(h.bootstrap?.threshold, 1);
+  assert.equal(h.bootstrap?.signers.length, 1);
+  assert.equal(h.bootstrap?.signers[0]?.kind, "external");
+  const full = buildCreatePlan(
+    input({ governanceThreshold: 2, signers: [edKey(1, "a"), edKey(2, "b"), edKey(3)] }),
+  );
+  const f = createSetupParams(full, { deployer, keys: new Map() });
+  assert.equal(f.stopAfterRules, undefined);
+  assert.equal(f.bootstrap, undefined);
+});
+
+test("the plan code is stable for the same plan and changes with anything the plan says", () => {
+  const a = buildCreatePlan(input());
+  assert.equal(a.token, buildCreatePlan(input()).token);
+  assert.match(a.token, /^[0-9a-f]{8}$/);
+  assert.notEqual(buildCreatePlan(input({ payoutThreshold: 3 })).token, a.token);
+  assert.notEqual(buildCreatePlan(input({ name: "other" })).token, a.token);
+  assert.notEqual(
+    buildCreatePlan(input({ signers: [edKey(1, "alice"), edKey(2, "bob"), edKey(4, "carol")] }))
+      .token,
+    a.token,
+  );
+});
+
+test("the cost: simulated deployments, estimated calls, one line per step, and the total adds up", () => {
+  const plan = buildCreatePlan(input({ governanceThreshold: 2, batch: { kind: "deploy" } }));
+  const cost = estimateCreateCost(plan, { deploy: 1_500_000n, batchDeploy: 900_000n });
+  const rules = plan.rules.length;
+  assert.equal(rules, 3);
+  const simulated = cost.lines.filter((l) => l.simulated);
+  assert.deepEqual(
+    simulated.map((l) => l.stroops),
+    [900_000n, 1_500_000n],
+  );
+  const expected =
+    900_000n +
+    1_500_000n +
+    BigInt(rules) * SETUP_FEE_ESTIMATES.addRule +
+    SETUP_FEE_ESTIMATES.prove +
+    SETUP_FEE_ESTIMATES.removeRule0 +
+    SETUP_FEE_ESTIMATES.sharedRentAllowance;
+  assert.equal(cost.total, expected);
+  assert.ok(cost.lines.every((l) => l.simulated || l.stroops > 0n));
+  const text = renderCreatePlan(plan, cost, 10n ** 10n);
+  assert.match(text, /ESTIMATED/);
+  assert.match(text, /\(estimated\)/);
+  assert.match(text, /can spend 1000 XLM/);
+});
+
+test("the cost of a handover has no prove or remove call, and more signers cost more per rule", () => {
+  const handover = buildCreatePlan(input({ signers: [edKey(1), edKey(2), edKey(3)] }));
+  const c = estimateCreateCost(handover, { deploy: 1_000_000n });
+  assert.equal(
+    c.lines.some((l) => /prove|remove/.test(l.text)),
+    false,
+  );
+  const seven = buildCreatePlan(input({ signers: [1, 2, 3, 4, 5, 6, 7].map((n) => edKey(n)) }));
+  const c7 = estimateCreateCost(seven, { deploy: 1_000_000n });
+  const rule3 = c.lines.find((l) => /payout XLM/.test(l.text))?.stroops as bigint;
+  const rule7 = c7.lines.find((l) => /payout XLM/.test(l.text))?.stroops as bigint;
+  assert.equal(rule7 - rule3, 4n * SETUP_FEE_ESTIMATES.perExtraSigner);
+});
+
+test("the paying account's spendable balance and the refusal before anything is sent", () => {
+  const account = {
+    balances: [{ asset_type: "native", balance: "10.0000000", selling_liabilities: "1.0000000" }],
+    subentry_count: 2,
+    num_sponsoring: 0,
+    num_sponsored: 0,
+  };
+  // reserve (2 + 2) * 0.5 = 2 XLM, offers 1 XLM
+  assert.equal(spendableStroops(account), 70_000_000n);
+  const plan = buildCreatePlan(input());
+  const cost = estimateCreateCost(plan, { deploy: 1_000_000n });
+  assert.match(fundsProblem(cost, 5_000_000n) ?? "", /Nothing was sent/);
+  assert.equal(fundsProblem(cost, cost.total), undefined);
+  assert.equal(spendableStroops({ ...account, balances: [] }), 0n);
+});

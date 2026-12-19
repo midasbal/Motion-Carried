@@ -17,7 +17,7 @@ import {
   sameScope,
   scopeScVal,
 } from "./rules.js";
-import { signerId, signerScVal } from "./signers.js";
+import { type SignerRef, signerId, signerScVal } from "./signers.js";
 import {
   bootstrapRule,
   checkTemplate,
@@ -46,6 +46,15 @@ export interface SetupResult {
   readonly steps: readonly SetupStep[];
   /** The latest ledger just before the account was deployed: where its books can begin. */
   readonly startLedger: number;
+  /** True once the bootstrap rule 0 is gone. False in a handover: the account is not safe to fund yet. */
+  readonly bootstrapRemoved: boolean;
+  /** The id of the governance rule that was added (and, in full mode, proven and used to remove rule 0). */
+  readonly governanceRuleId: number;
+  /**
+   * Set when the setup stopped on purpose after adding the rules (`stopAfterRules`): rule 0 is
+   * still in place, held only by the bootstrap signers, and the team's governance must remove it.
+   */
+  readonly handover?: { readonly bootstrapRuleId: 0; readonly governanceRuleId: number };
 }
 
 /** Raised when a setup step would leave the account unable to change itself. */
@@ -195,6 +204,17 @@ export function assertSafeToRemoveBootstrap(
 
 export interface SetupParams {
   readonly template: TemplateParams;
+  /**
+   * Who holds rule 0 while the account is set up, and how many of them must approve. The default
+   * is the governance signers under the governance threshold. A handover gives the creator alone
+   * with threshold 1, because the team's keys are not on this machine.
+   */
+  readonly bootstrap?: { readonly signers: readonly SignerRef[]; readonly threshold: number };
+  /**
+   * Stop after the team's rules are added, read back and compared with the template: the
+   * governance rule is not proven and rule 0 is not removed. The result carries `handover`.
+   */
+  readonly stopAfterRules?: boolean;
   /** Pays every fee and submits; need not be a signer. */
   readonly deployer: Keypair;
   readonly approve: Approver;
@@ -233,6 +253,11 @@ export interface SetupParams {
  *     governance to work, and the guard refuses unless steps 3 and 4 passed.
  *  6. Read back again and lint; refuse to report success on any error.
  * At every point at least one rule can authorize calls to the account.
+ *
+ * Handover (`bootstrap` with `stopAfterRules`): the team's keys are not here, so rule 0 is held by
+ * the bootstrap signers given (the creator alone) and the setup stops after step 3. The governance
+ * rule is not proven and rule 0 is not removed: the result has `handover` set and `bootstrapRemoved`
+ * false, and the account is NOT safe to fund until the team's governance removes rule 0.
  */
 export async function setupSafeTreasury(
   server: rpc.Server,
@@ -249,12 +274,17 @@ export async function setupSafeTreasury(
   const payer = params.deployer.publicKey();
   const read = params.readWasmHashes ?? chainReader(server);
 
-  const bootstrap = bootstrapRule(params.template);
+  const bootstrap = bootstrapRule(params.template, params.bootstrap);
   const trusted = [
-    ...reliedOn(params.template.signers, [
-      ...bootstrap.policies,
-      ...templateRules(params.template, THIS_ACCOUNT).flatMap((r) => policyInstalls(r, directory)),
-    ]),
+    ...reliedOn(
+      [...params.template.signers, ...(params.bootstrap?.signers ?? [])],
+      [
+        ...bootstrap.policies,
+        ...templateRules(params.template, THIS_ACCOUNT).flatMap((r) =>
+          policyInstalls(r, directory),
+        ),
+      ],
+    ),
     ...(params.template.batchContract
       ? [{ address: params.template.batchContract, role: "batch" as const }]
       : []),
@@ -351,6 +381,27 @@ export async function setupSafeTreasury(
 
     const governance = intended.find((s) => s.role === "governance") as RuleSpec;
     const governanceId = ruleIds.get(governance.name) as number;
+    if (params.stopAfterRules) {
+      const ledger = (await server.getLatestLedger()).sequence;
+      const findings = lintRules(afterAdd, {
+        account,
+        batchContracts: params.template.batchContract ? [params.template.batchContract] : [],
+        ledger,
+      });
+      note({
+        step: "stopped for handover: rule 0 is still in place, the governance rule is not yet proven",
+      });
+      return {
+        account,
+        rules: afterAdd,
+        findings: [...warnings, ...findings],
+        steps,
+        startLedger,
+        bootstrapRemoved: false,
+        governanceRuleId: governanceId,
+        handover: { bootstrapRuleId: 0, governanceRuleId: governanceId },
+      };
+    }
     const proof = await call(
       "update_context_rule_name",
       [u32(governanceId), xdrString(governance.name)],
@@ -400,6 +451,8 @@ export async function setupSafeTreasury(
       findings: [...warnings, ...findings],
       steps,
       startLedger,
+      bootstrapRemoved: true,
+      governanceRuleId: governanceId,
     };
   } catch (e) {
     throw new SetupFailed(account, steps, bootstrapRemoved, e);

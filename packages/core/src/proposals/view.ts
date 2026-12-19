@@ -1,4 +1,6 @@
 import { type DecodedProposal, describeProposal, type TokenUnits } from "../accounts/decode.js";
+import { projectRules } from "../accounts/decode-governance.js";
+import type { RuleView } from "../accounts/rules.js";
 import { type DecodedClassic, describeClassic } from "../classic/decode.js";
 import { type ChunkRecord, isClassicChunk, isSmartChunk, type Proposal } from "./model.js";
 import {
@@ -78,22 +80,29 @@ export function inspectProposal(
   units?: TokenUnits,
 ): ProposalView {
   const revalidation = state ? revalidateProposal(p, state) : undefined;
+  // Chunks run in order, so a chunk's governance change is read against the rules as the chunks
+  // before it that have not run yet will leave them (lower a threshold, then remove the signer that
+  // no longer fits): decoded alone against the live rules, the second would look like a lockout.
+  let rulesAhead: readonly RuleView[] | undefined =
+    state && isSmartState(state) ? state.rules : undefined;
   const chunks: ChunkView[] = p.chunks.map((c) => {
     const decode = (() => {
       if (isSmartChunk(c.signable)) {
         const ctx = state && isSmartState(state) ? state : undefined;
-        return describeProposal(
+        const d = describeProposal(
           c.signable,
           units,
           ctx
             ? {
                 ledger: ctx.ledger,
-                rules: ctx.rules,
+                rules: rulesAhead ?? ctx.rules,
                 ...(ctx.headroom ? { headroom: ctx.headroom } : {}),
                 ...(ctx.wasmHashes ? { wasmHashes: ctx.wasmHashes } : {}),
               }
             : {},
         );
+        if (rulesAhead && c.state !== "executed") rulesAhead = projectRules(rulesAhead, d.effects);
+        return d;
       }
       if (!isClassicChunk(c.signable)) throw new Error("Unknown chunk");
       const ctx = state && !isSmartState(state) ? (state as ClassicState) : undefined;

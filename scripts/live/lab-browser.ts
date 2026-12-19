@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodeEvidence } from "./checks.js";
 import { finish, setup, step } from "./support.js";
 
 /**
@@ -298,7 +299,7 @@ async function quickRun(): Promise<void> {
     const decode = await evaluate<string>(`document.querySelector('#decode')?.innerText ?? ''`);
     if (!/Send 1 XLM/.test(decode))
       throw new Error(`the decode does not state the payment: ${decode.slice(0, 200)}`);
-    return `${out.slice(0, 120)} | decode: ${decode.split("\n").slice(1, 3).join(" ")}`;
+    return `${out.slice(0, 120)} | decode: ${decodeEvidence(decode)}`;
   });
   await step(
     "browser: two different passkeys approve, the network accepts, tx submitted",

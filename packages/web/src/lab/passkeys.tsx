@@ -16,6 +16,7 @@ import {
   newFundedKeypair,
   type PasskeyCredential,
   passkeyKeyDataHex,
+  plain,
   prepareExecution,
   type RuleView,
   readAccountRules,
@@ -313,7 +314,7 @@ export default function PasskeyLab() {
             <ul>
               {rules.map((r) => (
                 <li key={r.id}>
-                  rule {r.id} "{r.name}":{" "}
+                  rule {r.id} "{plain(r.name)}":{" "}
                   {r.scope.kind === "call"
                     ? `calls to ${r.scope.contract.slice(0, 6)}...`
                     : r.scope.kind}

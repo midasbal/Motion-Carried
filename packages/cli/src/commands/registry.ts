@@ -9,8 +9,20 @@ import {
   treasuryRegister,
 } from "./books.js";
 import { cancel, withdraw } from "./cancel.js";
+import { treasuryCarryover } from "./carryover.js";
 import type { Command } from "./command.js";
+import { treasuryCreateSmart } from "./create.js";
+import { treasuryCreateClassic } from "./create-classic.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
+import {
+  governAddSigner,
+  governExpiry,
+  governLimit,
+  governRemoveRule,
+  governRemoveSigner,
+  governThreshold,
+} from "./govern.js";
+import { governClassic } from "./govern-classic.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
 import { payeeAdd, payeeList, payeeRemove } from "./payee.js";
 import { preflight } from "./preflight.js";
@@ -32,6 +44,9 @@ export const COMMANDS: readonly Command[] = [
   treasuryAdd,
   treasuryList,
   treasuryRegister,
+  treasuryCreateSmart,
+  treasuryCreateClassic,
+  treasuryCarryover,
   books,
   booksExport,
   booksCheckpoint,
@@ -49,6 +64,13 @@ export const COMMANDS: readonly Command[] = [
   cancel,
   withdraw,
   revoke,
+  governClassic,
+  governAddSigner,
+  governRemoveSigner,
+  governThreshold,
+  governLimit,
+  governExpiry,
+  governRemoveRule,
   watch,
   webhookAdd,
   webhookList,
@@ -60,10 +82,13 @@ export const COMMANDS: readonly Command[] = [
   keyRemove,
 ];
 
-/** Longest command name that starts the argument list: "webhook add" before "webhook". */
+/** Longest command name that starts the argument list: "treasury create classic", then "webhook add", then "webhook". */
 export function findCommand(
   argv: readonly string[],
 ): { command: Command; rest: string[] } | undefined {
+  const three = argv.slice(0, 3).join(" ");
+  const byThree = COMMANDS.find((c) => c.name === three);
+  if (byThree) return { command: byThree, rest: argv.slice(3) };
   const two = argv.slice(0, 2).join(" ");
   const byTwo = COMMANDS.find((c) => c.name === two);
   if (byTwo) return { command: byTwo, rest: argv.slice(2) };

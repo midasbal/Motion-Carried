@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isTransient, judgeRefusal, THRESHOLD_REFUSED, withRetry } from "./checks.js";
+import {
+  decodeEvidence,
+  isTransient,
+  judgeRefusal,
+  shownDecode,
+  THRESHOLD_REFUSED,
+  withRetry,
+} from "./checks.js";
 
 test("a dropped request or a timeout is never a refusal, even when the pattern is loose", () => {
   const loose = /failed|authorization|timeout/i;
@@ -72,4 +79,39 @@ test("a transient failure is retried once; a real error is thrown at once", asyn
     /fetch failed/,
   );
   assert.equal(always, 2);
+});
+
+const SCREEN = [
+  "-".repeat(72),
+  "Proposal 0123",
+  "  treasury   CA",
+  "Chunk 1 of 2   state pending",
+  "  Send 2 XLM to GAAA",
+  "  Fingerprint to compare on another device: abcd",
+  "",
+  "Chunk 2 of 2   state pending",
+  "  Send 3 XLM to GBBB",
+  "Approvals (1):",
+  "  GCCC  2 chunk(s)",
+  "Checked against the chain now: not ready.",
+  "-".repeat(72),
+].join("\n");
+
+test("what a party was shown is read from its screen, whole lines, and never empty", () => {
+  const shown = shownDecode(SCREEN);
+  assert.deepEqual(shown.slice(0, 2), ["Chunk 1 of 2   state pending", "  Send 2 XLM to GAAA"]);
+  assert.ok(!shown.some((l) => /Approvals|GCCC/.test(l)));
+  const text = decodeEvidence(shown);
+  assert.match(text, /Send 2 XLM to GAAA/);
+  assert.match(text, /Send 3 XLM to GBBB/);
+  assert.doesNotMatch(text, /Fingerprint/);
+});
+
+test("an empty decode is a failure, and a long one says how much it left out", () => {
+  assert.throws(() => decodeEvidence([]), /decode is empty/);
+  assert.throws(() => decodeEvidence(["", "   ", "-".repeat(20)]), /decode is empty/);
+  assert.throws(() => decodeEvidence(shownDecode("no screen was printed here")), /empty/);
+  const long = Array.from({ length: 15 }, (_, i) => `line ${i}`);
+  assert.match(decodeEvidence(long, 12), /\(3 more lines not repeated here\)$/);
+  assert.equal(decodeEvidence(["a", "b"]), "a | b");
 });

@@ -1,0 +1,869 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  TESTNET_CONTRACTS as C,
+  createHorizon,
+  ed25519Signer,
+  loadClassicAccount,
+  readSmartState,
+  signerId,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import { Account, Keypair, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
+import { carried, carriedOk, carriedRefused, type Json, type Run } from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
+import {
+  createAccounts,
+  explorer,
+  finish,
+  funded,
+  network,
+  sendNative,
+  server,
+  setup,
+  step,
+  submitClassic,
+  XLM,
+} from "./support.js";
+
+/**
+ * Create and govern, end to end, through the real `carried` program only: keys, creation of both
+ * treasury kinds, payouts, every governance change, the bridge to a classic multisig, all as
+ * separate processes against a pool started here, on the test network.
+ *
+ * What is NOT done through `carried`, because it has no command for it: asking the faucet for the
+ * funder's own account, creating the payees' accounts, funding the classic accounts that the
+ * treasuries are made from, and sending XLM to a new treasury's address. Those use a throwaway
+ * funded key held only in this process. Reads of the chain for assertions use the library.
+ */
+const scratch = mkdtempSync(join(tmpdir(), "carried-govern-"));
+const keys = join(scratch, "keys");
+const teamKeys = join(scratch, "keys-team");
+process.env.CARRIED_PAYEES_DIR = join(scratch, "payees");
+process.env.CARRIED_STATE_DIR = join(scratch, "state");
+const PASS = "live check passphrase";
+
+const pool = await startPool(scratch);
+const where = ["--pool", pool.url];
+const as = (name: string, dir = keys): { args: string[]; stdin: string[] } => ({
+  args: ["--key", name, "--passphrase-stdin", "--keys-dir", dir],
+  stdin: [PASS],
+});
+const horizon = createHorizon(network);
+
+async function onChain(hash: string): Promise<boolean> {
+  for (let i = 0; i < 12; i++) {
+    const r = await server.getTransaction(hash);
+    if (r.status === "SUCCESS") return true;
+    if (r.status === "FAILED") return false;
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+  return false;
+}
+
+async function allOnChain(hashes: readonly string[]): Promise<void> {
+  if (hashes.length === 0) throw new Error("no transaction hash was printed");
+  for (const h of hashes)
+    if (!(await onChain(h))) throw new Error(`${h} is not successful on chain`);
+}
+
+const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
+const short = (id: string): string => id.slice(0, 12);
+const text = (r: Run): string => `${r.stderr}\n${r.stdout}`;
+const txsOf = (j: Json): string[] =>
+  ((j.chunks ?? []) as { txHash?: string }[]).map((c) => c.txHash ?? "").filter((h) => h !== "");
+
+async function newKey(name: string, fund = false, dir = keys): Promise<string> {
+  const r = await carriedOk(
+    ["key", "new", name, "--keys-dir", dir, "--passphrase-stdin", ...(fund ? ["--fund"] : [])],
+    { stdin: [PASS] },
+  );
+  return r.publicKey as string;
+}
+
+async function rulesOf(treasury: string) {
+  return (
+    await readSmartState(server, network, treasury, TESTNET_READ_SOURCE, TESTNET_POLICIES, {})
+  ).rules;
+}
+
+const ed = (address: string) =>
+  ed25519Signer(C.ed25519Verifier, StrKey.decodeEd25519PublicKey(address));
+const hasSigner = (
+  rule: { readonly signers: readonly Parameters<typeof signerId>[0][] },
+  address: string,
+): boolean => rule.signers.some((s) => signerId(s) === signerId(ed(address)));
+
+/** The code a plan asks to be typed, found in the text of the refusal to run it unattended. */
+function codeOf(r: Run): string {
+  const m = /Add --expect (\S+)/.exec(text(r)) ?? /--expect (\S+)/.exec(text(r));
+  if (!m) throw new Error(`no plan code in: ${text(r).slice(-300)}`);
+  return m[1] as string;
+}
+
+/** A payout proposal posted through `carried propose smart`; returns its id. */
+async function propose(
+  treasury: string,
+  rule: number,
+  payees: readonly [string, number][],
+  by: string,
+  label: string,
+): Promise<Json> {
+  const a = as(by);
+  return carriedOk(
+    [
+      "propose",
+      "smart",
+      ...where,
+      "--treasury",
+      treasury,
+      "--rule",
+      String(rule),
+      ...payees.flatMap(([p, amount]) => ["--payee", `${p}:${amount}`]),
+      "--label",
+      label,
+      ...a.args,
+      "--yes",
+    ],
+    { stdin: a.stdin },
+  );
+}
+
+const approve = (id: string, by: string, dir = keys): Promise<Json> => {
+  const a = as(by, dir);
+  return carriedOk(["approve", id, ...where, ...a.args, "--expect", short(id)], { stdin: a.stdin });
+};
+
+const executeAs = (id: string, by: string, extra: string[] = []): Promise<Json> => {
+  const a = as(by);
+  return carriedOk(["execute", id, ...where, ...a.args, "--expect", short(id), ...extra], {
+    stdin: a.stdin,
+  });
+};
+
+type Approver = string | { readonly name: string; readonly dir: string };
+
+/** One governance change from the dry run to the chain: preview, post, approvals, execute. */
+async function govern(
+  command: string[],
+  o: { by: string; approvers: readonly Approver[]; executor?: string },
+): Promise<{ dry: Json; id: string; txs: string[]; ran: Json }> {
+  const dry = await carriedOk([...command, ...where, "--keys-dir", keys, "--dry-run"]);
+  const a = as(o.by);
+  const posted = await carriedOk(
+    [...command, ...where, ...a.args, "--expect", dry.changeId as string],
+    { stdin: a.stdin },
+  );
+  const id = posted.id as string;
+  for (const who of o.approvers) {
+    if (typeof who === "string") await approve(id, who);
+    else await approve(id, who.name, who.dir);
+  }
+  const ran = await executeAs(id, o.executor ?? o.by);
+  if (ran.status !== "executed") throw new Error(`the change ended ${ran.status}`);
+  return { dry, id, txs: txsOf(ran), ran };
+}
+
+const impactOf = (dry: Json, id: string): { effect: string; detail: string } | undefined => {
+  const items = (dry.plan?.impact?.items ?? dry.impact ?? []) as {
+    proposalId: string;
+    effect: string;
+    detail: string;
+  }[];
+  return items.find((i) => i.proposalId === id);
+};
+
+// ------------------------------------------------------------------ the funder and the keys
+
+const root = await funded("standard");
+const payees = Array.from({ length: 8 }, () => Keypair.random());
+await setup(
+  "payee accounts, made by a helper key (carried has no command to create a plain account)",
+  async () => {
+    return `8 accounts ${explorer(await createAccounts(root, payees))}`;
+  },
+);
+
+async function fundAddress(address: string, xlm: number): Promise<string> {
+  const info = await loadClassicAccount(horizon, root.publicKey());
+  const tx = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
+    fee: "1000",
+    networkPassphrase: network.passphrase,
+  })
+    .addOperation(Operation.createAccount({ destination: address, startingBalance: String(xlm) }))
+    .setTimeout(120)
+    .build();
+  tx.sign(root);
+  return (await submitClassic(horizon, tx)).hash;
+}
+
+const addr: Record<string, string> = {};
+await step(
+  "a new user makes a keystore key and funds it from the faucet, all with `carried key new NAME --fund`",
+  async () => {
+    addr.alice = await newKey("alice", true);
+    const acct = await loadClassicAccount(horizon, addr.alice);
+    if (!acct.id) throw new Error("the account was not funded");
+    for (const n of ["bob", "carol", "dave", "c1", "c2", "c3", "m1", "m2", "m3", "ops", "bank"]) {
+      addr[n] = await newKey(n);
+    }
+    const list = await carriedOk(["key", "list", "--keys-dir", keys]);
+    if (list.keys.length !== 12) throw new Error(`${list.keys.length} keys listed`);
+    return `alice ${addr.alice} exists on the ledger (sequence ${acct.sequence}); 12 keys in the keystore`;
+  },
+);
+
+// ------------------------------------------------------------------ create smart, full mode
+
+const smartArgs = [
+  "treasury",
+  "create",
+  "smart",
+  "--name",
+  "team treasury",
+  "--signer",
+  "alice",
+  "--signer",
+  "bob",
+  "--signer",
+  "carol",
+  "--governance-threshold",
+  "2",
+  "--payout-threshold",
+  "2",
+  "--limit",
+  "1000",
+  "--key",
+  "alice",
+  "--passphrase-stdin",
+  "--same-passphrase",
+  "--keys-dir",
+  keys,
+  ...where,
+];
+let T = "";
+let governanceRule = 1;
+let payoutRule = 2;
+await step(
+  "`treasury create smart` shows its plan and sends nothing without the plan's code; with the code it creates, proves governance, registers the books, leaves no Default rule",
+  async () => {
+    const before = (await loadClassicAccount(horizon, addr.alice as string)).sequence;
+    const plan = await carried([...smartArgs, "--json"], { stdin: [PASS] });
+    if (plan.code !== 2)
+      throw new Error(`the plan run exited ${plan.code}: ${text(plan).slice(-300)}`);
+    if (!/Rules/i.test(plan.stderr) || !/alice/.test(plan.stderr))
+      throw new Error("the plan was not printed");
+    const after = (await loadClassicAccount(horizon, addr.alice as string)).sequence;
+    if (after !== before) throw new Error("the payer's sequence moved: something was sent");
+    const code = codeOf(plan);
+    const made = await carriedOk([...smartArgs, "--expect", code], { stdin: [PASS] });
+    T = made.account as string;
+    governanceRule = made.governanceRuleId as number;
+    payoutRule = made.payoutRuleId as number;
+    if (made.mode !== "full" || !made.complete || !made.safeToFund)
+      throw new Error(
+        `mode ${made.mode}, complete ${made.complete}, safeToFund ${made.safeToFund}`,
+      );
+    if (!made.registered) throw new Error("the books were not registered");
+    const rules = await rulesOf(T);
+    if (rules.some((r) => r.scope.kind === "default" || r.id === 0))
+      throw new Error("a Default rule is still on the treasury");
+    const gov = rules.find((r) => r.id === governanceRule);
+    if (gov?.signers.length !== 3) throw new Error("the governance rule is not the plan's");
+    const hashes = (made.steps as { txHash: string | null }[])
+      .map((s) => s.txHash)
+      .filter((h): h is string => h !== null);
+    await allOnChain(hashes);
+    return `plan run exited 2 and left alice's sequence at ${before}; ${T} created, ${rules.length} rules, governance rule ${governanceRule}, payout rule ${payoutRule}, registered; ${links(hashes)}`;
+  },
+);
+
+await step("the pool's books open at zero from a verified creation and prove", async () => {
+  const r = await carried(["books", T, ...where, "--json"]);
+  const st = r.json.statement;
+  if (r.code !== 0 || !st?.proven) throw new Error(`books exit ${r.code}: ${text(r).slice(-300)}`);
+  if (st.opening.kind !== "creation") throw new Error(`the opening is ${st.opening.kind}`);
+  return `opening kind ${st.opening.kind}, proven ${st.proven}, coverage from ledger ${st.opening.ledger}`;
+});
+
+await setup("fund the treasury with 200 XLM from the helper key", async () => {
+  return explorer(await sendNative(root, T, 200n * XLM));
+});
+
+await step(
+  "one payout goes from `propose` through two approvals to the chain, and the books still prove it",
+  async () => {
+    const made = await propose(
+      T,
+      payoutRule,
+      [[(payees[0] as Keypair).publicKey(), 2]],
+      "alice",
+      "first payout",
+    );
+    const id = made.id as string;
+    await approve(id, "bob");
+    const two = await approve(id, "carol");
+    if (two.status !== "ready") throw new Error(`status ${two.status} after two approvals`);
+    const run = await executeAs(id, "alice");
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    await allOnChain(txsOf(run));
+    const b = await carried(["books", T, ...where, "--all", "--json"]);
+    const st = b.json.statement;
+    if (b.code !== 0 || !st?.proven)
+      throw new Error(`books exit ${b.code}: ${text(b).slice(-300)}`);
+    const assets = (st.assets as unknown[]).length;
+    return `proposal ${short(id)} executed, ${links(txsOf(run))}; statement proven (${assets} asset${assets === 1 ? "" : "s"})`;
+  },
+);
+
+// ------------------------------------------------------------------ govern add signer, with an open proposal
+
+let p1 = "";
+await step(
+  "`govern add-signer` previews the effect on an open payout, then adds the signer through approvals and execution",
+  async () => {
+    const open = await propose(
+      T,
+      payoutRule,
+      [[(payees[1] as Keypair).publicKey(), 1]],
+      "alice",
+      "open during governance",
+    );
+    p1 = open.id as string;
+    await approve(p1, "bob");
+    const cmd = ["govern", "add-signer", T, "--signer", "dave"];
+    const res = await govern(cmd, { by: "alice", approvers: ["alice", "bob"] });
+    const effect = impactOf(res.dry, p1);
+    if (!effect) throw new Error("the preview did not list the open proposal");
+    if (effect.effect !== "unaffected")
+      throw new Error(`effect ${effect.effect}: ${effect.detail}`);
+    if (!/^[0-9a-f]{12}$/.test(res.dry.changeId)) throw new Error("no change id");
+    const rules = await rulesOf(T);
+    const ruleIds = [governanceRule, payoutRule];
+    for (const id of ruleIds) {
+      const r = rules.find((x) => x.id === id);
+      if (!r || !hasSigner(r, addr.dave as string)) throw new Error(`dave is not on rule ${id}`);
+    }
+    await allOnChain(res.txs);
+    return `the preview called proposal ${short(p1)} "${effect.effect}" (${effect.detail}); dave is now on rules ${ruleIds.join(" and ")}; ${res.txs.length} chunks ${links(res.txs)}`;
+  },
+);
+
+await step(
+  "the open payout survived the change: a second approval and execution still carry it out",
+  async () => {
+    const two = await approve(p1, "carol");
+    if (two.status !== "ready") throw new Error(`status ${two.status}`);
+    const run = await executeAs(p1, "alice");
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    await allOnChain(txsOf(run));
+    return `proposal ${short(p1)} executed ${links(txsOf(run))}`;
+  },
+);
+
+// ------------------------------------------------------------------ offboarding with a partly run payout
+
+await step(
+  "offboarding: a two-chunk payout runs one chunk, a signer is removed, a new signer's approval finishes it, and the removed signer cannot approve",
+  async () => {
+    const made = await propose(
+      T,
+      payoutRule,
+      [
+        [(payees[2] as Keypair).publicKey(), 1],
+        [(payees[3] as Keypair).publicKey(), 1],
+      ],
+      "alice",
+      "two chunks",
+    );
+    const p2 = made.id as string;
+    if (made.chunkCount !== 2) throw new Error(`${made.chunkCount} chunks`);
+    await approve(p2, "bob");
+    const ready = await approve(p2, "carol");
+    if (ready.status !== "ready") throw new Error(`status ${ready.status}`);
+    const first = await executeAs(p2, "alice", ["--next"]);
+    if (first.ran !== 1 || first.left !== 1)
+      throw new Error(`ran ${first.ran}, left ${first.left}`);
+    const chunk1 = (first.chunks as { txHash: string; state: string }[])[0];
+    if (chunk1?.state !== "executed") throw new Error("chunk 1 did not run");
+    await allOnChain([chunk1.txHash]);
+
+    // The signer who approved leaves.
+    const cmd = ["govern", "remove-signer", T, "--signer", "carol"];
+    const dry = await carriedOk([...cmd, ...where, "--keys-dir", keys, "--dry-run"]);
+    const impact = impactOf(dry, p2);
+    if (impact?.effect !== "loses-approvals")
+      throw new Error(`the preview said ${impact?.effect}: ${impact?.detail}`);
+    const a = as("alice");
+    const posted = await carriedOk(
+      [...cmd, ...where, ...a.args, "--expect", dry.changeId as string],
+      { stdin: a.stdin },
+    );
+    const gid = posted.id as string;
+    await approve(gid, "alice");
+    await approve(gid, "bob");
+    const removed = await executeAs(gid, "alice");
+    if (removed.status !== "executed") throw new Error(`the removal ended ${removed.status}`);
+    const rules = await rulesOf(T);
+    if (rules.some((r) => hasSigner(r, addr.carol as string)))
+      throw new Error("carol is still a signer of a rule");
+
+    const refused = await carriedRefused(
+      ["approve", p2, ...where, ...as("carol").args, "--expect", short(p2)],
+      {
+        stdin: [PASS],
+      },
+    );
+    if (!/not a signer/i.test(refused.message)) throw new Error(refused.message);
+
+    // The added signer approves the chunk that is left.
+    const daved = await approve(p2, "dave");
+    if (daved.status !== "partially-executed")
+      throw new Error(`status ${daved.status} after dave approved`);
+    const look = await carriedOk(["inspect", p2, ...where]);
+    if (look.ready !== true) throw new Error("the last chunk is not ready after dave's approval");
+    const done = await executeAs(p2, "alice");
+    if (done.status !== "executed") throw new Error(`status ${done.status}`);
+    const chunks = done.chunks as { txHash: string; state: string }[];
+    if (chunks[0]?.txHash !== chunk1.txHash) throw new Error("chunk 1 ran again");
+    if (chunks[1]?.state !== "executed" || chunks[1].txHash === chunk1.txHash)
+      throw new Error("chunk 2 did not run once");
+    await allOnChain(txsOf(done));
+    return `the preview said "${impact.effect}": ${impact.detail}; chunk 1 ${explorer(chunk1.txHash)} ran once and chunk 2 ran after dave's approval ${explorer(chunks[1].txHash)}; the removal ${links(txsOf(removed))}; carol refused: ${refused.message.slice(0, 120)}`;
+  },
+);
+
+// ------------------------------------------------------------------ a rule that ends, set now and renewed later
+
+let expiryAt = 0;
+let p3 = "";
+let expiryTxs: string[] = [];
+await setup(
+  "end the payout rule soon and approve a payout under it (the wait runs while the next claims do)",
+  async () => {
+    expiryAt = (await server.getLatestLedger()).sequence + 100;
+    const res = await govern(
+      ["govern", "expiry", T, "--rule", String(payoutRule), "--until-ledger", String(expiryAt)],
+      { by: "alice", approvers: ["alice", "bob"] },
+    );
+    expiryTxs = res.txs;
+    const made = await propose(
+      T,
+      payoutRule,
+      [[(payees[4] as Keypair).publicKey(), 1]],
+      "alice",
+      "held payout",
+    );
+    p3 = made.id as string;
+    await approve(p3, "bob");
+    const ready = await approve(p3, "dave");
+    if (ready.status !== "ready") throw new Error(`status ${ready.status}`);
+    const rule = (await rulesOf(T)).find((r) => r.id === payoutRule);
+    if (rule?.validUntil !== expiryAt) throw new Error(`the rule ends at ${rule?.validUntil}`);
+    return `rule ${payoutRule} ends at ledger ${expiryAt}; payout ${short(p3)} approved ${links(res.txs)}`;
+  },
+);
+
+// ------------------------------------------------------------------ handover
+
+let H = "";
+await step(
+  "handover: a creation this machine cannot finish stops with the treasury marked not safe, rule 0 in place and the exact command; the team's approvals then remove rule 0",
+  async () => {
+    const ext1 = Keypair.random();
+    const ext2 = Keypair.random();
+    // The first external key is in a second keystore, as another team member's machine would hold it.
+    await carriedOk(
+      ["key", "import", "ext1", "--key-stdin", "--passphrase-stdin", "--keys-dir", teamKeys],
+      { stdin: [ext1.secret(), PASS] },
+    );
+    const args = [
+      "treasury",
+      "create",
+      "smart",
+      "--name",
+      "handover treasury",
+      "--signer",
+      "alice",
+      "--signer",
+      "bob",
+      "--signer",
+      `ed25519:${ext1.publicKey()}`,
+      "--signer",
+      `ed25519:${ext2.publicKey()}`,
+      "--governance-threshold",
+      "3",
+      "--payout-threshold",
+      "2",
+      "--limit",
+      "100",
+      "--key",
+      "alice",
+      "--passphrase-stdin",
+      "--same-passphrase",
+      "--keys-dir",
+      keys,
+      ...where,
+    ];
+    const plan = await carried(args, { stdin: [PASS] });
+    if (plan.code !== 2) throw new Error(`the plan run exited ${plan.code}`);
+    if (!/HANDOVER/i.test(plan.stderr)) throw new Error("the plan does not say handover");
+    const made = await carried([...args, "--expect", codeOf(plan)], { stdin: [PASS] });
+    if (made.code !== 0) throw new Error(`create exited ${made.code}: ${text(made).slice(-400)}`);
+    const out = text(made);
+    const account = /NOT FINISHED: (C[A-Z2-7]{55})/.exec(out)?.[1];
+    if (!account) throw new Error(`no account in the output: ${out.slice(-400)}`);
+    H = account;
+    if (!/NOT SAFE TO FUND/i.test(out))
+      throw new Error("it does not say the treasury is not safe to fund");
+    if (!out.includes(`carried govern remove-rule ${H} --rule 0 --key NAME`))
+      throw new Error("the remove-rule command is not printed");
+    if (!/(CRITICAL|ERROR)[^\n]*(rule 0|bootstrap)/i.test(out))
+      throw new Error("the linter's finding about rule 0 is not shown");
+    const before = await rulesOf(H);
+    if (!before.some((r) => r.id === 0)) throw new Error("rule 0 is not on the chain");
+
+    // The team finishes it: three of the four approve, the third from the second keystore.
+    const res = await govern(["govern", "remove-rule", H, "--rule", "0"], {
+      by: "alice",
+      approvers: ["alice", "bob", { name: "ext1", dir: teamKeys }],
+    });
+    const after = await rulesOf(H);
+    if (after.some((r) => r.id === 0 || r.scope.kind === "default"))
+      throw new Error("rule 0 is still on the treasury");
+    const xr = await carried(["xray", H, "--json"]);
+    if (
+      /default/i.test(JSON.stringify(xr.json.rules ?? [])) &&
+      /"kind":"default"/.test(JSON.stringify(xr.json.rules))
+    )
+      throw new Error("the X-ray still shows a Default rule");
+    await allOnChain(res.txs);
+    return `created in handover mode (not safe to fund, rule 0 on chain, the command printed); after three approvals rule 0 is gone ${links(res.txs)}`;
+  },
+);
+
+// ------------------------------------------------------------------ classic treasuries
+
+const ops = addr.ops as string;
+let opsTreasuryFunded = "";
+await setup(
+  "fund the accounts the classic treasuries are made from (50 XLM each, by the helper key)",
+  async () => {
+    opsTreasuryFunded = await fundAddress(ops, 50);
+    const bank = await fundAddress(addr.bank as string, 50);
+    return `${explorer(opsTreasuryFunded)} ${explorer(bank)}`;
+  },
+);
+
+const plainSigner = Keypair.random().publicKey();
+await step(
+  "`treasury create classic` shows the plan and changes nothing without the code; with it the funded single-key account becomes a 2 of 3 treasury, read back and X-rayed",
+  async () => {
+    const args = [
+      "treasury",
+      "create",
+      "classic",
+      "--key",
+      "ops",
+      "--signer",
+      "c1",
+      "--signer",
+      "c2",
+      "--signer",
+      `${plainSigner}:1`,
+      "--medium",
+      "2",
+      "--name",
+      "classic ops",
+      "--passphrase-stdin",
+      "--keys-dir",
+      keys,
+    ];
+    const plan = await carried([...args, "--json"], { stdin: [PASS] });
+    if (plan.code === 0) throw new Error("it ran without a confirmation");
+    if (!/--expect/.test(text(plan)))
+      throw new Error(`no hint about --expect: ${text(plan).slice(-300)}`);
+    const unchanged = await loadClassicAccount(horizon, ops);
+    if (unchanged.signers.filter((s) => s.weight > 0).length !== 1)
+      throw new Error("the account changed before it was confirmed");
+    const made = await carriedOk([...args, "--expect", ops.slice(-8)], { stdin: [PASS] });
+    if (!made.matchesPlan) throw new Error("the account does not read back as planned");
+    if (!made.xray) throw new Error("no X-ray was printed");
+    const after = await loadClassicAccount(horizon, ops);
+    const live = after.signers.filter((s) => s.weight > 0);
+    if (live.length !== 3 || after.thresholds.medium !== 2 || after.thresholds.high !== 2)
+      throw new Error(`${live.length} signers, thresholds ${JSON.stringify(after.thresholds)}`);
+    await allOnChain([made.transaction as string]);
+    return `account ${ops}: signers ${live.length}, low ${after.thresholds.low} medium ${after.thresholds.medium} high ${after.thresholds.high}; the account's own key weight is 0; ${explorer(made.transaction as string)}`;
+  },
+);
+
+await step(
+  "`govern classic` previews that a change ends an open payout, shows the slot-safe variant, then changes the signers through high-threshold approvals",
+  async () => {
+    const payee = (payees[5] as Keypair).publicKey();
+    const open = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        ops,
+        "--payee",
+        `${payee}:1`,
+        ...as("c1").args,
+        "--yes",
+      ],
+      { stdin: [PASS] },
+    );
+    const id = open.id as string;
+    await carriedOk(["approve", id, ...where, ...as("c1").args, "--yes"], { stdin: [PASS] });
+    const change = ["govern", "classic", ops, "--add-signer", `${addr.c3}:1`, ...where];
+    const dry = await carriedOk([...change, "--dry-run"]);
+    const killed = impactOf(dry, id);
+    if (killed?.effect !== "killed-by-sequence")
+      throw new Error(`the default slot said ${killed?.effect}: ${killed?.detail}`);
+    const safe = await carriedOk([...change, "--after-open", "--dry-run"]);
+    const items = (safe.impact ?? []) as { effect: string }[];
+    if (items.some((i) => i.effect === "killed-by-sequence") || (safe.kills ?? []).length !== 0)
+      throw new Error("the --after-open variant still kills a proposal");
+    // The payout is carried out first, so the real change ends nothing.
+    const second = await carriedOk(["approve", id, ...where, ...as("c2").args, "--yes"], {
+      stdin: [PASS],
+    });
+    if (second.status !== "ready") throw new Error(`status ${second.status}`);
+    const paid = await carriedOk(["execute", id, ...where, "--expect", short(id)]);
+    if (paid.status !== "executed") throw new Error(`the payout ended ${paid.status}`);
+    const fresh = await carriedOk([...change, "--dry-run"]);
+    if ((fresh.kills ?? []).length !== 0) throw new Error("the change still kills something");
+    const posted = await carriedOk(
+      [...change, ...as("c1").args, "--expect", fresh.changeId as string],
+      {
+        stdin: [PASS],
+      },
+    );
+    const gid = posted.id as string;
+    for (const who of ["c1", "c2"]) {
+      await carriedOk(["approve", gid, ...where, ...as(who).args, "--expect", short(gid)], {
+        stdin: [PASS],
+      });
+    }
+    const ran = await carriedOk(["execute", gid, ...where, "--expect", short(gid)]);
+    if (ran.status !== "executed") throw new Error(`the change ended ${ran.status}`);
+    const after = await loadClassicAccount(horizon, ops);
+    if (!after.signers.some((s) => s.key === addr.c3 && s.weight === 1))
+      throw new Error("the new signer is not on the account");
+    const txs = txsOf(paid).concat(txsOf(ran));
+    await allOnChain(txs);
+    return `default slot: ${killed.effect} (${killed.detail}); --after-open kills none; the payout executed, then the change added c3 (${after.signers.filter((s) => s.weight > 0).length} signers now) ${links(txs)}`;
+  },
+);
+
+await step(
+  "a classic change that would make every key needed is critical: --expect and --yes are both refused and nothing is posted",
+  async () => {
+    const change = ["govern", "classic", ops, "--high", "4", ...where];
+    const dry = await carriedOk([...change, "--dry-run"]);
+    if (dry.critical !== true) throw new Error("the preview does not call it critical");
+    const a = as("c1");
+    const withExpect = await carriedRefused(
+      [...change, ...a.args, "--expect", dry.changeId as string],
+      {
+        stdin: a.stdin,
+      },
+    );
+    const withYes = await carriedRefused([...change, ...a.args, "--yes"], { stdin: a.stdin });
+    for (const r of [withExpect, withYes])
+      if (
+        !/neither --yes nor --expect|--yes and --expect are not accepted/.test(r.message) ||
+        !/Nothing was created/.test(r.message)
+      )
+        throw new Error(r.message);
+    return `refused with --expect: ${withExpect.message.slice(0, 110)}; refused with --yes: ${withYes.message.slice(0, 80)}`;
+  },
+);
+
+// ------------------------------------------------------------------ the bridge, lite
+
+await step(
+  "bridge lite: a classic 2 of 3 account is read by the carry-over report, becomes one member of a new smart treasury, and a payout needs two of its keys",
+  async () => {
+    const bank = addr.bank as string;
+    const bankArgs = [
+      "treasury",
+      "create",
+      "classic",
+      "--key",
+      "bank",
+      "--signer",
+      "m1",
+      "--signer",
+      "m2",
+      "--signer",
+      "m3",
+      "--medium",
+      "2",
+      "--passphrase-stdin",
+      "--keys-dir",
+      keys,
+    ];
+    const classic = await carriedOk([...bankArgs, "--expect", bank.slice(-8)], { stdin: [PASS] });
+    const report = await carriedOk(["treasury", "carryover", bank]);
+    const names = (report.report.cannotCarry as { item: string }[]).map((c) => c.item);
+    for (const want of [
+      "transaction history",
+      "open offers",
+      "trustlines",
+      "data entries",
+      "sponsorships",
+      "claimable balances",
+      "account flags",
+      "home domain",
+    ])
+      if (!names.includes(want)) throw new Error(`the report does not name ${want}`);
+    if (report.member.appliedThreshold !== 2 || !report.member.reachable)
+      throw new Error("the member plan is wrong");
+    const stays = (report.report.stays as string[]).join(" ");
+    if (!/member container/.test(stays))
+      throw new Error("the report does not say the account stays");
+
+    const ext = Keypair.random().publicKey();
+    const args = [
+      "treasury",
+      "create",
+      "smart",
+      "--name",
+      "bridge treasury",
+      "--signer",
+      "alice",
+      "--signer",
+      `ed25519:${ext}`,
+      "--signer-classic",
+      bank,
+      "--member-key",
+      "m1",
+      "--member-key",
+      "m2",
+      "--governance-threshold",
+      "2",
+      "--payout-threshold",
+      "2",
+      "--limit",
+      "100",
+      "--key",
+      "alice",
+      "--passphrase-stdin",
+      "--same-passphrase",
+      "--keys-dir",
+      keys,
+      ...where,
+    ];
+    const plan = await carried([...args, "--json"], { stdin: [PASS] });
+    if (plan.code !== 2)
+      throw new Error(`the plan run exited ${plan.code}: ${text(plan).slice(-300)}`);
+    if (!plan.stderr.includes(bank)) throw new Error("the plan does not show the classic member");
+    const made = await carriedOk([...args, "--expect", codeOf(plan)], { stdin: [PASS] });
+    if (made.mode !== "full" || !made.complete)
+      throw new Error(`mode ${made.mode}, complete ${made.complete}`);
+    const B = made.account as string;
+    const rule = made.payoutRuleId as number;
+    await sendNative(root, B, 30n * XLM);
+
+    const proposed = await propose(
+      B,
+      rule,
+      [[(payees[6] as Keypair).publicKey(), 1]],
+      "alice",
+      "bridge payout",
+    );
+    const id = proposed.id as string;
+    await approve(id, "alice");
+    // One key of the member is refused from the chain, before anything is signed.
+    const one = await carriedRefused(
+      [
+        "approve",
+        id,
+        ...where,
+        "--as-member",
+        bank,
+        "--member-key",
+        "m1",
+        "--passphrase-stdin",
+        "--keys-dir",
+        keys,
+        "--yes",
+      ],
+      { stdin: [PASS] },
+    );
+    if (
+      !/below the medium threshold of 2/.test(one.message) ||
+      !/Nothing was signed/.test(one.message)
+    )
+      throw new Error(one.message);
+    const two = await carriedOk(
+      [
+        "approve",
+        id,
+        ...where,
+        "--as-member",
+        bank,
+        "--member-key",
+        "m1",
+        "--member-key",
+        "m2",
+        "--passphrase-stdin",
+        "--same-passphrase",
+        "--keys-dir",
+        keys,
+        "--yes",
+      ],
+      { stdin: [PASS] },
+    );
+    if (two.status !== "ready") throw new Error(`status ${two.status} after the member approved`);
+    const run = await executeAs(id, "alice");
+    if (run.status !== "executed") throw new Error(`status ${run.status}`);
+    await allOnChain(txsOf(run));
+    return `the report names ${names.length} things that do not carry over and says the account stays the member container; smart treasury ${B} made with the member; one key refused (${one.message.slice(0, 110)}); two keys approved and the payout executed ${links(txsOf(run))}; classic creation ${explorer(classic.transaction as string)}`;
+  },
+);
+
+// ------------------------------------------------------------------ the rule renewal that revives a held payout
+
+await step(
+  "a rule's end holds an approved payout; renewing the rule (with a preview that says RELEASED) lets the held payout run",
+  async () => {
+    for (;;) {
+      const now = (await server.getLatestLedger()).sequence;
+      if (now > expiryAt + 1) break;
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+    const view = await carried(["inspect", p3, ...where]);
+    if (!/held/i.test(view.stdout))
+      throw new Error(`inspect does not show the hold: ${view.stdout.slice(-500)}`);
+    const refused = await carriedRefused(
+      ["execute", p3, ...where, ...as("alice").args, "--expect", short(p3), "--next"],
+      {
+        stdin: [PASS],
+      },
+    );
+    if (!/expired at ledger|Held/i.test(refused.message)) throw new Error(refused.message);
+    const renew = ["govern", "expiry", T, "--rule", String(payoutRule), "--none"];
+    const text1 = await carried([...renew, ...where, "--dry-run"]);
+    if (!/RELEASED/.test(text(text1)))
+      throw new Error(`the preview has no RELEASED line: ${text(text1).slice(-600)}`);
+    const dry = await carriedOk([...renew, ...where, "--dry-run"]);
+    const effect = impactOf(dry, p3);
+    if (effect?.effect !== "released") throw new Error(`effect ${effect?.effect}`);
+    const res = await govern(renew, { by: "alice", approvers: ["alice", "bob"] });
+    const run = await executeAs(p3, "alice");
+    if (run.status !== "executed") throw new Error(`the held payout ended ${run.status}`);
+    await allOnChain([...res.txs, ...txsOf(run)]);
+    return `held (${refused.message.slice(0, 100)}); the preview said "${effect.effect}"; renewed ${links(res.txs)}; the payout then executed ${links(txsOf(run))}; the end was set ${links(expiryTxs)}`;
+  },
+);
+
+stopPools();
+rmSync(scratch, { recursive: true, force: true });
+finish("create and govern");

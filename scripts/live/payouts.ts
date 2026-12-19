@@ -252,7 +252,7 @@ await step(
     if (made.code === 0) throw new Error("the broken list was accepted");
     if (!/Treasury: |BLOCKED/.test(text.stdout + text.stderr))
       throw new Error("no readable verdicts");
-    return `lines 3 to 6 blocked (no account, no trustline, frozen, memo required), line 7 a warning (the issuer); propose exited ${made.code} and posted nothing. ${text.stdout
+    return `lines 3 to 6 blocked (no account, no trustline, frozen, memo required), line 7 a warning (the issuer); propose exited ${made.code} and posted nothing. ${`${text.stdout}\n${text.stderr}`
       .split("\n")
       .filter((l) => /BLOCKED|NOTE/.test(l))
       .slice(0, 3)

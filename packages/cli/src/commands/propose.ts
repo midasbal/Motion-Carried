@@ -1,5 +1,6 @@
 import {
   assertPlainText,
+  chooseBaseFee,
   composeClassicPayout,
   createClassicRevocation,
   createSmartPayoutChecked,
@@ -12,6 +13,7 @@ import {
   type PoolProposal,
   PROPOSAL_ID_PATTERN,
   type Proposal,
+  parseBaseFee,
   payeeLinesOf,
   planClassicChunks,
   proposalPayments,
@@ -25,11 +27,38 @@ import {
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { NATIVE_UNITS } from "../context.js";
+import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { listWarnings, openSlots, PAYEE_OPTIONS, preflightPayout, readPayees } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
+
+const FEE_OPTION = {
+  fee: {
+    type: "string",
+    value: "STROOPS",
+    help: "classic: the fee per operation to put on the transactions, in stroops (default: twice the network's recent 90th percentile, at least 100). The fee is part of what the signers sign, so it is chosen here and cannot be raised later without new approvals",
+  },
+} as const;
+
+function checkFeeText(text: string): void {
+  try {
+    parseBaseFee(text);
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+}
+
+/**
+ * The fee a classic proposal offers, chosen when it is made and shown once. A typo is refused
+ * before anything is read from the network.
+ */
+export async function proposalFee(ctx: Ctx, text: string | undefined): Promise<string> {
+  if (text !== undefined) checkFeeText(text);
+  const chosen = await chooseBaseFee(ctx.horizon(), text);
+  ctx.io.err(`NOTE  Fee: ${chosen.baseFee} stroops per operation, ${chosen.basis}.\n`);
+  return chosen.baseFee;
+}
 
 export const propose: Command = {
   name: "propose",
@@ -72,6 +101,7 @@ export const propose: Command = {
       help: "smart: rule id for the batch contract call (default 0)",
     },
     label: { type: "string", value: "TEXT", help: "a label shown to signers" },
+    ...FEE_OPTION,
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
@@ -141,6 +171,12 @@ export const propose: Command = {
       throw new UsageError("A smart treasury is a C address.");
     if (kind === "classic" && !treasury.startsWith("G"))
       throw new UsageError("A classic treasury is a G address.");
+    if (kind === "smart" && o.fee !== undefined) {
+      throw new UsageError(
+        "--fee is for a classic treasury, whose transactions carry the fee the signers sign. A smart treasury's fee is paid by the key that runs it (carried execute --key).",
+      );
+    }
+    if (o.fee !== undefined) checkFeeText(o.fee as string);
     const batchContract = o["batch-contract"] as string | undefined;
     // One token per smart payout: a mixed list is refused before the chain is asked anything.
     if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, 7);
@@ -218,7 +254,9 @@ export const propose: Command = {
           reasons.push("it uses a sequence number another open proposal already holds");
         }
       }
+      const baseFee = await proposalFee(ctx, o.fee as string | undefined);
       p = composeClassicPayout({
+        baseFee,
         account: treasury,
         creator: kp.publicKey(),
         accountSequence,
@@ -271,6 +309,7 @@ export const revoke: Command = {
   positionals: [{ name: "proposal", help: "id of the classic proposal to revoke" }],
   options: {
     label: { type: "string", value: "TEXT", help: "a label shown to signers" },
+    ...FEE_OPTION,
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
@@ -297,8 +336,10 @@ export const revoke: Command = {
     const ordered = [...seqs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const first = ordered[0] as bigint;
     const last = ordered[ordered.length - 1] as bigint;
+    const baseFee = await proposalFee(ctx, args.options.fee as string | undefined);
     const signer = await loadSigner(args.options, ctx.network, ctx.io);
     const p = createClassicRevocation({
+      baseFee,
       account: t.treasury,
       creator: signer.keypair.publicKey(),
       sequenceToConsume: first.toString(),

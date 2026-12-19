@@ -236,8 +236,44 @@ function ruleLabelOf(id: xdr.ScVal | undefined, dctx: DecodeContext): string {
 
 type Describer = (env: CallEnv) => void;
 
+/** The items of a `Vec<Val>` argument, or undefined when it is not a vector. */
+const vecItems = (v: xdr.ScVal | undefined): readonly xdr.ScVal[] | undefined =>
+  v?.type === "scvVec" ? (v.vec ?? []) : undefined;
+
+/** How many arguments each policy setter takes (value or signer, the rule, the account). */
+const SETTER_ARITY: Readonly<Record<string, number>> = {
+  set_threshold: 3,
+  set_spending_limit: 3,
+  set_signer_weight: 4,
+};
+
+/**
+ * A rule scoped to the treasury cannot call a policy contract directly (the call is not one on the
+ * treasury), so a change of a threshold or a limit is made through the treasury's own `execute`,
+ * which calls the policy as the treasury. When the target is a policy this product knows, the
+ * function is one of its setters and the arguments have the setter's shape, the call is read as the
+ * setter it is, with one plain warning that it is made through execute. Anything else stays a
+ * critical power call.
+ */
+function wrappedPolicySetter(env: CallEnv): boolean {
+  const a = env.args;
+  const target = addr(a[0]);
+  const fn = a[1] && a[1].type === "scvSymbol" ? a[1].value.toString() : undefined;
+  const inner = vecItems(a[2]);
+  if (!fn || !inner || KNOWN_POLICIES[target] === undefined) return false;
+  if (!POLICY_CALLS.has(fn) || inner.length !== SETTER_ARITY[fn]) return false;
+  env.warn(
+    "warning",
+    "policy-call-via-execute",
+    `This change is made through the treasury's execute call, which runs ${fn} on the policy ${target} as the treasury itself: a rule scoped to the treasury cannot call a policy directly. Only this setter on a policy this product knows is run.`,
+  );
+  describePolicyCall({ ...env, contract: target, fn, args: inner });
+  return true;
+}
+
 const describeExecute: Describer = (env) => {
   const a = env.args;
+  if (wrappedPolicySetter(env)) return;
   const target = addr(a[0]);
   const targetFn = a[1] ? show(a[1]).replaceAll('"', "") : "(missing)";
   env.push("power", `POWER CALL: execute ${targetFn} on ${target} as the treasury.${env.under}`, [
@@ -627,6 +663,8 @@ export function describePolicyCall(env: CallEnv): void {
         "policy-not-on-rule",
         `${target} does not use the spending limit policy ${env.contract}, so this call changes a limit that rule does not have.`,
       );
+    } else if (live && limit !== undefined) {
+      env.into.effects.push({ kind: "set-limit", ruleId: live.id, policy: env.contract, limit });
     }
   } else {
     const signer = readSignerScVal(a[0]);
@@ -747,6 +785,14 @@ export function projectRules(rules: readonly RuleView[], effects: readonly Effec
               ...(e.threshold === undefined ? {} : { threshold: e.threshold }),
             },
           ],
+        });
+        break;
+      case "set-limit":
+        byId.set(rule.id, {
+          ...rule,
+          policies: rule.policies.map((p) =>
+            p.address.toUpperCase() === e.policy.toUpperCase() ? { ...p, limit: e.limit } : p,
+          ),
         });
         break;
       case "set-threshold":

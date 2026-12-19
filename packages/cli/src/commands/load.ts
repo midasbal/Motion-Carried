@@ -10,7 +10,10 @@ export async function loadProposal(
 ): Promise<{ view: PoolProposal; source: string }> {
   if (!what) throw new UsageError("Give a proposal id (from a pool) or a proposal file.");
   if (existsSync(what) && statSync(what).isFile()) {
-    return { view: await parseBundle(readFileSync(what, "utf8")), source: `file ${what}` };
+    return {
+      view: await parseBundle(readFileSync(what, "utf8"), { passkey: ctx.passkey }),
+      source: `file ${what}`,
+    };
   }
   if (!PROPOSAL_ID_PATTERN.test(what)) {
     throw new UsageError(

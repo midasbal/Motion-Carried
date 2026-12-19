@@ -244,23 +244,27 @@ async function payoutSmart(
 
 const first = { id: "", hashes: [] as string[], number: 0 };
 const second = { id: "", hashes: [] as string[], number: 0 };
-await step("two payouts through proposals are executed on the smart treasury", async () => {
-  Object.assign(
-    first,
-    await payoutSmart(
-      pool.url,
-      [`${smartRecipients[0]?.publicKey()},2,,`, `${smartRecipients[1]?.publicKey()},3,,`],
-      "payroll one",
-      payer,
-    ),
-  );
-  Object.assign(
-    second,
-    await payoutSmart(pool.url, [`${smartRecipients[2]?.publicKey()},4,,`], "payroll two", payer),
-  );
-  smartTxs.push(...first.hashes, ...second.hashes);
-  return `proposal ${first.id.slice(0, 12)} (#${first.number}) ${first.hashes.map(explorer).join(" ")}; proposal ${second.id.slice(0, 12)} (#${second.number}) ${second.hashes.map(explorer).join(" ")}`;
-});
+await step(
+  "two payouts through proposals are executed on the smart treasury",
+  async () => {
+    Object.assign(
+      first,
+      await payoutSmart(
+        pool.url,
+        [`${smartRecipients[0]?.publicKey()},2,,`, `${smartRecipients[1]?.publicKey()},3,,`],
+        "payroll one",
+        payer,
+      ),
+    );
+    Object.assign(
+      second,
+      await payoutSmart(pool.url, [`${smartRecipients[2]?.publicKey()},4,,`], "payroll two", payer),
+    );
+    smartTxs.push(...first.hashes, ...second.hashes);
+    return `proposal ${first.id.slice(0, 12)} (#${first.number}) ${first.hashes.map(explorer).join(" ")}; proposal ${second.id.slice(0, 12)} (#${second.number}) ${second.hashes.map(explorer).join(" ")}`;
+  },
+  { once: true },
+);
 
 let smartStatement: St;
 await step(
@@ -282,7 +286,13 @@ await step(
   "every payment is linked to its proposal by transaction hash, with its number, and its approvers are recovered from the transaction",
   async () => {
     const out = outgoing(smartStatement);
-    if (out.length !== 3) throw new Error(`expected 3 payments out, saw ${out.length}`);
+    if (out.length !== 3) {
+      const seen = out.map(
+        (l: St) =>
+          `${l.movement.kind} ${l.movement.delta} to ${String(l.movement.counterparty).slice(0, 8)} in ${String(l.movement.txHash).slice(0, 10)}`,
+      );
+      throw new Error(`expected 3 payments out, saw ${out.length}: ${seen.join("; ")}`);
+    }
     for (const l of out) {
       const link = l.proposal;
       if (!link || ![first.id, second.id].includes(link.id))

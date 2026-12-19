@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   lintRules,
   liveLintContext,
@@ -16,8 +14,8 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
-import { replaceAtomically } from "../files.js";
 import { payeesDirectory } from "../payees.js";
+import { readTreasuries, rememberTreasury } from "../treasuries.js";
 import type { Command } from "./command.js";
 import { emit } from "./shared.js";
 
@@ -118,21 +116,6 @@ export const xray: Command = {
 
 // -------------------------------------------------------------- treasuries this person works with
 
-interface TreasuryEntry {
-  readonly network: string;
-  readonly address: string;
-  readonly name?: string;
-  readonly added: number;
-}
-const file = (dir: string): string => join(dir, "..", "treasuries.json");
-
-function readList(dir: string): TreasuryEntry[] {
-  const f = file(dir);
-  if (!existsSync(f)) return [];
-  const j = JSON.parse(readFileSync(f, "utf8")) as { treasuries?: TreasuryEntry[] };
-  return j.treasuries ?? [];
-}
-
 export const treasuryAdd: Command = {
   name: "treasury add",
   summary:
@@ -166,17 +149,12 @@ export const treasuryAdd: Command = {
       ctx.io,
     );
     const dir = payeesDirectory(args.options["payees-dir"] as string | undefined);
-    const list = readList(dir).filter(
-      (t) => !(t.address === address && t.network === ctx.network.name),
-    );
-    list.push({
+    rememberTreasury(dir, {
       network: ctx.network.name,
       address,
       ...(args.options.name ? { name: args.options.name as string } : {}),
       added: ctx.now(),
     });
-    mkdirSync(join(dir, ".."), { recursive: true, mode: 0o700 });
-    replaceAtomically(file(dir), `${JSON.stringify({ treasuries: list }, null, 2)}\n`);
     emit(ctx, `Saved ${address} (${ctx.network.name}).`, {
       saved: address,
       network: ctx.network.name,
@@ -199,7 +177,7 @@ export const treasuryList: Command = {
   },
   examples: ["carried treasury list"],
   async run(args, ctx) {
-    const list = readList(payeesDirectory(args.options["payees-dir"] as string | undefined));
+    const list = readTreasuries(payeesDirectory(args.options["payees-dir"] as string | undefined));
     emit(
       ctx,
       list.length === 0

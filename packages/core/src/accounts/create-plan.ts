@@ -1,0 +1,689 @@
+// The plan for creating a smart treasury, built and checked before anything is deployed: who the
+// signers are, what every rule says, who on this machine can sign the setup, what it will cost,
+// and what each step leaves behind. Pure: it reads nothing and sends nothing. The command line
+// shows this plan, asks for a typed confirmation of it, and only then runs it.
+import type { Keypair } from "@stellar/stellar-sdk";
+import { toHex } from "../bytes.js";
+import type { ClassicMemberPlan } from "../classic/carryover.js";
+import { approxTime } from "../format.js";
+import type { GovernFinding } from "../govern/types.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { signDelegated, signDelegatedAsClassic, signEd25519 } from "./approvals.js";
+import { sha256 } from "./digest.js";
+import { formatUnits } from "./headroom.js";
+import { MAX_RULE_NAME_BYTES } from "./linter.js";
+import type { SmartProposal } from "./proposal.js";
+import type { Approver, SetupParams, SetupResult } from "./setup.js";
+import { ed25519Signer, type SignerRef, signerId } from "./signers.js";
+import {
+  checkTemplate,
+  defaultThresholds,
+  type RuleSpec,
+  type TemplateParams,
+  THIS_ACCOUNT,
+  type TokenPayout,
+  templateRules,
+} from "./template.js";
+
+/** One day, one week, in ledgers. A ledger closes about every five seconds. */
+export const PERIOD_DAY_LEDGERS = 17_280;
+export const PERIOD_WEEK_LEDGERS = 120_960;
+const SECONDS_PER_LEDGER = 5;
+
+/** Stands in for the batch contract's address while the plan is made, when one will be deployed first. */
+export const NEW_BATCH_CONTRACT = "(a new batch contract)";
+
+export class CreateRefused extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(
+      problems.length === 1
+        ? (problems[0] as string)
+        : `This treasury cannot be created as asked:\n${problems.map((p) => `- ${p}`).join("\n")}`,
+    );
+    this.name = "CreateRefused";
+    this.problems = problems;
+  }
+}
+
+/** One signer of the new treasury, as the person named it. */
+export interface PlanSigner {
+  readonly ref: SignerRef;
+  /** What the person called it: a key name, or the whole address. */
+  readonly label: string;
+  /** The G address behind an Ed25519 or Delegated signer. */
+  readonly address?: string;
+  /** Set when the signer is a key in the keystore on this machine. */
+  readonly keyName?: string;
+  /** Set when the signer is a classic multisig account used as one Delegated signer. */
+  readonly classic?: ClassicMemberPlan;
+}
+
+export interface PlanToken extends TokenPayout {
+  readonly decimals: number;
+}
+
+export type BatchChoice =
+  | { readonly kind: "existing"; readonly contract: string }
+  /** The stateless batch contract is deployed from its pinned code first, for this treasury. */
+  | { readonly kind: "deploy" };
+
+export interface CreateInput {
+  /** A label that stays on this machine. */
+  readonly name?: string;
+  readonly network: string;
+  readonly signers: readonly PlanSigner[];
+  readonly governanceThreshold?: number;
+  readonly payoutThreshold?: number;
+  readonly tokens: readonly PlanToken[];
+  readonly batch?: BatchChoice;
+  /** The funded account that pays every fee and rent. It need not be a signer. */
+  readonly deployer: { readonly address: string; readonly keyName?: string };
+  /**
+   * Keystore keys whose own accounts sign nested approvals: for a Delegated signer that is a
+   * plain G key, or a key of a classic multisig that is a signer.
+   */
+  readonly memberKeys?: readonly { readonly name: string; readonly address: string }[];
+}
+
+export type CreateMode = "full" | "handover";
+
+export interface PlannedStep {
+  readonly id: "deploy-batch" | "deploy" | "add-rule" | "prove" | "remove-rule-0";
+  readonly text: string;
+}
+
+export interface CreatePlan {
+  readonly input: CreateInput;
+  /** The template, with the batch contract left as `NEW_BATCH_CONTRACT` when one is deployed first. */
+  readonly template: TemplateParams;
+  readonly rules: readonly RuleSpec[];
+  readonly governanceThreshold: number;
+  readonly payoutThreshold: number;
+  readonly mode: CreateMode;
+  readonly modeReason: string;
+  /** The governance signers this machine will sign for, in order, enough to meet the threshold (full mode). */
+  readonly signing: readonly PlanSigner[];
+  readonly findings: readonly GovernFinding[];
+  readonly critical: boolean;
+  readonly steps: readonly PlannedStep[];
+  /** What the plan text says, without costs: the short code a person types to confirm it. */
+  readonly token: string;
+}
+
+// ------------------------------------------------------------------------------------ who signs
+
+/** The weight of the keys among `keys` on a classic member, the account's own key counting at its master weight. */
+export function memberWeight(member: ClassicMemberPlan, keys: readonly string[]): number {
+  const have = new Set(keys);
+  let sum = 0;
+  let masterSeen = false;
+  for (const s of member.signers) {
+    if (s.key === member.address) masterSeen = true;
+    if (have.has(s.key)) sum += s.weight;
+  }
+  if (!masterSeen && have.has(member.address)) sum += member.masterWeight;
+  return sum;
+}
+
+/**
+ * The keys among `keys` that sign for a classic member, the fewest in the order given that reach
+ * the threshold the host applies; empty when they cannot reach it.
+ */
+export function memberKeysToSign(member: ClassicMemberPlan, keys: readonly string[]): string[] {
+  const usable = keys.filter(
+    (k) => member.signers.some((s) => s.key === k && s.weight > 0) || k === member.address,
+  );
+  const chosen: string[] = [];
+  for (const k of usable) {
+    chosen.push(k);
+    if (memberWeight(member, chosen) >= member.appliedThreshold) return chosen;
+  }
+  return [];
+}
+
+/** True when this machine can sign for the signer with the keys it holds. */
+export function canSignFor(s: PlanSigner, memberAddresses: readonly string[]): boolean {
+  if (s.ref.kind === "external") return s.keyName !== undefined;
+  if (s.classic) return memberKeysToSign(s.classic, memberAddresses).length > 0;
+  return s.address !== undefined && memberAddresses.includes(s.address);
+}
+
+/** Whether this machine can carry the setup to its end, and which signers it will sign for. */
+export function decideMode(
+  signers: readonly PlanSigner[],
+  governanceThreshold: number,
+  memberAddresses: readonly string[],
+): { mode: CreateMode; signing: PlanSigner[]; reason: string } {
+  const able = signers.filter((s) => canSignFor(s, memberAddresses));
+  if (able.length >= governanceThreshold) {
+    const signing = able.slice(0, governanceThreshold);
+    return {
+      mode: "full",
+      signing,
+      reason: `The keys on this machine can sign for ${able.length} of the ${signers.length} signers and governance needs ${governanceThreshold}, so every setup step runs here, rule 0 is removed at the end, and the treasury is finished`,
+    };
+  }
+  return {
+    mode: "handover",
+    signing: [],
+    reason: `The keys on this machine can sign for ${able.length} of the ${signers.length} signers and governance needs ${governanceThreshold}, so this machine cannot finish the setup alone`,
+  };
+}
+
+// ------------------------------------------------------------------------------------ the plan
+
+const periodText = (ledgers: number): string => {
+  if (ledgers === PERIOD_DAY_LEDGERS) return "a day (17,280 ledgers)";
+  if (ledgers === PERIOD_WEEK_LEDGERS) return "a week (120,960 ledgers)";
+  return `${ledgers.toLocaleString("en-US")} ledgers (${approxTime(ledgers * SECONDS_PER_LEDGER)})`;
+};
+
+const wholeThreshold = (value: number | undefined): boolean =>
+  value === undefined || (Number.isInteger(value) && value >= 1);
+
+/** The problems of the inputs themselves, before the template is looked at. */
+function inputProblems(input: CreateInput): string[] {
+  const out: string[] = [];
+  if (input.signers.length === 0) out.push("A treasury needs at least one signer.");
+  const seen = new Map<string, string>();
+  for (const s of input.signers) {
+    const id = signerId(s.ref);
+    const earlier = seen.get(id);
+    if (earlier !== undefined) {
+      out.push(
+        earlier === s.label
+          ? `The signer ${s.label} is listed twice.`
+          : `The signers ${earlier} and ${s.label} are the same key.`,
+      );
+    }
+    seen.set(id, s.label);
+  }
+  const n = input.signers.length;
+  for (const [what, value] of [
+    ["governance", input.governanceThreshold],
+    ["payout", input.payoutThreshold],
+  ] as const) {
+    if (!wholeThreshold(value)) {
+      out.push(
+        `The ${what} threshold ${String(value)} is not a whole number of approvals from 1 up.`,
+      );
+    } else if (value !== undefined && n > 0 && value > n) {
+      out.push(
+        `The ${what} threshold is ${value} but there ${n === 1 ? "is 1 signer" : `are ${n} signers`}: no set of signers could ever reach it, so the treasury would be locked from the start.`,
+      );
+    }
+  }
+  if (input.tokens.length === 0)
+    out.push("Give at least one token to pay out (the default is XLM).");
+  for (const t of input.tokens) {
+    if (t.label.trim() === "" || !/^[\x21-\x7e]+$/.test(t.label)) {
+      out.push(
+        `The token label "${t.label}" must be plain letters, digits or punctuation, no spaces.`,
+      );
+    } else if (new TextEncoder().encode(`payout ${t.label}`).length > MAX_RULE_NAME_BYTES) {
+      out.push(
+        `The token label "${t.label}" is too long: the rule is named "payout ${t.label}" and a rule name holds at most ${MAX_RULE_NAME_BYTES} bytes.`,
+      );
+    }
+    if (t.limit !== null && t.limit <= 0n) {
+      out.push(`The ${t.label} limit must be more than zero (or leave the limit out on purpose).`);
+    }
+    if (
+      t.periodLedgers !== undefined &&
+      (!Number.isInteger(t.periodLedgers) || t.periodLedgers < 1 || t.periodLedgers > 4_294_967_295)
+    ) {
+      out.push(`The ${t.label} period must be a whole number of ledgers from 1 up.`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Build and check the plan. Refuses (CreateRefused, or TemplateRefused from the linter) when the
+ * inputs cannot make a working treasury: thresholds above the signers, repeats, a bad limit,
+ * a rule name the account would refuse. Nothing is read or sent.
+ */
+export function buildCreatePlan(input: CreateInput): CreatePlan {
+  const problems = inputProblems(input);
+  if (problems.length > 0) throw new CreateRefused(problems);
+  const n = input.signers.length;
+  const defaults = defaultThresholds(n);
+  const governanceThreshold = input.governanceThreshold ?? defaults.governance;
+  const payoutThreshold = input.payoutThreshold ?? defaults.payout;
+  const batchContract =
+    input.batch?.kind === "existing"
+      ? input.batch.contract
+      : input.batch?.kind === "deploy"
+        ? NEW_BATCH_CONTRACT
+        : undefined;
+  const template: TemplateParams = {
+    signers: input.signers.map((s) => s.ref),
+    governanceThreshold,
+    payoutThreshold,
+    tokens: input.tokens.map(({ contract, label, limit, periodLedgers, threshold }) => ({
+      contract,
+      label,
+      limit,
+      periodLedgers: periodLedgers ?? PERIOD_DAY_LEDGERS,
+      ...(threshold !== undefined ? { threshold } : {}),
+    })),
+    ...(batchContract ? { batchContract } : {}),
+  };
+  const lint = checkTemplate(template);
+  const rules = templateRules(template, THIS_ACCOUNT);
+  const decision = decideMode(
+    input.signers,
+    governanceThreshold,
+    (input.memberKeys ?? []).map((k) => k.address),
+  );
+
+  const findings: GovernFinding[] = lint.map((f) => ({
+    code: f.code,
+    severity: f.severity === "error" ? "critical" : f.severity,
+    message: f.message,
+  }));
+  for (const s of input.signers) {
+    if (s.classic) findings.push(...s.classic.findings);
+  }
+  if (decision.mode === "handover") {
+    findings.push({
+      code: "handover",
+      severity: "warning",
+      message:
+        "This machine cannot finish the setup alone, so the treasury is created in HANDOVER mode: the creator's key alone holds the bootstrap rule 0 until the team's governance removes it. The treasury is NOT safe to fund until then.",
+    });
+  }
+
+  const steps: PlannedStep[] = [];
+  if (input.batch?.kind === "deploy") {
+    steps.push({
+      id: "deploy-batch",
+      text: "deploy the batch payout contract (stateless, from its pinned code)",
+    });
+  }
+  steps.push({
+    id: "deploy",
+    text:
+      decision.mode === "full"
+        ? "deploy the account with a bootstrap rule 0 held by the governance signers"
+        : "deploy the account with a bootstrap rule 0 held by the creator's key alone",
+  });
+  for (const r of rules) steps.push({ id: "add-rule", text: `add the rule "${r.name}"` });
+  if (decision.mode === "full") {
+    steps.push({ id: "prove", text: "prove the governance rule with a real call" });
+    steps.push({
+      id: "remove-rule-0",
+      text: "remove the bootstrap rule 0 under the governance rule",
+    });
+  }
+
+  const plan: Omit<CreatePlan, "token"> = {
+    input,
+    template,
+    rules,
+    governanceThreshold,
+    payoutThreshold,
+    mode: decision.mode,
+    modeReason: decision.reason,
+    signing: decision.signing,
+    findings,
+    critical: findings.some((f) => f.severity === "critical"),
+    steps,
+  };
+  return { ...plan, token: planToken(plan) };
+}
+
+// ---------------------------------------------------------------------------------- the text
+
+const signerKind = (s: PlanSigner): string => {
+  if (s.classic) return "classic multisig, one signer";
+  if (s.ref.kind === "delegated") return "delegated account";
+  return s.keyName ? `Ed25519 key, in the keystore as ${s.keyName}` : "Ed25519 key";
+};
+
+function signerLine(s: PlanSigner): string {
+  const where = s.address && s.address !== s.label ? `${s.label}  ${s.address}` : s.label;
+  const lines = [`  ${where}  (${signerKind(s)})`];
+  if (s.classic) for (const l of s.classic.lines) lines.push(`      ${l}`);
+  return lines.join("\n");
+}
+
+function ruleLines(plan: Omit<CreatePlan, "token">): string[] {
+  const out: string[] = [];
+  const labels = plan.input.signers.map((s) => s.label).join(", ");
+  const tokens = new Map(plan.input.tokens.map((t) => [t.contract, t]));
+  for (const r of plan.rules) {
+    const threshold = r.policies.find((p) => p.kind === "threshold");
+    const limit = r.policies.find((p) => p.kind === "spending-limit");
+    const scope =
+      r.scope.kind === "call" && r.scope.contract === THIS_ACCOUNT
+        ? "calls on this treasury itself (signers, rules, upgrades)"
+        : r.scope.kind === "call"
+          ? `calls to ${r.scope.contract}`
+          : r.scope.kind;
+    out.push(`  ${r.name}: ${scope}`);
+    out.push(
+      `      ${threshold?.kind === "threshold" ? `${threshold.threshold} of ${r.signers.length}` : "no threshold"} signers must approve: ${labels}`,
+    );
+    if (limit?.kind === "spending-limit") {
+      const t = r.scope.kind === "call" ? tokens.get(r.scope.contract) : undefined;
+      out.push(
+        `      spending limit ${formatUnits(limit.limit, { symbol: t?.label ?? "", decimals: t?.decimals ?? 7 }).trim()} per ${periodText(limit.periodLedgers)}`,
+      );
+    } else if (r.role === "payout") {
+      out.push("      NO spending limit: any approved payout of any size can run");
+    }
+  }
+  return out;
+}
+
+/** The plan in plain words, without costs and findings: exactly what the typed code is the hash of. */
+export function planBody(plan: Omit<CreatePlan, "token">): string {
+  const i = plan.input;
+  const lines = [
+    `New smart treasury${i.name ? ` "${i.name}"` : ""} on ${i.network}. Nothing has been created yet.`,
+    "",
+    `Created and paid for by ${i.deployer.keyName ? `${i.deployer.keyName}  ` : ""}${i.deployer.address} (it pays every fee and rent and need not be a signer).`,
+    "",
+    `Signers (${i.signers.length}):`,
+    ...i.signers.map(signerLine),
+    "",
+    "Rules:",
+    ...ruleLines(plan),
+  ];
+  if (i.batch?.kind === "existing") lines.push(`  batch contract in use: ${i.batch.contract}`);
+  if (i.batch?.kind === "deploy") {
+    lines.push("  batch contract: a new one is deployed first, from the pinned batch code");
+  }
+  lines.push(
+    "",
+    plan.mode === "full"
+      ? "Mode: FULL. This machine carries the whole setup out."
+      : "Mode: HANDOVER. This machine cannot carry the whole setup out.",
+    `  ${plan.modeReason}.`,
+  );
+  if (plan.mode === "full") {
+    lines.push(
+      `  It signs for: ${plan.signing.map((s) => s.label).join(", ")}.`,
+      "  No Default rule is left: rule 0 is removed once the governance rule has authorized a real call.",
+    );
+  } else {
+    lines.push(
+      "  The creator's key alone holds rule 0 (threshold 1) while the team's rules are added.",
+      "  Then it STOPS: the governance rule is not proven and rule 0 stays, until the team's",
+      "  governance signers remove it with one governance proposal. UNTIL THEN THE CREATOR'S KEY",
+      "  ALONE CAN CHANGE THE TREASURY AND THE TREASURY IS NOT SAFE TO FUND.",
+    );
+  }
+  lines.push("", "Steps:", ...plan.steps.map((s, k) => `  ${k + 1}. ${s.text}`));
+  return lines.join("\n");
+}
+
+function planToken(plan: Omit<CreatePlan, "token">): string {
+  return toHex(sha256(new TextEncoder().encode(planBody(plan)))).slice(0, 8);
+}
+
+const FINDING_LABEL: Record<GovernFinding["severity"], string> = {
+  critical: "CRITICAL",
+  warning: "WARNING",
+  info: "note",
+};
+
+/** Stroops as a number of lumens with up to seven places, "0.7892 XLM". */
+export const lumens = (stroops: bigint): string =>
+  formatUnits(stroops, { symbol: "XLM", decimals: 7 });
+
+// ------------------------------------------------------------------------------------- cost
+
+/**
+ * What one setup call cost on testnet, charged fee in stroops, from a real setup of a 3 signer
+ * treasury with one payout rule, observed 2026-12-19. These calls cannot be simulated before the
+ * account exists, so the plan estimates them from these numbers and says so.
+ *   add the governance rule   4,519,854  32fc49d23e761ee6d75ea1abc3aaab676da348252d35857997e01634c6c31571
+ *     (the first call also paid to extend the shared policy contract's own rent; later calls did not)
+ *   add the payout XLM rule     787,317  7881834124b436a1eb7b68efd9149a4a240ed12e3dc675ef29984b383dcd3d1c
+ *   prove the governance rule 1,089,421  e849e72856c2edfb5ecda7232993c0bbbbca3f010a663036b1cc87beb7b7f32c
+ *   remove rule 0                25,639  b9e0705d04f1df49bb997d3a18a4b6800b92271c11a3368937845ce327d5b80d
+ *   deploy the account        1,468,957  7d19970aea42f6aee2c7641bea19c21dc75fc67a08299ae54ba629e39a7717ec
+ * The constants round each of these up, and the allowance covers the shared policy's rent extension.
+ */
+export const SETUP_FEE_ESTIMATES = {
+  addRule: 1_000_000n,
+  perExtraSigner: 100_000n,
+  prove: 1_500_000n,
+  removeRule0: 300_000n,
+  sharedRentAllowance: 4_000_000n,
+  /** Added per Delegated signer in a rule's call: its nested authorization is part of the call. */
+  perDelegatedSigner: 400_000n,
+} as const;
+
+export interface CostLine {
+  readonly text: string;
+  readonly stroops: bigint;
+  /** True for the deployments (simulated); false for the calls that can only be estimated. */
+  readonly simulated: boolean;
+}
+
+export interface CostEstimate {
+  readonly lines: readonly CostLine[];
+  readonly total: bigint;
+}
+
+/** The fees of the plan: the deployments from simulation, the later calls from `SETUP_FEE_ESTIMATES`. */
+export function estimateCreateCost(
+  plan: CreatePlan,
+  simulated: { readonly deploy: bigint; readonly batchDeploy?: bigint },
+): CostEstimate {
+  const lines: CostLine[] = [];
+  if (plan.input.batch?.kind === "deploy") {
+    lines.push({
+      text: "deploy the batch contract",
+      stroops: simulated.batchDeploy ?? 0n,
+      simulated: true,
+    });
+  }
+  lines.push({ text: "deploy the account", stroops: simulated.deploy, simulated: true });
+  const n = BigInt(plan.input.signers.length);
+  const extra = n > 3n ? (n - 3n) * SETUP_FEE_ESTIMATES.perExtraSigner : 0n;
+  const delegated = BigInt(plan.input.signers.filter((s) => s.ref.kind === "delegated").length);
+  const nested = plan.mode === "full" ? delegated * SETUP_FEE_ESTIMATES.perDelegatedSigner : 0n;
+  for (const r of plan.rules) {
+    lines.push({
+      text: `add the rule "${r.name}"`,
+      stroops: SETUP_FEE_ESTIMATES.addRule + extra + nested,
+      simulated: false,
+    });
+  }
+  if (plan.mode === "full") {
+    lines.push({
+      text: "prove the governance rule",
+      stroops: SETUP_FEE_ESTIMATES.prove + nested,
+      simulated: false,
+    });
+    lines.push({
+      text: "remove rule 0",
+      stroops: SETUP_FEE_ESTIMATES.removeRule0 + nested,
+      simulated: false,
+    });
+  }
+  lines.push({
+    text: "allowance for the shared policy contracts' own rent, paid by whoever touches them first",
+    stroops: SETUP_FEE_ESTIMATES.sharedRentAllowance,
+    simulated: false,
+  });
+  return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n) };
+}
+
+/** What the account can spend: its balance minus the reserve it must keep and what its offers promised. */
+export function spendableStroops(account: {
+  readonly balances: readonly {
+    readonly asset_type: string;
+    readonly balance: string;
+    readonly selling_liabilities?: string;
+  }[];
+  readonly subentry_count: number;
+  readonly num_sponsoring?: number;
+  readonly num_sponsored?: number;
+}): bigint {
+  const native = account.balances.find((b) => b.asset_type === "native");
+  if (!native) return 0n;
+  const stroops = (text: string): bigint => BigInt(text.replace(".", ""));
+  const reserve =
+    BigInt(
+      2 + account.subentry_count + (account.num_sponsoring ?? 0) - (account.num_sponsored ?? 0),
+    ) * 5_000_000n;
+  return stroops(native.balance) - reserve - stroops(native.selling_liabilities ?? "0.0000000");
+}
+
+/** A sentence when the paying account cannot cover the plan, else undefined. */
+export function fundsProblem(cost: CostEstimate, spendable: bigint): string | undefined {
+  if (spendable >= cost.total) return undefined;
+  return `The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)} (its balance after the reserve the network keeps and its open offers) and the plan is estimated at ${lumens(cost.total)}. Fund it and run the same command again. Nothing was sent.`;
+}
+
+/** The full screen: the plan, the linter's findings, and the cost. */
+export function renderCreatePlan(
+  plan: CreatePlan,
+  cost?: CostEstimate,
+  spendable?: bigint,
+): string {
+  const lines = [planBody(plan), "", "Findings:"];
+  if (plan.findings.length === 0) lines.push("  none.");
+  for (const f of plan.findings) lines.push(`  ${FINDING_LABEL[f.severity]}  ${f.message}`);
+  if (cost) {
+    lines.push("", "Cost (fees and rent, paid by the creator):");
+    for (const l of cost.lines) {
+      lines.push(
+        `  ${lumens(l.stroops).padStart(14)}  ${l.text}${l.simulated ? "" : " (estimated)"}`,
+      );
+    }
+    lines.push(
+      `  ${lumens(cost.total).padStart(14)}  total`,
+      "  The deployments are read from a simulation; the later calls cannot be simulated before the",
+      "  account exists, so they are ESTIMATED from fees measured on testnet. The charge is usually lower.",
+    );
+    if (spendable !== undefined) {
+      lines.push(`  The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)}.`);
+    }
+  }
+  return lines.join("\n");
+}
+
+// --------------------------------------------------------------------------------- running it
+
+const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** The keys the plan needs opened from the keystore to carry it out: who signs, in the order they are used. */
+export function signingKeyNames(plan: CreatePlan): string[] {
+  const names = new Set<string>();
+  const members = plan.input.memberKeys ?? [];
+  const nameOf = (address: string): string | undefined =>
+    members.find((k) => k.address === address)?.name;
+  for (const s of plan.signing) {
+    if (s.ref.kind === "external" && s.keyName) names.add(s.keyName);
+    else if (s.classic) {
+      for (const a of memberKeysToSign(
+        s.classic,
+        members.map((k) => k.address),
+      )) {
+        const n = nameOf(a);
+        if (n) names.add(n);
+      }
+    } else if (s.address) {
+      const n = nameOf(s.address);
+      if (n) names.add(n);
+    }
+  }
+  return [...names];
+}
+
+/**
+ * The approver of a full setup: for each governance signer this machine signs for, a real
+ * approval of the proposal (an Ed25519 signature, or a nested authorization for a Delegated
+ * signer), as many as governance needs. `keys` maps a G address to its opened key.
+ */
+export function createApprover(plan: CreatePlan, keys: ReadonlyMap<string, Keypair>): Approver {
+  const members = (plan.input.memberKeys ?? []).map((k) => k.address);
+  const need = (address: string): Keypair => {
+    const kp = keys.get(address);
+    if (!kp) throw new Error(`The key for ${address} was not opened`);
+    return kp;
+  };
+  return async (proposal: SmartProposal) => {
+    const out = [];
+    for (const s of plan.signing) {
+      if (s.ref.kind === "external") {
+        out.push(signEd25519(roundTrip(proposal), need(s.address as string), s.ref.verifier));
+      } else if (s.classic) {
+        const chosen = memberKeysToSign(s.classic, members).map(need);
+        out.push(await signDelegatedAsClassic(roundTrip(proposal), s.classic.address, chosen));
+      } else {
+        out.push(await signDelegated(roundTrip(proposal), need(s.address as string)));
+      }
+    }
+    return out;
+  };
+}
+
+/**
+ * The parameters `setupSafeTreasury` takes for this plan. Full mode: rule 0 is held by the
+ * governance signers and the setup runs to the end. Handover: rule 0 is held by the deployer's
+ * key alone (threshold 1), the team's rules are added, and the setup stops there.
+ */
+export function createSetupParams(
+  plan: CreatePlan,
+  run: {
+    readonly deployer: Keypair;
+    readonly keys: ReadonlyMap<string, Keypair>;
+    /** The deployed batch contract, when the plan deploys one first. */
+    readonly batchContract?: string;
+    readonly onStep?: SetupParams["onStep"];
+    readonly onDeployed?: SetupParams["onDeployed"];
+  },
+): SetupParams {
+  const batchContract =
+    plan.input.batch?.kind === "existing" ? plan.input.batch.contract : run.batchContract;
+  if (plan.input.batch?.kind === "deploy" && !batchContract) {
+    throw new Error("The batch contract has not been deployed yet");
+  }
+  const template: TemplateParams = {
+    ...plan.template,
+    ...(batchContract ? { batchContract } : {}),
+  };
+  const shared = {
+    template,
+    deployer: run.deployer,
+    ...(run.onStep ? { onStep: run.onStep } : {}),
+    ...(run.onDeployed ? { onDeployed: run.onDeployed } : {}),
+  };
+  if (plan.mode === "full") return { ...shared, approve: createApprover(plan, run.keys) };
+  const creator = ed25519Signer(TESTNET_CONTRACTS.ed25519Verifier, run.deployer.rawPublicKey());
+  return {
+    ...shared,
+    bootstrap: { signers: [creator], threshold: 1 },
+    stopAfterRules: true,
+    approve: async (proposal) => [
+      signEd25519(roundTrip(proposal), run.deployer, TESTNET_CONTRACTS.ed25519Verifier),
+    ],
+  };
+}
+
+/** Where a handover stands, in words the creator can pass to the team. */
+export function handoverInstructions(
+  account: string,
+  result: SetupResult,
+  name?: string,
+): string[] {
+  return [
+    "HANDOVER: THE TREASURY IS NOT SAFE TO FUND YET.",
+    `  ${name ? `${name}: ` : ""}${account}`,
+    "  The team's rules are in place and match the plan, but bootstrap rule 0 is still there and the",
+    "  creator's key alone can change the treasury through it. The governance rule has not yet",
+    "  authorized anything. Do not fund the treasury until rule 0 is gone.",
+    "  The team's governance signers finish it with one governance proposal under their own rule:",
+    `    carried govern remove-rule ${account} --rule 0 --key NAME`,
+    `  (the governance rule is rule ${result.governanceRuleId}; if it cannot authorize the removal, the removal fails and rule 0 stays: nothing locks.)`,
+    `  After it runs, check the result with: carried xray ${account}`,
+  ];
+}

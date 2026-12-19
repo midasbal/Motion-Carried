@@ -47,7 +47,8 @@
     "live:cli": "tsc -b && node scripts/dist/live/cli.js",
     "live:payouts": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/payouts.js",
     "live:books": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/books.js",
-    "live:artifacts": "tsc -b && node scripts/dist/live/artifacts.js"
+    "live:artifacts": "tsc -b && node scripts/dist/live/artifacts.js",
+    "live:govern": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/govern.js"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

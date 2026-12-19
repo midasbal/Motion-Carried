@@ -295,6 +295,8 @@ export interface ClassicRevocationParams {
   readonly network: "testnet" | "mainnet";
   readonly now: number;
   readonly lifetimeSeconds?: number;
+  /** Stroops per operation the revocation offers (see chooseBaseFee). Defaults to the network minimum, 100. */
+  readonly baseFee?: string;
   readonly label?: string;
 }
 
@@ -317,6 +319,7 @@ export function createClassicRevocation(p: ClassicRevocationParams): Proposal {
     network: p.network,
     now: p.now,
     ...(p.lifetimeSeconds === undefined ? {} : { lifetimeSeconds: p.lifetimeSeconds }),
+    ...(p.baseFee === undefined ? {} : { baseFee: p.baseFee }),
     label: p.label ?? "Revoke a pending proposal",
   });
 }
