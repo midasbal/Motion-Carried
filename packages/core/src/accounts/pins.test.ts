@@ -275,7 +275,7 @@ test("a read whose data has been archived says so instead of looking empty or fa
       ACCOUNT,
       Keypair.random().publicKey(),
     ),
-    /archived.*restored first, which costs about 4242 stroops/,
+    /archived and must be restored first.*carried restore C.* --key NAME.*costs about 4242 stroops/,
   );
 });
 

@@ -14,6 +14,8 @@ import { freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
+import { ExecutionRefused } from "../refused.js";
+import { ArchivedEntryError, archivedKeysOf, describeLedgerKey } from "../rent/archived.js";
 import {
   type Approval,
   approvalSigner,
@@ -132,45 +134,13 @@ export function isReadyToSubmit(value: unknown): value is ReadyToSubmit {
   return value instanceof ReadyToSubmit;
 }
 
-export class ExecutionRefused extends Error {
-  readonly detail: string;
-  constructor(message: string, detail: string) {
-    super(message);
-    this.name = "ExecutionRefused";
-    this.detail = detail;
-  }
-}
-
 /**
  * An entry the transaction needs has been archived (its rent ran out). The network will not run
- * the call until the entry is restored. Restoring is a separate, paid operation; this error names
- * what needs it and the price the simulation gave, so a person can decide.
+ * the call until the entry is restored. The error names each entry, the price the simulation gave
+ * and the command that restores it. `RestoreNeeded` is the name this refusal has always had here.
  */
-export class RestoreNeeded extends ExecutionRefused {
-  /** Contracts and code the transaction needs that are archived, in plain words. */
-  readonly entries: readonly string[];
-  /** Resource fee of the restore operation, in stroops, as simulated. */
-  readonly restoreFee: string;
-  constructor(entries: readonly string[], restoreFee: string) {
-    super(
-      `Part of what this call needs has been archived and must be restored first: ${entries.join(", ")}. Restoring costs about ${restoreFee} stroops.`,
-      `restore needed: ${entries.join(", ")}`,
-    );
-    this.name = "RestoreNeeded";
-    this.entries = entries;
-    this.restoreFee = restoreFee;
-  }
-}
-
-function describeArchived(keys: readonly xdr.LedgerKey[]): string[] {
-  return keys.map((k) => {
-    if (k.type === "contractCode") return `contract code ${toHex(k.contractCode.hash.value)}`;
-    if (k.type === "contractData") {
-      return `data of contract ${Address.fromScAddress(k.contractData.contract).toString()}`;
-    }
-    return `a ${k.type} entry`;
-  });
-}
+export { ArchivedEntryError as RestoreNeeded } from "../rent/archived.js";
+export { ExecutionRefused };
 
 const withMargin = (fee: bigint): bigint =>
   (fee * BigInt(100 + RESOURCE_FEE_MARGIN_PERCENT) + 99n) / 100n;
@@ -301,10 +271,10 @@ export async function prepareExecution(
     sim as { restorePreamble?: { transactionData?: SorobanDataBuilder; minResourceFee: string } }
   ).restorePreamble;
   if (preamble?.transactionData) {
-    const footprint = preamble.transactionData.build().resources.footprint;
-    throw new RestoreNeeded(
-      describeArchived([...footprint.readOnly, ...footprint.readWrite]),
+    throw new ArchivedEntryError(
+      archivedKeysOf(sim).map((k) => describeLedgerKey(k)),
       preamble.minResourceFee,
+      { what: "This call", target: proposal.account },
     );
   }
   if ("error" in sim) {

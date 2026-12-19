@@ -12,6 +12,7 @@ import { toHex } from "./bytes.js";
 import { contractErrorFromEvents, explainError } from "./errors.js";
 import type { NetworkConfig } from "./network.js";
 import { assertSigningAllowed } from "./network.js";
+import { archivedReadError } from "./rent/archived.js";
 
 /** A source account that can be cloned, so building a transaction never advances a shared sequence number. */
 export async function freshAccount(server: rpc.Server, publicKey: string): Promise<Account> {
@@ -137,20 +138,6 @@ export function refuseUnlessAccepted(sent: {
   );
 }
 
-/**
- * An Error when a simulation says an entry it needs has been archived, else undefined. A read that
- * needs a restore must not look like an empty or failed answer: the entry exists and a paid restore brings it back.
- */
-export function archivedReadError(sim: unknown, what: string): Error | undefined {
-  const s = sim as { restorePreamble?: { minResourceFee?: string } };
-  if (s.restorePreamble === undefined || s.restorePreamble.minResourceFee === undefined) {
-    return undefined;
-  }
-  return new Error(
-    `${what} needs data that has been archived (its rent ran out). It must be restored first, which costs about ${s.restorePreamble.minResourceFee} stroops.`,
-  );
-}
-
 export function addressOf(value: xdr.ScVal): string {
   if (value.type !== "scvAddress") throw new Error("Expected an address value");
   return Address.fromScAddress(value.address).toString();
@@ -181,7 +168,7 @@ export async function readContract(
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
     throw new Error(`${fn} could not be read: ${why.message} (${why.name})`);
   }
-  const archived = archivedReadError(sim, `Reading ${fn}`);
+  const archived = archivedReadError(sim, `Reading ${fn} of ${contract}`, contract);
   if (archived) throw archived;
   if (!sim.result) throw new Error(`${fn} returned nothing`);
   return sim.result.retval;

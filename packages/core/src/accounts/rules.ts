@@ -7,9 +7,10 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, toHex } from "../bytes.js";
-import { archivedReadError, freshAccount, readContract } from "../chain.js";
+import { freshAccount, readContract } from "../chain.js";
 import { contractCodeOf, contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkConfig } from "../network.js";
+import { archivedReadError } from "../rent/archived.js";
 import { address, sym, u32, vec } from "../scval.js";
 import { type SignerRef, signerId } from "./signers.js";
 
@@ -345,7 +346,7 @@ async function readRuleValue(
     const why = explainError(text);
     throw new Error(`get_context_rule could not be read: ${why.message} (${why.name})`);
   }
-  const archived = archivedReadError(sim, "Reading a rule of the account");
+  const archived = archivedReadError(sim, "Reading a rule of the account", account);
   if (archived) throw archived;
   if (!sim.result) throw new Error("get_context_rule returned nothing");
   return sim.result.retval;

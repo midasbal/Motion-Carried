@@ -50,6 +50,7 @@ export * from "./payout/payments.js";
 export * from "./payout/preflight.js";
 export * from "./pool/index.js";
 export * from "./proposals/index.js";
+export * from "./rent/index.js";
 export * from "./scval.js";
 export * from "./testnet.js";
 export * from "./testnet-contracts.js";

@@ -4,6 +4,7 @@ import { GLOBAL_OPTIONS } from "./context.js";
 
 const GROUPS: { title: string; names: string[] }[] = [
   { title: "Check", names: ["verify", "inspect", "xray", "preflight", "slots", "watch"] },
+  { title: "Rent: keep a treasury alive", names: ["health", "extend", "restore"] },
   {
     title: "Propose and approve",
     names: ["propose", "rerun", "adopt", "approve", "sign", "cancel", "withdraw", "revoke"],

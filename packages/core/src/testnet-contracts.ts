@@ -1,7 +1,7 @@
 /**
  * Contracts already deployed on testnet that this product builds on. They are
  * shared infrastructure owned by others (their rent is extended by whoever needs
- * them, see the health module), so they are named here, never redeployed.
+ * them, see carried health, extend and restore), so they are named here, never redeployed.
  */
 export const TESTNET_CONTRACTS = {
   /** OpenZeppelin stellar-accounts 0.8.0 account wasm (digest scheme preimage-v1). */

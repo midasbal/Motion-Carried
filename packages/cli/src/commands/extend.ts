@@ -1,0 +1,204 @@
+import {
+  assertSigningAllowed,
+  DEFAULT_HORIZON_DAYS,
+  type ExtendPlan,
+  planExtend,
+  priceText,
+  RentRefused,
+  runExtend,
+  stroopsText,
+} from "@motion-carried/core";
+import { UsageError } from "../args.js";
+import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
+import { KEY_OPTIONS, type KeyOptions } from "../secrets.js";
+import type { Command } from "./command.js";
+import {
+  daysOption,
+  explorerTx,
+  openPayer,
+  payerOf,
+  planEntryLine,
+  RENT_OPTIONS,
+  readSubject,
+  requireFunds,
+  resolveSubject,
+  serverFor,
+} from "./rent-shared.js";
+import { emit } from "./shared.js";
+
+/** The plan as shown before anything is sent: the price first. */
+function planText(p: ExtendPlan, subject: string, payer: string): string {
+  return [
+    `Extend ${subject} to ${p.horizonDays} days (plan code ${p.code})`,
+    "",
+    `Price: ${priceText(p.total)} in ${p.txs.length} ${p.txs.length === 1 ? "transaction" : "transactions"}, from simulation (the network refunds what is not used).`,
+    ...(p.txs.length > 1
+      ? p.txs.map(
+          (t, i) => `  transaction ${i + 1}: ${t.keys.length} entries, ${priceText(t.total)}`,
+        )
+      : []),
+    `Paid by: ${payer}. Anyone can extend any entry: the treasury's owners do not have to approve, and the payer only pays the rent.`,
+    "",
+    `Entries to extend (${p.entries.length}):`,
+    ...p.entries.map(planEntryLine),
+    ...(p.leftAlone.length > 0
+      ? [
+          "",
+          `Left alone (${p.leftAlone.length}): each already has at least ${p.horizonDays} days left.`,
+        ]
+      : []),
+    ...(p.unreachable.length > 0
+      ? [
+          "",
+          `NOT reachable (${p.unreachable.length}): archived or missing entries cannot be extended; restore them first with carried restore.`,
+        ]
+      : []),
+  ].join("\n");
+}
+
+export const extend: Command = {
+  name: "extend",
+  summary:
+    "Extend the rent of every entry a treasury depends on, in as few transactions as possible",
+  usage: "carried extend <treasury> [--days N] --key NAME [--dry-run] [--expect CODE]",
+  description: `Testnet only: mainnet is read only and this refuses it. Extends every entry the treasury depends on (see carried health) that has less than the horizon left (--days, default ${DEFAULT_HORIZON_DAYS}) to the horizon, in as few transactions as the network's limits allow. Entries that already have more are not touched. The plan comes first with its price from simulation, who pays (the account of --key), and the plan code. Anyone can extend an entry: no approval of the treasury's owners is needed, the payer only pays the rent. You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way. --dry-run shows the plan and stops, with no key. When every entry already has the horizon left it says so and sends nothing. After sending it reads the entries again and says the new horizon, and fails if an entry still has less than asked.`,
+  positionals: [
+    { name: "treasury", help: "a smart treasury or any contract (C address), or a saved name" },
+  ],
+  options: {
+    days: {
+      type: "number",
+      value: "N",
+      help: `extend to N days from now (default ${DEFAULT_HORIZON_DAYS}; the network allows at most about 179)`,
+    },
+    "dry-run": {
+      type: "boolean",
+      help: "show the plan and its price and stop: nothing is sent, no key is needed",
+    },
+    ...RENT_OPTIONS,
+    ...KEY_OPTIONS,
+    ...CONFIRM_OPTIONS,
+  },
+  examples: [
+    "carried extend CABC... --days 120 --dry-run",
+    "carried extend CABC... --key ops",
+    "carried extend payroll --key ops --expect 1a2b3c4d",
+  ],
+  async run(args, ctx) {
+    const o = args.options as KeyOptions & Record<string, unknown>;
+    if (args.positionals.length > 1) {
+      throw new UsageError(`Unexpected "${args.positionals[1]}". Give one treasury.`);
+    }
+    assertSigningAllowed(ctx.network);
+    if (ctx.offline)
+      throw new UsageError("carried extend reads the chain and cannot run with --offline.");
+    const subject = resolveSubject(ctx, args.positionals[0], o);
+    if (subject.classic) {
+      emit(ctx, "A classic account has no rent: nothing to extend or restore.", {
+        account: subject.address,
+        rent: false,
+        extended: false,
+      });
+      return 0;
+    }
+    const days = daysOption(o, DEFAULT_HORIZON_DAYS);
+    const server = serverFor(ctx, o);
+    const read = await readSubject(server, ctx, subject.address);
+    let plan: ExtendPlan;
+    try {
+      plan = await planExtend(server, ctx.network, read.entries, days, read.settings);
+    } catch (e) {
+      if (e instanceof RentRefused) throw new UsageError(e.message);
+      throw e;
+    }
+    if (plan.entries.length === 0) {
+      const lines = [
+        `Nothing to extend: every live entry of ${subject.address} has at least ${days} days left. Nothing was sent.`,
+        ...(plan.unreachable.length > 0
+          ? [
+              `${plan.unreachable.length} archived or missing entries cannot be extended: carried restore ${subject.address} --key NAME`,
+            ]
+          : []),
+      ];
+      emit(ctx, lines.join("\n"), {
+        account: subject.address,
+        extended: false,
+        horizonDays: days,
+        unreachable: plan.unreachable.length,
+      });
+      return 0;
+    }
+    const payer = o["dry-run"] === true ? undefined : await payerOf(ctx, o);
+    ctx.io.err(
+      `${planText(plan, subject.address, payer?.address ?? "the account given with --key")}\n\n`,
+    );
+    if (o["dry-run"] === true || !payer) {
+      emit(ctx, "Dry run: nothing was sent.", {
+        dryRun: true,
+        account: subject.address,
+        horizonDays: days,
+        code: plan.code,
+        total: plan.total.toString(),
+        transactions: plan.txs.length,
+        entries: plan.entries.map((e) => ({
+          label: e.label,
+          keyXdr: e.keyXdr,
+          daysLeft: e.daysLeft,
+        })),
+      });
+      return 0;
+    }
+    await requireFunds(ctx, payer.address, plan.total);
+    await confirmAction(
+      {
+        verb: "extend",
+        token: plan.code,
+        governance: true,
+        question: `Extend ${plan.entries.length} entries to ${days} days for ${stroopsText(plan.total)}?`,
+        reasons: ["it spends the payer's lumens"],
+      },
+      {
+        ...(o.yes === true ? { yes: true } : {}),
+        ...(typeof o.expect === "string" ? { expect: o.expect } : {}),
+      },
+      ctx.io,
+    );
+    const key = await openPayer(ctx, o, payer);
+    const result = await runExtend(server, ctx.network, plan, key, (sent, i) => {
+      ctx.io.err(
+        `  sent ${i + 1} of ${plan.txs.length}: ${explorerTx(ctx.network.name, sent.outcome.hash)}\n`,
+      );
+    });
+    const days2 = result.after.map((e) => e.daysLeft ?? 0);
+    const least = days2.length > 0 ? Math.min(...days2) : 0;
+    if (result.short.length > 0) {
+      throw new Error(
+        `The transactions landed but ${result.short.length} entries still have less than ${days} days left: ${result.short.map((e) => e.label).join(", ")}. Run carried health ${subject.address} to see them.`,
+      );
+    }
+    emit(
+      ctx,
+      [
+        `Extended ${plan.entries.length} entries in ${result.hashes.length} ${result.hashes.length === 1 ? "transaction" : "transactions"}; the network charged ${priceText(result.feeCharged)}.`,
+        ...result.hashes.map((h) => `  ${explorerTx(ctx.network.name, h)}`),
+        `New horizon: every extended entry now has at least ${Math.floor(least)} days left (asked for ${days}). Check with: carried health ${subject.address}`,
+      ].join("\n"),
+      {
+        extended: true,
+        account: subject.address,
+        horizonDays: days,
+        code: plan.code,
+        transactions: result.hashes,
+        feeCharged: result.feeCharged.toString(),
+        leastDaysLeft: least,
+        entries: result.after.map((e) => ({
+          label: e.label,
+          keyXdr: e.keyXdr,
+          liveUntil: e.liveUntil,
+          daysLeft: e.daysLeft,
+        })),
+      },
+    );
+    return 0;
+  },
+};

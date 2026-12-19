@@ -65,6 +65,8 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // `carried key new --fund` takes one more faucet call, counted apart.
   govern: need(1),
   xrayfix: need(2),
+  // One small account: it pays the fresh treasury (15 XLM and a batch contract), the extension, a classic account (2) and a restore when one is archived.
+  health: need(1),
   mainnet: need(0),
   // The story run (npm run demo -- --only story): counted by reading story.ts, see story-plan.ts.
   story: STORY_NEEDS,

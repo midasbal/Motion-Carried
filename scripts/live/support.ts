@@ -54,7 +54,17 @@ export class Skip extends Error {}
  */
 export const mode = { demo: false };
 
-const setName = (): string => activeSet() || basename(process.argv[1] ?? "run", ".js");
+/** Scripts whose file name differs from the set name `npm run demo -- --list` prints: run alone they use the set name too, so a claim has one id everywhere. */
+const SET_OF_FILE: Readonly<Record<string, string>> = {
+  "safe-treasury": "safe",
+  "mixed-signers": "mixed",
+  "wallet-signing": "wallet",
+  "xray-fix": "xrayfix",
+};
+export const setNameOfFile = (file: string): string => SET_OF_FILE[file] ?? file;
+
+const setName = (): string =>
+  activeSet() || setNameOfFile(basename(process.argv[1] ?? "run", ".js"));
 
 function note(sentence: string, status: Status, detail: string, ms: number): void {
   record(setName(), sentence, status, detail, ms);

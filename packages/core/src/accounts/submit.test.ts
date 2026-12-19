@@ -122,6 +122,9 @@ test("an archived entry is named and priced instead of surfacing as an unexplain
     assert.ok(e instanceof RestoreNeeded);
     assert.match(e.message, /archived and must be restored first: contract code 0707/);
     assert.equal(e.restoreFee, "5555");
+    assert.equal(e.entries[0]?.kind, "contract-code");
+    assert.equal(e.restoreCommand, `carried restore ${proposal.account} --key NAME`);
+    assert.ok(e.message.includes(e.restoreCommand), "the message gives the exact command");
     return true;
   });
 });

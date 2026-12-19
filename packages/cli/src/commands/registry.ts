@@ -14,6 +14,7 @@ import type { Command } from "./command.js";
 import { treasuryCreateSmart } from "./create.js";
 import { treasuryCreateClassic } from "./create-classic.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
+import { extend } from "./extend.js";
 import {
   governAddSigner,
   governExpiry,
@@ -23,10 +24,12 @@ import {
   governThreshold,
 } from "./govern.js";
 import { governClassic } from "./govern-classic.js";
+import { health } from "./health.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
 import { payeeAdd, payeeList, payeeRemove } from "./payee.js";
 import { preflight } from "./preflight.js";
 import { propose, rerun, revoke } from "./propose.js";
+import { restore } from "./restore.js";
 import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
 import { watch } from "./watch.js";
@@ -37,6 +40,9 @@ export const COMMANDS: readonly Command[] = [
   verify,
   inspect,
   xray,
+  health,
+  extend,
+  restore,
   slots,
   payeeAdd,
   payeeList,

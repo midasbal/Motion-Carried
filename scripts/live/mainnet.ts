@@ -24,13 +24,14 @@ import { finish, step } from "./support.js";
 export const XRAY_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
 
 /**
- * A real mainnet multisig created inside Horizon's history window (created at ledger 64852093,
- * 2026-10-09; Horizon keeps about thirteen months), so its creation is shown and its books can be
- * proved from zero: 7 signers, thresholds 3/3/3, XLM and EURMTL, an incoming dust transfer and
- * approvers recovered from the transactions. Older accounts cannot prove (their first ledgers are
- * gone) and are reported as not proven, which is the honest answer.
+ * A real mainnet multisig created inside Horizon's window (created at ledger 64146506, 2026-08-27;
+ * Horizon keeps about thirteen months), so its creation is shown and its books can be proved from
+ * zero: seven signers (three of weight 3, four of weight 1), thresholds 3/3/3, XLM only, a plain
+ * account with no home domain and no data entries, and a short history that proves in a few
+ * seconds. Older accounts cannot prove (their first ledgers are gone) and are reported as not
+ * proven, which is the honest answer.
  */
-export const BOOKS_ACCOUNT = "GDQKWUP4MIQRZF6UMAF7XQS4H73IAWJBEQM5SGD2YIQ5IQZZFNCASINO";
+export const BOOKS_ACCOUNT = "GB2FHRPMSFVG4IZ3MUIBO5GVQNZBF3E3KDAIM3ZCQX7VPAGLSDWUNION";
 
 /** The short form the X-ray prints for an address: the first six and the last six letters. */
 export const shortAddress = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
@@ -136,7 +137,7 @@ await step(
     if (notProved.length > 0)
       throw new Error(`${notProved.length} assets are not proved: ${notProved[0]?.asset}`);
     const dust = statement.assets.reduce((n, a) => n + a.dust.count, 0);
-    return `${shortAddress(BOOKS_ACCOUNT)} on mainnet: opening zero at its creation, ${statement.assets.length} assets each proved (opening plus movements equals the balance Horizon reports at ledger ${statement.coverage.throughLedger}), ${dust} dust transfer${dust === 1 ? "" : "s"} counted, read only, no key`;
+    return `${shortAddress(BOOKS_ACCOUNT)} on mainnet: opening zero at its creation, ${statement.assets.length} asset${statement.assets.length === 1 ? "" : "s"} proved (opening plus movements equals the balance Horizon reports at ledger ${statement.coverage.throughLedger}), ${dust} dust transfer${dust === 1 ? "" : "s"} counted, read only, no key`;
   },
 );
 
