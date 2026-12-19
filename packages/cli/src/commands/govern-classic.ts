@@ -27,6 +27,7 @@ import type { Ctx } from "../context.js";
 import { openSlots } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
+import { proposalFee } from "./propose.js";
 import { emit, showAndConfirm } from "./shared.js";
 
 const MARK: Record<GovernFinding["severity"], string> = {
@@ -167,6 +168,11 @@ export const governClassic: Command = {
       help: "show the whole preview and create nothing; no key is needed",
     },
     label: { type: "string", value: "TEXT", help: "a label shown to signers" },
+    fee: {
+      type: "string",
+      value: "STROOPS",
+      help: "the fee per operation to put on the transaction, in stroops (default: the network's recent median, at least 100); execute wraps it in a fee-bump at the market rate",
+    },
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
@@ -257,13 +263,14 @@ export const governClassic: Command = {
     const proposals = await openClassicProposals(ctx, address);
     const impact = classicGovernImpact(proposals, { now, account: acct }, plan, slot);
 
+    const baseFee = await proposalFee(ctx, o.fee as string | undefined, plan.operations.length);
     const findings: GovernFinding[] = [...plan.findings];
     if (plan.addedSigners > 0) {
       try {
         const f = signerReserveFinding(
           await readClassicSpendable(ctx.horizon(), address),
           plan.addedSigners,
-          BigInt(100 * plan.operations.length),
+          BigInt(baseFee) * BigInt(plan.operations.length),
         );
         if (f) findings.push(f);
       } catch {
@@ -318,6 +325,7 @@ export const governClassic: Command = {
       account: address,
       creator: kp.publicKey(),
       accountSequence: slot.baseSequence.toString(),
+      baseFee,
       groups: [[...plan.operations]],
       networkPassphrase: ctx.network.passphrase,
       network: ctx.network.name,

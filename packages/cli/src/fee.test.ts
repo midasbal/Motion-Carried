@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   composeClassicPayout,
   createClassicRevocation,
+  inspectProposal,
   isClassicChunk,
   type Proposal,
   TESTNET,
@@ -12,6 +13,7 @@ import { proposalFee } from "./commands/propose.js";
 import { type Ctx, makeContext } from "./context.js";
 import type { Io } from "./io.js";
 import { run } from "./main.js";
+import { renderView } from "./render.js";
 
 const NOW = 1_800_000_000;
 const account = Keypair.random().publicKey();
@@ -68,16 +70,25 @@ test("a classic payout and a revocation carry the fee they were given, and the d
   assert.deepEqual(feePerOperation(revoke), [300]);
 });
 
-test("the proposal's fee is the one given, or twice the recent 90th percentile, and it is shown", async () => {
-  const horizon = (p90: string) =>
-    ({ feeStats: async () => ({ fee_charged: { p90 } }) }) as unknown as ReturnType<Ctx["horizon"]>;
+test("the proposal's fee is the one given, or the recent median with a low cap, and the screen says who pays", async () => {
+  const horizon = (p50: string) =>
+    ({ feeStats: async () => ({ fee_charged: { p50, p90: "9000" } }) }) as unknown as ReturnType<
+      Ctx["horizon"]
+    >;
   const t = io();
   const ctx = makeContext({}, t.io, {}, { horizon: () => horizon("250") });
-  assert.equal(await proposalFee(ctx, undefined), "500");
+  assert.equal(await proposalFee(ctx, undefined, 2), "250");
+  const shown = t.err.join("");
   assert.match(
-    t.err.join(""),
-    /NOTE {2}Fee: 500 stroops per operation, 2 times the network's recent/,
+    shown,
+    /NOTE {2}Fee: about 0\.00005 XLM \(250 stroops per operation, 2 operations\)/,
   );
+  assert.match(shown, /whoever runs execute wraps the signed transaction in a fee-bump/);
+  assert.match(shown, /recent median fee/);
+  assert.doesNotMatch(shown, /at most|maximum|1,?000,?000/i);
+  const huge = io();
+  const high = makeContext({}, huge.io, {}, { horizon: () => horizon("99999999") });
+  assert.equal(await proposalFee(high, undefined), "10000", "the cap is low");
   assert.equal(await proposalFee(ctx, "1200"), "1200");
   assert.match(t.err.join(""), /the fee you gave/);
   await assert.rejects(() => proposalFee(ctx, "5"), /between 100 and/);
@@ -123,4 +134,13 @@ test("--fee is refused for a smart treasury and for a nonsense value, before any
     2,
   );
   assert.match(typo.err.join(""), /between 100 and/);
+});
+
+test("the confirm screen of a classic proposal states the likely fee and who pays, and never a maximum", () => {
+  const lines = [{ to: Keypair.random().publicKey(), amount: "1", asset: { kind: "native" } }];
+  const p = composeClassicPayout({ ...base, baseFee: "300", lines } as never).proposal;
+  const screen = renderView(inspectProposal(p));
+  assert.match(screen, /Fee: about 0\.00003 XLM \(300 stroops per operation, 1 operation\)/);
+  assert.match(screen, /whoever runs execute wraps the signed transaction in a fee-bump/);
+  assert.doesNotMatch(screen, /at most|maximum|1,?000,?000/i);
 });

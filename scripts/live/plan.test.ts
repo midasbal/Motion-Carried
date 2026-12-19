@@ -15,6 +15,9 @@ import {
 test("the full funding plan fits the faucet grant with room for the root's reserve and fees", () => {
   assert.ok(planTotal() <= PLAN_CEILING, `the plan asks for ${planTotal()} XLM`);
   assert.ok(planTotal() + ROOT_KEEPS <= FAUCET_GRANT);
+  assert.ok(PLAN_CEILING + ROOT_KEEPS <= FAUCET_GRANT, "the ceiling leaves the root its own needs");
+  // The create-and-govern set's helper key spends 44 XLM and fees: one small account is enough.
+  assert.deepEqual(NEEDS.govern, { small: 1, standard: 0, medium: 0, large: 0 });
   // One creating transaction holds at most 100 operations; the plan may need two, the code splits.
   assert.ok(planCount(PLAN) > 0);
 });
@@ -23,7 +26,11 @@ test("a subset of sets is planned from the sets' own needs", () => {
   const one = planFor(["batch"]);
   assert.deepEqual(one, { small: 0, standard: 0, medium: 0, large: 1 });
   assert.equal(planFor(["nope"]).small, 0);
-  assert.equal(planCount(planFor(Object.keys(NEEDS))), planCount(PLAN));
+  // The story set borrows claims of the other sets: a full run leaves it out.
+  assert.equal(
+    planCount(planFor(Object.keys(NEEDS).filter((n) => n !== "story"))),
+    planCount(PLAN),
+  );
 });
 
 test("a rejected batch is split until what fits is made, and nothing throws", async () => {

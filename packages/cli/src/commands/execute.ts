@@ -1,21 +1,26 @@
 import { readFileSync } from "node:fs";
 import {
+  carriedFee,
+  chooseInnerFee,
+  chooseMarketFee,
   describeBalanceCheck,
   executeNextClassicChunk,
   executeNextSmartChunk,
   executeSmartProposal,
   exportBundle,
   importBundle,
+  isClassicChunk,
   nextChunk,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseBaseFee,
   reconcileSent,
+  stroopsAsXlm,
   TESTNET_POLICIES,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { NATIVE_UNITS } from "../context.js";
+import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { assertFree, writeOutput } from "../files.js";
 import { openPayments, preflightPayout, rememberPaid } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
@@ -48,6 +53,28 @@ export function describeNextRun(
   };
 }
 
+/** The likely fee of the transactions still to send, with who pays and at what rate they are offered. Never a maximum. */
+export async function describeBump(
+  ctx: Ctx,
+  p: Proposal,
+  payer: string,
+  explicit: string | undefined,
+): Promise<string> {
+  let operations = 0;
+  let chunks = 0;
+  for (const c of p.chunks) {
+    if (c.state === "executed" || !isClassicChunk(c.signable)) continue;
+    operations += carriedFee(c.signable.txXdr, ctx.network.passphrase).operations;
+    chunks++;
+  }
+  const horizon = ctx.horizon();
+  const likely = await chooseInnerFee(horizon);
+  const market = await chooseMarketFee(horizon, explicit);
+  // A fee-bump is charged for its operations plus one for the wrapper.
+  const stroops = BigInt(likely.baseFee) * BigInt(operations + chunks);
+  return `Fee: likely about ${stroopsAsXlm(stroops)} XLM, paid by ${payer} through a fee-bump around each signed transaction (the treasury pays nothing). It is offered at the market rate of this moment, ${market.baseFee} stroops per operation (${market.basis}); the network charges only what the ledger needs.`;
+}
+
 /** The whole run, or with --next exactly one chunk (a chunk that cannot run is reported as the error it is). */
 function executeSmartRunner(nextOnly: boolean): typeof executeSmartProposal {
   return nextOnly ? executeNextSmartChunk : executeSmartProposal;
@@ -57,9 +84,9 @@ export const execute: Command = {
   name: "execute",
   summary: "Submit a ready proposal to the network, chunk by chunk, paying the fees with your key",
   usage:
-    "carried execute <proposal-id> --key NAME   |   carried execute <proposal-id> --fee-payer NAME",
+    "carried execute <proposal-id> --key NAME   |   carried execute <proposal-id> --fee-payer NAME   |   carried execute <proposal-id> --no-bump",
   description:
-    "Anyone may run a ready proposal: the approvals are what authorize it, your key only pays the fees (a classic treasury pays its own fee, so it needs no key; --fee-payer lets another account pay it instead, through a fee-bump wrapper that signs nothing else). Each chunk is revalidated against the chain right before it is sent. A transaction is written down on this machine before it is sent, so after a crash or a timeout the next run settles it from the chain before sending anything. A second payment is prevented by the network (the authorization's nonce, the transaction's sequence number), not by that note. A chunk is recorded as paid only when the chain shows it succeeded. It always asks for the short proposal id to be typed; unattended it needs --expect ID (--yes is refused).",
+    "Anyone may run a ready proposal: the approvals are what authorize it, your key only pays the fees. A classic proposal carries a modest fee that the signers signed; execute sends each signed transaction unchanged inside a fee-bump that your key (--key, or --fee-payer for a different one) signs and pays at the market rate of the moment, so the treasury pays nothing and a rise in fees after signing needs no new approvals. A key that cannot pay is refused before anything is sent. --no-bump sends the transaction as it was signed instead, with the treasury paying the fee it carries (the signed fee is the only one it can offer, so it can be refused when fees have risen). Each chunk is revalidated against the chain right before it is sent. A transaction is written down on this machine before it is sent, so after a crash or a timeout the next run settles it from the chain before sending anything. A second payment is prevented by the network (the authorization's nonce, the transaction's sequence number), not by that note. A chunk is recorded as paid only when the chain shows it succeeded. It always asks for the short proposal id to be typed; unattended it needs --expect ID (--yes is refused).",
   positionals: [{ name: "proposal", help: "proposal id" }],
   options: {
     "skip-preflight": {
@@ -69,12 +96,16 @@ export const execute: Command = {
     "fee-payer": {
       type: "string",
       value: "NAME",
-      help: "classic only: pay the fee from this keystore key instead of the treasury (a fee bump; the key signs only the wrapper)",
+      help: "classic only: pay the fee-bump from this keystore key instead of the one given with --key (the key signs only the wrapper)",
     },
     fee: {
       type: "string",
       value: "STROOPS",
-      help: "with --fee-payer: stroops per operation to offer (default: twice the network's recent 90th percentile, never below the transaction's own fee)",
+      help: "classic: stroops per operation the fee-bump offers (default: 1.5 times the network's recent 90th percentile, never below the transaction's own fee)",
+    },
+    "no-bump": {
+      type: "boolean",
+      help: "classic only: send the transaction as it was signed, with the treasury paying the fee it carries (it is the only fee the signers approved, so it may be too low when fees have risen)",
     },
     next: {
       type: "boolean",
@@ -90,7 +121,9 @@ export const execute: Command = {
   },
   examples: [
     "carried execute 3f9a...e1c0 --key ops",
-    "carried execute 3f9a...e1c0 --fee-payer ops   # classic: another account pays the fee",
+    "carried execute 3f9a...e1c0 --key ops          # classic: your key pays the fee-bump",
+    "carried execute 3f9a...e1c0 --fee-payer ops   # classic: a different key pays the fee-bump",
+    "carried execute 3f9a...e1c0 --no-bump         # classic: the treasury pays the fee it carries",
     "carried execute 3f9a...e1c0 --key ops --next  # smart: run only the next chunk",
     "carried execute 3f9a...e1c0 --key-stdin --expect 3f9a1b2c3d4e < payer.txt",
   ],
@@ -106,19 +139,17 @@ export const execute: Command = {
         "--next is for a smart treasury's proposal, whose chunks are separate transactions that can be run one at a time. A classic proposal is one transaction per chunk, run in order by carried execute.",
       );
     }
-    // A classic transaction is the treasury's own and pays its own fee; only a smart payout needs a payer.
-    const payer =
-      p.kind === "smart" ? await loadSigner(args.options, ctx.network, ctx.io) : undefined;
     const feePayerName = args.options["fee-payer"] as string | undefined;
     const feeText = args.options.fee as string | undefined;
-    if (p.kind === "smart" && (feePayerName || feeText)) {
+    const noBump = args.options["no-bump"] === true;
+    if (p.kind === "smart" && (feePayerName || feeText || noBump)) {
       throw new UsageError(
-        "--fee-payer and --fee are for a classic treasury. A smart treasury is paid for by the key given with --key.",
+        "--fee-payer, --fee and --no-bump are for a classic treasury. A smart treasury is paid for by the key given with --key.",
       );
     }
-    if (feeText !== undefined && !feePayerName) {
+    if (noBump && (feePayerName || feeText !== undefined)) {
       throw new UsageError(
-        "--fee is the fee a fee-payer offers; it needs --fee-payer. The fee of a classic transaction is part of what the signers signed and cannot be changed here.",
+        "--no-bump sends the transaction as it was signed, with the treasury paying the fee it carries; --fee-payer and --fee belong to a fee-bump. Use one or the other.",
       );
     }
     let baseFee: string | undefined;
@@ -127,13 +158,62 @@ export const execute: Command = {
     } catch (e) {
       throw new UsageError(e instanceof Error ? e.message : String(e));
     }
-    const feePayer = feePayerName
-      ? await loadSigner(
-          { ...args.options, key: feePayerName, "key-stdin": false },
-          ctx.network,
-          ctx.io,
-        )
-      : undefined;
+    // A smart payout is paid by the key that runs it. A classic one is sent inside a fee-bump paid by that key
+    // (or by --fee-payer): the signed fee is only a floor and the key that runs it pays the market rate.
+    const keyGiven = args.options.key !== undefined || args.options["key-stdin"] === true;
+    if (p.kind === "classic" && !noBump && !feePayerName && !keyGiven) {
+      throw new UsageError(
+        "A classic payout is sent inside a fee-bump that the key running execute pays at the market rate, so execute needs a funded key: --key NAME (carried key list), --key-stdin for a testnet throwaway key, or --fee-payer NAME for a different one. To send the transaction as it was signed instead, with the treasury paying the fee it carries, give --no-bump.",
+      );
+    }
+    const payer =
+      p.kind === "smart" ? await loadSigner(args.options, ctx.network, ctx.io) : undefined;
+    const feePayer =
+      p.kind === "classic" && !noBump
+        ? await loadSigner(
+            feePayerName
+              ? { ...args.options, key: feePayerName, "key-stdin": false }
+              : args.options,
+            ctx.network,
+            ctx.io,
+          )
+        : undefined;
+    if (feePayer) {
+      try {
+        const payerId = feePayer.keypair.publicKey();
+        const account = await ctx.horizon().loadAccount(payerId);
+        // The wrapper is signed by this key alone and needs the payer account's own low threshold, which a
+        // key that is only a signer of a bigger account, or whose weight was taken away, does not meet.
+        const signers = (account as { signers?: { key: string; weight: number }[] }).signers;
+        const low = (account as { thresholds?: { low_threshold?: number } }).thresholds
+          ?.low_threshold;
+        if (signers && low !== undefined) {
+          const weight = signers.find((x) => x.key === payerId)?.weight ?? 0;
+          if (weight < Math.max(low, 1)) {
+            throw new UsageError(
+              `The key ${payerId} cannot sign for its own account alone (its weight is ${weight}, the account's low threshold is ${low}), so the network would refuse the fee-bump. Pay with another key (--fee-payer NAME), or use --no-bump. Nothing was sent.`,
+            );
+          }
+        }
+      } catch (e) {
+        if (e instanceof UsageError) throw e;
+        if ((e as { response?: { status?: number } }).response?.status === 404) {
+          throw new UsageError(
+            `The key that would pay the fee-bump, ${feePayer.keypair.publicKey()}, has no account on the ${ctx.network.name}: fund it first, or use another key. Nothing was sent.`,
+          );
+        }
+        throw e;
+      }
+    }
+    // What the treasury itself would pay: nothing under a fee-bump, the fee the transactions carry without one.
+    let treasuryFee = 0n;
+    if (p.kind === "classic" && noBump) {
+      for (const c of p.chunks) {
+        if (c.state !== "executed" && isClassicChunk(c.signable)) {
+          treasuryFee += carriedFee(c.signable.txXdr, ctx.network.passphrase).total;
+        }
+      }
+    }
     // The chain has moved since the proposal was made: the payout is checked again before anything is sent.
     const open = openPayments(p);
     if (open.lines.length > 0 && args.options["skip-preflight"] !== true) {
@@ -144,6 +224,7 @@ export const execute: Command = {
         // Only the destinations this proposal itself creates may be missing; any other missing one was closed since drafting.
         createsAccounts: open.creates,
         label: "Payment",
+        ...(p.kind === "classic" ? { treasuryFee } : {}),
         // The token's own decimals are read from the chain (the lines carry exact units): nothing is assumed here.
       });
       ctx.io.err(`${run.text}\n`);
@@ -153,12 +234,19 @@ export const execute: Command = {
         );
       }
     }
+    if (feePayer) {
+      ctx.io.err(`${await describeBump(ctx, p, feePayer.keypair.publicKey(), baseFee)}\n`);
+    } else if (p.kind === "classic") {
+      ctx.io.err(
+        `Fee: ${stroopsAsXlm(treasuryFee)} XLM, the fee the signed transactions carry, paid by the treasury (--no-bump): it is the only fee the signers approved, so a rise in fees since signing can make the network refuse it.\n`,
+      );
+    }
     await showAndConfirm(
       ctx,
       p,
       {
         verb: "execute",
-        question: `Send this proposal's transactions to the ${ctx.network.name}${payer ? `, paying fees as ${payer.keypair.publicKey()}` : ""}${feePayer ? `, with the fee paid by ${feePayer.keypair.publicKey()}` : ""}?`,
+        question: `Send this proposal's transactions to the ${ctx.network.name}${payer ? `, paying fees as ${payer.keypair.publicKey()}` : ""}${feePayer ? `, with the fee-bump paid by ${feePayer.keypair.publicKey()}` : ""}?`,
         alwaysGovernance: true,
         reasons: ["execute sends transactions that move funds"],
       },

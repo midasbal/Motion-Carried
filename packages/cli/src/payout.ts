@@ -365,6 +365,8 @@ export async function preflightPayout(
     readonly payeesDir?: string;
     readonly lookalike?: string;
     readonly label?: string;
+    /** Classic: the fee in stroops the treasury itself pays, as the proposal's transactions carry it (see PreflightInput). */
+    readonly treasuryFee?: bigint;
   },
 ): Promise<PreflightRun> {
   const server = ctx.rpc();
@@ -430,6 +432,7 @@ export async function preflightPayout(
       ...(dust.suspects.length > 0 ? { dustSenders: dust.suspects } : {}),
       ...(window ? { lookalike: window } : {}),
       ...(p.label ? { label: p.label } : {}),
+      ...(p.treasuryFee !== undefined ? { treasuryFee: p.treasuryFee } : {}),
       ...(smart ? { smart } : {}),
     },
     facts,

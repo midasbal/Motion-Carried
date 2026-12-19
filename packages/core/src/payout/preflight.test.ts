@@ -576,3 +576,24 @@ test("M8: an issuer pays its own asset without a trustline, and a frozen treasur
   );
   assert.match(fr.treasury.map((x) => x.message).join("|"), /op_src_not_authorized/);
 });
+
+test("the treasury balance check counts the fee the proposal carries, and nothing when a fee-bump pays", () => {
+  const d = G();
+  const f = facts({
+    accounts: [
+      [treasury, account(10n * XLM)],
+      [d, account()],
+    ],
+  });
+  // spendable is 10 - 1 (reserve) - fee
+  const carried = 5n * XLM;
+  const short = evaluatePreflight({ ...base, lines: [line(d, "4.5")], treasuryFee: carried }, f);
+  assert.equal(short.treasury[0]?.code, "treasury-short");
+  assert.match(short.treasury[0]?.message ?? "", /fees of 5 XLM/);
+  const bumped = evaluatePreflight({ ...base, lines: [line(d, "4.5")], treasuryFee: 0n }, f);
+  assert.equal(bumped.ok, true);
+  assert.doesNotMatch(bumped.treasury[0]?.message ?? "", /fee/);
+  // Without a given fee the minimum for each line is assumed, as before.
+  const assumed = evaluatePreflight({ ...base, lines: [line(d, "8.9999")] }, f);
+  assert.equal(assumed.ok, true);
+});

@@ -48,7 +48,10 @@ export class ScriptEnded extends Error {
  */
 export class Skip extends Error {}
 
-/** True while `npm run demo` runs the scripts as one run; each then ends by returning, not by exiting. */
+/**
+ * `demo`: true while `npm run demo` runs the scripts as one run; each then ends by returning, not
+ * by exiting.
+ */
 export const mode = { demo: false };
 
 const setName = (): string => activeSet() || basename(process.argv[1] ?? "run", ".js");
@@ -75,33 +78,52 @@ export function skip(claim: string, reason: string, ms = 0): void {
   note(claim, "SKIP", reason, ms);
 }
 
+export interface StepOptions {
+  /**
+   * `"read-only"` allows ONE more try after a dropped network request. Only for a check that reads
+   * and never sends a transaction, posts to a pool or spends from a faucet: a second try after a
+   * partial success would send twice. Without it a check runs exactly once, whatever it throws.
+   */
+  readonly retry?: "read-only";
+}
+
+/** How one check ended: the status, the evidence text and the time it took. */
+export interface Outcome {
+  readonly status: Status;
+  readonly detail: string;
+  readonly ms: number;
+}
+
 /**
- * Run a check and record how it ended: the result string is the evidence. A thrown Skip is a SKIP,
- * any other throw a FAIL. The public RPC drops a request now and then, so a network error is
- * retried once; anything else is a real failure.
+ * Run a check once and say how it ended: the result string is the evidence. A thrown Skip is a
+ * SKIP, any other throw a FAIL. A check is never run a second time unless it is marked
+ * `retry: "read-only"` (see StepOptions): no step that sends money or posts to a pool is retried.
+ * Nothing is recorded here: the story's two lanes use this to collect their results and record
+ * them in a fixed order (story-lanes.ts).
  */
+export async function attempt(
+  fn: () => Promise<string>,
+  onDone: Status,
+  opts: StepOptions = {},
+): Promise<Outcome> {
+  const t0 = Date.now();
+  try {
+    const detail = opts.retry === "read-only" ? await withRetry(fn) : await fn();
+    return { status: onDone, detail, ms: Date.now() - t0 };
+  } catch (e) {
+    if (e instanceof Skip) return { status: "SKIP", detail: e.message, ms: Date.now() - t0 };
+    return { status: "FAIL", detail: describeError(e), ms: Date.now() - t0 };
+  }
+}
+
 async function run(
   claim: string,
   fn: () => Promise<string>,
   onDone: Status,
   opts: StepOptions = {},
 ): Promise<void> {
-  const t0 = Date.now();
-  try {
-    const detail = opts.once ? await fn() : await withRetry(fn);
-    note(claim, onDone, detail, Date.now() - t0);
-  } catch (e) {
-    if (e instanceof Skip) skip(claim, e.message, Date.now() - t0);
-    else fail(claim, describeError(e), Date.now() - t0);
-  }
-}
-
-export interface StepOptions {
-  /**
-   * Run the check once, never again after a network error. Use it for a check that sends money or
-   * posts a proposal: running it a second time after a partial success would pay a second time.
-   */
-  readonly once?: boolean;
+  const o = await attempt(fn, onDone, opts);
+  note(claim, o.status, o.detail, o.ms);
 }
 
 /** A claim and the check behind it: the check must assert the outcome, and throws when it does not hold. */
@@ -112,17 +134,25 @@ export const step = (
 ): Promise<void> => run(claim, fn, "PASS", opts);
 
 /** An experiment: it must run to its end, but what the network answered is only recorded (OBSERVED). */
-export const observed = (claim: string, fn: () => Promise<string>): Promise<void> =>
-  run(claim, fn, "OBSERVED");
+export const observed = (
+  claim: string,
+  fn: () => Promise<string>,
+  opts: StepOptions = {},
+): Promise<void> => run(claim, fn, "OBSERVED", opts);
 
 /**
  * A setup step: it makes the world a claim needs (an account, a deployment) and asserts nothing
  * about the product, so it is not a claim and not in the counts. It still takes an id number so
- * the claims after it keep theirs. A setup that throws fails the run. Returns false when it failed.
+ * the claims after it keep theirs. It runs once. A setup that throws fails the run. Returns false
+ * when it failed (then the world it makes is not there).
  */
-export async function setup(title: string, fn: () => Promise<string>): Promise<boolean> {
+export async function setup(
+  title: string,
+  fn: () => Promise<string>,
+  opts: StepOptions = {},
+): Promise<boolean> {
   try {
-    const detail = await withRetry(fn);
+    const detail = opts.retry === "read-only" ? await withRetry(fn) : await fn();
     recordSetup(setName(), title, true, detail);
     console.log(`setup    ${title}  ${detail}`);
     return true;
@@ -137,13 +167,26 @@ export async function setup(title: string, fn: () => Promise<string>): Promise<b
 /**
  * A step that is expected to be refused; the refusal is the pass. `expect` must match the
  * product's own plain error text or a specific error code, not a word that unrelated failures
- * share. A network failure (fetch failed, a timeout) is retried once and is never a refusal.
+ * share. A network failure (fetch failed, a timeout) is never a refusal: the claim fails with
+ * that said. It runs once unless marked `retry: "read-only"` (a simulation or a read that cannot
+ * send anything), which allows one more try after a dropped request.
  */
 export async function refusal(
   claim: string,
   fn: () => Promise<unknown>,
   expect: RegExp,
+  opts: StepOptions = {},
 ): Promise<void> {
+  const o = await attemptRefusal(fn, expect, opts);
+  note(claim, o.status, o.detail, o.ms);
+}
+
+/** The outcome of a step that is expected to be refused (see refusal): nothing is recorded. */
+export async function attemptRefusal(
+  fn: () => Promise<unknown>,
+  expect: RegExp,
+  opts: StepOptions = {},
+): Promise<Outcome> {
   const t0 = Date.now();
   const once = async (): Promise<string | undefined> => {
     try {
@@ -155,21 +198,24 @@ export async function refusal(
       return `${v.kind}:${v.kind === "refused" ? describeError(e) : v.text}`;
     }
   };
+  const ms = (): number => Date.now() - t0;
   try {
-    const out = await withRetry(once);
-    if (out === undefined) {
-      fail(claim, "the call was accepted but should have been refused", Date.now() - t0);
-    } else if (out.startsWith("refused:")) {
-      pass(claim, `refused: ${out.slice(8)}`, Date.now() - t0);
-    } else {
-      fail(claim, `refused for another reason: ${out.slice(6)}`, Date.now() - t0);
-    }
+    const out = opts.retry === "read-only" ? await withRetry(once) : await once();
+    if (out === undefined)
+      return {
+        status: "FAIL",
+        detail: "the call was accepted but should have been refused",
+        ms: ms(),
+      };
+    if (out.startsWith("refused:"))
+      return { status: "PASS", detail: `refused: ${out.slice(8)}`, ms: ms() };
+    return { status: "FAIL", detail: `refused for another reason: ${out.slice(6)}`, ms: ms() };
   } catch (e) {
-    fail(
-      claim,
-      `the network failed, so the refusal was not checked: ${describeError(e)}`,
-      Date.now() - t0,
-    );
+    return {
+      status: "FAIL",
+      detail: `the network failed, so the refusal was not checked: ${describeError(e)}`,
+      ms: ms(),
+    };
   }
 }
 
@@ -193,6 +239,18 @@ export type { Size };
 
 const prefunded: Record<Size, Keypair[]> = { small: [], standard: [], medium: [], large: [] };
 let faucetFallbacks = 0;
+let directFaucet = 0;
+
+/**
+ * Count a faucet call a script makes outside funded(): a separate `carried key new --fund`
+ * process asks the faucet itself, so it cannot draw from the planned accounts. The demo adds
+ * these to the faucet calls it reports.
+ */
+export function noteFaucetCall(count = 1): void {
+  directFaucet += count;
+}
+
+export const directFaucetCalls = (): number => directFaucet;
 
 export async function funded(size: Size = "small"): Promise<Keypair> {
   const ready = prefunded[size].pop();
@@ -201,7 +259,8 @@ export async function funded(size: Size = "small"): Promise<Keypair> {
     faucetFallbacks++;
     console.log(`(no planned ${size} account left for ${setName()}: one more faucet call)`);
   }
-  return newFundedKeypair(network);
+  // A faucet call only creates one new account and moves no money out of a treasury, so a dropped request may be asked again.
+  return withRetry(() => newFundedKeypair(network));
 }
 
 export const faucetCallsAfterPrefund = (): number => faucetFallbacks;

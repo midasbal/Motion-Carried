@@ -348,13 +348,10 @@ await step(
       const a = as(k);
       await carriedOk(["approve", classicId, ...where, ...a.args, "--yes"], { stdin: a.stdin });
     }
-    const run = await carriedOk([
-      "execute",
-      classicId,
-      ...where,
-      "--expect",
-      classicId.slice(0, 12),
-    ]);
+    const run = await carriedOk(
+      ["execute", classicId, ...where, "--key-stdin", "--expect", classicId.slice(0, 12)],
+      { stdin: [issuer.secret()] },
+    );
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
     for (const h of hashes) {
@@ -560,7 +557,10 @@ await step(
       files.cai,
     ]);
     if (ok.status !== "ready") throw new Error(`status ${ok.status}`);
-    const run = await carriedOk(["execute", id, ...where, "--expect", id.slice(0, 12)]);
+    const run = await carriedOk(
+      ["execute", id, ...where, "--key-stdin", "--expect", id.slice(0, 12)],
+      { stdin: [issuer.secret()] },
+    );
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     const hash = (run.chunks as { txHash: string }[])[0]?.txHash as string;
     const rec = await horizon.transactions().transaction(hash).call();
@@ -720,13 +720,10 @@ await step(
         },
       );
     }
-    const run = await carriedOk([
-      "execute",
-      rev.id,
-      ...where,
-      "--expect",
-      (rev.id as string).slice(0, 12),
-    ]);
+    const run = await carriedOk(
+      ["execute", rev.id, ...where, "--key-stdin", "--expect", (rev.id as string).slice(0, 12)],
+      { stdin: [issuer.secret()] },
+    );
     if (run.status !== "executed") throw new Error(`the revocation: ${run.status}`);
     const done = await carriedOk(["slots", ...where, "--treasury", classic]);
     const c = (done.slots as { proposal: string; status: string }[]).find(
@@ -1038,7 +1035,10 @@ await step(
       Operation.accountMerge({ destination: funder.publicKey() }) as never,
     ]);
     const before = (await loadClassicAccount(horizon, classic)).sequence;
-    const r = await carried(["execute", id, ...where, "--expect", id.slice(0, 12), "--json"]);
+    const r = await carried(
+      ["execute", id, ...where, "--key-stdin", "--expect", id.slice(0, 12), "--json"],
+      { stdin: [payer.secret()] },
+    );
     const msg = (r.json.error as { message: string } | undefined)?.message ?? r.stderr;
     if (r.code === 0 || !/would fail now/.test(msg + r.stderr))
       throw new Error(`${r.code}: ${msg}`);

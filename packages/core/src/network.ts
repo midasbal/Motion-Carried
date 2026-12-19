@@ -95,6 +95,9 @@ export function isOverloaded(e: unknown): boolean {
   return false;
 }
 
+const NOT_FOUND = /account not found/i;
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 /** Methods that only read or simulate: repeating one cannot send anything twice. Sending is never retried. */
 const REPEATABLE = new Set([
   "simulateTransaction",
@@ -119,7 +122,10 @@ export function retryingReads(server: rpc.Server, waitMs = 600): rpc.Server {
           try {
             return await value.apply(target, args);
           } catch (e) {
-            if (attempt >= 5 || !isOverloaded(e)) throw e;
+            // A node that lags behind answers "Account not found" for an account that exists; it is there a
+            // moment later. An account that really does not exist costs three short waits before the error.
+            const lagging = prop === "getAccount" && attempt < 3 && NOT_FOUND.test(messageOf(e));
+            if (!lagging && (attempt >= 5 || !isOverloaded(e))) throw e;
             await new Promise((r) => setTimeout(r, waitMs * 2 ** attempt));
           }
         }

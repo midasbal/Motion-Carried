@@ -244,27 +244,23 @@ async function payoutSmart(
 
 const first = { id: "", hashes: [] as string[], number: 0 };
 const second = { id: "", hashes: [] as string[], number: 0 };
-await step(
-  "two payouts through proposals are executed on the smart treasury",
-  async () => {
-    Object.assign(
-      first,
-      await payoutSmart(
-        pool.url,
-        [`${smartRecipients[0]?.publicKey()},2,,`, `${smartRecipients[1]?.publicKey()},3,,`],
-        "payroll one",
-        payer,
-      ),
-    );
-    Object.assign(
-      second,
-      await payoutSmart(pool.url, [`${smartRecipients[2]?.publicKey()},4,,`], "payroll two", payer),
-    );
-    smartTxs.push(...first.hashes, ...second.hashes);
-    return `proposal ${first.id.slice(0, 12)} (#${first.number}) ${first.hashes.map(explorer).join(" ")}; proposal ${second.id.slice(0, 12)} (#${second.number}) ${second.hashes.map(explorer).join(" ")}`;
-  },
-  { once: true },
-);
+await step("two payouts through proposals are executed on the smart treasury", async () => {
+  Object.assign(
+    first,
+    await payoutSmart(
+      pool.url,
+      [`${smartRecipients[0]?.publicKey()},2,,`, `${smartRecipients[1]?.publicKey()},3,,`],
+      "payroll one",
+      payer,
+    ),
+  );
+  Object.assign(
+    second,
+    await payoutSmart(pool.url, [`${smartRecipients[2]?.publicKey()},4,,`], "payroll two", payer),
+  );
+  smartTxs.push(...first.hashes, ...second.hashes);
+  return `proposal ${first.id.slice(0, 12)} (#${first.number}) ${first.hashes.map(explorer).join(" ")}; proposal ${second.id.slice(0, 12)} (#${second.number}) ${second.hashes.map(explorer).join(" ")}`;
+});
 
 let smartStatement: St;
 await step(
@@ -280,6 +276,7 @@ await step(
     const into = xlm.lines.filter((l: St) => BigInt(l.movement.delta) > 0n).length;
     return `ledger ${xlm.proof.chain.ledger}: opening 0, ${xlm.lines.length} movements (${into} in, ${outgoing(smartStatement).length} out), closing ${xlm.closing} equals the chain; ${smartTxs.slice(0, 3).map(explorer).join(" ")}`;
   },
+  { retry: "read-only" },
 );
 
 await step(
@@ -610,13 +607,10 @@ await step(
       const a = as(k);
       await carriedOk(["approve", classicId, ...where, ...a.args, "--yes"], { stdin: a.stdin });
     }
-    const run = await carriedOk([
-      "execute",
-      classicId,
-      ...where,
-      "--expect",
-      classicId.slice(0, 12),
-    ]);
+    const run = await carriedOk(
+      ["execute", classicId, ...where, "--key-stdin", "--expect", classicId.slice(0, 12)],
+      { stdin: [payer.secret()] },
+    );
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     classicTxs.push(...(run.chunks as { txHash: string }[]).map((c) => c.txHash));
     const view = await client.get(classicId);

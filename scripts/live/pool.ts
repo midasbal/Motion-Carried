@@ -493,15 +493,20 @@ await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
 const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
 
 const tamper = (m: string, pattern: RegExp, what: string) =>
-  step(`a pool that serves ${what} is refused by the signer's client`, async () => {
-    mode = m;
-    try {
-      const r = await agent("inspect", { pool: proxyUrl, id });
-      return refused(r, "tampered", pattern);
-    } finally {
-      mode = "off";
-    }
-  });
+  step(
+    `a pool that serves ${what} is refused by the signer's client`,
+    async () => {
+      mode = m;
+      try {
+        const r = await agent("inspect", { pool: proxyUrl, id });
+        return refused(r, "tampered", pattern);
+      } finally {
+        mode = "off";
+      }
+    },
+    // A read through the proxy: nothing is sent, so a dropped request may be asked again.
+    { retry: "read-only" },
+  );
 await tamper("amount", /stated call differs|does not verify/, "a changed amount");
 await tamper("recipient", /stated call differs|does not verify/, "a changed recipient");
 await tamper("digest", /digest does not match/, "a changed digest");
@@ -585,7 +590,7 @@ await step(
     const two = ok(await agent("approve", { pool: pool.url, id: made.id }, secret(c)));
     if (two.status !== "ready")
       throw new Error(`status ${two.status} after two approvals (first gave ${one.status})`);
-    const r = ok(await agent("execute", { pool: pool.url, id: made.id }));
+    const r = ok(await agent("execute", { pool: pool.url, id: made.id }, { key: payer.secret() }));
     if (r.status !== "executed")
       throw new Error(`pool status ${r.status} (local ${r.local}); ${JSON.stringify(r.recorded)}`);
     const hashes = (r.chunks as { txHash: string }[]).map((x) => x.txHash);

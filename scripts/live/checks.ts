@@ -24,7 +24,12 @@ export function describeError(e: unknown): string {
   }
 }
 
-/** Run `fn`; if it fails with a transient network error, run it once more after `delayMs`. */
+/**
+ * Run `fn`; if it fails with a transient network error, run it once more after `delayMs`. Only for
+ * a function that reads and never sends a transaction, posts to a pool or spends from a faucet: a
+ * second try after a partial success would send twice. The claims harness applies it only to a
+ * step marked `retry: "read-only"` (support.ts).
+ */
 export async function withRetry<T>(
   fn: () => Promise<T>,
   opts: { attempts?: number; delayMs?: number } = {},

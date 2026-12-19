@@ -170,7 +170,8 @@ async function measure(
 ): Promise<Row> {
   const row: Row = { rule: t.label, n, ok: false };
   try {
-    await withRetry(async () => {
+    // A measurement that submits is never run twice (it would pay twice); a simulation may be asked again.
+    const attempt = async (): Promise<void> => {
       const { proposal } = await draftBatchPayout(server, network, {
         account: t.account,
         token: C.nativeAsset,
@@ -206,7 +207,9 @@ async function measure(
           row.why = `submitted but failed on chain (${out.hash})`;
         }
       }
-    });
+    };
+    if (submit) await attempt();
+    else await withRetry(attempt);
   } catch (e) {
     const err = e as ExecutionRefused;
     row.why = `${err.message}${err.detail ? ` | ${err.detail}` : ""}`.slice(0, 400);

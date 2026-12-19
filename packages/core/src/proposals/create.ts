@@ -226,7 +226,7 @@ export interface ClassicCreateParams {
   readonly now: number;
   /** How long the signed transaction stays valid. Defaults to 72 hours; at most 30 days. */
   readonly lifetimeSeconds?: number;
-  /** Stroops per operation the transaction offers (see chooseBaseFee). Defaults to the network minimum, 100. */
+  /** Stroops per operation the transaction offers (see chooseInnerFee). Defaults to the network minimum, 100. */
   readonly baseFee?: string;
   readonly memo?: Memo;
   /** A memo for each group (a transaction has one memo, so payees with different memos are in different groups). Wins over `memo`. */
@@ -295,7 +295,7 @@ export interface ClassicRevocationParams {
   readonly network: "testnet" | "mainnet";
   readonly now: number;
   readonly lifetimeSeconds?: number;
-  /** Stroops per operation the revocation offers (see chooseBaseFee). Defaults to the network minimum, 100. */
+  /** Stroops per operation the revocation offers (see chooseInnerFee). Defaults to the network minimum, 100. */
   readonly baseFee?: string;
   readonly label?: string;
 }

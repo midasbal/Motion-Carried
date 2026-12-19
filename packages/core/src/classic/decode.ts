@@ -9,6 +9,7 @@ import { shortWalletValue, show } from "../accounts/decode.js";
 import { digestFingerprint } from "../accounts/proposal.js";
 import { toHex } from "../bytes.js";
 import { approxTime, type DecodedValue, fullValue, recipient, recipientText } from "../format.js";
+import { describeFee } from "./fee.js";
 import { type ClassicProposal, parseClassicProposal } from "./proposal.js";
 import {
   type ClassicAccountInfo,
@@ -43,6 +44,8 @@ export interface DecodedClassic {
   readonly sequence: { readonly value: string; readonly text: string };
   /** The memo of the transaction. `text` is the memo as shown, or "No memo". */
   readonly memo: { readonly type: string; readonly text: string };
+  /** The fee the signed transaction carries, with the likely cost and who pays at execution (never a maximum). */
+  readonly fee: { readonly perOperation: string; readonly total: string; readonly text: string };
   /** Our fingerprint of the transaction hash, for comparing devices. */
   readonly fingerprint: string;
   readonly walletChecks: readonly WalletCheck[];
@@ -596,6 +599,11 @@ export function describeClassic(
     expiry: describeClassicExpiry(proposal.maxTime, ctx.now),
     sequence,
     memo,
+    fee: {
+      perOperation: String(BigInt(tx.fee) / BigInt(Math.max(1, ops.length))),
+      total: tx.fee,
+      text: describeFee(BigInt(tx.fee), ops.length),
+    },
     fingerprint,
     walletChecks: [
       {

@@ -99,9 +99,10 @@ async function smartScenario(
         throw new Error(`digest mismatch: local ${check.local}, account ${check.onChain}`);
       return `digest ${digestFingerprint(proposal.digest)} equals the account's own digest`;
     },
+    { retry: "read-only" },
   );
   if (!proposal) return;
-  const p = proposal;
+  const p = proposal as SmartProposal;
 
   const sign = async (i: number): Promise<Approval> => {
     const s = signers[i];
@@ -117,6 +118,7 @@ async function smartScenario(
     `${label}: one signature is refused with a plain reason`,
     async () => prepareExecution(server, p, [await sign(0)], { payer: funder.publicKey() }),
     THRESHOLD_REFUSED,
+    { retry: "read-only" },
   );
 
   await step(`${label}: two of three signers approve, enforcing simulation, submit`, async () => {
@@ -178,7 +180,11 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
         account: master.publicKey(),
         accountSequence: info.sequence,
         operations: [
-          Operation.payment({ destination: payee.publicKey(), asset: Asset.native(), amount: "3" }),
+          Operation.payment({
+            destination: payee.publicKey(),
+            asset: Asset.native(),
+            amount: "3",
+          }),
         ],
         networkPassphrase: network.passphrase,
       }),

@@ -69,3 +69,47 @@ test("help lists the books commands in their own group", () => {
     assert.match(text, new RegExp(`\\n  ${c.replace(" ", " +")}`), c);
   }
 });
+
+test("a classic payout sent inside a fee-bump is linked to its proposal through the inner transaction's hash", async () => {
+  const { linkProposals } = await import("./books.js");
+  const seen: string[] = [];
+  const ctx = {
+    offline: false,
+    client: () => ({
+      byTransaction: async (hash: string) => {
+        seen.push(hash);
+        return {
+          items:
+            hash === "inner"
+              ? [{ id: "prop1", number: 3, label: "payroll", treasury: "GT", network: "testnet" }]
+              : [],
+        };
+      },
+    }),
+    horizon: () => ({
+      transactions: () => ({
+        transaction: (hash: string) => ({
+          call: async () => (hash === "outer" ? { inner_transaction: { hash: "inner" } } : {}),
+        }),
+      }),
+    }),
+  } as never;
+  const st = {
+    treasury: "GT",
+    network: "testnet",
+    kind: "classic",
+    assets: [
+      {
+        lines: [
+          { movement: { delta: "-50", kind: "payment", txHash: "outer" } },
+          { movement: { delta: "-20", kind: "payment", txHash: "plain" } },
+        ],
+      },
+    ],
+  } as never;
+  const { links, lookedUp } = await linkProposals(ctx, st, true);
+  assert.equal(lookedUp, true);
+  assert.deepEqual(links.get("outer"), { id: "prop1", number: 3, label: "payroll" });
+  assert.equal(links.has("plain"), false, "a payment the pool does not know stays outside");
+  assert.deepEqual(seen.sort(), ["inner", "outer", "plain"]);
+});

@@ -292,8 +292,20 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
   return { statement, source, provenance, links, ...(status ? { status } : {}), authority };
 }
 
+/** The hash of the transaction inside a fee-bump, as Horizon reports it; undefined for an ordinary transaction or when it cannot be read. */
+async function innerHashOf(ctx: Ctx, hash: string): Promise<string | undefined> {
+  try {
+    const tx = (await ctx.horizon().transactions().transaction(hash).call()) as {
+      inner_transaction?: { hash?: string };
+    };
+    return tx.inner_transaction?.hash;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Which proposals in the pool were executed by each outgoing transaction, by hash; the pool is never believed about the chain. */
-async function linkProposals(
+export async function linkProposals(
   ctx: Ctx,
   st: Statement,
   wanted: boolean,
@@ -312,10 +324,15 @@ async function linkProposals(
     for (let i = 0; i < list.length; i += 5) {
       await Promise.all(
         list.slice(i, i + 5).map(async (hash) => {
-          const found = await client.byTransaction(hash);
-          const hit = found.items.find(
-            (p) => p.treasury === st.treasury && p.network === st.network,
-          );
+          const mine = (p: { treasury: string; network: string }) =>
+            p.treasury === st.treasury && p.network === st.network;
+          let hit = (await client.byTransaction(hash)).items.find(mine);
+          if (!hit && st.kind === "classic") {
+            // A classic payout sent inside a fee-bump shows on the chain under the wrapper's hash; the proposal
+            // is known by the hash of the transaction the signers approved, which Horizon names as the inner one.
+            const inner = await innerHashOf(ctx, hash);
+            if (inner) hit = (await client.byTransaction(inner)).items.find(mine);
+          }
           if (hit) {
             links.set(hash, {
               id: hit.id,

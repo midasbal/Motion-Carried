@@ -8,6 +8,8 @@
  * just what it needs. A set that asks for more than planned falls back to the faucet, so a wrong
  * count costs a faucet call, never a failed run.
  */
+import { STORY_NEEDS } from "./story-plan.js";
+
 export type Size = "small" | "standard" | "medium" | "large";
 
 /** Starting balance of each size, in XLM. */
@@ -24,7 +26,12 @@ export const FAUCET_GRANT = 10_000;
 /** What the root keeps for itself: its own reserve and the fees of the creating transactions. */
 export const ROOT_KEEPS = 20;
 
-/** The planning ceiling: under the grant, with room for the root's reserve and fees. */
+/**
+ * The planning ceiling: under the grant, with room for the root's reserve and the fees of the
+ * creating transactions (a few hundredths of an XLM). The full run asks for 9,300 with the
+ * create-and-govern set in it; a root that did come up short would let the last small accounts
+ * fall back to the faucet, never fail the run.
+ */
 export const PLAN_CEILING = 9_500;
 
 export type Plan = Record<Size, number>;
@@ -53,7 +60,18 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   payouts: need(10, 1),
   books: need(6, 1),
   artifacts: need(1),
+  // The helper key pays for seven payees (2 XLM each), the smart treasury (15), two classic treasury
+  // accounts (8 and 4) and a bridge treasury (3): 44 XLM and fees, so one small account.
+  // `carried key new --fund` takes one more faucet call, counted apart.
+  govern: need(1),
+  xrayfix: need(2),
+  mainnet: need(0),
+  // The story run (npm run demo -- --only story): counted by reading story.ts, see story-plan.ts.
+  story: STORY_NEEDS,
 };
+
+/** Sets that run only when named with --only: their claims already run inside the sets they borrow from. */
+export const STANDALONE: readonly string[] = ["story"];
 
 /** The accounts to create for the named sets. An unknown name asks for nothing. */
 export function planFor(sets: readonly string[]): Plan {
@@ -66,8 +84,8 @@ export function planFor(sets: readonly string[]): Plan {
   return out;
 }
 
-/** The plan for a full run. */
-export const PLAN: Plan = planFor(Object.keys(NEEDS));
+/** The plan for a full run: every set that is not standalone. */
+export const PLAN: Plan = planFor(Object.keys(NEEDS).filter((n) => !STANDALONE.includes(n)));
 
 export function planTotal(plan: Plan = PLAN): number {
   return (Object.keys(plan) as Size[]).reduce((sum, k) => sum + plan[k] * SIZE_XLM[k], 0);

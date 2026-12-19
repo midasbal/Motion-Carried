@@ -144,10 +144,13 @@ function clientFor(p: Proposal, told: string[]): PoolClient {
 
 const args = (p: Proposal, dir: string) => ({
   positionals: [p.id],
-  options: { expect: p.id.slice(0, 12), "skip-preflight": true, "state-dir": dir } as Record<
-    string,
-    string | boolean
-  >,
+  // These tests are about the note of a sent transaction, so the fee is the one the transaction carries.
+  options: {
+    expect: p.id.slice(0, 12),
+    "skip-preflight": true,
+    "state-dir": dir,
+    "no-bump": true,
+  } as Record<string, string | boolean>,
 });
 
 test("M28: a transaction noted before a crash is settled from the chain on the next execute and is not sent again", async () => {
@@ -274,7 +277,15 @@ test("L3: --fee-payer sends the chunk inside a fee bump paid by that key, and re
     const sentTx: { feeSource?: string; innerHash?: string }[] = [];
     const base = horizonFor(treasury, signers, "100", undefined, []);
     const horizon = {
-      loadAccount: base.loadAccount.bind(base),
+      loadAccount: async (id: string) =>
+        id === treasury.publicKey()
+          ? base.loadAccount(id)
+          : {
+              accountId: () => id,
+              sequenceNumber: () => "1",
+              signers: [{ key: id, weight: 1, type: "ed25519_public_key" }],
+              thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+            },
       transactions: base.transactions.bind(base),
       feeStats: async () => ({ fee_charged: { p90: "400" } }),
       submitTransaction: async (tx: {
@@ -305,6 +316,7 @@ test("L3: --fee-payer sends the chunk inside a fee bump paid by that key, and re
       },
     );
     const a = args(p, dir);
+    delete a.options["no-bump"];
     a.options["fee-payer"] = "fees";
     a.options["keys-dir"] = keys;
     a.options["passphrase-stdin"] = true;
@@ -318,7 +330,222 @@ test("L3: --fee-payer sends the chunk inside a fee bump paid by that key, and re
     assert.equal(told[0], `0:${chunkHash}`);
     const b = args(p, dir);
     b.options.fee = "500";
-    await assert.rejects(execute.run(b as never, ctx), /needs --fee-payer/);
+    await assert.rejects(
+      execute.run(b as never, ctx),
+      /--no-bump sends the transaction as it was signed/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(keys, { recursive: true, force: true });
+  }
+});
+
+/** A horizon whose submissions are kept as sent, with the payer's account present unless `payerMissing`. */
+function recordingHorizon(
+  treasury: Keypair,
+  signers: Keypair[],
+  stats: { p50: string; p90: string },
+  seen: { feeSource?: string; fee: string; inner?: string }[],
+  payerMissing = false,
+  payerWeight = 1,
+): Horizon.Server {
+  const base = horizonFor(treasury, signers, "100", undefined, []);
+  return {
+    transactions: base.transactions.bind(base),
+    feeStats: async () => ({ fee_charged: stats }),
+    loadAccount: async (id: string) => {
+      if (payerMissing && id !== treasury.publicKey()) {
+        throw Object.assign(new Error("not found"), { response: { status: 404 } });
+      }
+      if (id !== treasury.publicKey()) {
+        // The payer's own account: it signs for itself with `payerWeight`.
+        return {
+          accountId: () => id,
+          sequenceNumber: () => "1",
+          signers: [{ key: id, weight: payerWeight, type: "ed25519_public_key" }],
+          thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+        };
+      }
+      return base.loadAccount(id);
+    },
+    submitTransaction: async (tx: {
+      feeSource?: string;
+      fee: string;
+      innerTransaction?: { hash: () => Uint8Array };
+    }) => {
+      seen.push({
+        ...(tx.feeSource === undefined ? {} : { feeSource: tx.feeSource }),
+        fee: tx.fee,
+        ...(tx.innerTransaction
+          ? { inner: Buffer.from(tx.innerTransaction.hash()).toString("hex") }
+          : {}),
+      });
+      return { ledger: 12 };
+    },
+  } as unknown as Horizon.Server;
+}
+
+test("execute sends a classic chunk as a fee-bump from the key that runs it, at the market rate, with --fee overriding", async () => {
+  const { p, treasury, signers } = await readyProposal();
+  const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
+  const keys = mkdtempSync(join(tmpdir(), "carried-keys-"));
+  try {
+    const executor = Keypair.random();
+    await saveKey(keys, "runner", executor, "a long enough passphrase", NOW);
+    const seen: { feeSource?: string; fee: string; inner?: string }[] = [];
+    const horizon = recordingHorizon(treasury, signers, { p50: "100", p90: "400" }, seen);
+    const out = io();
+    const lines = ["a long enough passphrase"];
+    out.io.stdinLine = async () => lines.shift() ?? "";
+    const ctx = makeContext(
+      { pool: "http://pool.test" },
+      out.io,
+      {},
+      { now: () => NOW + 10, client: () => clientFor(p, []), horizon: () => horizon },
+    );
+    const a = args(p, dir);
+    delete a.options["no-bump"];
+    a.options.key = "runner";
+    a.options["keys-dir"] = keys;
+    a.options["passphrase-stdin"] = true;
+    assert.equal(await execute.run(a as never, ctx), 0, out.err.join(""));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.feeSource, executor.publicKey(), "the executor pays the bump");
+    // One operation plus the wrapper, at 1.5 times the 90th percentile (600 per operation).
+    assert.equal(seen[0]?.fee, String(600 * 2));
+    const first = p.chunks[0]?.signable as { txHash: string };
+    assert.equal(
+      seen[0]?.inner,
+      first.txHash,
+      "the signed transaction is the one every signer approved",
+    );
+    const shown = out.err.join("");
+    assert.match(shown, /Fee: likely about 0\.00002 XLM, paid by G[A-Z0-9]+ through a fee-bump/);
+    assert.match(shown, /the treasury pays nothing/);
+    assert.doesNotMatch(shown, /at most|maximum/i);
+
+    // The same run with --fee 2000 offers 2000 per operation.
+    const again = await readyProposal();
+    const seen2: { feeSource?: string; fee: string; inner?: string }[] = [];
+    const lines2 = ["a long enough passphrase"];
+    const out2 = io();
+    out2.io.stdinLine = async () => lines2.shift() ?? "";
+    const ctx2 = makeContext(
+      { pool: "http://pool.test" },
+      out2.io,
+      {},
+      {
+        now: () => NOW + 10,
+        client: () => clientFor(again.p, []),
+        horizon: () =>
+          recordingHorizon(again.treasury, again.signers, { p50: "100", p90: "400" }, seen2),
+      },
+    );
+    const b = args(again.p, dir);
+    delete b.options["no-bump"];
+    b.options.key = "runner";
+    b.options.fee = "2000";
+    b.options["keys-dir"] = keys;
+    b.options["passphrase-stdin"] = true;
+    assert.equal(await execute.run(b as never, ctx2), 0, out2.err.join(""));
+    assert.equal(seen2[0]?.fee, String(2000 * 2));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(keys, { recursive: true, force: true });
+  }
+});
+
+test("execute on a classic proposal without a key is refused in plain words, and nothing is sent", async () => {
+  const { p, treasury, signers } = await readyProposal();
+  const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
+  try {
+    const seen: { feeSource?: string; fee: string }[] = [];
+    const ctx = makeContext(
+      { pool: "http://pool.test" },
+      io().io,
+      {},
+      {
+        now: () => NOW + 10,
+        client: () => clientFor(p, []),
+        horizon: () => recordingHorizon(treasury, signers, { p50: "100", p90: "100" }, seen),
+      },
+    );
+    const a = args(p, dir);
+    delete a.options["no-bump"];
+    await assert.rejects(execute.run(a as never, ctx), /needs a funded key[\s\S]*--no-bump/);
+    assert.equal(seen.length, 0);
+    // The escape hatch cannot be mixed with a bump's options.
+    const b = args(p, dir);
+    b.options.fee = "300";
+    await assert.rejects(
+      execute.run(b as never, ctx),
+      /--no-bump sends the transaction as it was signed/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("execute refuses a fee-bump key that has no account, before anything is sent", async () => {
+  const { p, treasury, signers } = await readyProposal();
+  const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
+  const keys = mkdtempSync(join(tmpdir(), "carried-keys-"));
+  try {
+    await saveKey(keys, "empty", Keypair.random(), "a long enough passphrase", NOW);
+    const seen: { feeSource?: string; fee: string }[] = [];
+    const out = io();
+    out.io.stdinLine = async () => "a long enough passphrase";
+    const ctx = makeContext(
+      { pool: "http://pool.test" },
+      out.io,
+      {},
+      {
+        now: () => NOW + 10,
+        client: () => clientFor(p, []),
+        horizon: () => recordingHorizon(treasury, signers, { p50: "100", p90: "100" }, seen, true),
+      },
+    );
+    const a = args(p, dir);
+    delete a.options["no-bump"];
+    a.options.key = "empty";
+    a.options["keys-dir"] = keys;
+    a.options["passphrase-stdin"] = true;
+    await assert.rejects(
+      execute.run(a as never, ctx),
+      /has no account on the testnet: fund it first/,
+    );
+    assert.equal(seen.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(keys, { recursive: true, force: true });
+  }
+});
+
+test("execute refuses a fee-bump payer whose own account its key cannot sign for, before anything is sent", async () => {
+  const { p, treasury, signers } = await readyProposal();
+  const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
+  const keys = mkdtempSync(join(tmpdir(), "carried-keys-"));
+  try {
+    const executor = Keypair.random();
+    await saveKey(keys, "runner", executor, "a long enough passphrase", NOW);
+    const seen: { feeSource?: string; fee: string; inner?: string }[] = [];
+    const horizon = recordingHorizon(treasury, signers, { p50: "100", p90: "400" }, seen, false, 0);
+    const out = io();
+    const lines = ["a long enough passphrase"];
+    out.io.stdinLine = async () => lines.shift() ?? "";
+    const ctx = makeContext(
+      { pool: "http://pool.test" },
+      out.io,
+      {},
+      { now: () => NOW + 10, client: () => clientFor(p, []), horizon: () => horizon },
+    );
+    const a = args(p, dir);
+    delete a.options["no-bump"];
+    a.options.key = "runner";
+    a.options["keys-dir"] = keys;
+    a.options["passphrase-stdin"] = true;
+    await assert.rejects(execute.run(a as never, ctx), /cannot sign for its own account alone/);
+    assert.equal(seen.length, 0, "nothing was sent");
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(keys, { recursive: true, force: true });

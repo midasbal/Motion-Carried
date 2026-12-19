@@ -339,7 +339,7 @@ export function planClassicCreate(
           )),
     "",
     `Sent as one transaction of ${steps.length} operations signed now by the account's own key: ${input.signers.length} signer${input.signers.length === 1 ? "" : "s"} added first, then one operation sets the account's own weight and the three thresholds. The account has one key until the last operation, so the change cannot stop half way.`,
-    `Cost: at most ${stroopsText(fee)} XLM in fees (the network charges what the ledger needs, usually less) and ${stroopsText(reserveNeeded)} XLM of reserve held for the new signers. The account's reserve after the change is ${stroopsText(minAfter)} XLM.`,
+    `Cost: about ${stroopsText(fee)} XLM in fees (the network charges what the ledger needs, usually less) and ${stroopsText(reserveNeeded)} XLM of reserve held for the new signers. The account's reserve after the change is ${stroopsText(minAfter)} XLM.`,
   ];
 
   return {

@@ -7,13 +7,17 @@ import {
   addClassicSigner,
   applyRevalidation,
   type ClassicProposal,
+  carriedFee,
+  chooseInnerFee,
   classicPaymentOperations,
   createClassicProposal,
   createHorizon,
   draftOf,
   executeNextClassicChunk,
+  INNER_FEE_CAP,
   inspectProposal,
   loadClassicAccount,
+  MAX_BASE_FEE,
   nextChunk,
   openProposal,
   PoolClient,
@@ -57,6 +61,11 @@ const treasury = await funded();
 const [keyB, keyC] = [Keypair.random(), Keypair.random()] as [Keypair, Keypair];
 const payees = [await funded(), await funded()];
 const account = treasury.publicKey();
+
+const balanceOf = async (id: string): Promise<bigint> => {
+  const native = (await horizon.loadAccount(id)).balances.find((b) => b.asset_type === "native");
+  return BigInt((native?.balance ?? "0").replace(".", ""));
+};
 
 const sequence = async (): Promise<string> => (await loadClassicAccount(horizon, account)).sequence;
 
@@ -407,6 +416,73 @@ await step(
     waiting = await runAll(waiting);
     if (waiting.status !== "executed") throw new Error(`payment ended ${waiting.status}`);
     return `decode of the removal: ${decodeText}; keyB stopped counting (${gone.message}) then counted again (${again.message}); payment ${explorer(waiting.chunks[0]?.txHash ?? "")}`;
+  },
+);
+await step(
+  "a classic payout carries a modest inner fee, and execute sends it inside a fee-bump paid by the executor's key, so the treasury loses only the payment",
+  async () => {
+    const executor = await funded();
+    const chosen = await chooseInnerFee(horizon);
+    const before = await balanceOf(account);
+    let q = openProposal(
+      createClassicProposal({
+        account,
+        creator: account,
+        accountSequence: await sequence(),
+        groups: [[...payment(payees[0]?.publicKey() as string, "2")]],
+        networkPassphrase: network.passphrase,
+        network: network.name,
+        now: now(),
+        baseFee: chosen.baseFee,
+        label: "fee design",
+      }),
+      now(),
+    );
+    const chunk = q.chunks[0]?.signable as ClassicProposal;
+    const carried = carriedFee(chunk.txXdr, network.passphrase);
+    const perOp = Number(carried.total) / carried.operations;
+    if (perOp !== Number(chosen.baseFee))
+      throw new Error(
+        `the carried fee is ${perOp} per operation, not the chosen ${chosen.baseFee}`,
+      );
+    if (perOp > INNER_FEE_CAP || perOp >= MAX_BASE_FEE / 10)
+      throw new Error(`the carried fee ${perOp} is not modest`);
+    q = await approve(await approve(q, treasury), keyC);
+    q = (await refresh(q)).p;
+    q = await executeNextClassicChunk(
+      q,
+      { horizon, network, feePayer: executor },
+      {
+        onUpdate: (x) => {
+          q = x;
+        },
+      },
+    );
+    if (q.status !== "executed") throw new Error(`ended ${q.status}`);
+    const hash = q.chunks[0]?.txHash ?? "";
+    const tx = (await horizon.transactions().transaction(hash).call()) as unknown as {
+      hash: string;
+      fee_account: string;
+      source_account: string;
+      fee_charged: string;
+      fee_bump_transaction?: { hash: string };
+      inner_transaction?: { hash: string; max_fee: string };
+    };
+    if (!tx.fee_bump_transaction || !tx.inner_transaction)
+      throw new Error("the transaction on the chain is not a fee-bump");
+    if (tx.fee_account !== executor.publicKey())
+      throw new Error(`the fee source is ${tx.fee_account}, not the executor`);
+    if (tx.source_account !== account)
+      throw new Error(`the inner source is ${tx.source_account}, not the treasury`);
+    if (tx.inner_transaction.hash !== hash) throw new Error("the inner hash is not the signed one");
+    if (BigInt(tx.inner_transaction.max_fee) !== carried.total)
+      throw new Error(`the inner fee on chain is ${tx.inner_transaction.max_fee}`);
+    const after = await balanceOf(account);
+    if (before - after !== 20_000_000n)
+      throw new Error(
+        `the treasury balance fell by ${before - after} stroops, not only the payment`,
+      );
+    return `inner fee ${perOp} per operation (${chosen.basis}); fee-bump ${explorer(tx.hash)} paid by the executor (charged ${tx.fee_charged} stroops); treasury fell by exactly 2 XLM`;
   },
 );
 finish("classic proposals");

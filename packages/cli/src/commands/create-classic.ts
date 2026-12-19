@@ -5,7 +5,7 @@ import {
   type ClassicCreateInput,
   type ClassicCreatePlan,
   ClassicCreateRefused,
-  chooseBaseFee,
+  chooseMarketFee,
   containsSecretSeed,
   DEFAULT_BASE_RESERVE_STROOPS,
   planClassicCreate,
@@ -305,7 +305,7 @@ export const treasuryCreateClassic: Command = {
     fee: {
       type: "string",
       value: "STROOPS",
-      help: "fee per operation in stroops (default: twice the recent 90th percentile)",
+      help: "fee per operation in stroops to offer (default: 1.5 times the recent 90th percentile; the network charges only what the ledger needs)",
     },
     "dry-run": { type: "boolean", help: "print the plan and stop; nothing is signed or sent" },
     "payees-dir": {
@@ -376,7 +376,7 @@ export const treasuryCreateClassic: Command = {
       }
       throw e;
     }
-    const fee = await chooseBaseFee(ctx.horizon(), o.fee as string | undefined);
+    const fee = await chooseMarketFee(ctx.horizon(), o.fee as string | undefined);
     const input: ClassicCreateInput = {
       account,
       signers: spec.signers,
@@ -400,7 +400,7 @@ export const treasuryCreateClassic: Command = {
       plan.signers.filter((s) => !s.master).map((s) => s.key),
     );
     const notes = [
-      `The fee is ${fee.baseFee} stroops per operation (${fee.basis}).`,
+      `The fee is offered at ${fee.baseFee} stroops per operation (${fee.basis}); the account pays it now, and the network charges only what the ledger needs.`,
       ...(missing.length > 0
         ? [
             `${missing.length === 1 ? "This signer has" : "These signers have"} no account on the ledger yet: ${missing.join(", ")}. A key needs no account to sign, so that is fine for a key kept only for signing; check the address${missing.length === 1 ? "" : "es"} if ${missing.length === 1 ? "it was" : "they were"} meant to be funded.`,

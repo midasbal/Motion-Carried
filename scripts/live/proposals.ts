@@ -434,6 +434,7 @@ await refusal(
   "creation refuses a payout of 120 XLM against a 100 XLM limit, naming the limit",
   () => payout(2, 60n, "too big"),
   /more than the whole limit of 100 XLM/,
+  { retry: "read-only" },
 );
 let big!: Proposal;
 await step("creation accepts 80 XLM in two chunks and records the headroom it saw", async () => {

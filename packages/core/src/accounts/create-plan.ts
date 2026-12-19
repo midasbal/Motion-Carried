@@ -685,5 +685,6 @@ export function handoverInstructions(
     `    carried govern remove-rule ${account} --rule 0 --key NAME`,
     `  (the governance rule is rule ${result.governanceRuleId}; if it cannot authorize the removal, the removal fails and rule 0 stays: nothing locks.)`,
     `  After it runs, check the result with: carried xray ${account}`,
+    "  Until then carried treasury list marks this treasury NOT SAFE TO FUND.",
   ];
 }

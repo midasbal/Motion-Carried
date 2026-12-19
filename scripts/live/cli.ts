@@ -256,6 +256,7 @@ await step(
       );
     return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
   },
+  { retry: "read-only" },
 );
 
 await step(
@@ -347,7 +348,10 @@ await step(
     });
     if (done.status !== "ready")
       throw new Error(`status ${done.status} (after the file: ${posted.status})`);
-    const run2 = await carriedOk(["execute", id, ...where, "--expect", id.slice(0, 12)]);
+    const run2 = await carriedOk(
+      ["execute", id, ...where, "--key-stdin", "--expect", id.slice(0, 12)],
+      { stdin: [payer.secret()] },
+    );
     if (run2.status !== "executed") throw new Error(`status ${run2.status}`);
     const hashes = (run2.chunks as { txHash: string }[]).map((c) => c.txHash);
     const horizon = createHorizon(network);

@@ -65,3 +65,28 @@ test("it gives up after a few tries with the original error, and sending is neve
   assert.equal(isOverloaded(new Error("HTTP 429 too many requests")), true);
   assert.equal(isOverloaded(new Error("Contract error 10")), false);
 });
+
+test("a lagging node's 'Account not found' is retried a few times and then reported as it is", async () => {
+  let calls = 0;
+  const lagging = {
+    async getAccount() {
+      calls++;
+      if (calls <= 2) throw new Error("Account not found: GABC");
+      return "account";
+    },
+  } as unknown as rpc.Server;
+  const wrapped = retryingReads(lagging, 1) as unknown as { getAccount(): Promise<string> };
+  assert.equal(await wrapped.getAccount(), "account");
+  assert.equal(calls, 3);
+
+  calls = 0;
+  const missing = {
+    async getAccount() {
+      calls++;
+      throw new Error("Account not found: GABC");
+    },
+  } as unknown as rpc.Server;
+  const again = retryingReads(missing, 1) as unknown as { getAccount(): Promise<string> };
+  await assert.rejects(again.getAccount(), /Account not found/);
+  assert.equal(calls, 4, "three retries, then the original error");
+});

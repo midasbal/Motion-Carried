@@ -34,6 +34,7 @@ export * from "./classic/proposal.js";
 export * from "./classic/slots.js";
 export * from "./classic/threshold.js";
 export * from "./classic/xray.js";
+export * from "./classic/xrayfix.js";
 export * from "./errors.js";
 export * from "./govern/classic.js";
 export * from "./govern/impact.js";

@@ -1,3 +1,4 @@
+import { chooseInnerFee } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { listWarnings, PAYEE_OPTIONS, preflightPayout, readPayees } from "../payout.js";
 import type { Command } from "./command.js";
@@ -52,7 +53,13 @@ export const preflight: Command = {
     if (ctx.offline)
       throw new UsageError("A preflight reads the chain; it cannot run with --offline.");
     const lines = readPayees(o, kind);
+    // The fee a proposal made now would carry (the network's recent median), counted against the treasury's balance.
+    const treasuryFee =
+      kind === "classic"
+        ? BigInt((await chooseInnerFee(ctx.horizon())).baseFee) * BigInt(lines.length)
+        : undefined;
     const run = await preflightPayout(ctx, {
+      ...(treasuryFee !== undefined ? { treasuryFee } : {}),
       kind,
       treasury,
       lines,

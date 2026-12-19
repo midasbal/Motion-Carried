@@ -20,6 +20,7 @@ import {
   finish,
   funded,
   network,
+  noteFaucetCall,
   sendNative,
   server,
   setup,
@@ -76,6 +77,8 @@ const txsOf = (j: Json): string[] =>
   ((j.chunks ?? []) as { txHash?: string }[]).map((c) => c.txHash ?? "").filter((h) => h !== "");
 
 async function newKey(name: string, fund = false, dir = keys): Promise<string> {
+  // `key new --fund` is a separate process that asks the faucet itself: the demo counts it.
+  if (fund) noteFaucetCall();
   const r = await carriedOk(
     ["key", "new", name, "--keys-dir", dir, "--passphrase-stdin", ...(fund ? ["--fund"] : [])],
     { stdin: [PASS] },
@@ -177,12 +180,12 @@ const impactOf = (dry: Json, id: string): { effect: string; detail: string } | u
 
 // ------------------------------------------------------------------ the funder and the keys
 
-const root = await funded("standard");
-const payees = Array.from({ length: 8 }, () => Keypair.random());
+const root = await funded("small");
+const payees = Array.from({ length: 7 }, () => Keypair.random());
 await setup(
   "payee accounts, made by a helper key (carried has no command to create a plain account)",
   async () => {
-    return `8 accounts ${explorer(await createAccounts(root, payees))}`;
+    return `${payees.length} accounts ${explorer(await createAccounts(root, payees))}`;
   },
 );
 
@@ -280,16 +283,22 @@ await step(
   },
 );
 
-await step("the pool's books open at zero from a verified creation and prove", async () => {
-  const r = await carried(["books", T, ...where, "--json"]);
-  const st = r.json.statement;
-  if (r.code !== 0 || !st?.proven) throw new Error(`books exit ${r.code}: ${text(r).slice(-300)}`);
-  if (st.opening.kind !== "creation") throw new Error(`the opening is ${st.opening.kind}`);
-  return `opening kind ${st.opening.kind}, proven ${st.proven}, coverage from ledger ${st.opening.ledger}`;
-});
+await step(
+  "the pool's books open at zero from a verified creation and prove",
+  async () => {
+    const r = await carried(["books", T, ...where, "--json"]);
+    const st = r.json.statement;
+    if (r.code !== 0 || !st?.proven)
+      throw new Error(`books exit ${r.code}: ${text(r).slice(-300)}`);
+    if (st.opening.kind !== "creation") throw new Error(`the opening is ${st.opening.kind}`);
+    return `opening kind ${st.opening.kind}, proven ${st.proven}, coverage from ledger ${st.opening.ledger}`;
+  },
+  { retry: "read-only" },
+);
 
-await setup("fund the treasury with 200 XLM from the helper key", async () => {
-  return explorer(await sendNative(root, T, 200n * XLM));
+// The claims pay 6 XLM out of it in all; the rest is headroom.
+await setup("fund the treasury with 15 XLM from the helper key", async () => {
+  return explorer(await sendNative(root, T, 15n * XLM));
 });
 
 await step(
@@ -437,18 +446,33 @@ await step(
 
 // ------------------------------------------------------------------ a rule that ends, set now and renewed later
 
+/** How far ahead the rule's end is set (ledgers of about 5 s), and the least that must be left once it is set. */
+const RULE_END_LEDGERS = 40;
+const RULE_END_MARGIN = 14;
 let expiryAt = 0;
 let p3 = "";
 let expiryTxs: string[] = [];
 await setup(
   "end the payout rule soon and approve a payout under it (the wait runs while the next claims do)",
   async () => {
-    expiryAt = (await server.getLatestLedger()).sequence + 100;
-    const res = await govern(
-      ["govern", "expiry", T, "--rule", String(payoutRule), "--until-ledger", String(expiryAt)],
-      { by: "alice", approvers: ["alice", "bob"] },
-    );
-    expiryTxs = res.txs;
+    // The end is set a short time ahead, about three and a half minutes: the later claims run while it
+    // comes. Setting it takes a governance round (about a minute), so the end is read back against
+    // the ledger afterwards; if the machine was slow and too little time is left to approve the
+    // payout under the rule, the end is set again, further ahead, before anything else happens.
+    let res: Awaited<ReturnType<typeof govern>> | undefined;
+    for (const ahead of [RULE_END_LEDGERS, RULE_END_LEDGERS * 2]) {
+      expiryAt = (await server.getLatestLedger()).sequence + ahead;
+      res = await govern(
+        ["govern", "expiry", T, "--rule", String(payoutRule), "--until-ledger", String(expiryAt)],
+        { by: "alice", approvers: ["alice", "bob"] },
+      );
+      expiryTxs = [...expiryTxs, ...res.txs];
+      if (expiryAt - (await server.getLatestLedger()).sequence >= RULE_END_MARGIN) break;
+    }
+    if (!res || expiryAt - (await server.getLatestLedger()).sequence < RULE_END_MARGIN)
+      throw new Error(
+        `the rule's end (ledger ${expiryAt}) came too soon after it was set: this machine or the network is too slow for the short end`,
+      );
     const made = await propose(
       T,
       payoutRule,
@@ -549,10 +573,11 @@ await step(
 const ops = addr.ops as string;
 let opsTreasuryFunded = "";
 await setup(
-  "fund the accounts the classic treasuries are made from (50 XLM each, by the helper key)",
+  "fund the accounts the classic treasuries are made from (8 and 4 XLM, by the helper key)",
   async () => {
-    opsTreasuryFunded = await fundAddress(ops, 50);
-    const bank = await fundAddress(addr.bank as string, 50);
+    // ops keeps its reserve with four signers (3 XLM) and pays one XLM out; bank only holds its reserve.
+    opsTreasuryFunded = await fundAddress(ops, 8);
+    const bank = await fundAddress(addr.bank as string, 4);
     return `${explorer(opsTreasuryFunded)} ${explorer(bank)}`;
   },
 );
@@ -634,7 +659,9 @@ await step(
       stdin: [PASS],
     });
     if (second.status !== "ready") throw new Error(`status ${second.status}`);
-    const paid = await carriedOk(["execute", id, ...where, "--expect", short(id)]);
+    const paid = await carriedOk(["execute", id, ...where, "--key-stdin", "--expect", short(id)], {
+      stdin: [root.secret()],
+    });
     if (paid.status !== "executed") throw new Error(`the payout ended ${paid.status}`);
     const fresh = await carriedOk([...change, "--dry-run"]);
     if ((fresh.kills ?? []).length !== 0) throw new Error("the change still kills something");
@@ -650,7 +677,9 @@ await step(
         stdin: [PASS],
       });
     }
-    const ran = await carriedOk(["execute", gid, ...where, "--expect", short(gid)]);
+    const ran = await carriedOk(["execute", gid, ...where, "--key-stdin", "--expect", short(gid)], {
+      stdin: [root.secret()],
+    });
     if (ran.status !== "executed") throw new Error(`the change ended ${ran.status}`);
     const after = await loadClassicAccount(horizon, ops);
     if (!after.signers.some((s) => s.key === addr.c3 && s.weight === 1))
@@ -769,7 +798,7 @@ await step(
       throw new Error(`mode ${made.mode}, complete ${made.complete}`);
     const B = made.account as string;
     const rule = made.payoutRuleId as number;
-    await sendNative(root, B, 30n * XLM);
+    await sendNative(root, B, 3n * XLM);
 
     const proposed = await propose(
       B,

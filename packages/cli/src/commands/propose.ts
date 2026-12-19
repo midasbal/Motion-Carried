@@ -1,10 +1,11 @@
 import {
   assertPlainText,
-  chooseBaseFee,
+  chooseInnerFee,
   composeClassicPayout,
   createClassicRevocation,
   createSmartPayoutChecked,
   describeBalanceCheck,
+  describeFee,
   draftOf,
   highestOpen,
   isClassicChunk,
@@ -37,7 +38,7 @@ const FEE_OPTION = {
   fee: {
     type: "string",
     value: "STROOPS",
-    help: "classic: the fee per operation to put on the transactions, in stroops (default: twice the network's recent 90th percentile, at least 100). The fee is part of what the signers sign, so it is chosen here and cannot be raised later without new approvals",
+    help: "classic: the fee per operation to put on the transactions, in stroops (default: the network's recent median, at least 100). It is part of what the signers sign; execute wraps the transaction in a fee-bump at the market rate paid by the key that runs it, so a rise in fees later needs no new approvals",
   },
 } as const;
 
@@ -50,13 +51,19 @@ function checkFeeText(text: string): void {
 }
 
 /**
- * The fee a classic proposal offers, chosen when it is made and shown once. A typo is refused
- * before anything is read from the network.
+ * The fee a classic proposal carries, chosen when it is made and shown once, with who pays at
+ * execution. A typo is refused before anything is read from the network.
  */
-export async function proposalFee(ctx: Ctx, text: string | undefined): Promise<string> {
+export async function proposalFee(
+  ctx: Ctx,
+  text: string | undefined,
+  operations = 1,
+): Promise<string> {
   if (text !== undefined) checkFeeText(text);
-  const chosen = await chooseBaseFee(ctx.horizon(), text);
-  ctx.io.err(`NOTE  Fee: ${chosen.baseFee} stroops per operation, ${chosen.basis}.\n`);
+  const chosen = await chooseInnerFee(ctx.horizon(), text);
+  ctx.io.err(
+    `NOTE  ${describeFee(BigInt(chosen.baseFee) * BigInt(operations), operations)} (Signed fee: ${chosen.basis}.)\n`,
+  );
   return chosen.baseFee;
 }
 
@@ -177,6 +184,11 @@ export const propose: Command = {
       );
     }
     if (o.fee !== undefined) checkFeeText(o.fee as string);
+    // The fee the transactions will carry is known before the check, which counts it against the treasury's balance.
+    const classicFee =
+      kind === "classic"
+        ? await proposalFee(ctx, o.fee as string | undefined, lines.length)
+        : undefined;
     const batchContract = o["batch-contract"] as string | undefined;
     // One token per smart payout: a mixed list is refused before the chain is asked anything.
     if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, 7);
@@ -191,6 +203,7 @@ export const propose: Command = {
       ...(o.decimals !== undefined ? { decimals: o.decimals as number } : {}),
       ...(o["payees-dir"] ? { payeesDir: o["payees-dir"] as string } : {}),
       ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
+      ...(classicFee ? { treasuryFee: BigInt(classicFee) * BigInt(lines.length) } : {}),
     });
     ctx.io.err(`${run.text}\n`);
     if (!run.report.ok) {
@@ -254,9 +267,8 @@ export const propose: Command = {
           reasons.push("it uses a sequence number another open proposal already holds");
         }
       }
-      const baseFee = await proposalFee(ctx, o.fee as string | undefined);
       p = composeClassicPayout({
-        baseFee,
+        ...(classicFee ? { baseFee: classicFee } : {}),
         account: treasury,
         creator: kp.publicKey(),
         accountSequence,

@@ -85,6 +85,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
       l.push(`  ${t(c.decode.requirement.text)}`);
       l.push(`  ${t(c.decode.expiry.text)}`);
       l.push(`  Sequence: ${t(c.decode.sequence.text)}   Memo: ${t(c.decode.memo.text)}`);
+      l.push(`  ${t(c.decode.fee.text)}`);
     }
     l.push(`  Fingerprint to compare on another device: ${t(c.decode.fingerprint)}`);
     for (const w of c.decode.walletChecks) {

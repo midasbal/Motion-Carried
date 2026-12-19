@@ -132,6 +132,7 @@ await step(
       )
       .join("; ");
   },
+  { retry: "read-only" },
 );
 const idOf = (name: string): number => (rules.find((r) => r.name === name) as RuleView).id;
 const govId = idOf("governance");
@@ -205,26 +206,31 @@ await refusal(
   "bypass: transfers declared under the batch rule are refused",
   () => attemptBatch(batchRuleIds(batchId, batchId, 8)),
   /No selected rule accepts this call/,
+  { retry: "read-only" },
 );
 await refusal(
   "bypass: transfers declared under the governance rule are refused",
   () => attemptBatch(batchRuleIds(batchId, govId, 8)),
   /No selected rule accepts this call/,
+  { retry: "read-only" },
 );
 await refusal(
   "bypass: transfers declared under a nonexistent rule id are refused",
   () => attemptBatch(batchRuleIds(batchId, 99, 8)),
   /does not exist/,
+  { retry: "read-only" },
 );
 await refusal(
   "bypass: the removed Default rule (id 0) is gone",
   () => attemptBatch(batchRuleIds(0, 0, 8)),
   /does not exist/,
+  { retry: "read-only" },
 );
 await refusal(
   "bypass: the whole batch declared under the payout rule is refused",
   () => attemptBatch(batchRuleIds(payoutId, payoutId, 8)),
   /No selected rule accepts this call/,
+  { retry: "read-only" },
 );
 await refusal(
   "a single transfer under the governance rule is refused",
@@ -241,11 +247,13 @@ await refusal(
     });
   },
   /No selected rule accepts this call/,
+  { retry: "read-only" },
 );
 await refusal(
   "a batch over the spending limit is refused (8 x 30 XLM against 120 XLM left)",
   () => attemptBatch(batchRuleIds(batchId, payoutId, 8), 30n * XLM),
   /spending limit/,
+  { retry: "read-only" },
 );
 
 await step(

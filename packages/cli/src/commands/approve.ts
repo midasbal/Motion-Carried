@@ -16,11 +16,13 @@ import {
   loadClassicAccount,
   memberKeysToSign,
   memberWeight,
+  nextChunk,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseSignatureFile,
   planClassicMember,
   type RevalidationState,
+  revalidateProposal,
   type SmartProposal,
   signClassic,
   signDelegated,
@@ -245,19 +247,89 @@ export const approve: Command = {
     const after = await client.postApprovals(p.id, session);
     const q = after.proposal;
     const approvers = new Set(q.approvals.map((a) => a.signer)).size;
+    const standing = await standingAfter(ctx, q);
     emit(
       ctx,
-      `Approved. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved.`,
+      `Approved. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved. ${standingLine(standing)}`,
       {
         id: q.id,
         signer: session.signer,
         status: q.status,
         approvers,
+        ...standing,
       },
     );
     return 0;
   },
 };
+
+/** Whether the next chunk to run can run now, from the same revalidation `carried inspect` shows. */
+export interface NextChunkStanding {
+  readonly nextChunkReady: boolean;
+  /** 1-based number of the next chunk to run, or null when every chunk has run. */
+  readonly next: number | null;
+  /** Why not, in a sentence; absent when it can run. */
+  readonly why?: string;
+}
+
+export function nextChunkStanding(
+  p: Proposal,
+  state: RevalidationState | undefined,
+): NextChunkStanding {
+  const open = p.chunks.find((c) => c.state !== "executed");
+  if (!open) return { nextChunkReady: false, next: null, why: "every chunk has already run" };
+  const next = open.index + 1;
+  if (!nextChunk(p)) {
+    return {
+      nextChunkReady: false,
+      next,
+      why: `chunk ${next} was sent and is not settled yet: carried execute settles it from the chain`,
+    };
+  }
+  if (!state) {
+    return {
+      nextChunkReady: false,
+      next,
+      why: "the treasury could not be read from the chain, so this is not known",
+    };
+  }
+  const rv = revalidateProposal(p, state);
+  const c = rv.chunks[open.index];
+  const blocks = [...(c?.findings ?? []), ...rv.findings].filter((f) => f.severity === "block");
+  if (blocks.length > 0) {
+    return {
+      nextChunkReady: false,
+      next,
+      why: [...new Set(blocks.map((f) => f.message))].join(" "),
+    };
+  }
+  const unmet = (c?.rules ?? []).filter((r) => !r.met);
+  if (unmet.length > 0) {
+    return {
+      nextChunkReady: false,
+      next,
+      why: unmet
+        .map((r) => `${r.label} has ${r.counted} of ${r.required ?? "?"} approvals that count`)
+        .join("; "),
+    };
+  }
+  if (!c || c.waitingForEarlier) {
+    return { nextChunkReady: false, next, why: "an earlier chunk has to run first" };
+  }
+  return { nextChunkReady: true, next };
+}
+
+/** The standing after an approval, read from the chain now; a failed read is a "not known", never an error. */
+async function standingAfter(ctx: Ctx, q: Proposal): Promise<NextChunkStanding> {
+  return nextChunkStanding(q, ctx.offline ? undefined : await stateOf(ctx, q));
+}
+
+const standingLine = (n: NextChunkStanding): string =>
+  n.next === null
+    ? "Every chunk has run."
+    : n.nextChunkReady
+      ? `Chunk ${n.next} can run now: carried execute runs it.`
+      : `Chunk ${n.next} cannot run yet: ${n.why}.`;
 
 /** Signatures made in a wallet or Lab on the proposal's classic transactions, taken in and posted. */
 async function postSignedXdrs(
@@ -297,15 +369,17 @@ async function postSignedXdrs(
   for (const s of found.sessions) after = await client.postApprovals(p.id, s);
   const q = after.proposal;
   const approvers = new Set(q.approvals.map((a) => a.signer)).size;
+  const standing = await standingAfter(ctx, q);
   emit(
     ctx,
-    `Took in ${found.sessions.length} approval${found.sessions.length === 1 ? "" : "s"} from signed transactions. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved.`,
+    `Took in ${found.sessions.length} approval${found.sessions.length === 1 ? "" : "s"} from signed transactions. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved. ${standingLine(standing)}`,
     {
       id: q.id,
       signers: found.sessions.map((x) => x.signer),
       partial: found.partial,
       status: q.status,
       approvers,
+      ...standing,
     },
   );
   return 0;

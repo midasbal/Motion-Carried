@@ -6,7 +6,15 @@ import { createClassicProposal } from "../proposals/create.js";
 import { verifyProposal } from "../proposals/model.js";
 import { classifyClassicSubmitError } from "../proposals/run.js";
 import { describeClassic } from "./decode.js";
-import { chooseBaseFee, parseBaseFee } from "./fee.js";
+import {
+  chooseInnerFee,
+  chooseMarketFee,
+  describeFee,
+  INNER_FEE_CAP,
+  MARKET_FEE_CAP,
+  parseBaseFee,
+  stroopsAsXlm,
+} from "./fee.js";
 import { adoptClassicXdr, IntakeRefused } from "./intake.js";
 import { buildClassicProposal, parseClassicProposal } from "./proposal.js";
 import type { ClassicAccountInfo } from "./threshold.js";
@@ -121,22 +129,52 @@ test("L11: adopting a transaction caps how far away its expiry may be", () => {
   );
 });
 
-test("L3: the fee comes from the network's recent fees with a margin, and an explicit fee wins", async () => {
-  const stats = (p90: string) => ({ feeStats: async () => ({ fee_charged: { p90 } }) }) as never;
-  assert.equal((await chooseBaseFee(stats("100"))).baseFee, "200");
-  assert.equal((await chooseBaseFee(stats("5000"))).baseFee, "10000");
-  assert.equal((await chooseBaseFee(stats("1"))).baseFee, "100", "never below the minimum");
-  assert.equal((await chooseBaseFee(stats("9999999999"))).baseFee, "1000000", "capped");
-  const down = await chooseBaseFee({
+test("L3: the proposal's fee is the network's median with a low cap, the market fee is 1.5 times the 90th percentile, and an explicit fee wins", async () => {
+  const stats = (p50: string, p90 = "100") =>
+    ({ feeStats: async () => ({ fee_charged: { p50, p90 } }) }) as never;
+  assert.equal((await chooseInnerFee(stats("100"))).baseFee, "100");
+  assert.equal((await chooseInnerFee(stats("350"))).baseFee, "350");
+  assert.equal((await chooseInnerFee(stats("1"))).baseFee, "100", "never below the minimum");
+  assert.equal(
+    (await chooseInnerFee(stats("9999999999"))).baseFee,
+    String(INNER_FEE_CAP),
+    "a low cap",
+  );
+  assert.ok(INNER_FEE_CAP <= 10_000);
+  assert.match((await chooseInnerFee(stats("350"))).basis, /median/);
+  const down = {
     feeStats: async () => {
       throw new Error("down");
     },
-  } as never);
-  assert.equal(down.baseFee, "100");
-  assert.match(down.basis, /could not be read/);
-  assert.equal((await chooseBaseFee(stats("100"), "350")).baseFee, "350");
+  } as never;
+  const inner = await chooseInnerFee(down);
+  assert.equal(inner.baseFee, "100");
+  assert.match(inner.basis, /could not be read/);
+  assert.equal((await chooseInnerFee(stats("100"), "350")).baseFee, "350");
+  assert.equal((await chooseMarketFee(stats("100", "100"))).baseFee, "150");
+  assert.equal((await chooseMarketFee(stats("1", "5000"))).baseFee, "7500");
+  assert.equal((await chooseMarketFee(stats("1", "1"))).baseFee, "100", "never below the minimum");
+  assert.equal(
+    (await chooseMarketFee(stats("1", "9999999999"))).baseFee,
+    String(MARKET_FEE_CAP),
+    "capped",
+  );
+  assert.equal((await chooseMarketFee(down)).baseFee, "100");
+  assert.equal((await chooseMarketFee(stats("1", "100"), "900")).baseFee, "900");
   assert.throws(() => parseBaseFee("12.5"), /whole number/);
   assert.throws(() => parseBaseFee("50"), /between 100/);
+  assert.throws(() => parseBaseFee("2000000"), /between 100/);
+});
+
+test("L3: the fee line says the likely cost and who pays, and never a maximum", () => {
+  const text = describeFee(200n, 1);
+  assert.match(text, /about 0\.00002 XLM/);
+  assert.match(text, /200 stroops per operation, 1 operation\)/);
+  assert.match(text, /treasury pays nothing/);
+  assert.match(text, /fee-bump/);
+  assert.doesNotMatch(text, /at most|maximum|1000000|1,000,000/i);
+  assert.equal(stroopsAsXlm(10_000_000n), "1");
+  assert.equal(stroopsAsXlm(123n), "0.0000123");
 });
 
 test("L4: a transaction that landed and failed is told apart from one the network refused, and from no answer", () => {

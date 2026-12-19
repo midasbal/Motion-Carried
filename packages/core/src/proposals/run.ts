@@ -11,7 +11,7 @@ import { nonceConsumed } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
 import type { PolicyDirectory } from "../accounts/rules.js";
 import { toHex } from "../bytes.js";
-import { chooseBaseFee } from "../classic/fee.js";
+import { chooseMarketFee } from "../classic/fee.js";
 import {
   type ClassicSignature,
   feeBump,
@@ -328,9 +328,13 @@ export async function reconcileSmartChunk(
 export interface ClassicRunParams {
   readonly horizon: Horizon.Server;
   readonly network: NetworkConfig;
-  /** Optional separate fee payer; its key signs only the fee wrapper. */
+  /**
+   * The key that pays the fee: the signed transaction is sent inside a fee-bump this key signs (and
+   * nothing else). Without it the transaction is sent as it is signed and the treasury pays its own
+   * inner fee, the one the signers approved.
+   */
   readonly feePayer?: Keypair;
-  /** Stroops per operation the fee wrapper offers. Without it the network's recent fees decide (see chooseBaseFee). */
+  /** Stroops per operation the fee-bump offers. Without it the network's recent fees decide (see chooseMarketFee). */
   readonly baseFee?: string;
 }
 
@@ -374,9 +378,9 @@ export async function executeNextClassicChunk(
   const tx = mergeClassicSignatures(signable, needed);
   let toSend: Transaction | FeeBumpTransaction = tx;
   if (run.feePayer) {
-    // The wrapper pays the fee at today's rate and never below what the inner transaction already offers.
+    // The wrapper pays the fee at today's market rate and never below what the inner transaction already offers.
     const innerRate = Math.ceil(Number(tx.fee) / Math.max(1, tx.operations.length));
-    const chosen = await chooseBaseFee(run.horizon, run.baseFee);
+    const chosen = await chooseMarketFee(run.horizon, run.baseFee);
     toSend = feeBump(
       tx,
       run.feePayer,

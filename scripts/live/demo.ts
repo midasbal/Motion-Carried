@@ -5,7 +5,15 @@ import { fileURLToPath } from "node:url";
 import { newFundedKeypair } from "@motion-carried/core";
 import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
 import { planCount, planFor, planTotal } from "./plan.js";
-import { faucetCallsAfterPrefund, mode, network, prefund, ScriptEnded } from "./support.js";
+import { storyHeader } from "./story-plan.js";
+import {
+  directFaucetCalls,
+  faucetCallsAfterPrefund,
+  mode,
+  network,
+  prefund,
+  ScriptEnded,
+} from "./support.js";
 
 /**
  * `npm run demo`: every live check in this repository as one run on the Stellar test network, from
@@ -20,14 +28,17 @@ import { faucetCallsAfterPrefund, mode, network, prefund, ScriptEnded } from "./
  * --only or --from, which makes a fresh root. The printed root address shows what was left.
  *
  * Options: --list, --only a,b (just these sets), --from NAME (this set and every one after it).
+ * The set `story` (one treasury from creation to audit pack, the core of the product in a few
+ * minutes) runs only when named, alone: `npm run demo -- --only story`.
  */
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 
 interface SetSpec {
   readonly name: string;
   readonly title: string;
-  /** Needs a built Rust contract or a browser the run does not assume. */
   readonly module: string;
+  /** Runs only when named with --only, and alone (its claims are the other sets' own claims). */
+  readonly standalone?: boolean;
 }
 
 const SETS: readonly SetSpec[] = [
@@ -45,6 +56,15 @@ const SETS: readonly SetSpec[] = [
   { name: "payouts", title: "payout composer and preflight", module: "./payouts.js" },
   { name: "books", title: "books and audit packs", module: "./books.js" },
   { name: "artifacts", title: "contract artifacts", module: "./artifacts.js" },
+  { name: "govern", title: "create and govern", module: "./govern.js" },
+  { name: "xrayfix", title: "X-ray fixes", module: "./xray-fix.js" },
+  { name: "mainnet", title: "mainnet, read only", module: "./mainnet.js" },
+  {
+    name: "story",
+    title: "the story: create, refuse, pay, verify, prove",
+    module: "./story.js",
+    standalone: true,
+  },
 ];
 
 function arg(name: string): string | undefined {
@@ -53,7 +73,12 @@ function arg(name: string): string | undefined {
 }
 
 if (process.argv.includes("--list")) {
-  console.log(SETS.map((s) => `${s.name.padEnd(18)} ${s.title}`).join("\n"));
+  console.log(
+    SETS.map(
+      (s) =>
+        `${s.name.padEnd(18)} ${s.title}${s.standalone ? ` (only with --only ${s.name})` : ""}`,
+    ).join("\n"),
+  );
   process.exit(0);
 }
 const only = arg("only")?.split(",");
@@ -70,7 +95,11 @@ if (from && startAt < 0) {
   console.error(`No set named ${from}. The sets are: ${SETS.map((s) => s.name).join(", ")}.`);
   process.exit(2);
 }
-const chosen = SETS.slice(startAt).filter((s) => !only || only.includes(s.name));
+if (only?.includes("story") && only.length > 1) {
+  console.error("The story set runs alone, with one treasury of its own. Use --only story.");
+  process.exit(2);
+}
+const chosen = SETS.slice(startAt).filter((s) => (only ? only.includes(s.name) : !s.standalone));
 if (chosen.length === 0) {
   console.error("Nothing to run. Run with --list.");
   process.exit(2);
@@ -122,6 +151,7 @@ console.log(
   `Created ${funding.created} of ${funding.wanted} accounts from the root in ${funding.hashes.length} transaction${funding.hashes.length === 1 ? "" : "s"}: ${funding.hashes.join(", ") || "none"}`,
 );
 
+const claimsStarted = Date.now();
 for (const s of chosen) {
   const t0 = Date.now();
   beginSet(s.name);
@@ -141,16 +171,35 @@ for (const s of chosen) {
   }
   console.log(`--- ${s.name} took ${Math.round((Date.now() - t0) / 1000)} s`);
 }
+const claimsEnded = Date.now();
 
 const fallbacks = faucetCallsAfterPrefund();
 const all = claimResults();
+const direct = directFaucetCalls();
+const story = chosen.some((s) => s.name === "story");
 const code = report(all, {
-  title: `Motion Carried: ${all.length} claims on the Stellar ${network.name}`,
+  title: story
+    ? `Motion Carried, the story: ${all.length} claims on the Stellar ${network.name}`
+    : `Motion Carried: ${all.length} claims on the Stellar ${network.name}`,
   slow: 8,
   setups: setupResults(),
+  ...(story
+    ? {
+        header: storyHeader({
+          seconds: (claimsEnded - started) / 1000,
+          prefundSeconds: (claimsStarted - started) / 1000,
+          faucet: { fallbacks, direct },
+          rustBuilt: existsSync(join(repo, "contracts", "target", "release", "digest-check")),
+        }),
+      }
+    : {}),
 });
 const secs = Math.round((Date.now() - started) / 1000);
+const faucetParts = [
+  ...(direct ? [`${direct} for \`carried key new --fund\``] : []),
+  ...(fallbacks ? [`${fallbacks} more because a set needed more accounts than planned`] : []),
+];
 console.log(
-  `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: 1 for the root${fallbacks ? ` and ${fallbacks} more because a set needed more accounts than planned` : ""}.`,
+  `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${1 + fallbacks + direct}, 1 for the root${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
 );
 process.exit(code);

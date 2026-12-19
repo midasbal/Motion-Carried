@@ -68,6 +68,12 @@ export interface PreflightInput {
   readonly createsAccounts?: ReadonlySet<string>;
   /** "Line" for a file, "Payee" for command-line entries. */
   readonly label?: string;
+  /**
+   * Classic only: the fee in stroops the treasury itself would pay for these payments, the one the
+   * proposal's transactions carry (0 when someone else's fee-bump pays at execution). Without it the
+   * network minimum for each line is assumed.
+   */
+  readonly treasuryFee?: bigint;
   readonly known?: readonly KnownPayee[];
   /** Addresses that sent this treasury only dust (from its books), never paid by it: not a safe payee. */
   readonly dustSenders?: readonly DustSenderInput[];
@@ -603,7 +609,7 @@ function classicTreasuryFindings(
       ),
     ];
   }
-  const fee = 100n * BigInt(input.lines.length);
+  const fee = input.treasuryFee ?? 100n * BigInt(input.lines.length);
   const reserve =
     BigInt(2 + acct.numSubEntries + acct.numSponsoring - acct.numSponsored) * BASE_RESERVE;
   const spendable = acct.balance - reserve - acct.sellingLiabilities - fee;
@@ -614,7 +620,7 @@ function classicTreasuryFindings(
         f(
           "fail",
           "treasury-short",
-          `The treasury can spend ${xlm(spendable < 0n ? 0n : spendable)} (balance ${xlm(acct.balance)}, minus its reserve of ${xlm(reserve)}, offers selling ${xlm(acct.sellingLiabilities)} and fees of ${xlm(fee)}) but this pays ${xlm(nativeTotal)} (seen: op_underfunded, and the whole transaction fails).`,
+          `The treasury can spend ${xlm(spendable < 0n ? 0n : spendable)} (balance ${xlm(acct.balance)}, minus its reserve of ${xlm(reserve)}, offers selling ${xlm(acct.sellingLiabilities)}${fee > 0n ? ` and fees of ${xlm(fee)}` : ""}) but this pays ${xlm(nativeTotal)} (seen: op_underfunded, and the whole transaction fails).`,
         ),
       );
     } else {
@@ -622,7 +628,7 @@ function classicTreasuryFindings(
         f(
           "info",
           "treasury-ok",
-          `The treasury can spend ${xlm(spendable)} after its reserve and fees; this pays ${xlm(nativeTotal)}.`,
+          `The treasury can spend ${xlm(spendable)} after its reserve${fee > 0n ? ` and its fee of ${xlm(fee)}` : ""}; this pays ${xlm(nativeTotal)}.`,
         ),
       );
     }

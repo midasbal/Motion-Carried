@@ -144,11 +144,18 @@ export const exitCode = (c: Counts, setupFailures = 0): number =>
 /** The one table. Returns the exit status: 0 when nothing failed. */
 export function report(
   all: readonly ClaimResult[],
-  opts: { title: string; slow?: number; setups?: readonly SetupResult[] },
+  opts: {
+    title: string;
+    slow?: number;
+    setups?: readonly SetupResult[];
+    /** Lines printed under the title, before the table (the story run states its time, faucet calls and requirements here). */
+    header?: readonly string[];
+  },
 ): number {
   const counts = countStatuses(all);
   const badSetups = (opts.setups ?? []).filter((s) => !s.ok);
   const lines: string[] = ["", `${opts.title}`, "=".repeat(Math.max(opts.title.length, 20))];
+  if (opts.header && opts.header.length > 0) lines.push(...opts.header, "");
   for (const r of all) {
     const e = r.evidence;
     lines.push(`${r.status.padEnd(8)}  ${r.id.padEnd(14)} ${r.sentence}`);
