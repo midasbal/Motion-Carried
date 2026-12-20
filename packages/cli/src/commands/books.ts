@@ -8,6 +8,7 @@ import {
   signMessage,
   statementCsv,
   TESTNET_CONTRACTS,
+  verificationSummary,
   verifyAuditPack,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -18,6 +19,7 @@ import {
   bundlesOf,
   checkpointFromChain,
   loadBooks,
+  refuseOffline,
   treasuryAddress,
 } from "../books.js";
 import { writeOutput } from "../files.js";
@@ -34,9 +36,10 @@ const LINES = {
 export const books: Command = {
   name: "books",
   summary: "A treasury's statement, proved against the chain: movements, balances, dust, approvers",
-  usage: "carried books <treasury> [--opening-file FILE] [--direct] [--rpc URL] [--all]",
+  usage:
+    "carried books <treasury> [--opening-file FILE] [--direct] [--rpc URL] [--timeout SECONDS] [--all]",
   description:
-    'Every movement of every asset the treasury holds, with a running balance, and a proof: the opening balance plus every movement must equal the balance the chain reports, at the same ledger. A treasury registered at its creation opens at zero; one registered later needs a stated checkpoint (--opening-file) and then proves only what happened after it. Small incoming transfers are shown as dust, never dropped and always counted. Each payment shows who approved it, read from the transaction itself, and which proposal it came from; a payment for which no proposal is found in the pool that was asked is marked "no proposal found" (it does not say who made it). The proof is recomputed on this computer; the pool only supplies the movements it stored. Whatever cannot be proved is said, with the exact ledgers or reason. Mainnet is read only and uses no pool: a classic account is read from Horizon in full; a smart account needs --rpc.',
+    'Every movement of every asset the treasury holds, with a running balance, and a proof: the opening balance plus every movement must equal the balance the chain reports, at the same ledger. A treasury registered at its creation opens at zero; one registered later needs a stated checkpoint (--opening-file) and then proves only what happened after it. Small incoming transfers are shown as dust, never dropped and always counted. Each payment shows who approved it, read from the transaction itself, and which proposal it came from; a payment for which no proposal is found in the pool that was asked is marked "no proposal found" (it does not say who made it). The proof is recomputed on this computer against the chain. The pool supplies the movements it stored, the ledgers it has read through and its gaps; what an opening at creation rests on is checked against the chain when it still can be, and is labelled as the pool\'s word when it cannot. Whatever cannot be proved is said, with the exact ledgers or reason. Mainnet is read only and uses no pool: a classic account is read from Horizon from its creation for as long as --timeout allows (it says how far it got when that is not enough); a smart account needs --rpc.',
   positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
   options: { ...BOOKS_OPTIONS, ...LINES },
   examples: [
@@ -131,7 +134,8 @@ export const booksCheckpoint: Command = {
 export const auditPack: Command = {
   name: "audit pack",
   summary: "One file for an auditor: statement, proposals with approvals, approvers, proof result",
-  usage: "carried audit pack <treasury> --out FILE [--opening-file FILE] [--direct] [--rpc URL]",
+  usage:
+    "carried audit pack <treasury> --out FILE [--opening-file FILE] [--direct] [--rpc URL] [--timeout SECONDS]",
   description:
     "Writes a single JSON file holding the statement and its proof, every proposal the payments came from in the same signed format as carried export (each re-verifies on its own), who approved each payment, and a plain list of what the pack cannot establish. A digest of the content shows later edits; it is not a signature. Anyone can re-check the file against the chain with carried audit verify.",
   positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
@@ -175,7 +179,7 @@ export const auditVerify: Command = {
     "Re-check an audit pack against the chain: what still holds, what can no longer be checked",
   usage: "carried audit verify <file> [--rpc URL] [--network testnet|mainnet]",
   description:
-    "Does not trust the pack's own results. It checks the file is internally consistent (its digest matches; that is not a signature), redoes every running balance, builds the statement again from the pack's own movements and compares every total, dust figure, proof result and verdict, verifies each proposal and approval inside it, reads the movements from the chain again, recovers the approvers again from the transactions, and checks that the balance on the chain now is the pack's closing balance plus whatever moved since. Each check is reported as holds, failed, or cannot-check with the reason (for example a smart treasury's movements older than the RPC's retention window). Exit status 0 only when nothing failed and at least one check against the chain held; 1 when something failed; 3 when nothing failed but nothing could be compared with the chain (for example no network): then the pack is neither confirmed nor refuted.",
+    "Does not trust the pack's own results. It checks the file is internally consistent (its digest matches; that is not a signature), redoes every running balance, builds the statement again from the pack's own movements and compares every total, dust figure, proof result and verdict, verifies each proposal and approval inside it, checks the opening (a classic account's first effect, a smart treasury's creation transaction read again from the chain; a stated opening is reported as CANNOT CHECK), reads the movements from the chain again, recovers the approvers again from the transactions and compares them with every payment line (an outgoing transaction with no approver record is CANNOT CHECK), checks that each payment's proposal is in the pack and executed that transaction, and checks that the balance on the chain now is the pack's closing balance plus whatever moved since. Each check is reported as holds, failed, or cannot-check with the reason (for example a smart treasury's movements older than the RPC's retention window). Exit status 0 only when nothing failed and at least one check against the chain held; 1 when something failed; 3 when nothing failed but nothing could be compared with the chain (for example no network): then the pack is neither confirmed nor refuted. The last line says how many checks could not be made.",
   positionals: [{ name: "file", help: "the audit pack" }],
   options: {
     rpc: {
@@ -186,6 +190,7 @@ export const auditVerify: Command = {
   },
   examples: ["carried audit verify audit.json"],
   async run(args, ctx) {
+    refuseOffline(ctx, "carried audit verify");
     const file = args.positionals[0];
     if (!file) throw new UsageError("Give the audit pack file.");
     let text: string;
@@ -230,11 +235,7 @@ export const auditVerify: Command = {
       "",
       ...result.checks.map((c) => `${mark[c.status]} ${c.text}`),
       "",
-      !result.ok
-        ? "Something failed: do not rely on this pack."
-        : result.checkedAgainstChain
-          ? "Nothing failed. Anything marked CANNOT CHECK is not covered by this check."
-          : "Nothing failed, but nothing could be compared with the chain, so this pack is neither confirmed nor refuted.",
+      verificationSummary(result),
       "",
       "What no pack can establish:",
       ...AUDIT_LIMITS.map((l) => `  ${l}`),
@@ -273,6 +274,7 @@ export const treasuryRegister: Command = {
     "carried treasury register CABC... --from-ledger 123456 --key alice",
   ],
   async run(args, ctx) {
+    refuseOffline(ctx, "carried treasury register");
     const address = treasuryAddress(args.positionals[0]);
     const from = args.options["from-ledger"] as number | undefined;
     const creationTx = args.options["creation-tx"] as string | undefined;

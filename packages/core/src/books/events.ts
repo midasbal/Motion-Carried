@@ -44,17 +44,11 @@ function amountOf(value: unknown): { amount: bigint; muxedId?: string } | undefi
   return undefined;
 }
 
-/** Whether an asset topic names an asset the Stellar Asset Contract of this network would carry. */
-function assetOfTopic(
-  topic: unknown,
-  contract: string,
-  passphrase: string,
-): { key: AssetKey; sac: boolean } | undefined {
+/** The asset an event's asset topic names, believed only when the emitting contract is that asset's own contract. */
+function assetOfTopic(topic: unknown, contract: string, passphrase: string): AssetKey | undefined {
   const text = asText(topic);
   if (text === undefined) return undefined;
-  const key: AssetKey = text === "native" ? "native" : text;
-  // A claimed asset is only believed when the emitting contract is that asset's own contract.
-  return sacContractOf(key, passphrase) === contract ? { key, sac: true } : undefined;
+  return sacContractOf(text, passphrase) === contract ? text : undefined;
 }
 
 const toSeconds = (iso: string): number => Math.floor(Date.parse(iso) / 1000);
@@ -85,60 +79,60 @@ export function movementsOfEvent(ev: RpcEvent, treasury: string, passphrase: str
     closedAt: toSeconds(ev.ledgerClosedAt),
     txHash: ev.txHash,
   };
-  const fromAsset = (idx: number): { key: AssetKey; token?: string } => {
-    const a = assetOfTopic(topics[idx], ev.contractId, passphrase);
-    return a ? { key: a.key } : { key: `contract:${ev.contractId}`, token: ev.contractId };
-  };
+  // Addresses come first and the asset, when the event names one, comes last. Reading the asset from
+  // the end keeps the old Stellar Asset Contract shape (an admin address before the recipient) right too.
+  const rest = topics.slice(1);
+  const tail = rest[rest.length - 1];
+  const assetTopic = rest.length > 0 && !isAddress(tail) ? rest.pop() : undefined;
+  const asset = ((): { key: AssetKey; token?: string } => {
+    const named = assetOfTopic(assetTopic, ev.contractId, passphrase);
+    return named ? { key: named } : { key: `contract:${ev.contractId}`, token: ev.contractId };
+  })();
   const make = (
-    suffix: string,
-    asset: { key: AssetKey; token?: string },
     delta: bigint,
     kind: MovementKind,
     counterparty?: string,
+    key: { key: AssetKey; token?: string } = asset,
   ): Movement => ({
     ...base,
-    id: `${ev.id}${suffix}`,
-    asset: asset.key,
+    id: ev.id,
+    asset: key.key,
     delta,
     kind,
     ...(counterparty ? { counterparty } : {}),
     ...(amt.muxedId && delta > 0n ? { muxedId: amt.muxedId } : {}),
-    ...(asset.token ? { token: asset.token } : { token: ev.contractId }),
+    ...(key.token ? { token: key.token } : { token: ev.contractId }),
   });
-  const out: Movement[] = [];
-  const a1 = topics[1];
-  const a2 = topics[2];
+  const first = rest[0];
+  const last = rest[rest.length - 1];
   switch (name) {
     case "transfer": {
-      if (!isAddress(a1) || !isAddress(a2)) return [];
-      const asset = fromAsset(3);
-      if (a1 === treasury && a2 === treasury) return [];
-      if (a1 === treasury) out.push(make("", asset, -amt.amount, "transfer", a2));
-      else if (a2 === treasury) out.push(make("", asset, amt.amount, "transfer", a1));
-      return out;
+      const [from, to] = rest;
+      if (!isAddress(from) || !isAddress(to) || from === to) return [];
+      if (from === treasury) return [make(-amt.amount, "transfer", to)];
+      if (to === treasury) return [make(amt.amount, "transfer", from)];
+      return [];
     }
     case "mint": {
-      // Stellar Asset Contract: [mint, to, asset]. Plain token: [mint, to] or [mint, admin, to].
-      const to = topics.length >= 3 && isAddress(a2) && !asText(a2)?.includes(":") ? a2 : a1;
-      if (!isAddress(to) || to !== treasury) return [];
-      const asset = fromAsset(2);
-      return [make("", asset, amt.amount, "mint")];
+      // [mint, to] or [mint, admin, to], and a Stellar Asset Contract adds the asset after them.
+      if (!isAddress(last) || last !== treasury) return [];
+      return [make(amt.amount, "mint")];
     }
     case "burn": {
-      if (!isAddress(a1) || a1 !== treasury) return [];
-      return [make("", fromAsset(2), -amt.amount, "burn")];
+      if (!isAddress(first) || first !== treasury) return [];
+      return [make(-amt.amount, "burn")];
     }
     case "clawback": {
-      const from = topics.length >= 3 && isAddress(a2) ? a2 : a1;
-      if (!isAddress(from) || from !== treasury) return [];
-      return [make("", fromAsset(2), -amt.amount, "clawback")];
+      // [clawback, admin, from, asset] or [clawback, from, asset]: the account clawed back from is the last address.
+      if (!isAddress(last) || last !== treasury) return [];
+      return [make(-amt.amount, "clawback")];
     }
     case "fee": {
       // [fee, payer] from the native contract; a negative amount is a refund.
-      if (!isAddress(a1) || a1 !== treasury) return [];
+      if (!isAddress(first) || first !== treasury) return [];
       const native = sacContractOf("native", passphrase);
       if (native !== ev.contractId) return [];
-      return [make("", { key: "native" }, -amt.amount, "fee")];
+      return [make(-amt.amount, "fee", undefined, { key: "native" })];
     }
     default:
       return [];

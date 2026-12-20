@@ -14,6 +14,7 @@ import {
   memberKeysToSign,
   memberWeight,
   NEW_BATCH_CONTRACT,
+  ownEntryEstimate,
   PERIOD_DAY_LEDGERS,
   PERIOD_WEEK_LEDGERS,
   type PlanSigner,
@@ -338,4 +339,69 @@ test("the paying account's spendable balance and the refusal before anything is 
   assert.match(fundsProblem(cost, 5_000_000n) ?? "", /Nothing was sent/);
   assert.equal(fundsProblem(cost, cost.total), undefined);
   assert.equal(spendableStroops({ ...account, balances: [] }), 0n);
+});
+
+// ------------------------------------------------------------------ rent at creation
+
+test("the extension is the last step, says its days and what it leaves out, and its days are part of the plan code", () => {
+  const plan = buildCreatePlan(input({ governanceThreshold: 2, extendDays: 90 }));
+  const last = plan.steps[plan.steps.length - 1];
+  assert.equal(last?.id, "extend");
+  assert.match(
+    last?.text ?? "",
+    /to 90 days; the shared policy, verifier and token contracts are not paid for/,
+  );
+  assert.match(planBody(plan), /to 90 days/);
+  // What the confirmation code covers: the horizon the person agreed to.
+  const sixty = buildCreatePlan(input({ governanceThreshold: 2, extendDays: 60 }));
+  const none = buildCreatePlan(input({ governanceThreshold: 2 }));
+  assert.notEqual(plan.token, sixty.token);
+  assert.notEqual(plan.token, none.token);
+  assert.equal(
+    none.steps.some((s) => s.id === "extend"),
+    false,
+  );
+  // A deployed batch contract is the treasury's own and is named.
+  const withBatch = buildCreatePlan(input({ extendDays: 90, batch: { kind: "deploy" } }));
+  assert.match(withBatch.steps.at(-1)?.text ?? "", /the account, the new batch contract/);
+});
+
+test("a rent horizon that is not a number of days above zero is refused before anything is built", () => {
+  for (const extendDays of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildCreatePlan(input({ extendDays })),
+      (e: unknown) =>
+        e instanceof CreateRefused &&
+        e.problems.some((p) => /rent horizon must be a number of days/.test(p)),
+    );
+  }
+});
+
+test("the cost counts the extension from the entries the plan writes and the days it adds, and says it is an estimate", () => {
+  const plan = buildCreatePlan(input({ governanceThreshold: 2, extendDays: 90 }));
+  const base = estimateCreateCost(buildCreatePlan(input({ governanceThreshold: 2 })), {
+    deploy: 1_000_000n,
+  });
+  const cost = estimateCreateCost(plan, { deploy: 1_000_000n });
+  const line = cost.lines.find((l) => /extend the treasury's own entries to 90 days/.test(l.text));
+  const entries = ownEntryEstimate(plan);
+  assert.equal(line?.simulated, false);
+  assert.equal(
+    line?.stroops,
+    SETUP_FEE_ESTIMATES.extendFixed + entries * 83n * SETUP_FEE_ESTIMATES.extendPerEntryPerDay,
+  );
+  assert.equal(cost.total - base.total, line?.stroops);
+  // account + 2 rules + 3 signers + 2 per installed policy
+  const installs = plan.rules.reduce((n, r) => n + r.policies.length, 0);
+  assert.equal(entries, BigInt(1 + plan.rules.length + 3 + 2 * installs));
+  // A handover leaves the bootstrap rule's three entries in place; a deployed batch contract is one more.
+  const handover = buildCreatePlan(
+    input({ signers: [edKey(1), edKey(2), edKey(3)], extendDays: 90 }),
+  );
+  assert.ok(ownEntryEstimate(handover) > 0n);
+  const batch = buildCreatePlan(
+    input({ governanceThreshold: 2, extendDays: 90, batch: { kind: "deploy" } }),
+  );
+  const batchInstalls = batch.rules.reduce((n, r) => n + r.policies.length, 0);
+  assert.equal(ownEntryEstimate(batch), BigInt(1 + batch.rules.length + 3 + 2 * batchInstalls + 1));
 });

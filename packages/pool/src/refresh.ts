@@ -25,8 +25,10 @@ const firstOpenChunk = (p: Proposal): ChunkRecord | undefined =>
  * Revalidating first could judge a classic proposal invalid because its sequence number moved
  * when the payment itself was what moved it.
  *
- * Only a network that cannot be read is tolerated (the stored answer is served and nothing
- * changes). Any other failure is a fault in the pool and surfaces.
+ * A treasury that cannot be read right now (the network is down, the account is gone, its entries
+ * are archived) leaves the stored answer as it was: reading must not fail because the chain
+ * could not be asked, and nothing is changed from a guess. Any other failure is a fault in the pool
+ * and surfaces.
  */
 export async function refresh(
   ctx: PoolContext,
@@ -34,12 +36,10 @@ export async function refresh(
   force = false,
 ): Promise<StoredProposal> {
   const p0 = s0.proposal;
+  if (!force && !needsRefresh(ctx, s0)) return s0;
   if (!OPEN_STATUSES.includes(p0.status)) return s0;
   const t = ctx.now();
-  if (!force && t - (ctx.refreshed.get(p0.id) ?? 0) < ctx.lim.refreshSeconds) return s0;
   ctx.refreshed.set(p0.id, t);
-  if (ctx.refreshed.size > 5000)
-    for (const [k, v] of ctx.refreshed) if (t - v > 3600) ctx.refreshed.delete(k);
   let info: EventInfo = {};
   try {
     return await mutate(
@@ -56,12 +56,15 @@ export async function refresh(
       () => info,
     );
   } catch (e) {
-    if (e instanceof PoolError && e.code === "chain_unavailable") return s0;
     if (e instanceof StoreConflict) return s0;
-    if (e instanceof PoolError && e.code === "wrong_state") return s0;
+    if (e instanceof PoolError && UNREADABLE.has(e.code)) return s0;
     throw e;
   }
 }
+
+/** Whether a read of this proposal would go to the chain: it is open and was not checked a few seconds ago. */
+export const needsRefresh = (ctx: PoolContext, s: StoredProposal): boolean =>
+  OPEN_STATUSES.includes(s.proposal.status) && !ctx.refreshed.fresh(s.proposal.id);
 
 /** Find out from the chain what has happened to chunks nobody told the pool about. */
 async function discover(ctx: PoolContext, p0: Proposal, t: number): Promise<Proposal> {
@@ -98,8 +101,8 @@ async function discover(ctx: PoolContext, p0: Proposal, t: number): Promise<Prop
   return p;
 }
 
-/** How often the pool searches the chain for a consumed chunk's transaction, per chunk, in seconds. */
-const LOCATE_EVERY = 60;
+/** The answers of a chain read that mean "the treasury cannot be read now", or that the proposal was just changed by another writer. */
+const UNREADABLE: ReadonlySet<string> = new Set(["chain_unavailable", "not_found", "wrong_state"]);
 
 /**
  * A consumed chunk has no hash until someone says one. The pool looks for it itself, so a
@@ -111,10 +114,8 @@ async function locate(ctx: PoolContext, p: Proposal, index: number, t: number): 
   const chunk = p.chunks[index];
   if (!chunk) return p;
   const key = `${p.id}:${index}`;
-  if (t - (ctx.located.get(key) ?? 0) < LOCATE_EVERY) return p;
+  if (ctx.located.fresh(key)) return p;
   ctx.located.set(key, t);
-  if (ctx.located.size > 5000)
-    for (const [k, v] of ctx.located) if (t - v > 3600) ctx.located.delete(k);
   try {
     const hash = await ctx.chain.findExecution(chunk);
     if (!hash) return p;

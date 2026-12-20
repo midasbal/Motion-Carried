@@ -21,7 +21,8 @@ import {
   verifyApproval,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { THRESHOLD_REFUSED } from "./checks.js";
+import { roundTrip, THRESHOLD_REFUSED } from "./checks.js";
+import { submitClassic } from "./submit.js";
 import {
   explorer,
   finish,
@@ -33,7 +34,6 @@ import {
   server,
   setup,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
 
@@ -43,7 +43,6 @@ import {
  * one key of a 2-of-3 is refused and two keys are accepted on chain.
  */
 const horizon = createHorizon(network);
-const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** A classic account with master weight 0, three signers of weight 1 and the given thresholds. */
 async function classicAccount(

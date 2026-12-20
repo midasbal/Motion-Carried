@@ -1,4 +1,5 @@
 import { LEDGERS_PER_DAY } from "../accounts/template.js";
+import type { TokenCheck } from "./dependencies.js";
 import type { ExtendPlan } from "./extend.js";
 import { type ClassicHealth, type ContractHealth, dateOfLedger, stroopsText } from "./health.js";
 import type { PricedTx } from "./price.js";
@@ -60,6 +61,11 @@ export function renderPrices(h: ContractHealth): string[] {
   return out;
 }
 
+function tokenState(t: TokenCheck): string {
+  if (t.held === undefined) return "could not be read (see the notes)";
+  return t.held ? "balance entry is in the list above" : "none held, so no balance entry";
+}
+
 const KIND_WORD = {
   "contract-instance": "instance",
   "contract-code": "code",
@@ -71,7 +77,7 @@ function entryLine(e: EntryHealth, h: ContractHealth): string {
   const ends =
     e.liveUntil === undefined
       ? ""
-      : `  ends ${dateOfLedger(e.liveUntil, { ledger: h.ledger, ms: h.readAt, ledgerSeconds: 5 })}`;
+      : `  ends ${dateOfLedger(e.liveUntil, { ledger: h.ledger, ms: h.readAt, ledgerSeconds: h.ledgerSeconds })}`;
   const left =
     e.daysLeft === undefined
       ? "-"
@@ -94,6 +100,11 @@ export function renderHealth(h: ContractHealth): string {
     ...h.entries.map((e) => entryLine(e, h)),
   ];
   if (h.smart) {
+    l.push("", "Balance entries (the treasury's holding in each token, which has its own rent):");
+    for (const t of h.tokens) l.push(`  ${t.label.padEnd(34)} ${tokenState(t)}`);
+    l.push(
+      "  A token not listed here was not checked: name it with --token ASSET (a contract address or CODE:ISSUER), or add what the pool's books show with --pool-tokens.",
+    );
     l.push("", "Rule expiries:");
     if (h.ruleExpiries.length === 0)
       l.push("  No rule has ended or ends within its governance warning window.");

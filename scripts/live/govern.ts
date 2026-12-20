@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   TESTNET_CONTRACTS as C,
   createHorizon,
@@ -12,20 +9,35 @@ import {
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
-import { carried, carriedOk, carriedRefused, type Json, type Run } from "./carried-driver.js";
-import { startPool, stopPools } from "./localpool.js";
 import {
+  carried,
+  carriedOk,
+  carriedRefused,
+  type Json,
+  keystoreAs,
+  LIVE_PASSPHRASE,
+  type Run,
+  text,
+  txsOf,
+} from "./carried-driver.js";
+import { shortId } from "./checks.js";
+import { startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
+import {
+  allOnChain,
   createAccounts,
   explorer,
   finish,
   funded,
+  links,
   network,
   noteFaucetCall,
   sendNative,
   server,
   setup,
   step,
-  submitClassic,
+  waitForLedgerPast,
   XLM,
 } from "./support.js";
 
@@ -39,42 +51,15 @@ import {
  * treasuries are made from, and sending XLM to a new treasury's address. Those use a throwaway
  * funded key held only in this process. Reads of the chain for assertions use the library.
  */
-const scratch = mkdtempSync(join(tmpdir(), "carried-govern-"));
-const keys = join(scratch, "keys");
-const teamKeys = join(scratch, "keys-team");
-process.env.CARRIED_PAYEES_DIR = join(scratch, "payees");
-process.env.CARRIED_STATE_DIR = join(scratch, "state");
-const PASS = "live check passphrase";
+const scratch = scratchDir("govern");
+const keys = scratch.path("keys");
+const teamKeys = scratch.path("keys-team");
+const PASS = LIVE_PASSPHRASE;
 
-const pool = await startPool(scratch);
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
-const as = (name: string, dir = keys): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", dir],
-  stdin: [PASS],
-});
+const as = keystoreAs(keys);
 const horizon = createHorizon(network);
-
-async function onChain(hash: string): Promise<boolean> {
-  for (let i = 0; i < 12; i++) {
-    const r = await server.getTransaction(hash);
-    if (r.status === "SUCCESS") return true;
-    if (r.status === "FAILED") return false;
-    await new Promise((res) => setTimeout(res, 1500));
-  }
-  return false;
-}
-
-async function allOnChain(hashes: readonly string[]): Promise<void> {
-  if (hashes.length === 0) throw new Error("no transaction hash was printed");
-  for (const h of hashes)
-    if (!(await onChain(h))) throw new Error(`${h} is not successful on chain`);
-}
-
-const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
-const short = (id: string): string => id.slice(0, 12);
-const text = (r: Run): string => `${r.stderr}\n${r.stdout}`;
-const txsOf = (j: Json): string[] =>
-  ((j.chunks ?? []) as { txHash?: string }[]).map((c) => c.txHash ?? "").filter((h) => h !== "");
 
 async function newKey(name: string, fund = false, dir = keys): Promise<string> {
   // `key new --fund` is a separate process that asks the faucet itself: the demo counts it.
@@ -136,12 +121,14 @@ async function propose(
 
 const approve = (id: string, by: string, dir = keys): Promise<Json> => {
   const a = as(by, dir);
-  return carriedOk(["approve", id, ...where, ...a.args, "--expect", short(id)], { stdin: a.stdin });
+  return carriedOk(["approve", id, ...where, ...a.args, "--expect", shortId(id)], {
+    stdin: a.stdin,
+  });
 };
 
 const executeAs = (id: string, by: string, extra: string[] = []): Promise<Json> => {
   const a = as(by);
-  return carriedOk(["execute", id, ...where, ...a.args, "--expect", short(id), ...extra], {
+  return carriedOk(["execute", id, ...where, ...a.args, "--expect", shortId(id), ...extra], {
     stdin: a.stdin,
   });
 };
@@ -250,7 +237,7 @@ let T = "";
 let governanceRule = 1;
 let payoutRule = 2;
 await step(
-  "`treasury create smart` shows its plan and sends nothing without the plan's code; with the code it creates, proves governance, registers the books, leaves no Default rule",
+  "`treasury create smart` shows its plan and sends nothing without the plan's code; with the code it creates, proves governance, registers the books, leaves no Default rule and extends its own entries' rent to 90 days",
   async () => {
     const before = (await loadClassicAccount(horizon, addr.alice as string)).sequence;
     const plan = await carried([...smartArgs, "--json"], { stdin: [PASS] });
@@ -278,8 +265,22 @@ await step(
     const hashes = (made.steps as { txHash: string | null }[])
       .map((s) => s.txHash)
       .filter((h): h is string => h !== null);
+    const rent = made.rent as { extended: boolean; entries: number; transactions: string[] };
+    if (!rent.extended || rent.entries < 5) {
+      throw new Error(`the rent was not extended: ${JSON.stringify(rent)}`);
+    }
+    hashes.push(...rent.transactions);
     await allOnChain(hashes);
-    return `plan run exited 2 and left alice's sequence at ${before}; ${T} created, ${rules.length} rules, governance rule ${governanceRule}, payout rule ${payoutRule}, registered; ${links(hashes)}`;
+    const own = (await carriedOk(["health", T])).entries as {
+      address?: string;
+      role: string;
+      daysLeft?: number;
+    }[];
+    const least = Math.min(
+      ...own.filter((e) => e.address === T || e.role === "storage").map((e) => e.daysLeft ?? 0),
+    );
+    if (least < 89) throw new Error(`an own entry has only ${least.toFixed(1)} days left`);
+    return `plan run exited 2 and left alice's sequence at ${before}; ${T} created, ${rules.length} rules, governance rule ${governanceRule}, payout rule ${payoutRule}, registered; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; ${links(hashes)}`;
   },
 );
 
@@ -323,7 +324,7 @@ await step(
     if (b.code !== 0 || !st?.proven)
       throw new Error(`books exit ${b.code}: ${text(b).slice(-300)}`);
     const assets = (st.assets as unknown[]).length;
-    return `proposal ${short(id)} executed, ${links(txsOf(run))}; statement proven (${assets} asset${assets === 1 ? "" : "s"})`;
+    return `proposal ${shortId(id)} executed, ${links(txsOf(run))}; statement proven (${assets} asset${assets === 1 ? "" : "s"})`;
   },
 );
 
@@ -356,7 +357,7 @@ await step(
       if (!r || !hasSigner(r, addr.dave as string)) throw new Error(`dave is not on rule ${id}`);
     }
     await allOnChain(res.txs);
-    return `the preview called proposal ${short(p1)} "${effect.effect}" (${effect.detail}); dave is now on rules ${ruleIds.join(" and ")}; ${res.txs.length} chunks ${links(res.txs)}`;
+    return `the preview called proposal ${shortId(p1)} "${effect.effect}" (${effect.detail}); dave is now on rules ${ruleIds.join(" and ")}; ${res.txs.length} chunks ${links(res.txs)}`;
   },
 );
 
@@ -368,7 +369,7 @@ await step(
     const run = await executeAs(p1, "alice");
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     await allOnChain(txsOf(run));
-    return `proposal ${short(p1)} executed ${links(txsOf(run))}`;
+    return `proposal ${shortId(p1)} executed ${links(txsOf(run))}`;
   },
 );
 
@@ -420,7 +421,7 @@ await step(
       throw new Error("carol is still a signer of a rule");
 
     const refused = await carriedRefused(
-      ["approve", p2, ...where, ...as("carol").args, "--expect", short(p2)],
+      ["approve", p2, ...where, ...as("carol").args, "--expect", shortId(p2)],
       {
         stdin: [PASS],
       },
@@ -486,7 +487,7 @@ await setup(
     if (ready.status !== "ready") throw new Error(`status ${ready.status}`);
     const rule = (await rulesOf(T)).find((r) => r.id === payoutRule);
     if (rule?.validUntil !== expiryAt) throw new Error(`the rule ends at ${rule?.validUntil}`);
-    return `rule ${payoutRule} ends at ledger ${expiryAt}; payout ${short(p3)} approved ${links(res.txs)}`;
+    return `rule ${payoutRule} ends at ledger ${expiryAt}; payout ${shortId(p3)} approved ${links(res.txs)}`;
   },
 );
 
@@ -659,9 +660,12 @@ await step(
       stdin: [PASS],
     });
     if (second.status !== "ready") throw new Error(`status ${second.status}`);
-    const paid = await carriedOk(["execute", id, ...where, "--key-stdin", "--expect", short(id)], {
-      stdin: [root.secret()],
-    });
+    const paid = await carriedOk(
+      ["execute", id, ...where, "--key-stdin", "--expect", shortId(id)],
+      {
+        stdin: [root.secret()],
+      },
+    );
     if (paid.status !== "executed") throw new Error(`the payout ended ${paid.status}`);
     const fresh = await carriedOk([...change, "--dry-run"]);
     if ((fresh.kills ?? []).length !== 0) throw new Error("the change still kills something");
@@ -673,13 +677,16 @@ await step(
     );
     const gid = posted.id as string;
     for (const who of ["c1", "c2"]) {
-      await carriedOk(["approve", gid, ...where, ...as(who).args, "--expect", short(gid)], {
+      await carriedOk(["approve", gid, ...where, ...as(who).args, "--expect", shortId(gid)], {
         stdin: [PASS],
       });
     }
-    const ran = await carriedOk(["execute", gid, ...where, "--key-stdin", "--expect", short(gid)], {
-      stdin: [root.secret()],
-    });
+    const ran = await carriedOk(
+      ["execute", gid, ...where, "--key-stdin", "--expect", shortId(gid)],
+      {
+        stdin: [root.secret()],
+      },
+    );
     if (ran.status !== "executed") throw new Error(`the change ended ${ran.status}`);
     const after = await loadClassicAccount(horizon, ops);
     if (!after.signers.some((s) => s.key === addr.c3 && s.weight === 1))
@@ -863,16 +870,12 @@ await step(
 await step(
   "a rule's end holds an approved payout; renewing the rule (with a preview that says RELEASED) lets the held payout run",
   async () => {
-    for (;;) {
-      const now = (await server.getLatestLedger()).sequence;
-      if (now > expiryAt + 1) break;
-      await new Promise((r) => setTimeout(r, 10_000));
-    }
+    await waitForLedgerPast(expiryAt + 1);
     const view = await carried(["inspect", p3, ...where]);
     if (!/held/i.test(view.stdout))
       throw new Error(`inspect does not show the hold: ${view.stdout.slice(-500)}`);
     const refused = await carriedRefused(
-      ["execute", p3, ...where, ...as("alice").args, "--expect", short(p3), "--next"],
+      ["execute", p3, ...where, ...as("alice").args, "--expect", shortId(p3), "--next"],
       {
         stdin: [PASS],
       },
@@ -894,5 +897,5 @@ await step(
 );
 
 stopPools();
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 finish("create and govern");

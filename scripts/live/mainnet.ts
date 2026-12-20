@@ -24,14 +24,29 @@ import { finish, step } from "./support.js";
 export const XRAY_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
 
 /**
- * A real mainnet multisig created inside Horizon's window (created at ledger 64146506, 2026-08-27;
- * Horizon keeps about thirteen months), so its creation is shown and its books can be proved from
- * zero: seven signers (three of weight 3, four of weight 1), thresholds 3/3/3, XLM only, a plain
- * account with no home domain and no data entries, and a short history that proves in a few
- * seconds. Older accounts cannot prove (their first ledgers are gone) and are reported as not
- * proven, which is the honest answer.
+ * Real mainnet accounts created inside Horizon's window (it keeps about thirteen months), so each
+ * one's creation is shown and its books can be proved from zero. They belong to other people and
+ * can change at any time, so the claim does not stand on one: it passes when at least one of them
+ * proves, and it says what each one gave. Nothing is claimed about who owns them. Older accounts
+ * cannot prove (their first ledgers are gone) and are reported as not proven, which is the honest
+ * answer. Each is XLM only with a short history that proves in a few seconds:
+ *
+ * - GB2FH...UNION, created 2026-08-27: a multisig, seven signers, thresholds 3/3/3, no home domain
+ *   and no data entries.
+ * - GCF3R...J7RAJ, created 2026-02-12 at ledger 61200027: one signer, one payment out and a few
+ *   fees, quiet since 2026-02-13.
+ * - GDK6O...LQIVK, created 2026-02-12 at ledger 61200025: one signer, one payment out, quiet since
+ *   the same day.
+ *
+ * The last two were found by reading the public ledgers of 2026-02-12 (create-account operations),
+ * keeping accounts that still exist, hold only XLM and have at most thirty effects, and then
+ * running `carried books` on them.
  */
-export const BOOKS_ACCOUNT = "GB2FHRPMSFVG4IZ3MUIBO5GVQNZBF3E3KDAIM3ZCQX7VPAGLSDWUNION";
+export const BOOKS_ACCOUNTS = [
+  "GB2FHRPMSFVG4IZ3MUIBO5GVQNZBF3E3KDAIM3ZCQX7VPAGLSDWUNION",
+  "GCF3RODREGCFTTIEI5YM4UVTWYUEOAY25J4EXAXPEUBEVPRMK4MJ7RAJ",
+  "GDK6OIEU4UIVOT4PCG5ENCWWXJTORK2HFD552E4RV5FCJHXGFZJLQIVK",
+] as const;
 
 /** The short form the X-ray prints for an address: the first six and the last six letters. */
 export const shortAddress = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
@@ -91,54 +106,76 @@ await step(
       .sort((a, b) => rank.indexOf(a) - rank.indexOf(b))[0];
     return `${shortAddress(XRAY_ACCOUNT)}: ${signers.length} signers that count, payments need ${medium.smallest.length} of them (threshold ${medium.threshold}), every controlling key listed, ${findings.length} findings (highest: ${top}); nothing signed, no key used`;
   },
+  { retry: "read-only" },
 );
 
+interface BooksStatement {
+  readonly proven: boolean;
+  readonly network: string;
+  readonly kind: string;
+  readonly opening: { readonly kind: string };
+  readonly coverage: { readonly throughLedger: number; readonly gaps: readonly unknown[] };
+  readonly assets: readonly {
+    readonly asset: string;
+    readonly proof: { readonly status: string; readonly text: string };
+    readonly lines: readonly { readonly movement: { readonly kind: string } }[];
+    readonly dust: { readonly count: number };
+  }[];
+}
+
+/** What proving one account's books gave: a sentence when it proved, and an error when it did not. */
+async function proveBooks(account: string): Promise<string> {
+  const r = await onMainnet(["books", account, "--direct", "--json"]);
+  const statement = r.json.statement as BooksStatement | undefined;
+  if (!statement) throw new Error(`no statement came back (exit ${r.code}): ${failure(r)}`);
+  const open = (a: BooksStatement["assets"][number]): boolean =>
+    a.proof.status !== "holds" && a.proof.status !== "issuer";
+  if (!statement.proven) {
+    const bad = statement.assets.filter(open).map((a) => `${a.asset}: ${a.proof.status}`);
+    throw new Error(
+      `not proven (exit ${r.code}); ${bad.join("; ") || `opening ${statement.opening.kind}`}`,
+    );
+  }
+  if (statement.network !== "mainnet" || statement.kind !== "classic")
+    throw new Error(`the statement is for ${statement.network} ${statement.kind}`);
+  if (statement.opening.kind !== "creation")
+    throw new Error(`the opening is ${statement.opening.kind}, not the account's creation`);
+  if (statement.coverage.gaps.length > 0)
+    throw new Error(`the history has ${statement.coverage.gaps.length} gaps`);
+  const native = statement.assets.find((a) => a.asset === "native");
+  if (native?.proof.status !== "holds") throw new Error("the XLM balance is not proved");
+  if (native.lines[0]?.movement.kind !== "account-created")
+    throw new Error("the first XLM line is not the account's creation");
+  const notProved = statement.assets.filter(open);
+  if (notProved.length > 0)
+    throw new Error(`${notProved.length} assets are not proved: ${notProved[0]?.asset}`);
+  const dust = statement.assets.reduce((n, a) => n + a.dust.count, 0);
+  return `${shortAddress(account)}: opening zero at its creation, ${statement.assets.length} asset${statement.assets.length === 1 ? "" : "s"} proved (opening plus movements equals the balance Horizon reports at ledger ${statement.coverage.throughLedger}), ${dust} dust transfer${dust === 1 ? "" : "s"} counted`;
+}
+
 await step(
-  "the books of a real mainnet treasury created inside Horizon's window prove from zero, read only",
+  "the books of a real mainnet account created inside Horizon's window prove from zero, read only",
   async () => {
-    const r = await onMainnet(["books", BOOKS_ACCOUNT, "--direct", "--json"]);
-    const statement = r.json.statement as
-      | {
-          proven: boolean;
-          network: string;
-          kind: string;
-          opening: { kind: string };
-          coverage: { throughLedger: number; gaps: unknown[] };
-          assets: {
-            asset: string;
-            proof: { status: string; text: string };
-            lines: { movement: { kind: string } }[];
-            dust: { count: number };
-          }[];
-        }
-      | undefined;
-    if (!statement) throw new Error(`no statement came back (exit ${r.code}): ${failure(r)}`);
-    if (!statement.proven) {
-      const bad = statement.assets
-        .filter((a) => a.proof.status !== "holds" && a.proof.status !== "issuer")
-        .map((a) => `${a.asset}: ${a.proof.status}`);
+    // The accounts are other people's: one may have changed since it was chosen, so one that does
+    // not prove is reported and the claim stands on the others, but at least one must prove.
+    const proved: string[] = [];
+    const notProved: string[] = [];
+    for (const account of BOOKS_ACCOUNTS) {
+      try {
+        proved.push(await proveBooks(account));
+      } catch (e) {
+        notProved.push(`${shortAddress(account)}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (proved.length === 0) {
       throw new Error(
-        `the books are not proven (exit ${r.code}); ${bad.join("; ") || `opening ${statement.opening.kind}`}`,
+        `none of the ${BOOKS_ACCOUNTS.length} accounts proved: ${notProved.join(" | ")}`,
       );
     }
-    if (statement.network !== "mainnet" || statement.kind !== "classic")
-      throw new Error(`the statement is for ${statement.network} ${statement.kind}`);
-    if (statement.opening.kind !== "creation")
-      throw new Error(`the opening is ${statement.opening.kind}, not the account's creation`);
-    if (statement.coverage.gaps.length > 0)
-      throw new Error(`the history has ${statement.coverage.gaps.length} gaps`);
-    const native = statement.assets.find((a) => a.asset === "native");
-    if (native?.proof.status !== "holds") throw new Error("the XLM balance is not proved");
-    if (native.lines[0]?.movement.kind !== "account-created")
-      throw new Error("the first XLM line is not the account's creation");
-    const notProved = statement.assets.filter(
-      (a) => a.proof.status !== "holds" && a.proof.status !== "issuer",
-    );
-    if (notProved.length > 0)
-      throw new Error(`${notProved.length} assets are not proved: ${notProved[0]?.asset}`);
-    const dust = statement.assets.reduce((n, a) => n + a.dust.count, 0);
-    return `${shortAddress(BOOKS_ACCOUNT)} on mainnet: opening zero at its creation, ${statement.assets.length} asset${statement.assets.length === 1 ? "" : "s"} proved (opening plus movements equals the balance Horizon reports at ledger ${statement.coverage.throughLedger}), ${dust} dust transfer${dust === 1 ? "" : "s"} counted, read only, no key`;
+    const drifted = notProved.length > 0 ? `; did not prove today: ${notProved.join(" | ")}` : "";
+    return `${proved.length} of ${BOOKS_ACCOUNTS.length} on mainnet: ${proved.join("; ")}${drifted}; read only, no key`;
   },
+  { retry: "read-only" },
 );
 
 finish("Real mainnet data");

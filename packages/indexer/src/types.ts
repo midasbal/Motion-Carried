@@ -121,7 +121,8 @@ export type { Opening };
 /** Most movements one treasury may store; past it the books are marked incomplete from there. */
 export const MAX_MOVEMENTS_PER_BOOK = 100_000;
 /**
- * Of those, the most that may be dust (tiny incoming transfers anyone can send). Past it dust is folded
- * into one row per asset and day, so a flood of it can never push real movements out of the book.
+ * Past this many stored movements, incoming transfers are folded however large they are (one row
+ * per asset, sender and day), so a flood of payments just above the dust line can never use up the
+ * room the treasury's own outgoing movements need.
  */
-export const MAX_DUST_ROWS_PER_BOOK = 20_000;
+export const SOFT_MOVEMENTS_PER_BOOK = 50_000;

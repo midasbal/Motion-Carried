@@ -4,18 +4,23 @@ import {
   type Keypair,
   Operation,
   type rpc,
-  type SorobanDataBuilder,
   type Transaction,
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromBase64, toHex } from "../bytes.js";
-import { freshAccount, type TxOutcome, waitForTransaction } from "../chain.js";
+import {
+  freshAccount,
+  inclusionFee,
+  simulate,
+  submissionRefusal,
+  type TxOutcome,
+  waitForTransaction,
+} from "../chain.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
 import { ExecutionRefused } from "../refused.js";
-import { ArchivedEntryError, archivedKeysOf, describeLedgerKey } from "../rent/archived.js";
 import {
   type Approval,
   approvalSigner,
@@ -59,7 +64,6 @@ export const RESOURCE_FEE_MARGIN_PERCENT = 20;
 const MAX_INSTRUCTIONS = 100_000_000;
 const MAX_READ_BYTES = 200_000;
 const MAX_WRITE_BYTES = 132_096;
-const INCLUSION_FEE_STROOPS = 100_000n;
 
 /** What the enforcing simulation measured. Events are the contract events that count toward the per-transaction cap. */
 export interface ExecutionCost {
@@ -134,12 +138,6 @@ export function isReadyToSubmit(value: unknown): value is ReadyToSubmit {
   return value instanceof ReadyToSubmit;
 }
 
-/**
- * An entry the transaction needs has been archived (its rent ran out). The network will not run
- * the call until the entry is restored. The error names each entry, the price the simulation gave
- * and the command that restores it. `RestoreNeeded` is the name this refusal has always had here.
- */
-export { ArchivedEntryError as RestoreNeeded } from "../rent/archived.js";
 export { ExecutionRefused };
 
 const withMargin = (fee: bigint): bigint =>
@@ -265,18 +263,11 @@ export async function prepareExecution(
     return b.build();
   };
   const probe = build(await freshAccount(server, options.payer), 10_000_000n);
-  const sim = await server.simulateTransaction(probe, undefined, "enforce");
-  // An archived entry is named before any other failure: the failure is usually a consequence of it.
-  const preamble = (
-    sim as { restorePreamble?: { transactionData?: SorobanDataBuilder; minResourceFee: string } }
-  ).restorePreamble;
-  if (preamble?.transactionData) {
-    throw new ArchivedEntryError(
-      archivedKeysOf(sim).map((k) => describeLedgerKey(k)),
-      preamble.minResourceFee,
-      { what: "This call", target: proposal.account },
-    );
-  }
+  const sim = await simulate(server, probe, {
+    what: "This call",
+    target: proposal.account,
+    authMode: "enforce",
+  });
   if ("error" in sim) {
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error, {
       batchContracts: options.batchContracts ?? [],
@@ -318,8 +309,9 @@ export async function prepareExecution(
     )
     .build();
   const resources = measured;
-  const total = INCLUSION_FEE_STROOPS + resourceFee;
-  const make = (account: Account): Transaction => build(account, total, data);
+  // The builder adds the declared resource fee to the fee given, so this is the inclusion bid alone.
+  const bid = await inclusionFee(server);
+  const make = (account: Account): Transaction => build(account, bid, data);
   return new ReadyToSubmit(ISSUER, {
     network,
     proposalDigest: toHex(verified.digest),
@@ -387,13 +379,14 @@ export async function submitExecution(
       tx = copy(ready.transaction);
       continue;
     }
-    const text = sent.errorResult?.toXDR("base64") ?? "";
     if (!staleRetried && sent.errorResult?.result.type === "txBadSeq") {
       staleRetried = true;
       tx = ready.withAccount(await freshAccount(server, ready.transaction.source));
       continue;
     }
-    throw new SubmissionRefused(text || "unknown error");
+    throw new SubmissionRefused(
+      sent.errorResult ? submissionRefusal(sent.errorResult) : "unknown error",
+    );
   }
   throw new SubmissionRefused("the network did not take the transaction");
 }

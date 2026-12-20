@@ -1,6 +1,27 @@
-import { type ExecutionResult, settleChunk, TX_HASH_PATTERN } from "@motion-carried/core";
+import {
+  type ChunkRecord,
+  type ExecutionResult,
+  isSmartChunk,
+  settleChunk,
+  TX_HASH_PATTERN,
+} from "@motion-carried/core";
 import { chainCall, limited, mutate, type PoolContext, viewOf } from "../context.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
+
+/**
+ * Why a transaction is not shown yet. A smart chunk's authorization expires at a ledger, so it can
+ * only have been used before that; when even that ledger is older than what the network's RPC keeps,
+ * the transaction will never be shown and asking again is no use. The pool says so instead.
+ */
+function pendingReason(chunk: ChunkRecord, oldestLedger: number | undefined): string {
+  const outsideWindow =
+    isSmartChunk(chunk.signable) &&
+    oldestLedger !== undefined &&
+    chunk.signable.expiryLedger < oldestLedger;
+  return outsideWindow
+    ? "This transaction is older than what the network's RPC keeps, so the pool cannot confirm it. Nothing was recorded."
+    : "The network does not show this transaction yet. Nothing was recorded; ask again in a few seconds.";
+}
 
 /**
  * POST /v1/proposals/{id}/executions: a hint, never a claim. The pool reads the transaction from
@@ -39,16 +60,13 @@ export async function executions(ctx: PoolContext, req: Request, ip: string, id:
   // The proposal's budget is never shared between addresses and never spent on a hash already
   // recorded, so a stranger cannot use it up for the people who really ran the chunk.
   limited(ctx.limiters.hintsByIp.hit(ip), "transaction hints from this address");
-  const t0 = ctx.now();
   const asked = `${id}:${idx}:${hash}`;
-  if (!ctx.hinted.has(asked)) {
+  if (!ctx.hinted.fresh(asked)) {
     limited(
       ctx.limiters.hintsByProposal.hit(`${id}:${ip}`),
       "new transaction hints for this proposal from this address",
     );
-    ctx.hinted.set(asked, t0);
-    if (ctx.hinted.size > 20_000)
-      for (const [k, v] of ctx.hinted) if (t0 - v > 3600) ctx.hinted.delete(k);
+    ctx.hinted.set(asked, ctx.now());
   }
   const conf = await chainCall(() => ctx.chain.confirm(chunk0, hash));
   if (conf.state === "mismatch") {
@@ -61,8 +79,7 @@ export async function executions(ctx: PoolContext, req: Request, ip: string, id:
     const out: ExecutionResult = {
       settled: false,
       state: "pending",
-      reason:
-        "The network does not show this transaction yet. Nothing was recorded; ask again in a few seconds.",
+      reason: pendingReason(chunk0, conf.oldestLedger),
       view: viewOf(ctx, first),
     };
     return reply(202, out, { etag: etagOf(first.version) });

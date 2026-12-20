@@ -1,6 +1,7 @@
 export * from "./audit.js";
 export * from "./creation.js";
 export * from "./csv.js";
+export * from "./dust.js";
 export * from "./effects.js";
 export * from "./enrich.js";
 export * from "./events.js";

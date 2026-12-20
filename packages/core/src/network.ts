@@ -82,17 +82,61 @@ export function createRpc(network: NetworkConfig): rpc.Server {
   return retryingReads(new rpc.Server(network.rpcUrl));
 }
 
-/** The public RPC answers with these when it is briefly overloaded; the same request is fine a moment later. */
-const OVERLOADED =
-  /preflight queue full|rate limit|too many requests|temporarily unavailable|retry later/i;
-
-export function isOverloaded(e: unknown): boolean {
-  if (e instanceof Error) return OVERLOADED.test(e.message);
-  if (typeof e === "object" && e !== null) {
-    const { code, message } = e as { code?: unknown; message?: unknown };
-    return code === -32004 || (typeof message === "string" && OVERLOADED.test(message));
+/**
+ * Refuse an RPC that serves another network than the one named. An address from `--rpc` is the
+ * caller's own choice, and a mainnet question answered by a testnet node (or the reverse) would
+ * print the wrong chain's data under the right name.
+ */
+export async function assertServesNetwork(
+  server: rpc.Server,
+  network: NetworkConfig,
+): Promise<void> {
+  const served = (await server.getNetwork()).passphrase;
+  if (served !== network.passphrase) {
+    throw new Error(
+      `This Soroban RPC serves "${served}", not the ${network.name} (${network.passphrase}). Use an RPC of the ${network.name}. Nothing was read or sent.`,
+    );
   }
-  return false;
+}
+
+/** HTTP statuses that mean "try again": timeout, too early, rate limit and the gateway and server failures. */
+const TRANSIENT_STATUS: ReadonlySet<number> = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+/** Socket and name-resolution codes a flaky connection raises (Node's own, and axios' timeout code). */
+const TRANSIENT_CODES: ReadonlySet<string> = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ECONNABORTED",
+]);
+
+/** The words the same failures arrive in when only a message is left, and what the public RPC says when it is briefly overloaded. */
+const TRANSIENT_TEXT =
+  /preflight queue full|rate limit|too many requests|temporarily unavailable|retry later|(?:status code|answered) (?:408|425|429|500|502|503|504)\b|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|network error|timeout of \d+ms exceeded/i;
+
+/**
+ * True for a failure that a moment later is fine: the public RPC briefly overloaded (JSON-RPC code
+ * -32004 or its texts), an HTTP 408, 425, 429, 500, 502, 503 or 504 as axios reports it (by status and
+ * by message), a request that outran its own time limit, and a connection that was reset, timed out
+ * or could not resolve a name. Anything else,
+ * a contract error or a 404 for example, is the real answer and is never repeated.
+ */
+export function isTransient(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const { code, message, name, response, cause } = e as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    response?: { status?: unknown };
+    cause?: unknown;
+  };
+  if (code === -32004) return true;
+  // A request that ran past its own time limit (AbortSignal.timeout) is a slow node, not an answer.
+  if (name === "TimeoutError") return true;
+  if (typeof code === "string" && TRANSIENT_CODES.has(code)) return true;
+  if (typeof response?.status === "number" && TRANSIENT_STATUS.has(response.status)) return true;
+  if (typeof message === "string" && TRANSIENT_TEXT.test(message)) return true;
+  return cause !== undefined && cause !== e && isTransient(cause);
 }
 
 const NOT_FOUND = /account not found/i;
@@ -101,15 +145,21 @@ const messageOf = (e: unknown): string => (e instanceof Error ? e.message : Stri
 /** Methods that only read or simulate: repeating one cannot send anything twice. Sending is never retried. */
 const REPEATABLE = new Set([
   "simulateTransaction",
+  "_simulateTransaction",
   "prepareTransaction",
   "getLedgerEntries",
   "getTransaction",
+  "getTransactions",
   "getEvents",
   "getLatestLedger",
+  "getLedgers",
   "getAccount",
+  "getFeeStats",
+  "getNetwork",
+  "getHealth",
 ]);
 
-/** Retry an overloaded answer a few times with a growing wait, then give up with the original error. */
+/** Retry a transient failure of a read a few times with a growing wait, then give up with the original error. */
 export function retryingReads(server: rpc.Server, waitMs = 600): rpc.Server {
   return new Proxy(server, {
     get(target, prop, receiver) {
@@ -125,7 +175,7 @@ export function retryingReads(server: rpc.Server, waitMs = 600): rpc.Server {
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.
             const lagging = prop === "getAccount" && attempt < 3 && NOT_FOUND.test(messageOf(e));
-            if (!lagging && (attempt >= 5 || !isOverloaded(e))) throw e;
+            if (!lagging && (attempt >= 5 || !isTransient(e))) throw e;
             await new Promise((r) => setTimeout(r, waitMs * 2 ** attempt));
           }
         }

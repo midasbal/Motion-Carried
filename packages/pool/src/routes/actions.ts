@@ -128,7 +128,9 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");
   }
-  const check = await checkActionProof("cancel", { ...p0, at }, proof);
+  const check = await checkActionProof("cancel", { ...p0, at }, proof, {
+    origins: ctx.allowedOrigins,
+  });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   if (!OPEN_STATUSES.includes(p0.status)) {
     return fail("wrong_state", `This proposal is ${p0.status}, so there is nothing to cancel.`);
@@ -206,7 +208,9 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");
   }
-  const check = await checkActionProof("withdraw", { ...p0, at }, proof);
+  const check = await checkActionProof("withdraw", { ...p0, at }, proof, {
+    origins: ctx.allowedOrigins,
+  });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   const mine = isPasskeyProof(proof)
     ? [passkeyId(proof)]

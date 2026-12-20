@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { TokenBuckets } from "./buckets.js";
 import type { PoolContext } from "./context.js";
 import { hostKeyOf } from "./hostkey.js";
+import { FIXED } from "./limits.js";
 import { linkFor, render } from "./messages.js";
 import { parseWebhookUrl, realIo, vetHostAll, WebhookRefused } from "./ssrf.js";
 import type { ClaimedDelivery, DeliveryOutcome } from "./store.js";
@@ -9,9 +10,6 @@ import type { ClaimedDelivery, DeliveryOutcome } from "./store.js";
 /** Seconds to wait after the first, second, ... failed attempt. After the last one the event is given up on. */
 export const BACKOFF_SECONDS: readonly number[] = [30, 120, 600, 3600, 21600];
 export const MAX_ATTEMPTS = BACKOFF_SECONDS.length + 1;
-const LEASE_SECONDS = 60;
-const BATCH = 16;
-const ROUNDS = 4;
 
 /** The clocks of one delivery attempt, in milliseconds, and the send limit per receiver. */
 export interface DeliveryTuning {
@@ -238,8 +236,12 @@ export function makeDeliverer(
     let gaveUp = 0;
     let deferred = 0;
     try {
-      for (let round = 0; round < ROUNDS; round++) {
-        const batch = await ctx.store.claimDeliveries(ctx.now(), BATCH, LEASE_SECONDS);
+      for (let round = 0; round < FIXED.deliveryRounds; round++) {
+        const batch = await ctx.store.claimDeliveries(
+          ctx.now(),
+          FIXED.deliveryBatch,
+          FIXED.deliveryLeaseSeconds,
+        );
         if (batch.length === 0) break;
         const pending = [...batch];
         const inFlight = new Set<string>();
@@ -297,7 +299,7 @@ export function makeDeliverer(
         await Promise.all(
           Array.from({ length: Math.min(ctx.lim.deliveryConcurrency, batch.length) }, worker),
         );
-        if (batch.length < BATCH) break;
+        if (batch.length < FIXED.deliveryBatch) break;
       }
       return { sent, retried, gave_up: gaveUp, deferred };
     } finally {

@@ -1,5 +1,5 @@
-import type { MovementJson, NetworkName } from "@motion-carried/core";
-import { applyUpdate, emptyState } from "./state.js";
+import { FOLD_PREFIX, type MovementJson, type NetworkName } from "@motion-carried/core";
+import { applyUpdate, emptyState, isStale } from "./state.js";
 import type {
   BookRegistration,
   BookRevision,
@@ -31,6 +31,11 @@ export class MemoryBooks implements BooksStore {
     if (!state) throw new Error("This treasury is not registered.");
     const widen =
       state.registration.kind === "smart" && rev.fromLedger < state.registration.fromLedger;
+    // A widened book is read again from its new start, which folds these transfers afresh.
+    const rows = this.rows.get(k);
+    if (widen && rows) {
+      for (const id of [...rows.keys()]) if (id.startsWith(FOLD_PREFIX)) rows.delete(id);
+    }
     const next: BookState = {
       ...state,
       registration: {
@@ -39,7 +44,7 @@ export class MemoryBooks implements BooksStore {
         atCreation: rev.atCreation || state.registration.atCreation,
         ...(rev.creationTx ? { creationTx: rev.creationTx } : {}),
       },
-      ...(widen ? { throughLedger: 0, gaps: [] } : {}),
+      ...(widen ? { throughLedger: 0, gaps: [], movements: rows?.size ?? state.movements } : {}),
       version: state.version + 1,
     };
     this.books.set(k, next);
@@ -67,7 +72,7 @@ export class MemoryBooks implements BooksStore {
     const state = this.books.get(k);
     const rows = this.rows.get(k);
     if (!state || !rows) throw new Error("This treasury is not registered.");
-    for (const m of u.movements) if (!rows.has(m.id)) rows.set(m.id, m);
+    if (!isStale(state, u)) for (const m of u.movements) if (!rows.has(m.id)) rows.set(m.id, m);
     const next = applyUpdate(state, u, rows.size);
     this.books.set(k, next);
     return next;

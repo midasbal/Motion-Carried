@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
-import { isOverloaded, retryingReads } from "./network.js";
+import { assertServesNetwork, isTransient, MAINNET, retryingReads, TESTNET } from "./network.js";
 
 function fake(failures: unknown[]): {
   server: rpc.Server;
@@ -62,8 +62,14 @@ test("it gives up after a few tries with the original error, and sending is neve
     ).sendTransaction(),
   );
   assert.equal(s.sent(), 1);
-  assert.equal(isOverloaded(new Error("HTTP 429 too many requests")), true);
-  assert.equal(isOverloaded(new Error("Contract error 10")), false);
+  assert.equal(isTransient(new Error("HTTP 429 too many requests")), true);
+  assert.equal(isTransient(new Error("Contract error 10")), false);
+  assert.equal(isTransient(new Error("The RPC answered 503")), true);
+  assert.equal(isTransient(new Error("Horizon answered 429 for /accounts/G")), true);
+  assert.equal(isTransient(new Error("Horizon answered 400 for /accounts/G")), false);
+  const timeout = new Error("The operation was aborted due to timeout");
+  timeout.name = "TimeoutError";
+  assert.equal(isTransient(timeout), true, "a request that timed out is worth one more try");
 });
 
 test("a lagging node's 'Account not found' is retried a few times and then reported as it is", async () => {
@@ -89,4 +95,93 @@ test("a lagging node's 'Account not found' is retried a few times and then repor
   const again = retryingReads(missing, 1) as unknown as { getAccount(): Promise<string> };
   await assert.rejects(again.getAccount(), /Account not found/);
   assert.equal(calls, 4, "three retries, then the original error");
+});
+
+/** What axios throws for an HTTP failure and for a dropped connection. */
+const http = (status: number): Error =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    isAxiosError: true,
+    response: { status },
+  });
+const socket = (code: string, message: string): Error =>
+  Object.assign(new Error(message), { isAxiosError: true, code });
+
+test("the transient failures a gateway and a flaky connection produce are told apart from real answers", () => {
+  for (const status of [408, 425, 429, 500, 502, 503, 504]) {
+    assert.equal(isTransient(http(status)), true, `HTTP ${status}`);
+    // the same failure when only its message survived
+    assert.equal(isTransient(new Error(`Request failed with status code ${status}`)), true);
+  }
+  for (const [code, message] of [
+    ["ECONNRESET", "read ECONNRESET"],
+    ["ETIMEDOUT", "connect ETIMEDOUT 34.1.2.3:443"],
+    ["EAI_AGAIN", "getaddrinfo EAI_AGAIN soroban-testnet.stellar.org"],
+    ["ECONNABORTED", "timeout of 10000ms exceeded"],
+  ] as const) {
+    assert.equal(isTransient(socket(code, message)), true, code);
+  }
+  for (const message of ["socket hang up", "fetch failed", "Network Error"]) {
+    assert.equal(isTransient(new Error(message)), true, message);
+  }
+  // fetch wraps the socket error as its cause
+  assert.equal(
+    isTransient(new Error("request", { cause: socket("ECONNRESET", "read ECONNRESET") })),
+    true,
+  );
+  assert.equal(isTransient({ code: -32004, message: "preflight queue full" }), true);
+  // real answers are never repeated
+  for (const e of [
+    http(400),
+    http(401),
+    http(404),
+    new Error("Account not found: GABC"),
+    new Error("HostError: Error(Contract, #3000)"),
+    new Error("Request failed with status code 4040"),
+    "plain text",
+    undefined,
+  ]) {
+    assert.equal(isTransient(e), false, String(e));
+  }
+});
+
+test("a gateway's 503 and a reset connection are retried by every read, and a send is still never repeated", async () => {
+  let reads = 0;
+  const flaky = {
+    async getFeeStats() {
+      reads++;
+      if (reads <= 2) throw http(503);
+      return { sorobanInclusionFee: { p90: "123" } };
+    },
+    async getNetwork() {
+      reads++;
+      if (reads <= 5) throw socket("ECONNRESET", "read ECONNRESET");
+      return { passphrase: "x" };
+    },
+    async getHealth() {
+      throw http(404);
+    },
+    async sendTransaction() {
+      reads++;
+      throw http(503);
+    },
+  } as unknown as rpc.Server;
+  const wrapped = retryingReads(flaky, 1) as unknown as Record<string, () => Promise<unknown>>;
+  assert.deepEqual(await wrapped.getFeeStats?.(), { sorobanInclusionFee: { p90: "123" } });
+  assert.equal(reads, 3, "two failures, then the answer");
+  assert.deepEqual(await wrapped.getNetwork?.(), { passphrase: "x" });
+  assert.equal(reads, 6);
+  await assert.rejects(() => wrapped.getHealth?.() as Promise<unknown>, /status code 404/);
+  const before = reads;
+  await assert.rejects(() => wrapped.sendTransaction?.() as Promise<unknown>, /status code 503/);
+  assert.equal(reads, before + 1, "the send went out once");
+});
+
+test("an RPC that serves another network than the one asked for is refused before anything is read from it", async () => {
+  const serving = (passphrase: string) =>
+    ({ getNetwork: async () => ({ passphrase }) }) as unknown as rpc.Server;
+  await assertServesNetwork(serving(TESTNET.passphrase), TESTNET);
+  await assert.rejects(
+    assertServesNetwork(serving(MAINNET.passphrase), TESTNET),
+    /serves .*not .*testnet/is,
+  );
 });

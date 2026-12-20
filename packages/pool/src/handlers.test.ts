@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonicalJson, draftOf, newProposal } from "@motion-carried/core";
-import { type Loose, T0 } from "./fixtures.js";
-import { call, setup } from "./testkit.js";
+import { type Loose, T0 } from "./test-support/fixtures.js";
+import { call, setup } from "./test-support/testkit.js";
 
 test("a signer creates a proposal with a message signature, and anyone can read it back", async () => {
   const { world, pool } = setup();

@@ -1,3 +1,133 @@
+import { POOL_LIMITS } from "@motion-carried/core";
+
+/**
+ * Every number that bounds the pool, in one place. `RuntimeLimits` can be changed per pool (tests and
+ * operators); `FIXED` is what the code relies on and is not a setting.
+ */
+export interface RuntimeLimits {
+  readonly writesPerIpPerMinute: number;
+  readonly readsPerIpPerMinute: number;
+  /** Reads that cost the pool a chain read or a long build (a statement, a transaction lookup, a proposal refreshed from the chain), per address per minute. */
+  readonly expensiveReadsPerIpPerMinute: number;
+  /** Chain reads the pool spends on public GET requests, all addresses together, per minute. */
+  readonly publicChainReadsPerMinute: number;
+  readonly createsPerTreasuryPerHour: number;
+  /** New proposals one creator may add per hour, across treasuries. */
+  readonly createsPerCreatorPerHour: number;
+  readonly openPerTreasury: number;
+  /** Proposals one treasury may have stored at once, ended ones included, until they are cleared. */
+  readonly storedPerTreasury: number;
+  /** New proposals one address may add per hour, across treasuries and signers. */
+  readonly createsPerIpPerHour: number;
+  /** New proposals the whole pool accepts per hour. */
+  readonly createsGlobalPerHour: number;
+  /** Proposals the pool keeps in total; past it creation is refused until the sweep clears old ones. */
+  readonly maxProposals: number;
+  /** Execution hints one address may send per minute. */
+  readonly hintsPerIpPerMinute: number;
+  /** New execution hints one address may send for one proposal per hour. */
+  readonly hintsPerProposalPerHour: number;
+  /** How far a draft's createdAt may differ from the pool's clock, in seconds. */
+  readonly clockSkewSeconds: number;
+  /** How often one proposal is checked against the chain on reads, in seconds. */
+  readonly refreshSeconds: number;
+  /** Webhooks one treasury may have, active or not. */
+  readonly webhooksPerTreasury: number;
+  /** Webhook registrations and removals one treasury accepts per hour. */
+  readonly webhookChangesPerTreasuryPerHour: number;
+  /** How far a webhook proof's time may differ from the pool's clock, in seconds. */
+  readonly webhookProofSkewSeconds: number;
+  /** Deliveries sent at the same moment by one pool process. */
+  readonly deliveryConcurrency: number;
+  /** Treasuries this pool keeps books for; past it new registrations are refused until idle ones are released. */
+  readonly maxTreasuries: number;
+  /** Books one address may have registered at the same time. */
+  readonly booksPerAddress: number;
+  /** New treasuries one address may register per hour. */
+  readonly registrationsPerIpPerHour: number;
+  /** How long a built statement is reused, in seconds. */
+  readonly statementCacheSeconds: number;
+  /** The most built statements may weigh together, in bytes; the oldest are dropped first. */
+  readonly statementCacheBytes: number;
+  /** How long an old statement may still be served when the chain cannot be read to build a new one, in seconds. */
+  readonly statementStaleSeconds: number;
+  /** Treasuries brought up to date at each pass of the indexer. */
+  readonly syncBatch: number;
+  /** Seconds between two syncs of one treasury. */
+  readonly syncEverySeconds: number;
+  /** The longest one sweep pass over open proposals may run, in seconds; it resumes where it stopped. */
+  readonly sweepSeconds: number;
+  /** The health route warns when proposals or books reach this share of their ceiling. */
+  readonly alertFraction: number;
+  /** The health route warns when the database is larger than this, in bytes. */
+  readonly alertDatabaseBytes: number;
+  /** The health route warns when one stored proposal is larger than this, in bytes. */
+  readonly alertProposalBytes: number;
+}
+
+export const DEFAULT_LIMITS: RuntimeLimits = {
+  writesPerIpPerMinute: 120,
+  readsPerIpPerMinute: 1200,
+  expensiveReadsPerIpPerMinute: 30,
+  publicChainReadsPerMinute: 300,
+  createsPerTreasuryPerHour: 20,
+  createsPerCreatorPerHour: 20,
+  openPerTreasury: POOL_LIMITS.openPerTreasury,
+  storedPerTreasury: 500,
+  createsPerIpPerHour: 60,
+  createsGlobalPerHour: 3000,
+  maxProposals: 50_000,
+  hintsPerIpPerMinute: 20,
+  hintsPerProposalPerHour: 60,
+  clockSkewSeconds: 600,
+  refreshSeconds: 10,
+  webhooksPerTreasury: 5,
+  webhookChangesPerTreasuryPerHour: 20,
+  webhookProofSkewSeconds: 600,
+  deliveryConcurrency: 4,
+  maxTreasuries: 500,
+  booksPerAddress: 25,
+  registrationsPerIpPerHour: 20,
+  statementCacheSeconds: 10,
+  statementCacheBytes: 32 * 1024 * 1024,
+  statementStaleSeconds: 3600,
+  syncBatch: 5,
+  syncEverySeconds: 20,
+  sweepSeconds: 45,
+  alertFraction: 0.8,
+  alertDatabaseBytes: 1024 * 1024 * 1024,
+  alertProposalBytes: 1024 * 1024,
+};
+
+/** How long data is kept, in seconds: ended proposals that never paid, and books nobody has used. */
+export const DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600;
+export const DEFAULT_IDLE_BOOK_SECONDS = 30 * 24 * 3600;
+
+export const FIXED = {
+  /** Active hooks one receiver may have across all treasuries, so the pool cannot be aimed at one host from many treasuries. */
+  webhooksPerHost: 5,
+  /** Open proposals one sweep step reads at a time. */
+  sweepPage: 100,
+  /** How often the pool searches the chain for a consumed chunk's transaction, per chunk, in seconds. */
+  locateEverySeconds: 60,
+  /** The longest one treasury's sync may take before the indexer pass stops waiting for it, in seconds. */
+  bookTimeoutSeconds: 90,
+  /** A classic proposal expires at most this far ahead, in seconds. */
+  maxClassicLifetimeSeconds: 60 * 24 * 3600,
+  /** Most characters the free-form headroom list of one proposal may take, in its JSON form. */
+  maxHeadroomJson: 20_000,
+  /** Deliveries taken from the queue at once, and how many such takes one run makes. */
+  deliveryBatch: 16,
+  deliveryRounds: 4,
+  /** How long a stored delivery is leased to one attempt, in seconds. */
+  deliveryLeaseSeconds: 60,
+  /** How long one request may take end to end, and how long its headers may take, in seconds. */
+  requestTimeoutSeconds: 30,
+  headersTimeoutSeconds: 15,
+  /** A book's last-active time is refreshed at most this often, in seconds. */
+  bookTouchSeconds: 3600,
+} as const;
+
 /** Fixed-window counter per key, in memory. Right for one always-on process. */
 export class RateLimiter {
   private readonly windows = new Map<string, { start: number; count: number }>();

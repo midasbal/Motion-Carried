@@ -12,13 +12,13 @@ import {
 } from "@stellar/stellar-sdk";
 import { TransactionUnknown } from "../chain.js";
 import { loadFixture, proposalFromFixture } from "../fixtures.js";
+import { ArchivedEntryError } from "../rent/archived.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { Approval } from "./approvals.js";
 import {
   type PrepareOptions,
   prepareExecution,
   type ReadyToSubmit,
-  RestoreNeeded,
   SubmissionRefused,
   submitExecution,
 } from "./execute.js";
@@ -119,7 +119,7 @@ test("an archived entry is named and priced instead of surfacing as an unexplain
     }),
   });
   await assert.rejects(ready(s), (e: unknown) => {
-    assert.ok(e instanceof RestoreNeeded);
+    assert.ok(e instanceof ArchivedEntryError);
     assert.match(e.message, /archived and must be restored first: contract code 0707/);
     assert.equal(e.restoreFee, "5555");
     assert.equal(e.entries[0]?.kind, "contract-code");
@@ -194,7 +194,7 @@ test("submitting never changes the prepared transaction and refuses a key that i
   await assert.rejects(submitExecution(s.server, r, Keypair.random()), /not the account/);
 });
 
-test("execution is refused when a contract it relies on does not run the pinned code (M25)", async () => {
+test("execution is refused when a contract it relies on does not run the pinned code", async () => {
   const s = stub({ simulate: okSim });
   const refused = async (hashes: Record<string, string>, pattern: RegExp) =>
     assert.rejects(ready(s, { readWasmHashes: async () => hashes }), (e: unknown) => {
@@ -238,7 +238,7 @@ const askedResources = (tx: { toEnvelope(): unknown }) =>
     (tx.toEnvelope() as { v1: { tx: { ext: { sorobanData: never } } } }).v1.tx.ext.sorobanData,
   ).build().resources;
 
-test("the instruction, read and write budgets get the same margin as the fee, up to the network's caps (E12)", async () => {
+test("the instruction, read and write budgets get the same margin as the fee, up to the network's caps", async () => {
   const sim = () => ({
     ...okSim(),
     transactionData: new SorobanDataBuilder().setResources(1_000_000, 10_000, 5_000),

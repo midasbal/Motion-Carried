@@ -476,8 +476,8 @@ await refuseRecipient(
   /lost forever/,
 );
 
-// The signer's screen on this treasury: the policy setters trust the rule they are handed (M22), and a
-// change that removes the last governance rule is flagged before anyone signs it (M23).
+// The signer's screen on this treasury: the policy setters trust the rule they are handed, and a
+// change that removes the last governance rule is flagged before anyone signs it.
 const liveFacts = async () => ({
   rules: await readRules(),
   ledger: (await server.getLatestLedger()).sequence,
@@ -534,7 +534,7 @@ const simulateSetThreshold = async (threshold: number, rule: xdr.ScVal): Promise
   return "error" in sim ? `refused: ${sim.error.slice(0, 80)}` : "accepted";
 };
 await observed(
-  "M22: the threshold policy checks a threshold against the rule it is handed, not against the account's own rule",
+  "the threshold policy checks a threshold against the rule it is handed, not against the account's own rule",
   async () => {
     const { real, fake, extra } = await fabricatedRule();
     const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
@@ -545,7 +545,7 @@ await observed(
   },
 );
 await step(
-  "M22: the decode shows the account's own rule for a set_threshold that carries a made-up rule, and calls a threshold above the real signer count critical",
+  "the decode shows the account's own rule for a set_threshold that carries a made-up rule, and calls a threshold above the real signer count critical",
   async () => {
     const { fake } = await fabricatedRule();
     const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
@@ -572,7 +572,7 @@ await step(
   },
 );
 await step(
-  "M25: every pinned shared contract and this treasury's batch contract run their pinned code on the chain",
+  "every pinned shared contract and this treasury's batch contract run their pinned code on the chain",
   async () => {
     const hashes = await readWasmHashes(server, [
       ...PINNED_TESTNET_CONTRACTS.map((c) => c.address),
@@ -590,7 +590,7 @@ await step(
   },
 );
 await step(
-  "M23: a proposal that removes the last governance rule is flagged as a critical lockout in the decode",
+  "a proposal that removes the last governance rule is flagged as a critical lockout in the decode",
   async () => {
     const { proposal } = await draftSmartProposal(server, network, {
       account,
@@ -606,7 +606,7 @@ await step(
   },
 );
 await step(
-  "M23: removing the payout rule's spending limit names the policy by kind and address",
+  "removing the payout rule's spending limit names the policy by kind and address",
   async () => {
     const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;
     const limitPolicy = live.policies.find((p) => p.kind === "spending-limit");

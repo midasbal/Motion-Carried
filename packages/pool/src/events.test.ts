@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PoolEvent, Proposal } from "@motion-carried/core";
 import { deriveEvents } from "./events.js";
-import { type Loose, T0 } from "./fixtures.js";
-import { call, setup, signed } from "./testkit.js";
+import { type Loose, T0 } from "./test-support/fixtures.js";
+import { call, setup, signed } from "./test-support/testkit.js";
 
 const types = (events: readonly PoolEvent[]): string[] => events.map((e) => e.type).reverse();
 

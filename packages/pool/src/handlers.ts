@@ -75,7 +75,7 @@ export function createPool(opts: PoolOptions): Pool {
       const address = bk[1] ?? "";
       if (bk[2] === "books") return bookStatus(ctx, req, address);
       if (bk[2] === "movements") return movements(ctx, req, address, url);
-      return statement(ctx, req, address);
+      return statement(ctx, req, ip, address);
     }
     const tr =
       /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|events|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
@@ -91,13 +91,13 @@ export function createPool(opts: PoolOptions): Pool {
       }
     }
     const tx = /^\/v1\/transactions\/([^/]+)$/.exec(path);
-    if (tx && req.method === "GET") return byTransaction(ctx, tx[1] ?? "");
+    if (tx && req.method === "GET") return byTransaction(ctx, ip, tx[1] ?? "");
     const m = /^\/v1\/proposals\/([^/]+)(?:\/(approvals|executions|cancel|withdraw))?$/.exec(path);
     if (m) {
       const id = m[1] ?? "";
       if (!PROPOSAL_ID_PATTERN.test(id))
         return fail("bad_request", "A proposal id is 64 hexadecimal characters.");
-      if (!m[2] && req.method === "GET") return getOne(ctx, req, id);
+      if (!m[2] && req.method === "GET") return getOne(ctx, req, ip, id);
       if (req.method === "POST") {
         if (m[2] === "approvals") return approvals(ctx, req, id);
         if (m[2] === "executions") return executions(ctx, req, ip, id);

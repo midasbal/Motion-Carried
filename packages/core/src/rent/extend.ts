@@ -1,17 +1,20 @@
 import type { Keypair, rpc } from "@stellar/stellar-sdk";
 import { xdr } from "@stellar/stellar-sdk";
 import { sha256 } from "../accounts/digest.js";
+import { LEDGERS_PER_DAY } from "../accounts/template.js";
 import { toHex } from "../bytes.js";
+import { mapLimit } from "../concurrency.js";
 import type { NetworkConfig } from "../network.js";
 import {
   type PricedTx,
+  PriceRefused,
   packTransactions,
   priceTransaction,
   type SentRentTx,
-  sendPriced,
+  sendPlan,
 } from "./price.js";
 import { type ArchivalSettings, readEntries } from "./ttl.js";
-import { type Dependency, type EntryHealth, ledgersOf } from "./types.js";
+import { dependencyOf, type EntryHealth, ledgersOf } from "./types.js";
 
 /** A refusal about what was asked for, in a sentence a person can act on. */
 export class RentRefused extends Error {
@@ -33,7 +36,7 @@ export function horizonLedgers(days: number, settings: ArchivalSettings): number
   const most = settings.maxEntryTtl - 1;
   if (ledgers > most) {
     throw new RentRefused(
-      `The network keeps an entry for at most ${settings.maxEntryTtl.toLocaleString("en-US")} ledgers (${Math.floor(most / 17_280)} days from now), so ${days} days is too far. Ask for at most --days ${Math.floor(most / 17_280)}.`,
+      `The network keeps an entry for at most ${settings.maxEntryTtl.toLocaleString("en-US")} ledgers (${Math.floor(most / LEDGERS_PER_DAY)} days from now), so ${days} days is too far. Ask for at most --days ${Math.floor(most / LEDGERS_PER_DAY)}.`,
     );
   }
   return ledgers;
@@ -117,20 +120,17 @@ export async function priceEachExtension(
   extendTo: number,
 ): Promise<Record<string, bigint>> {
   const out: Record<string, bigint> = {};
-  for (let i = 0; i < entries.length; i += 4) {
-    await Promise.all(
-      entries.slice(i, i + 4).map(async (e) => {
-        try {
-          const priced = await priceTransaction(server, network, { kind: "extend", extendTo }, [
-            xdr.LedgerKey.fromXDR(e.keyXdr, "base64"),
-          ]);
-          out[e.keyXdr] = priced.total;
-        } catch {
-          // an entry that cannot be priced alone is shown without a price
-        }
-      }),
-    );
-  }
+  await mapLimit(entries, 4, async (e) => {
+    try {
+      const priced = await priceTransaction(server, network, { kind: "extend", extendTo }, [
+        xdr.LedgerKey.fromXDR(e.keyXdr, "base64"),
+      ]);
+      out[e.keyXdr] = priced.total;
+    } catch (err) {
+      // An entry the network refuses to price alone is shown without a price; a failure to reach it is not that.
+      if (!(err instanceof PriceRefused)) throw err;
+    }
+  });
   return out;
 }
 
@@ -151,26 +151,13 @@ export async function runExtend(
   payer: Keypair,
   onSent?: (sent: SentRentTx, index: number) => void,
 ): Promise<ExtendResult> {
-  const hashes: string[] = [];
-  let fee = 0n;
-  const landedAt = new Map<string, number>();
-  for (const [i, tx] of plan.txs.entries()) {
-    const sent = await sendPriced(server, network, payer, tx);
-    if (sent.outcome.status !== "SUCCESS") {
-      throw new Error(
-        `An extension failed on the network (${sent.outcome.hash}). ${hashes.length} of ${plan.txs.length} transactions landed before it.`,
-      );
-    }
-    hashes.push(sent.outcome.hash);
-    fee += sent.feeCharged ?? 0n;
-    for (const k of tx.keys) landedAt.set(k, sent.outcome.ledger);
-    onSent?.(sent, i);
-  }
-  const deps: Dependency[] = plan.entries.map(({ state: _s, ...d }) => d as Dependency);
+  const run = await sendPlan(server, network, payer, plan.txs, "extension", onSent);
+  const deps = plan.entries.map(dependencyOf);
   const read = await readEntries(server, network, deps);
   // Each entry must now reach as far as the ledger its own transaction landed in plus the horizon.
   const short = read.entries.filter(
-    (e) => e.liveUntil === undefined || e.liveUntil < (landedAt.get(e.keyXdr) ?? 0) + plan.extendTo,
+    (e) =>
+      e.liveUntil === undefined || e.liveUntil < (run.landedAt.get(e.keyXdr) ?? 0) + plan.extendTo,
   );
-  return { hashes, feeCharged: fee, after: read.entries, short };
+  return { hashes: run.hashes, feeCharged: run.feeCharged, after: read.entries, short };
 }

@@ -29,6 +29,8 @@ export interface Provenance {
   readonly ruleIds?: readonly number[];
   /** What the reader should know, such as a hint that matched more than one signer. */
   readonly notes: readonly string[];
+  /** Set when Horizon does not have the transaction at all: a record that names it cannot be right. */
+  readonly absent?: true;
 }
 
 export interface AuthoritySigner {

@@ -71,8 +71,8 @@ export interface ApproverSummary {
 
 export interface ProposalLink {
   readonly id: string;
+  /** The pool's own running number for the proposal; it is not on the chain and not signed. */
   readonly number?: number;
-  readonly label?: string;
 }
 
 export interface DustSender {
@@ -149,9 +149,37 @@ export function gapText(g: CoverageGap): string {
   return `ledgers ${g.from} to ${g.to} (${g.reason})`;
 }
 
-/** Order movements as the ledger did. */
-export const byLedgerOrder = (a: Movement, b: Movement): number =>
-  a.ledger - b.ledger || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** The numbers in a movement's id: a transaction or operation order number, then the effect, event or fee within it. */
+const ID_PARTS = /^(\d+)-(\d+|fee)(.*)$/;
+
+function idParts(id: string): { order: bigint; within: bigint; rest: string } | undefined {
+  const m = ID_PARTS.exec(id);
+  if (!m) return undefined;
+  // A transaction's fee is charged before anything its operations did.
+  return {
+    order: BigInt(m[1] as string),
+    within: m[2] === "fee" ? -1n : BigInt(m[2] as string),
+    rest: m[3] ?? "",
+  };
+}
+
+const cmp = <T extends bigint | string>(a: T, b: T): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Order movements as the ledger did: by ledger, then by the transaction, operation and effect
+ * numbers inside the id, compared as numbers (Horizon's paging tokens are not padded, so as text
+ * "-10" would come before "-2"). A row that is not one transaction's own, such as a folded one,
+ * comes last in its ledger.
+ */
+export const byLedgerOrder = (a: Movement, b: Movement): number => {
+  if (a.ledger !== b.ledger) return a.ledger - b.ledger;
+  const x = idParts(a.id);
+  const y = idParts(b.id);
+  if (x && y) return cmp(x.order, y.order) || cmp(x.within, y.within) || cmp(x.rest, y.rest);
+  if (x) return -1;
+  if (y) return 1;
+  return cmp(a.id, b.id);
+};
 
 /**
  * Build a statement: per asset, every movement after the opening with a running balance, the dust
@@ -206,6 +234,7 @@ export function buildStatement(input: StatementInput): Statement {
         !unverified &&
         m.kind === "transfer" &&
         m.delta > 0n &&
+        m.bulk !== true &&
         (m.folded !== undefined || m.delta <= threshold);
       if (m.kind === "fee") fees += -m.delta;
       else if (m.delta > 0n) received += m.delta;
@@ -276,11 +305,20 @@ export function buildStatement(input: StatementInput): Statement {
       `The opening balances were stated by the person who asked for this statement, at the end of ledger ${open.ledger}. Nothing before that ledger is proven; everything after it is proven against the chain.`,
     );
   }
+  const bulk = assets.flatMap((a) => a.lines).filter((l) => l.movement.bulk === true);
+  if (bulk.length > 0) {
+    const transfers = bulk.reduce((n, l) => n + (l.movement.folded ?? 1), 0);
+    notes.push(
+      `${bulk.length} row${bulk.length === 1 ? "" : "s"} stand${bulk.length === 1 ? "s" : ""} for ${transfers} incoming transfers, some larger than the dust line, folded by asset, sender and day because this book was filling up. Every unit is counted; the individual transfers are on the chain.`,
+    );
+  }
   for (const g of input.coverage.gaps) {
     notes.push(`Not covered: ${gapText(g)}. Movements in them are unknown.`);
   }
+  // An issuing account holds none of its own asset, so an issuer line proves nothing by itself: a
+  // statement needs at least one asset whose balance was compared with the chain.
   const proven =
-    counted.length > 0 &&
+    counted.some((a) => a.proof.status === "holds") &&
     open.kind !== "unknown" &&
     counted.every((a) => a.proof.status === "holds" || a.proof.status === "issuer") &&
     !input.coverage.gaps.some((g) => overlaps(g, open.ledger + 1, input.coverage.throughLedger));
@@ -300,114 +338,6 @@ export function buildStatement(input: StatementInput): Statement {
     proven,
     notes,
   };
-}
-
-/** How much non-dust a dust sender may have sent in total, per asset, and still be flagged: this many times the dust threshold. */
-export const DUST_SENDER_ALLOWANCE = 10n;
-
-/** One address flagged as a likely poisoning source, and why. */
-export interface DustSuspect {
-  readonly address: string;
-  /** A plain sentence for the person: what this address did in the history. */
-  readonly reason: string;
-}
-
-interface Flow {
-  readonly who: string | undefined;
-  readonly asset: AssetKey;
-  readonly delta: bigint;
-  /** A tiny incoming transfer, or a row that stands for many of them. */
-  readonly dust: boolean;
-  /** The dust threshold of this asset in base units. */
-  readonly threshold: bigint;
-}
-
-/**
- * The rule behind both dust-sender checks. A counterparty is flagged when the treasury never paid
- * it (no movement out to it), it sent at least one dust transfer, and everything else it sent
- * adds up to no more than ten times the dust threshold in each asset. Dust itself is never
- * counted against it, so a flood cannot unflag it; one transfer just above the threshold cannot
- * either (the earlier rule dropped an address at its first non-dust transfer).
- */
-function dustSuspectsOf(flows: readonly Flow[]): DustSuspect[] {
-  const info = new Map<
-    string,
-    { dust: number; paid: boolean; other: Map<AssetKey, bigint>; threshold: Map<AssetKey, bigint> }
-  >();
-  for (const f of flows) {
-    if (!f.who) continue;
-    const x = info.get(f.who) ?? {
-      dust: 0,
-      paid: false,
-      other: new Map<AssetKey, bigint>(),
-      threshold: new Map<AssetKey, bigint>(),
-    };
-    x.threshold.set(f.asset, f.threshold);
-    if (f.delta < 0n) x.paid = true;
-    else if (f.dust) x.dust++;
-    else x.other.set(f.asset, (x.other.get(f.asset) ?? 0n) + f.delta);
-    info.set(f.who, x);
-  }
-  const out: DustSuspect[] = [];
-  for (const [address, x] of info) {
-    if (x.paid || x.dust === 0) continue;
-    const small = [...x.other].every(
-      ([asset, total]) => total <= DUST_SENDER_ALLOWANCE * (x.threshold.get(asset) ?? 0n),
-    );
-    if (!small) continue;
-    const extra = [...x.other].filter(([, t]) => t > 0n).length;
-    out.push({
-      address,
-      reason: `${x.dust} dust transfer${x.dust === 1 ? "" : "s"}${extra > 0 ? `, and other transfers that add up to no more than ${DUST_SENDER_ALLOWANCE} times the dust threshold in each asset` : ""}`,
-    });
-  }
-  return out.sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
-}
-
-/**
- * Addresses that look like address poisoning in a statement: they sent dust and little else, and
- * the treasury never sent to them (see DUST_SENDER_ALLOWANCE). A look-alike of a known address is
- * planted in the history this way to be copied by mistake. Such an address is never a safe payee.
- */
-export function dustSendersOfStatement(st: Statement): DustSuspect[] {
-  const flows: Flow[] = [];
-  for (const a of st.assets) {
-    for (const l of a.lines) {
-      flows.push({
-        who: l.movement.counterparty,
-        asset: a.asset,
-        delta: BigInt(l.movement.delta),
-        dust: l.dust,
-        threshold: BigInt(a.dust.threshold),
-      });
-    }
-  }
-  return dustSuspectsOf(flows);
-}
-
-export const dustOnlySenders = (st: Statement): string[] =>
-  dustSendersOfStatement(st).map((d) => d.address);
-
-/**
- * The same finding from raw movements, for callers that have no statement (a payout check), with
- * the reason for each address. Token decimals other than seven are not known here.
- */
-export function dustSendersOfMovements(
-  movements: readonly Movement[],
-  dustAt: (asset: AssetKey, decimals: number) => bigint = defaultDustAtMost,
-): DustSuspect[] {
-  return dustSuspectsOf(
-    movements.map((m) => ({
-      who: m.counterparty,
-      asset: m.asset,
-      delta: m.delta,
-      dust:
-        m.kind === "transfer" &&
-        m.delta > 0n &&
-        (m.folded !== undefined || m.delta <= dustAt(m.asset, 7)),
-      threshold: dustAt(m.asset, 7),
-    })),
-  );
 }
 
 function assetOrder(a: AssetKey, b: AssetKey): number {
@@ -459,7 +389,7 @@ export function proveAsset(i: ProofInput): Proof {
   if (i.coverage.throughLedger < chain.ledger && !settled) {
     return {
       status: "unproven",
-      text: `The movements are known through ledger ${i.coverage.throughLedger}, but the balance was read at ledger ${chain.ledger}${chain.stableSince === undefined ? "" : ` and last changed at ledger ${chain.stableSince}`}. Wait for the books to catch up.`,
+      text: `The movements are known through ledger ${i.coverage.throughLedger}, but the balance was read at ledger ${chain.ledger}${chain.stableSince === undefined ? "" : ` and last changed at ledger ${chain.stableSince}`}. The books have not read that far yet.`,
       computed,
       chain,
       difference,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,8 +8,10 @@ import { UsageError } from "./args.js";
 import { knownFromBook, loadBook, saveBook, withoutPayee, withPayee } from "./payees.js";
 import { lookalikeWindow } from "./payout.js";
 
-test("the payee book keeps names in a private file on this machine and offers them as known payees", () => {
-  const dir = join(mkdtempSync(join(tmpdir(), "carried-book-")), "payees");
+test("the payee book keeps names in a private file on this machine and offers them as known payees", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "carried-book-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "payees");
   const treasury = Keypair.random().publicKey();
   const ana = Keypair.random().publicKey();
   let book = loadBook(dir, "testnet", treasury);

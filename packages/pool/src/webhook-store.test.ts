@@ -6,8 +6,6 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { openProposal } from "@motion-carried/core";
 import postgres from "postgres";
-import { makeWorld, T0, type World } from "./fixtures.js";
-import { startTestPostgres, type TestPostgres } from "./pgserver.js";
 import { PostgresStore } from "./postgres.js";
 import { SqliteStore } from "./sqlite.js";
 import {
@@ -16,6 +14,8 @@ import {
   WEBHOOK_DISABLE_AFTER,
   WebhookCapReached,
 } from "./store.js";
+import { makeWorld, T0, type World } from "./test-support/fixtures.js";
+import { startTestPostgres, type TestPostgres } from "./test-support/pgserver.js";
 
 const NET = "testnet" as const;
 const NOW = T0 + 10_000;
@@ -247,7 +247,7 @@ test("sqlite: a delivery row that was never tried is pruned with the finished on
     };
     assert.ok(count() >= 1, "the scenario leaves such a row");
     const again = new SqliteStore(path);
-    await again.pruneUnapproved(NOW + 1000);
+    await again.pruneEnded(NOW + 1000);
     await again.close();
     assert.equal(count(), 0);
   } finally {
@@ -273,7 +273,7 @@ test("postgres: a delivery row that was never tried is pruned with the finished 
   };
   assert.ok((await count()) >= 1);
   const again = new PostgresStore(pg.url, 1);
-  await again.pruneUnapproved(NOW + 1000);
+  await again.pruneEnded(NOW + 1000);
   await again.close();
   assert.equal(await count(), 0);
 });

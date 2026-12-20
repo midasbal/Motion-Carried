@@ -2,9 +2,9 @@ import type { Keypair, rpc } from "@stellar/stellar-sdk";
 import { xdr } from "@stellar/stellar-sdk";
 import type { NetworkConfig } from "../network.js";
 import { planCode } from "./extend.js";
-import { type PricedTx, packTransactions, type SentRentTx, sendPriced } from "./price.js";
+import { type PricedTx, packTransactions, type SentRentTx, sendPlan } from "./price.js";
 import { type ArchivalSettings, readEntries } from "./ttl.js";
-import { type Dependency, daysOf, type EntryHealth } from "./types.js";
+import { daysOf, dependencyOf, type EntryHealth } from "./types.js";
 
 export interface RestorePlan {
   /** The archived entries, and nothing else. */
@@ -56,26 +56,14 @@ export async function runRestore(
   payer: Keypair,
   onSent?: (sent: SentRentTx, index: number) => void,
 ): Promise<RestoreResult> {
-  const hashes: string[] = [];
-  let fee = 0n;
-  for (const [i, tx] of plan.txs.entries()) {
-    const sent = await sendPriced(server, network, payer, tx);
-    if (sent.outcome.status !== "SUCCESS") {
-      throw new Error(
-        `A restore failed on the network (${sent.outcome.hash}). ${hashes.length} of ${plan.txs.length} transactions landed before it.`,
-      );
-    }
-    hashes.push(sent.outcome.hash);
-    fee += sent.feeCharged ?? 0n;
-    onSent?.(sent, i);
-  }
-  const deps: Dependency[] = plan.entries.map(({ state: _s, ...d }) => d as Dependency);
+  const run = await sendPlan(server, network, payer, plan.txs, "restore", onSent);
+  const deps = plan.entries.map(dependencyOf);
   const read = await readEntries(server, network, deps);
   const live = read.entries.filter((e) => e.liveUntil !== undefined);
   const days = live.map((e) => e.daysLeft).filter((d): d is number => d !== undefined);
   return {
-    hashes,
-    feeCharged: fee,
+    hashes: run.hashes,
+    feeCharged: run.feeCharged,
     after: read.entries,
     stillArchived: read.entries.filter((e) => e.state === "archived" || e.state === "missing"),
     daysAfter: days.length > 0 ? Math.min(...days) : undefined,

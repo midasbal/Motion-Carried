@@ -7,19 +7,26 @@ import {
   type CreatePlan,
   CreateRefused,
   createSetupParams,
+  DEFAULT_HORIZON_DAYS,
   delegatedSigner,
   deployContract,
   ed25519Signer,
   estimateContractDeploy,
   estimateCreateCost,
   estimateSmartAccountDeploy,
+  extendOwnEntries,
   formatUnits,
   fundsProblem,
   handoverInstructions,
+  horizonLedgers,
+  type OwnExtension,
   type PlanSigner,
   type PlanToken,
   planClassicMember,
+  priceText,
+  RentRefused,
   type RuleView,
+  readArchivalSettings,
   readContractDecimals,
   registerOnCreation,
   renderCreatePlan,
@@ -53,7 +60,7 @@ import { askPassphrase, KEY_OPTIONS, type KeyOptions, loadSigner } from "../secr
 import { parseSignerSpec } from "../signer-spec.js";
 import { rememberTreasury } from "../treasuries.js";
 import type { Command } from "./command.js";
-import { emit, parseAmount } from "./shared.js";
+import { emit, POOL_PRIVACY_NOTE, parseAmount } from "./shared.js";
 
 const explorerTx = (network: string, tx: string): string =>
   `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
@@ -119,6 +126,7 @@ async function resolveInput(
   deployerKeypair?: Keypair;
 }> {
   const keysDir = keysDirectory(o["keys-dir"]);
+  const extendDays = raw.noExtend ? undefined : (raw.extendDays ?? DEFAULT_HORIZON_DAYS);
   const signers: PlanSigner[] = raw.signers.map((text) => {
     const spec = parseSignerSpec(text, keysDir);
     return {
@@ -191,6 +199,7 @@ async function resolveInput(
       ...(batch ? { batch } : {}),
       deployer,
       memberKeys,
+      ...(extendDays !== undefined ? { extendDays } : {}),
     },
     ...(deployerKeypair ? { deployerKeypair } : {}),
   };
@@ -232,6 +241,11 @@ export function recoveryText(
   if (!extra.registered && extra.creationTx) {
     lines.push(
       `  Books are not registered: carried treasury register ${a} --creation-tx ${extra.creationTx}`,
+    );
+  }
+  if (plan.input.extendDays !== undefined) {
+    lines.push(
+      `  Its rent was not extended (a new account's own entries last 7 to 30 days): carried extend ${a} --days ${plan.input.extendDays} --key NAME`,
     );
   }
   if (extra.batchContract) {
@@ -287,15 +301,94 @@ async function openKeys(
   return keys;
 }
 
+/** What became of the rent extension that ends the creation. */
+type RentOutcome =
+  | { readonly kind: "skipped" }
+  | { readonly kind: "done"; readonly extension: OwnExtension }
+  | { readonly kind: "failed"; readonly error: string };
+
+/**
+ * The last step of the creation: extend the treasury's own entries. The treasury exists and works
+ * either way, so a failure here is reported with the command that does it later, never raised.
+ */
+async function extendCreated(
+  ctx: Ctx,
+  plan: CreatePlan,
+  payer: Keypair,
+  account: string,
+  deployedBatch: string | undefined,
+  progress: (s: SetupStep) => void,
+): Promise<RentOutcome> {
+  const days = plan.input.extendDays;
+  if (days === undefined) return { kind: "skipped" };
+  try {
+    const extension = await extendOwnEntries(ctx.rpc(), ctx.network, payer, account, {
+      days,
+      ...(deployedBatch ? { deployedBatch } : {}),
+      onSent: (sent, i) =>
+        progress({
+          step: `extended the rent of the treasury's own entries (transaction ${i + 1})`,
+          txHash: sent.outcome.hash,
+        }),
+    });
+    return { kind: "done", extension };
+  } catch (e) {
+    return { kind: "failed", error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** The rent paragraph of the result: what was extended and to when, what is shared, or how to do it later. */
+function rentLines(rent: RentOutcome, account: string, days: number | undefined): string[] {
+  const later = `carried extend ${account} --days ${days ?? DEFAULT_HORIZON_DAYS} --key NAME`;
+  if (rent.kind === "skipped") {
+    return [
+      `Rent: not extended (--no-extend). A new treasury's own entries last 7 to 30 days; extend them with: ${later}`,
+    ];
+  }
+  if (rent.kind === "failed") {
+    return [`Rent: NOT extended (${rent.error}). The treasury works; extend it with: ${later}`];
+  }
+  const { extension: x } = rent;
+  const shared = x.shared.map(
+    (e) =>
+      `  ${e.label}: ${e.daysLeft === undefined ? e.state : `${e.daysLeft.toFixed(1)} days left`}`,
+  );
+  const heading =
+    x.result === undefined
+      ? `Rent: every own entry already has ${x.days} days left; nothing was extended.`
+      : `Rent: extended ${x.plan.entries.length} own entries in ${x.result.hashes.length} ${x.result.hashes.length === 1 ? "transaction" : "transactions"} to ${x.days} days (every one lasts until at least ${x.until}); the network charged ${priceText(x.result.feeCharged)}.`;
+  return [
+    heading,
+    ...(shared.length > 0
+      ? ["Shared contracts are not extended (they belong to others); their time left:", ...shared]
+      : []),
+  ];
+}
+
+function rentJson(rent: RentOutcome): Record<string, unknown> {
+  if (rent.kind === "skipped") return { extended: false, skipped: true };
+  if (rent.kind === "failed") return { extended: false, error: rent.error };
+  const { extension: x } = rent;
+  return {
+    extended: x.result !== undefined,
+    days: x.days,
+    until: x.until ?? null,
+    entries: x.plan.entries.length,
+    transactions: x.result?.hashes ?? [],
+    feeCharged: x.result?.feeCharged.toString() ?? null,
+    shared: x.shared.map((e) => ({ label: e.label, daysLeft: e.daysLeft ?? null })),
+  };
+}
+
 export const treasuryCreateSmart: Command = {
   name: "treasury create smart",
   summary: "Create a smart treasury from the safe template, with its rules, and register its books",
   usage:
     "carried treasury create smart --signer NAME ... --limit AMOUNT --key NAME [--name TEXT] [--file treasury.json]",
   description:
-    "Plans a smart treasury and shows the whole plan before anything is sent: every signer (the name and the whole address), every rule (who must approve, the spending limit in token units), the linter's findings, what each step costs (the deployments from a simulation, the later calls estimated from fees measured on testnet), and whether this machine can finish the setup. You confirm by typing the plan's code (a hash of the plan text; --yes is refused; --expect CODE is the unattended way, refused when a finding is critical). The setup then deploys the account, adds the governance, payout (and batch) rules, reads them back and compares them with the plan, proves the governance rule with a real call, and removes the bootstrap rule 0, so no Default rule is left. The creation is registered with the pool so the books open at zero from the creation transaction (--no-register skips it; if the registration fails the treasury is kept and the output says how to register later). " +
+    "Plans a smart treasury and shows the whole plan before anything is sent: every signer (the name and the whole address), every rule (who must approve, the spending limit in token units), the linter's findings, what each step costs (the deployments from a simulation, the later calls estimated from fees measured on testnet), and whether this machine can finish the setup. You confirm by typing the plan's code (a hash of the plan text; --yes is refused; --expect CODE is the unattended way, refused when a finding is critical). The setup then deploys the account, adds the governance, payout (and batch) rules, reads them back and compares them with the plan, proves the governance rule with a real call, and removes the bootstrap rule 0, so no Default rule is left, then extends the treasury's own entries (the account, its stored data and a batch contract it deployed) to --days from now (default 90; --no-extend skips it), because a new account's instance lives only 7 days; the shared policy, verifier and token contracts are shown with their days left and not paid for, and a failed extension leaves the treasury complete and prints the command that finishes it. The creation is registered with the pool so the books open at zero from the creation transaction (--no-register skips it; if the registration fails the treasury is kept and the output says how to register later). " +
     "FULL mode: the keystore keys on this machine meet the governance threshold (for a delegated or classic signer, name its keys with --member-key), so every step runs here. HANDOVER mode: they do not, so rule 0 is held by the creator's key alone, the team's rules are added, and the command STOPS with the treasury NOT safe to fund; the team's governance signers finish it with carried govern remove-rule. A classic multisig account becomes one signer with --signer-classic G...: its own keys, weights and medium threshold decide, and nothing moves. " +
-    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused.",
+    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, days, no-extend, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused.",
   positionals: [],
   options: {
     ...CREATE_OPTIONS,
@@ -328,6 +421,16 @@ export const treasuryCreateSmart: Command = {
         throw new UsageError(`${e.message}\nNothing was created.`);
       }
       throw e;
+    }
+
+    if (plan.input.extendDays !== undefined) {
+      // Refused from the network's own limit before anything is estimated, so a horizon it would not accept never reaches the screen.
+      try {
+        horizonLedgers(plan.input.extendDays, await readArchivalSettings(ctx.rpc()));
+      } catch (e) {
+        if (e instanceof RentRefused) throw new UsageError(`${e.message} Nothing was created.`);
+        throw e;
+      }
     }
 
     // What it will cost, from simulation where one is possible, and what the payer can spend.
@@ -375,7 +478,7 @@ export const treasuryCreateSmart: Command = {
     }
     const cost: CostEstimate = estimateCreateCost(plan, simulated);
     const spendable = spendableStroops(payer as unknown as Parameters<typeof spendableStroops>[0]);
-    ctx.io.err(`${renderCreatePlan(plan, cost, spendable)}\n\n`);
+    ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, cost, spendable)}\n\n`);
     const short = fundsProblem(cost, spendable);
     if (short) throw new UsageError(short);
 
@@ -470,6 +573,7 @@ export const treasuryCreateSmart: Command = {
       throw e;
     }
 
+    const rent = await extendCreated(ctx, plan, payerKey, result.account, batchContract, progress);
     const registered = result.steps.some((s) => s.step.startsWith("registered the treasury"));
     const first = plan.input.tokens[0];
     const payoutRule = result.rules.find((r) => r.name === `payout ${first?.label}`);
@@ -497,6 +601,7 @@ export const treasuryCreateSmart: Command = {
             : [
                 `carried treasury register ${result.account} --creation-tx ${creationTx ?? "HASH"}`,
               ]),
+          `carried extend ${result.account} --days ${plan.input.extendDays ?? DEFAULT_HORIZON_DAYS} --key ${signerName}   (after the first funding: the balance in each token it holds has its own rent; name a token with --token)`,
         ]
       : [];
     const lines = [
@@ -518,6 +623,8 @@ export const treasuryCreateSmart: Command = {
           : []),
         ...result.steps,
       ].map((s) => `  ${stepLine(network, s as SetupStep)}`),
+      "",
+      ...rentLines(rent, result.account, plan.input.extendDays),
       "",
       registered
         ? "Books: registered with the pool; they open at zero from the creation transaction."
@@ -549,6 +656,7 @@ export const treasuryCreateSmart: Command = {
       governanceRuleId: result.governanceRuleId,
       payoutRuleId: payoutRule?.id ?? null,
       findings,
+      rent: rentJson(rent),
       batchDeployTx: batchTx ?? null,
       steps: [
         ...(batchTx ? [{ step: "deployed the batch contract", txHash: batchTx }] : []),

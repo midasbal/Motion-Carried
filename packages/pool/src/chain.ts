@@ -7,6 +7,7 @@ import {
   createRpc,
   findChunkTransaction,
   isSmartChunk,
+  isTransient,
   type NetworkConfig,
   nonceConsumed,
   type PolicyDirectory,
@@ -58,15 +59,15 @@ export interface RpcChainOptions {
   readonly clock?: () => number;
 }
 
-const TRANSIENT = /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|\b50[0-9]\b/i;
-
-/** One more try after a short pause when the public endpoint drops a request. */
-async function retried<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * One more try after a short pause when the public endpoint drops a request. The Soroban RPC already
+ * repeats its own reads; this covers Horizon and the reads made of several calls.
+ */
+export async function retried<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    if (!TRANSIENT.test(e instanceof Error ? `${e.message} ${String(e.cause ?? "")}` : String(e)))
-      throw e;
+    if (!isTransient(e)) throw e;
     await new Promise((r) => setTimeout(r, 600));
     return fn();
   }
@@ -94,8 +95,8 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
       if (hit && clock() - hit.at < ttl) return hit.value;
       const value: Promise<TreasuryState> =
         kind === "smart"
-          ? readSmartState(rpc, network, treasury, source, directory, { horizon })
-          : readClassicState(horizon, treasury, Math.floor(clock() / 1000));
+          ? retried(() => readSmartState(rpc, network, treasury, source, directory, { horizon }))
+          : retried(() => readClassicState(horizon, treasury, Math.floor(clock() / 1000)));
       cache.set(key, { at: clock(), value });
       value.catch(() => cache.delete(key));
       if (cache.size > 500) for (const [k, v] of cache) if (clock() - v.at >= ttl) cache.delete(k);

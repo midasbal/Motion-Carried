@@ -1,53 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  bookMessage,
-  type ChainRecording,
-  type JsonRpc,
-  replayHorizon,
-  signMessage,
-} from "@motion-carried/core";
-import { loadFixture } from "@motion-carried/core/fixtures";
-import type { PoolBooks } from "./books.js";
-import { makeWorld, T0 } from "./fixtures.js";
+import { bookMessage, signMessage } from "@motion-carried/core";
 import { createPool } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
-import { call } from "./testkit.js";
-
-const rec = loadFixture<ChainRecording & { accounts: Record<string, { label: string }> }>(
-  "books-classic.json",
-) as ChainRecording & { accounts: Record<string, { label: string }> };
-const idOf = (label: string): string => {
-  const hit = Object.entries(rec.accounts).find(([, v]) => v.label === label);
-  if (!hit) throw new Error(`no ${label}`);
-  return hit[0];
-};
-
-function booksPool(limits = {}, inspect?: PoolBooks["inspect"], rpc?: JsonRpc) {
-  const world = makeWorld();
-  const clock = { t: T0 };
-  const books: PoolBooks = {
-    env: {
-      network: world.chain.network,
-      horizon: replayHorizon(rec),
-      ...(rpc ? { rpc } : {}),
-      now: () => clock.t,
-    },
-    inspect:
-      inspect ??
-      (async (a) => (rec.accounts[a] ? { ok: true } : { ok: false, message: "no such account" })),
-  };
-  const store = new SqliteStore(":memory:");
-  const pool = createPool({
-    store,
-    chain: world.chain,
-    books,
-    now: () => clock.t,
-    limits,
-    autoDeliver: false,
-  });
-  return { pool, store, clock, world };
-}
+import { booksPool, idOf } from "./test-support/books-pool.js";
+import { makeWorld } from "./test-support/fixtures.js";
+import { call } from "./test-support/testkit.js";
 
 test("registering a classic treasury keeps its books, and a second registration changes nothing", async () => {
   const { pool, clock } = booksPool();
@@ -140,6 +98,21 @@ test("registration refuses what it should: bad addresses, unknown accounts, a fu
   assert.equal((await call(p2, "POST", "/v1/treasuries", { treasury: idOf("B") })).status, 429);
 });
 
+test("a fifth of the places is kept for treasuries whose creation was shown: bare registrations cannot take them all", async () => {
+  const { pool } = booksPool({
+    maxTreasuries: 5,
+    registrationsPerIpPerHour: 50,
+    booksPerAddress: 50,
+  });
+  for (const label of ["A", "B", "C2", "PAYER"]) {
+    const ok = await call(pool, "POST", "/v1/treasuries", { treasury: idOf(label) });
+    assert.equal(ok.status, 201, label);
+  }
+  const refused = await call(pool, "POST", "/v1/treasuries", { treasury: idOf("ISS") });
+  assert.equal(refused.status, 413);
+  assert.match(refused.json.error.message, /--creation-tx/);
+});
+
 test("an unregistered treasury has no books to read, and a pool without a chain reader keeps none", async () => {
   const { pool } = booksPool();
   const id = idOf("B");
@@ -214,7 +187,7 @@ test("a stranger cannot claim an opening for a smart treasury, rewrite how it is
 });
 
 test("an opening is accepted only with a creation transaction the pool reads, and a statement without one is not proved", async () => {
-  const world0 = (await import("./fixtures.js")).makeWorld();
+  const world0 = (await import("./test-support/fixtures.js")).makeWorld();
   const treasury = world0.smartDraft().proposal.treasury;
   const { pool } = booksPool({ registrationsPerIpPerHour: 100 }, async () => ({ ok: true }));
   // No RPC to read it from: the claim is refused with the reason, nothing is registered.

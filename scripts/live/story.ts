@@ -1,8 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
+  type AssetStatement,
+  type AuditCheck,
   address,
   TESTNET_CONTRACTS as C,
   createHorizon,
@@ -13,36 +12,57 @@ import {
   PoolClient,
   prepareExecution,
   readSmartState,
+  type Statement,
+  type StatementLine,
   signClassic,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { carried, carriedRefused, type Json, type Run } from "./carried-driver.js";
-import { decodeEvidence, shownDecode, THRESHOLD_REFUSED } from "./checks.js";
-import { beginSet } from "./claims.js";
-import { startPool, stopPools } from "./localpool.js";
-import { Lane, recordLanes } from "./story-lanes.js";
 import {
+  carried,
+  carriedRefused,
+  keystoreAs,
+  LIVE_PASSPHRASE,
+  type Run,
+  text,
+  txsOf,
+} from "./carried-driver.js";
+import {
+  assertDecodeShows,
+  decodeEvidence,
+  roundTrip,
+  shortId,
+  shownDecode,
+  THRESHOLD_REFUSED,
+} from "./checks.js";
+import { beginSet } from "./claims.js";
+import { settleBooks, startLyingPool, startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { Lane, recordLanes } from "./story-lanes.js";
+import { setupFee, submitClassic } from "./submit.js";
+import {
+  allOnChain,
   ed25519Approver,
   explorer,
   funded,
+  links,
   mode,
   network,
   ScriptEnded,
-  Skip,
   sendNative,
   server,
-  submitClassic,
   XLM,
 } from "./support.js";
+import { digestBuilt, skipForTooling } from "./tooling.js";
 
 /**
  * The story: ONE treasury used from start to finish, through the real `carried` program in
  * separate processes, on the test network. `npm run demo -- --only story`.
  *
  * Smart lane: create the treasury (`carried treasury create smart`), try to break it (three
- * refusals, all by simulation, nothing deployed), pay out of it (propose, two approvals, execute),
+ * refusals: two by simulation and one by the product's own limit check when the payout is
+ * created; nothing is sent), pay out of it (propose, two approvals, execute),
  * let the pool lie about that proposal, then prove its books and verify its audit pack.
  * Classic lane, at the same time: a classic 2 of 3 treasury where the network refuses one
  * signature and two signatures pay through a fee-bump. Then two read-only mainnet claims
@@ -57,10 +77,9 @@ import {
  */
 if (!mode.demo) throw new Error("The story runs inside the demo: npm run demo -- --only story");
 
-const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
-const scratch = mkdtempSync(join(tmpdir(), "carried-story-"));
-const keys = join(scratch, "keys");
-const PASS = "story passphrase";
+const scratch = scratchDir("story");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
 const horizon = createHorizon(network);
 const TOTAL_STARTED = Date.now();
 
@@ -86,19 +105,13 @@ const shared = new Lane("setup");
 const smart = new Lane("smart");
 const classic = new Lane("classic");
 
-const pool = await startPool(scratch);
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const client = new PoolClient({ baseUrl: pool.url, chain: false });
+mode.poolBuild = (await client.health()).build;
 /** Each lane has its own payee book and sent-record directory: two lanes never write the same file. */
-const envOf = (lane: string): NodeJS.ProcessEnv => ({
-  CARRIED_STATE_DIR: join(scratch, lane, "state"),
-  CARRIED_PAYEES_DIR: join(scratch, lane, "payees"),
-});
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
-const text = (r: Run): string => `${r.stderr}\n${r.stdout}`;
+const envOf = (lane: string): NodeJS.ProcessEnv => scratch.laneEnv(lane);
+const as = keystoreAs(keys);
 
 /** Run `carried` with --json and give the whole run, or throw the command's own refusal. */
 async function ok(
@@ -116,24 +129,6 @@ async function ok(
   return r;
 }
 
-async function onChain(hash: string): Promise<boolean> {
-  for (let i = 0; i < 12; i++) {
-    const r = await server.getTransaction(hash);
-    if (r.status === "SUCCESS") return true;
-    if (r.status === "FAILED") return false;
-    await new Promise((res) => setTimeout(res, 1500));
-  }
-  return false;
-}
-async function allOnChain(hashes: readonly string[]): Promise<void> {
-  if (hashes.length === 0) throw new Error("no transaction hash was printed");
-  for (const h of hashes)
-    if (!(await onChain(h))) throw new Error(`${h} is not successful on chain`);
-}
-const txsOf = (j: Json): string[] =>
-  ((j.chunks ?? []) as { txHash?: string }[]).map((c) => c.txHash ?? "").filter((h) => h !== "");
-const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
-const short = (id: string): string => id.slice(0, 12);
 const need = <T>(value: T | undefined | "", what: string): T => {
   if (value === undefined || value === "")
     throw new Error(`${what} was not made, so this could not run`);
@@ -163,7 +158,7 @@ const ready = await shared.setup(
     }
     const info = await loadClassicAccount(horizon, alice.publicKey());
     const b = new TransactionBuilder(new Account(alice.publicKey(), info.sequence), {
-      fee: "10000",
+      fee: await setupFee(horizon),
       networkPassphrase: network.passphrase,
     });
     for (const p of payees)
@@ -183,15 +178,13 @@ const ready = await shared.setup(
 
 // ------------------------------------------------------------------ the smart lane
 
-const rustBuilt = existsSync(join(repo, "contracts", "target", "release", "digest-check"));
 let T = "";
 let payoutRule = 0;
 let proposalId = "";
 let payoutTxs: string[] = [];
-let statement: Json | undefined;
+let statement: Statement | undefined;
 let packFile = "";
 
-const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const signers = ["alice", "bob", "carol"].map((n) => people[n] as Keypair);
 
 /** Simulate a one-line payout of 1 XLM under a rule, signed by the first `count` signers: nothing is sent. */
@@ -207,71 +200,42 @@ async function simulate(ruleId: number, count: number): Promise<unknown> {
   return prepareExecution(server, proposal, approvals, { payer: alice.publicKey() });
 }
 
-// Tamper proxy: a pool that lies, between the signer's process and the real pool.
-let lie = "off";
+// A pool that lies, between the signer's process and the real pool.
 const outsider = Keypair.random();
-const proxy: Server = createServer((req, res) => {
-  const body: Buffer[] = [];
-  req.on("data", (d: Buffer) => body.push(d));
-  req.on("end", async () => {
-    const target = await fetch(`${pool.url}${req.url}`, {
-      method: req.method ?? "GET",
-      headers: { accept: "application/json" },
-      ...(req.method === "POST" ? { body: Buffer.concat(body) } : {}),
-    });
-    let out = await target.text();
-    if (
-      lie !== "off" &&
-      req.method === "GET" &&
-      /^\/v1\/proposals\/[0-9a-f]{64}$/.test(req.url ?? "")
-    ) {
-      const j = JSON.parse(out);
-      const call = j.proposal.chunks[0].signable.call;
-      if (lie === "amount") call.args[2] = i128(999n * XLM).toXDR("base64");
-      if (lie === "recipient") call.args[1] = address(outsider.publicKey()).toXDR("base64");
-      if (lie === "digest") j.proposal.chunks[0].signable.digest = "11".repeat(32);
-      out = JSON.stringify(j);
-    }
-    res.writeHead(target.status, { "content-type": "application/json" });
-    res.end(out);
-  });
+const liar = await startLyingPool(pool.url, {
+  amount: (answer) => {
+    answer.proposal.chunks[0].signable.call.args[2] = i128(999n * XLM).toXDR("base64");
+  },
+  recipient: (answer) => {
+    answer.proposal.chunks[0].signable.call.args[1] = address(outsider.publicKey()).toXDR("base64");
+  },
+  digest: (answer) => {
+    answer.proposal.chunks[0].signable.digest = "11".repeat(32);
+  },
 });
-await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
-const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
 
 async function tampered(what: string, forge: string, pattern: RegExp): Promise<void> {
   await smart.refusal(
-    `a pool that serves ${what} of this payout is refused by the signer's client`,
-    async () => {
-      lie = forge;
-      try {
+    `a pool that serves ${what} of this payout is refused when a signer inspects it`,
+    () =>
+      liar.lying(forge, async () => {
         const r = await carriedRefused(
-          ["inspect", need(proposalId, "the payout"), "--pool", proxyUrl],
-          {
-            env: envOf("smart"),
-          },
+          ["inspect", need(proposalId, "the payout"), "--pool", liar.url],
+          { env: envOf("smart") },
         );
         throw new Error(`${r.code}: ${r.message}`);
-      } finally {
-        lie = "off";
-      }
-    },
+      }),
     pattern,
     // A read through the proxy: nothing is sent, so a dropped request may be asked again.
     { retry: "read-only" },
   );
 }
 
-/** Ask the pool for the statement: this also brings its books up to the chain. */
-async function settle(treasury: string): Promise<void> {
-  for (let i = 0; i < 2; i++) {
-    await fetch(`${pool.url}/v1/treasuries/${treasury}/statement`);
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-}
-// biome-ignore lint/suspicious/noExplicitAny: a parsed statement under test
-type St = any;
-const assetOf = (st: St, key: string): St => st.assets.find((a: St) => a.asset === key);
+const assetOf = (st: Statement, key: string): AssetStatement => {
+  const found = st.assets.find((a) => a.asset === key);
+  if (!found) throw new Error(`the statement has no ${key} line`);
+  return found;
+};
 
 async function smartLane(): Promise<void> {
   const smartArgs = [
@@ -301,7 +265,7 @@ async function smartLane(): Promise<void> {
     ...where,
   ];
   await smart.step(
-    "`carried treasury create smart` shows its plan and sends nothing without the plan's code; with the code it creates the treasury, proves governance, removes the bootstrap rule and registers the books at the verified creation",
+    "`carried treasury create smart` shows its plan and sends nothing without the plan's code; with the code it creates the treasury, proves governance, removes the bootstrap rule, registers the books at the verified creation and extends the treasury's own entries to 90 days",
     async () => {
       const before = (await loadClassicAccount(horizon, alice.publicKey())).sequence;
       const plan = await carried([...smartArgs, "--json"], { stdin: [PASS], env: envOf("smart") });
@@ -339,8 +303,21 @@ async function smartLane(): Promise<void> {
       const hashes = (made.steps as { txHash: string | null }[])
         .map((s) => s.txHash)
         .filter((h): h is string => h !== null);
+      const rent = made.rent as { extended: boolean; entries: number; transactions: string[] };
+      if (!rent.extended || rent.entries < 5)
+        throw new Error(`the rent was not extended: ${JSON.stringify(rent)}`);
+      hashes.push(...rent.transactions);
       await allOnChain(hashes);
-      return `the plan run exited 2 and left the payer's sequence at ${before}; ${T} created with ${state.rules.length} rules, no Default rule, payout rule ${payoutRule} limited to 10 XLM, books registered at creation ledger ${book.fromLedger}; ${links(hashes)}`;
+      const own = (await ok("smart", ["health", T])).json.entries as {
+        address?: string;
+        role: string;
+        daysLeft?: number;
+      }[];
+      const least = Math.min(
+        ...own.filter((e) => e.address === T || e.role === "storage").map((e) => e.daysLeft ?? 0),
+      );
+      if (least < 89) throw new Error(`an own entry has only ${least.toFixed(1)} days left`);
+      return `the plan run exited 2 and left the payer's sequence at ${before}; ${T} created with ${state.rules.length} rules, no Default rule, payout rule ${payoutRule} limited to 10 XLM, books registered at creation ledger ${book.fromLedger}; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; ${links(hashes)}`;
     },
   );
   await smart.setup("fund the new treasury with 15 XLM", async () =>
@@ -431,6 +408,10 @@ async function smartLane(): Promise<void> {
       );
       const shown = shownDecode(one.stderr);
       onScreen("smart", shown);
+      assertDecodeShows(shown, [
+        { payee: (payees[0] as Keypair).publicKey(), amount: 2 },
+        { payee: (payees[1] as Keypair).publicKey(), amount: 3 },
+      ]);
       const carol = as("carol");
       const two = await ok(
         "smart",
@@ -441,7 +422,7 @@ async function smartLane(): Promise<void> {
         throw new Error(`status ${two.json.status} after two approvals`);
       const run = await ok(
         "smart",
-        ["execute", proposalId, ...where, "--key-stdin", "--expect", short(proposalId)],
+        ["execute", proposalId, ...where, "--key-stdin", "--expect", shortId(proposalId)],
         [alice.secret()],
       );
       if (run.json.status !== "executed") throw new Error(`status ${run.json.status}`);
@@ -451,7 +432,7 @@ async function smartLane(): Promise<void> {
       const got = after.map((b, i) => b - (before[i] ?? 0n));
       if (got[0] !== 2n * XLM || got[1] !== 3n * XLM)
         throw new Error(`the payees received ${got.join(" and ")} stroops, not 2 and 3 XLM`);
-      return `proposal ${short(proposalId)}; the second signer saw: ${decodeEvidence(shown)}; payees received 2 and 3 XLM; ${links(payoutTxs)}`;
+      return `proposal ${shortId(proposalId)}; the second signer saw: ${decodeEvidence(shown)}; payees received 2 and 3 XLM; ${links(payoutTxs)}`;
     },
   );
   await smart.step(
@@ -462,8 +443,8 @@ async function smartLane(): Promise<void> {
       const ind = r.json.independent as { available: boolean; checks: unknown[]; failed: number };
       if (ind.failed !== 0) throw new Error("the independent implementation disagrees");
       // Without the Rust binary the claim's second half cannot be checked: say so, never PASS.
-      if (!rustBuilt || !ind.available)
-        throw new Skip(
+      if (!digestBuilt() || !ind.available)
+        skipForTooling(
           "the independent Rust check is not built here (run npm run digest:build); the recomputation itself verified",
         );
       return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
@@ -491,23 +472,23 @@ async function smartLane(): Promise<void> {
   await smart.step(
     "the books of this treasury, registered at its creation, prove: opening zero plus every movement equals the chain's balance at the same ledger",
     async () => {
-      await settle(need(T, "the treasury"));
+      await settleBooks(pool.url, need(T, "the treasury"));
       const r = await ok("smart", ["books", T, ...where, "--all"]);
-      statement = r.json.statement as St;
-      const st = statement as St;
+      const st = r.json.statement as Statement;
+      statement = st;
       const xlm = assetOf(st, "native");
       if (!st.proven || xlm.proof.status !== "holds")
-        throw new Error(`${JSON.stringify(xlm.proof)} ${(st.notes as string[]).join(" | ")}`);
+        throw new Error(`${JSON.stringify(xlm.proof)} ${st.notes.join(" | ")}`);
       if (st.opening.kind !== "creation") throw new Error(`the opening is ${st.opening.kind}`);
-      const into = xlm.lines.filter((l: St) => BigInt(l.movement.delta) > 0n).length;
-      return `ledger ${xlm.proof.chain.ledger}: opening from the creation, ${xlm.lines.length} movements (${into} in, ${xlm.lines.length - into} out), closing ${xlm.closing} equals the chain; ${links(payoutTxs)}`;
+      const into = xlm.lines.filter((l) => BigInt(l.movement.delta) > 0n).length;
+      return `ledger ${xlm.proof.chain?.ledger}: opening from the creation, ${xlm.lines.length} movements (${into} in, ${xlm.lines.length - into} out), closing ${xlm.closing} equals the chain; ${links(payoutTxs)}`;
     },
     { retry: "read-only" },
   );
   await smart.step(
     "the one-stroop transfer shows in its own dust bucket with its sender named, and still counts in the proof",
     async () => {
-      const st = need(statement, "the statement") as St;
+      const st = need(statement, "the statement");
       const xlm = assetOf(st, "native");
       const sender = (payees[2] as Keypair).publicKey();
       if (xlm.dust.count !== 1 || xlm.dust.total !== "1" || xlm.dust.senders[0]?.address !== sender)
@@ -519,13 +500,13 @@ async function smartLane(): Promise<void> {
   await smart.step(
     "an audit pack is written and `carried audit verify` re-checks it against the chain",
     async () => {
-      packFile = join(scratch, "story-audit.json");
+      packFile = scratch.path("story-audit.json");
       await ok("smart", ["audit", "pack", need(T, "the treasury"), ...where, "--out", packFile]);
       let r = await ok("smart", ["audit", "verify", packFile]);
       // When the chain moved between its two reads, verify itself says "try again" or could not read the balance. It only reads
       // (nothing is sent), so asking again is safe; at most twice more, and the answer is shown as it is.
       for (let i = 0; i < 2; i++) {
-        const moved = (r.json.checks as St[]).some(
+        const moved = (r.json.checks as AuditCheck[]).some(
           (c) =>
             c.status === "cannot-check" && /try again|could not be read/.test(JSON.stringify(c)),
         );
@@ -534,8 +515,10 @@ async function smartLane(): Promise<void> {
         r = await ok("smart", ["audit", "verify", packFile]);
       }
       if (!r.json.ok) throw new Error(JSON.stringify(r.json.checks));
-      const held = (r.json.checks as St[]).filter((c) => c.status === "holds").map((c) => c.id);
-      const cannot = (r.json.checks as St[])
+      const held = (r.json.checks as AuditCheck[])
+        .filter((c) => c.status === "holds")
+        .map((c) => c.id);
+      const cannot = (r.json.checks as AuditCheck[])
         .filter((c) => c.status === "cannot-check")
         .map((c) => c.id);
       for (const id of [
@@ -544,7 +527,9 @@ async function smartLane(): Promise<void> {
         "proposals",
         "movements",
         "balance-now",
-        "provenance",
+        "opening",
+        "approvers",
+        "links",
       ])
         if (!held.includes(id))
           throw new Error(`held ${held.join(",")}; cannot ${cannot.join(",")}`);
@@ -553,14 +538,17 @@ async function smartLane(): Promise<void> {
   );
   await smart.step("the same pack with one amount changed by one stroop is refused", async () => {
     const pack = JSON.parse(readFileSync(need(packFile, "the audit pack"), "utf8"));
-    const line = pack.statement.assets[0].lines.find((l: St) => BigInt(l.movement.delta) < 0n);
+    const line = pack.statement.assets[0].lines.find(
+      (l: StatementLine) => BigInt(l.movement.delta) < 0n,
+    );
     line.movement.delta = String(BigInt(line.movement.delta) + 1n);
-    const edited = join(scratch, "story-audit-edited.json");
+    const edited = scratch.path("story-audit-edited.json");
     writeFileSync(edited, JSON.stringify(pack));
     const r = await carried(["audit", "verify", edited, "--json"], { env: envOf("smart") });
     const failed =
-      (r.json.checks as St[] | undefined)?.filter((c) => c.status === "failed").map((c) => c.id) ??
-      [];
+      (r.json.checks as AuditCheck[] | undefined)
+        ?.filter((c) => c.status === "failed")
+        .map((c) => c.id) ?? [];
     if (r.code !== 1 || !failed.includes("pack-unchanged") || !failed.includes("arithmetic"))
       throw new Error(`exit ${r.code}, failed: ${failed.join(",")}`);
     return `one amount changed by one stroop: exit ${r.code}, failed checks: ${failed.join(", ")}`;
@@ -640,7 +628,7 @@ async function classicLane(): Promise<void> {
       id = made.json.id as string;
       const one = await ok("classic", ["approve", id, ...where, ...a.args, "--yes"], a.stdin);
       onScreen("classic", shownDecode(one.stderr));
-      return `proposal ${short(id)}, status ${one.json.status}`;
+      return `proposal ${shortId(id)}, status ${one.json.status}`;
     },
   );
   await classic.refusal(
@@ -668,7 +656,7 @@ async function classicLane(): Promise<void> {
       if (two.json.status !== "ready") throw new Error(`status ${two.json.status}`);
       const run = await ok(
         "classic",
-        ["execute", id, ...where, "--key-stdin", "--expect", short(id)],
+        ["execute", id, ...where, "--key-stdin", "--expect", shortId(id)],
         [alice.secret()],
       );
       if (run.json.status !== "executed") throw new Error(`status ${run.json.status}`);
@@ -714,7 +702,7 @@ try {
     await Promise.all([guarded(smart, smartLane), guarded(classic, classicLane)]);
   }
 } finally {
-  proxy.close();
+  liar.close();
   stopPools();
 }
 
@@ -728,7 +716,7 @@ try {
 } catch (e) {
   if (!(e instanceof ScriptEnded)) throw e;
 }
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 console.log(
   `--- story lanes and mainnet took ${Math.round((Date.now() - TOTAL_STARTED) / 1000)} s`,
 );

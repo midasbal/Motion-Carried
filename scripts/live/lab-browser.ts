@@ -1,10 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
 import { decodeEvidence } from "./checks.js";
+import { repoPath } from "./repo.js";
+import { scratchDir } from "./scratch.js";
 import { finish, setup, step } from "./support.js";
 
 /**
@@ -22,7 +22,7 @@ if (!chrome || !existsSync(chrome)) {
   console.error("Set CHROME_PATH to a Chrome or Chromium binary.");
   process.exit(2);
 }
-const distDir = fileURLToPath(new URL("../../../packages/web/dist/", import.meta.url));
+const distDir = repoPath("packages", "web", "dist");
 if (!existsSync(join(distDir, "index.html"))) {
   console.error("Build the web app first: npm run build -w @motion-carried/web");
   process.exit(2);
@@ -101,7 +101,8 @@ class Cdp {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 async function launch(): Promise<{ proc: ChildProcess; cdp: Cdp }> {
-  const dir = mkdtempSync(join(tmpdir(), "mc-chrome-"));
+  // The browser profile is removed when the run ends.
+  const dir = scratchDir("chrome").dir;
   const proc = spawn(
     chrome as string,
     [

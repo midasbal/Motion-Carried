@@ -28,11 +28,17 @@ export const ROOT_KEEPS = 20;
 
 /**
  * The planning ceiling: under the grant, with room for the root's reserve and the fees of the
- * creating transactions (a few hundredths of an XLM). The full run asks for 9,300 with the
- * create-and-govern set in it; a root that did come up short would let the last small accounts
- * fall back to the faucet, never fail the run.
+ * creating transactions (a few hundredths of an XLM). The full run asks for FULL_PLAN_XLM; a root
+ * that did come up short would let the last small accounts fall back to the faucet, never fail the
+ * run.
  */
 export const PLAN_CEILING = 9_500;
+
+/**
+ * What the full run asks the root for, in XLM: the figure the README and AGENTS.md state. plan.test.ts
+ * checks it against the needs below, so a set that asks for more cannot leave the text stale.
+ */
+export const FULL_PLAN_XLM = 9_350;
 
 export type Plan = Record<Size, number>;
 
@@ -60,12 +66,15 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   payouts: need(10, 1),
   books: need(6, 1),
   artifacts: need(1),
-  // The helper key pays for seven payees (2 XLM each), the smart treasury (15), two classic treasury
-  // accounts (8 and 4) and a bridge treasury (3): 44 XLM and fees, so one small account.
-  // `carried key new --fund` takes one more faucet call, counted apart.
+  // The helper key pays for seven payees (2 XLM each), the smart treasury's money (15), two classic
+  // treasury accounts (8 and 4) and a bridge treasury (3): 44 XLM and fees, so one small account.
+  // The treasuries are created by keys made with `carried key new --fund`, which take one faucet
+  // call of their own, counted apart, so their rent extension is paid from that and not from the plan.
   govern: need(1),
   xrayfix: need(2),
-  // One small account: it pays the fresh treasury (15 XLM and a batch contract), the extension, a classic account (2) and a restore when one is archived.
+  // One small account: it pays the fresh treasury's creation and the 5 XLM it sends to it, the
+  // extension of its entries (about 2 XLM for 60 days), a classic account (2) and a restore when
+  // one is archived: well under 50 XLM.
   health: need(1),
   mainnet: need(0),
   // The story run (npm run demo -- --only story): counted by reading story.ts, see story-plan.ts.
@@ -105,7 +114,12 @@ export const planCount = (plan: Plan): number =>
 export async function submitInHalves<T>(
   items: readonly T[],
   submit: (batch: readonly T[]) => Promise<void>,
-  opts: { budget: number; onReject?: (size: number, e: unknown) => void },
+  opts: {
+    budget: number;
+    onReject?: (size: number, e: unknown) => void;
+    /** True for a failure after which nothing more is tried (the network did not answer). */
+    giveUp?: (e: unknown) => boolean;
+  },
 ): Promise<T[]> {
   const done: T[] = [];
   let budget = opts.budget;
@@ -117,6 +131,7 @@ export async function submitInHalves<T>(
       done.push(...batch);
     } catch (e) {
       opts.onReject?.(batch.length, e);
+      if (opts.giveUp?.(e)) budget = 0;
       if (batch.length === 1) return;
       const half = Math.ceil(batch.length / 2);
       await go(batch.slice(0, half));

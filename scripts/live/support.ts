@@ -13,6 +13,7 @@ import {
   signEd25519,
   TESTNET,
   TESTNET_CONTRACTS,
+  waitForTransaction,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { describeError, judgeRefusal, withRetry } from "./checks.js";
@@ -26,6 +27,7 @@ import {
   setupResults,
 } from "./claims.js";
 import { type Plan, planCount, SIZE_XLM, type Size, submitInHalves } from "./plan.js";
+import { ClassicOutcomeUnknown, setupFee, submitClassic } from "./submit.js";
 
 export const network: NetworkConfig = TESTNET;
 export const server = createRpc(network);
@@ -52,7 +54,7 @@ export class Skip extends Error {}
  * `demo`: true while `npm run demo` runs the scripts as one run; each then ends by returning, not
  * by exiting.
  */
-export const mode = { demo: false };
+export const mode = { demo: false, poolBuild: undefined as string | undefined };
 
 /** Scripts whose file name differs from the set name `npm run demo -- --list` prints: run alone they use the set name too, so a claim has one id everywhere. */
 const SET_OF_FILE: Readonly<Record<string, string>> = {
@@ -269,13 +271,25 @@ export async function funded(size: Size = "small"): Promise<Keypair> {
     faucetFallbacks++;
     console.log(`(no planned ${size} account left for ${setName()}: one more faucet call)`);
   }
-  // A faucet call only creates one new account and moves no money out of a treasury, so a dropped request may be asked again.
-  return withRetry(() => newFundedKeypair(network));
+  // The faucet call asks again on a timeout or an overloaded faucet (core), and only ever creates one new account.
+  return newFundedKeypair(network);
 }
 
 export const faucetCallsAfterPrefund = (): number => faucetFallbacks;
 
 const MAX_OPS = 100;
+
+async function accountExists(
+  horizon: ReturnType<typeof createHorizon>,
+  batch: readonly { kp: Keypair }[],
+): Promise<boolean> {
+  const first = batch[0]?.kp.publicKey();
+  if (!first) return false;
+  return horizon.loadAccount(first).then(
+    () => true,
+    () => false,
+  );
+}
 
 /**
  * Create the accounts of the plan from the root key and keep them for funded(). It never throws
@@ -297,7 +311,7 @@ export async function prefund(
   const submit = async (batch: readonly (typeof accounts)[number][]): Promise<void> => {
     const info = await loadClassicAccount(horizon, root.publicKey());
     const b = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
-      fee: String(1000 * batch.length),
+      fee: await setupFee(horizon),
       networkPassphrase: network.passphrase,
     });
     for (const a of batch) {
@@ -310,14 +324,24 @@ export async function prefund(
     }
     const tx = b.setTimeout(120).build();
     tx.sign(root);
-    const sent = await submitClassic(horizon, tx);
-    hashes.push(sent.hash);
+    try {
+      hashes.push((await submitClassic(horizon, tx)).hash);
+    } catch (e) {
+      // The transaction cannot land any more once the wait is over, but one read of its first
+      // destination settles whether it did: sending the batch again would fail on accounts that exist.
+      if (!(e instanceof ClassicOutcomeUnknown) || !(await accountExists(horizon, batch))) throw e;
+      hashes.push(e.hash);
+    }
   };
+  let silent = false;
   for (let i = 0; i < accounts.length; i += MAX_OPS) {
+    if (silent) break;
     const made = await submitInHalves(accounts.slice(i, i + MAX_OPS), submit, {
       budget: 12,
       onReject: (size, e) =>
-        console.log(`Creating ${size} planned accounts was rejected (${describeError(e)}).`),
+        console.log(`Creating ${size} planned accounts failed (${describeError(e)}).`),
+      // A network that did not answer for two minutes is not asked again for the other batches.
+      giveUp: (e) => (silent = e instanceof ClassicOutcomeUnknown),
     });
     for (const a of made) prefunded[a.size].push(a.kp);
   }
@@ -343,21 +367,40 @@ export async function sendNative(from: Keypair, to: string, stroops: bigint): Pr
 
 export const XLM = 10_000_000n;
 
-/** Submit a classic transaction; a rejection is reported with Horizon's result codes. */
-export async function submitClassic(
-  horizon: { submitTransaction(tx: never): Promise<{ hash: string; ledger: number }> },
-  tx: unknown,
-): Promise<{ hash: string; ledger: number }> {
-  try {
-    return await horizon.submitTransaction(tx as never);
-  } catch (e) {
-    const codes = (e as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response
-      ?.data?.extras?.result_codes;
-    throw new Error(
-      `rejected by the network: ${codes ? JSON.stringify(codes) : e instanceof Error ? e.message : String(e)}`,
-    );
+/** Wait until a Soroban transaction is final (as long as it can still land) and say whether it succeeded. */
+export async function onChain(hash: string): Promise<boolean> {
+  return (await waitForTransaction(server, hash)).status === "SUCCESS";
+}
+
+/** Every hash must be a successful transaction on the chain; an empty list is a failure, not a pass. */
+export async function allOnChain(hashes: readonly string[]): Promise<void> {
+  if (hashes.length === 0) throw new Error("no transaction hash was printed");
+  for (const h of hashes)
+    if (!(await onChain(h))) throw new Error(`${h} is not successful on chain`);
+}
+
+/**
+ * Wait until the ledger is past `target`, for at most `maxMs` (default ten minutes): a network that
+ * has stopped closing ledgers ends the wait with a plain sentence instead of hanging the run.
+ */
+export async function waitForLedgerPast(
+  target: number,
+  opts: { latest?: () => Promise<number>; maxMs?: number; pollMs?: number } = {},
+): Promise<void> {
+  const latest = opts.latest ?? (async () => (await server.getLatestLedger()).sequence);
+  const maxMs = opts.maxMs ?? 10 * 60_000;
+  const end = Date.now() + maxMs;
+  while ((await latest()) <= target) {
+    if (Date.now() >= end)
+      throw new Error(
+        `The ledger did not pass ${target} within ${Math.round(maxMs / 60_000)} minutes: the network may have stopped closing ledgers.`,
+      );
+    await new Promise((r) => setTimeout(r, opts.pollMs ?? 10_000));
   }
 }
+
+/** Explorer links of transactions, separated by spaces. */
+export const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
 
 /** An approver that signs every proposal with the first `count` keys, as separate parties would. */
 export function ed25519Approver(
@@ -377,7 +420,7 @@ export async function createAccounts(
   const horizon = createHorizon(network);
   const info = await loadClassicAccount(horizon, funder.publicKey());
   const b = new TransactionBuilder(new Account(funder.publicKey(), info.sequence), {
-    fee: "10000",
+    fee: await setupFee(horizon),
     networkPassphrase: network.passphrase,
   });
   for (const a of accounts) {

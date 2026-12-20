@@ -3,6 +3,7 @@ import {
   type AuthorityEvent,
   annotateStatement,
   type BookStatus,
+  classicStartsAtCreation,
   collectProvenance,
   dustOnlySenders,
   exportBundle,
@@ -23,11 +24,19 @@ import {
   TESTNET_CONTRACTS,
   verifyCreation,
 } from "@motion-carried/core";
-import { type BooksEnv, bookStatement, MemoryBooks, syncBook } from "@motion-carried/indexer";
+import {
+  type BooksEnv,
+  bookStatement,
+  MemoryBooks,
+  syncUntilCaughtUp,
+} from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "./args.js";
 import type { Ctx } from "./context.js";
 import { knownPayees } from "./payout.js";
+
+/** How long a read of the chain from this computer may take before it stops and says how far it got. */
+const DEFAULT_READ_SECONDS = 120;
 
 export const BOOKS_OPTIONS = {
   direct: {
@@ -57,6 +66,11 @@ export const BOOKS_OPTIONS = {
   "no-approvers": {
     type: "boolean",
     help: "skip looking up who approved each payment (faster)",
+  },
+  timeout: {
+    type: "number",
+    value: "SECONDS",
+    help: `when the chain is read from here: the longest to read before stopping and saying how far it got (default ${DEFAULT_READ_SECONDS})`,
   },
 } as const;
 
@@ -142,6 +156,246 @@ const verifiersOf = (ctx: Ctx) =>
       }
     : { ed25519: [], webauthn: [] };
 
+/** The time limit of a read from this computer, in seconds. */
+function readSeconds(o: Opts): number {
+  const given = o.timeout as number | undefined;
+  if (given !== undefined && !(given > 0)) {
+    throw new UsageError("--timeout is a number of seconds above zero.");
+  }
+  return given ?? DEFAULT_READ_SECONDS;
+}
+
+/** Where a book was opened, and what of its opening was not shown from the chain here. */
+interface Opened {
+  /** Where the movements came from, in words. */
+  readonly source: string;
+  readonly status?: BookStatus;
+  /** Sentences the statement must carry about what rests on the pool's word. */
+  readonly notes: readonly string[];
+  /** The opening at creation is the pool's word: the chain here could not show it. */
+  readonly openingFromPool: boolean;
+  /** The read stopped before the chain's latest ledger. */
+  readonly stoppedAt?: { readonly through: number; readonly chain: number };
+}
+
+/** The books read the chain: a person who said --offline must not have it read for them. */
+export function refuseOffline(ctx: Ctx, what: string): void {
+  if (ctx.offline) {
+    throw new UsageError(
+      `${what} reads the chain, and --offline forbids that. Run it again without --offline.`,
+    );
+  }
+}
+
+/**
+ * Open the pool's books of a treasury here. The pool supplies the movements it stored and where its
+ * reading stopped; what the books open at is checked against the chain first (a smart treasury's
+ * creation transaction is read again, a classic account's first effect is read), and whatever
+ * cannot be checked is kept as the pool's word and labelled so. The proof is made here afterwards.
+ */
+async function openFromPool(
+  ctx: Ctx,
+  env: BooksEnv,
+  store: MemoryBooks,
+  treasury: string,
+  smart: boolean,
+): Promise<Opened> {
+  const client = ctx.client(false);
+  let status: BookStatus;
+  try {
+    status = await client.bookStatus(treasury);
+  } catch (e) {
+    if (e instanceof PoolError && e.code === "not_found") {
+      throw new UsageError(
+        `The pool keeps no books for this treasury yet. Ask it to with: carried treasury register ${treasury}${smart ? " (add --creation-tx HASH if it was just created, so its opening can be verified)" : ""}`,
+      );
+    }
+    throw e;
+  }
+  const movements: MovementJson[] = await client.movements(treasury);
+  for (const m of movements) movementFromJson(m); // refuses anything malformed
+  const notes: string[] = [];
+  let atCreation = false;
+  let openingFromPool = false;
+  let startsAtCreation: boolean | undefined;
+  if (smart) {
+    if (status.atCreation && status.creationTx) {
+      const shown = await verifyCreation(env, "smart", treasury, status.creationTx);
+      if (shown.ok && shown.ledger === status.fromLedger) atCreation = true;
+      else if (!shown.ok && shown.notShown) {
+        // The RPC keeps about a week: an older creation cannot be shown again, only reported.
+        atCreation = true;
+        openingFromPool = true;
+        notes.push(
+          `The opening at creation is stated by the pool: its creation transaction (${status.creationTx.slice(0, 12)}...) is no longer on the RPC, so it could not be read again here.`,
+        );
+      } else {
+        notes.push(
+          `The pool says this treasury opens at its creation, but its creation transaction does not show that (${shown.ok ? `it closed in ledger ${shown.ledger}, not ${status.fromLedger}` : shown.message}). The opening is treated as not known.`,
+        );
+      }
+    } else if (status.atCreation) {
+      notes.push(
+        "The pool says this treasury opens at its creation but names no creation transaction. The opening is treated as not known.",
+      );
+    }
+  } else if (status.atCreation || status.startsAtCreation === true) {
+    startsAtCreation = await classicStartsAtCreation(env.horizon, treasury);
+    atCreation = startsAtCreation;
+    if (!startsAtCreation) {
+      notes.push(
+        "The pool says this account's history begins with its creation, but its first effect on Horizon is not the creation. The opening is treated as not known.",
+      );
+    }
+  }
+  const { state } = await store.registerBook({
+    network: ctx.network.name,
+    treasury,
+    kind: status.kind,
+    fromLedger: status.fromLedger,
+    atCreation,
+    ...(atCreation && status.creationTx ? { creationTx: status.creationTx } : {}),
+    registeredAt: status.registeredAt,
+  });
+  await store.applySync(ctx.network.name, treasury, {
+    movements,
+    throughLedger: status.throughLedger,
+    gaps: status.gaps,
+    authority: status.authority as AuthorityEvent[],
+    unknownEffects: status.unknownEffects,
+    ...(startsAtCreation === undefined ? {} : { startsAtCreation }),
+    crossChecks: status.crossChecks,
+    now: state.lastSyncAt,
+  });
+  notes.push(
+    "The pool supplied the movements as it stored them (their counterparties and transaction hashes), the ledgers it has read through, the gaps in them and the signer history approvers are recovered with. The sums are proved against the chain here; those details are the pool's record.",
+  );
+  return {
+    source: `the pool at ${ctx.poolUrl()}, which has read the chain through ledger ${status.throughLedger} (its own cross-checks are in the notes)`,
+    status,
+    notes,
+    openingFromPool,
+  };
+}
+
+/**
+ * Open a treasury's books by reading the chain from this computer: a smart treasury's creation is
+ * verified when it is named, then everything is read, one budgeted read after another, until the
+ * books reach the chain or the time limit ends the read, which is then said with how far it got.
+ */
+async function openFromChain(
+  ctx: Ctx,
+  env: BooksEnv,
+  store: MemoryBooks,
+  treasury: string,
+  smart: boolean,
+  o: Opts,
+  checkpoint: Opening | undefined,
+): Promise<Opened> {
+  let fromLedger = 0;
+  let verifiedCreation: { tx: string; ledger: number } | undefined;
+  if (smart) {
+    const rpc = env.rpc as NonNullable<typeof env.rpc>;
+    const health = await rpc.call<{ oldestLedger: number }>("getHealth");
+    const tx = o["creation-tx"] as string | undefined;
+    if (tx) {
+      // The opening is never taken on word: the creation is read from the chain and checked.
+      const check = await verifyCreation(env, "smart", treasury, tx);
+      if (!check.ok) throw new UsageError(check.message);
+      verifiedCreation = { tx, ledger: check.ledger };
+    }
+    fromLedger =
+      verifiedCreation?.ledger ??
+      Math.max(
+        health.oldestLedger,
+        (o["from-ledger"] as number | undefined) ??
+          (checkpoint ? checkpoint.ledger + 1 : health.oldestLedger),
+      );
+  }
+  const { state } = await store.registerBook({
+    network: ctx.network.name,
+    treasury,
+    kind: smart ? "smart" : "classic",
+    fromLedger,
+    atCreation: verifiedCreation !== undefined,
+    ...(verifiedCreation ? { creationTx: verifiedCreation.tx } : {}),
+    registeredAt: ctx.now(),
+  });
+  const seconds = readSeconds(o);
+  const read = await syncUntilCaughtUp(env, store, state, {
+    seconds,
+    progress: (s, chain) => {
+      if (!ctx.json) ctx.io.err(`Read through ledger ${s.throughLedger} of ${chain}...\n`);
+    },
+  });
+  if (read.state.lastError) {
+    throw new Error(`The chain could not be read: ${plain(read.state.lastError)}`);
+  }
+  return {
+    source: `the chain directly (${smart ? (env.rpc?.url ?? "") : env.horizon.url})`,
+    notes: [],
+    openingFromPool: false,
+    ...(read.reachedEnd
+      ? {}
+      : { stoppedAt: { through: read.state.throughLedger, chain: read.chainLedger } }),
+  };
+}
+
+/** What a read that stopped early says: how far it got, why, and what to do. */
+function stoppedNote(at: { through: number; chain: number }, seconds: number): string {
+  return `The read of the chain stopped at ledger ${at.through} of ${at.chain} after ${seconds} seconds. Nothing after that ledger is read, so a balance that changed later is not proved. Run it again with a longer --timeout (for example --timeout ${seconds * 5}); every run reads from the start.`;
+}
+
+/** The statement a pool-mode read built: the opening the pool stated is labelled as its word. */
+const labelPoolOpening = (st: Statement): Statement => ({
+  ...st,
+  opening: st.opening.kind === "creation" ? { ...st.opening, fromPool: true } : st.opening,
+});
+
+/** Approvers for every outgoing payment, read from the chain; notes for what could not be. */
+async function approversOf(
+  ctx: Ctx,
+  env: BooksEnv,
+  statement: Statement,
+  authority: readonly AuthorityEvent[],
+): Promise<{ provenance: readonly Provenance[]; notes: string[] }> {
+  const notes: string[] = [];
+  try {
+    const got = await collectProvenance(
+      { horizon: env.horizon, passphrase: ctx.network.passphrase, verifiers: verifiersOf(ctx) },
+      statement,
+      authority,
+    );
+    if (got.skipped.length > 0) {
+      notes.push(
+        `Approvers were looked up for the first ${got.provenance.length} outgoing transactions; ${got.skipped.length} more were not.`,
+      );
+    }
+    return { provenance: got.provenance, notes };
+  } catch (e) {
+    notes.push(`Approvers could not be looked up (${e instanceof Error ? e.message : String(e)}).`);
+    return { provenance: [], notes };
+  }
+}
+
+/** Addresses in the history that only ever sent dust and look like one the treasury has paid. */
+async function poisoningNotes(ctx: Ctx, treasury: string, st: Statement): Promise<string[]> {
+  try {
+    const known = await knownPayees(
+      ctx,
+      treasury,
+      StrKey.isValidContract(treasury) ? "smart" : "classic",
+    );
+    return poisoningAttempts(dustOnlySenders(st), known).map(
+      (x) =>
+        `Possible address poisoning: ${x.sender} only ever sent dust and starts and ends like ${x.imitates}, which this treasury has paid. Never copy an address from the history.`,
+    );
+  } catch {
+    // The look-alike comparison is extra; the statement does not depend on it.
+    return [];
+  }
+}
+
 /**
  * Build the statement of a treasury, proved against the chain from this computer. With a pool, the
  * pool's stored movements are the starting point and the proof is redone here against the chain;
@@ -149,89 +403,19 @@ const verifiersOf = (ctx: Ctx) =>
  * are added last.
  */
 export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<LoadedBooks> {
+  refuseOffline(ctx, "carried books");
   const smart = StrKey.isValidContract(treasury);
   const env = booksEnv(ctx, o);
-  const checkpoint = o["opening-file"] ? readCheckpoint(o["opening-file"] as string) : undefined;
-  const store = new MemoryBooks();
-  const network = ctx.network.name;
-  const usePool = !ctx.offline && o.direct !== true && network === "testnet";
-  let status: BookStatus | undefined;
-  let source: string;
-  let authority: readonly AuthorityEvent[] = [];
   if (smart && !env.rpc) {
     throw new UsageError("Reading a smart treasury needs a Soroban RPC: give --rpc URL.");
   }
-  if (usePool) {
-    const client = ctx.client(false);
-    try {
-      status = await client.bookStatus(treasury);
-    } catch (e) {
-      if (e instanceof PoolError && e.code === "not_found") {
-        throw new UsageError(
-          `The pool keeps no books for this treasury yet. Ask it to with: carried treasury register ${treasury}${smart ? " (add --creation-tx HASH if it was just created, so its opening can be verified)" : ""}`,
-        );
-      }
-      throw e;
-    }
-    const movements: MovementJson[] = await client.movements(treasury);
-    for (const m of movements) movementFromJson(m); // refuses anything malformed
-    const { state } = await store.registerBook({
-      network,
-      treasury,
-      kind: status.kind,
-      fromLedger: status.fromLedger,
-      atCreation: status.atCreation,
-      ...(status.creationTx ? { creationTx: status.creationTx } : {}),
-      registeredAt: status.registeredAt,
-    });
-    await store.applySync(network, treasury, {
-      movements,
-      throughLedger: status.throughLedger,
-      gaps: status.gaps,
-      authority: status.authority as AuthorityEvent[],
-      unknownEffects: status.unknownEffects,
-      ...(status.startsAtCreation === undefined
-        ? {}
-        : { startsAtCreation: status.startsAtCreation }),
-      crossChecks: status.crossChecks,
-      now: state.lastSyncAt,
-    });
-    source = `the pool at ${ctx.poolUrl()}, which has read the chain through ledger ${status.throughLedger} (its own cross-checks are in the notes)`;
-  } else {
-    let fromLedger = 0;
-    let verifiedCreation: { tx: string; ledger: number } | undefined;
-    if (smart) {
-      const rpc = env.rpc as NonNullable<typeof env.rpc>;
-      const health = await rpc.call<{ oldestLedger: number }>("getHealth");
-      const tx = o["creation-tx"] as string | undefined;
-      if (tx) {
-        // The opening is never taken on word: the creation is read from the chain and checked.
-        const check = await verifyCreation(env, "smart", treasury, tx);
-        if (!check.ok) throw new UsageError(check.message);
-        verifiedCreation = { tx, ledger: check.ledger };
-      }
-      fromLedger = Math.max(
-        health.oldestLedger,
-        verifiedCreation?.ledger ??
-          (o["from-ledger"] as number | undefined) ??
-          (checkpoint ? checkpoint.ledger + 1 : health.oldestLedger),
-      );
-      if (verifiedCreation) fromLedger = verifiedCreation.ledger;
-    }
-    const { state } = await store.registerBook({
-      network,
-      treasury,
-      kind: smart ? "smart" : "classic",
-      fromLedger,
-      atCreation: verifiedCreation !== undefined,
-      ...(verifiedCreation ? { creationTx: verifiedCreation.tx } : {}),
-      registeredAt: ctx.now(),
-    });
-    const synced = await syncBook(env, store, state);
-    if (synced.lastError)
-      throw new Error(`The chain could not be read: ${plain(synced.lastError)}`);
-    source = `the chain directly (${smart ? (env.rpc?.url ?? "") : env.horizon.url})`;
-  }
+  const checkpoint = o["opening-file"] ? readCheckpoint(o["opening-file"] as string) : undefined;
+  const store = new MemoryBooks();
+  const network = ctx.network.name;
+  const usePool = o.direct !== true && network === "testnet";
+  const opened = usePool
+    ? await openFromPool(ctx, env, store, treasury, smart)
+    : await openFromChain(ctx, env, store, treasury, smart, o, checkpoint);
   const built = await bookStatement(env, store, network, treasury, {
     ...(checkpoint ? { checkpoint } : {}),
     // A smart treasury's books are caught up from the pool's last ledger to now, here, so the proof is
@@ -239,57 +423,53 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
     sync: !(usePool && !smart),
   });
   if (!built) throw new Error("The books could not be built.");
-  authority = built.state.authority;
-  let statement = built.statement;
-  statement = { ...statement, notes: [...statement.notes, `Movements were read from ${source}.`] };
-
+  const authority = built.state.authority;
+  let statement =
+    usePool && opened.openingFromPool ? labelPoolOpening(built.statement) : built.statement;
+  const notes: string[] = [...opened.notes, `Movements were read from ${opened.source}.`];
+  if (opened.stoppedAt) {
+    notes.push(stoppedNote(opened.stoppedAt, readSeconds(o)));
+  }
+  if (opened.status?.lastError) {
+    notes.push(`The pool's last read of the chain failed: ${opened.status.lastError}`);
+  }
   let provenance: readonly Provenance[] = [];
-  const extra: string[] = [];
-  if (status?.lastError)
-    extra.push(`The pool's last read of the chain failed: ${status.lastError}`);
-  if (o["no-approvers"] !== true && !ctx.offline) {
-    try {
-      const got = await collectProvenance(
-        { horizon: env.horizon, passphrase: ctx.network.passphrase, verifiers: verifiersOf(ctx) },
-        statement,
-        authority,
-      );
-      provenance = got.provenance;
-      if (got.skipped.length > 0) {
-        extra.push(
-          `Approvers were looked up for the first ${got.provenance.length} outgoing transactions; ${got.skipped.length} more were not.`,
-        );
-      }
-    } catch (e) {
-      extra.push(
-        `Approvers could not be looked up (${e instanceof Error ? e.message : String(e)}).`,
-      );
-    }
+  if (o["no-approvers"] !== true) {
+    const got = await approversOf(ctx, env, statement, authority);
+    provenance = got.provenance;
+    notes.push(...got.notes);
   }
-  try {
-    const known = await knownPayees(ctx, treasury, smart ? "smart" : "classic");
-    for (const x of poisoningAttempts(dustOnlySenders(statement), known)) {
-      extra.push(
-        `Possible address poisoning: ${x.sender} only ever sent dust and starts and ends like ${x.imitates}, which this treasury has paid. Never copy an address from the history.`,
-      );
-    }
-  } catch {
-    // The look-alike comparison is extra; the statement does not depend on it.
-  }
-  const { links, lookedUp } = await linkProposals(ctx, statement, usePool || network === "testnet");
+  notes.push(...(await poisoningNotes(ctx, treasury, statement)));
+  const asked = usePool || network === "testnet";
+  const { links, lookedUp } = await linkProposals(ctx, statement, asked);
   statement = annotateStatement(statement, provenance, links, lookedUp);
-  if (!lookedUp) {
-    extra.push(
+  if (asked && !lookedUp) {
+    notes.push(
       "The pool could not be asked which payments came from proposals, so none is called outside Motion Carried here.",
     );
   }
   for (const p of provenance) {
     if (p.kind === "unrecognized" || p.notes.length > 0) {
-      extra.push(`Transaction ${p.txHash.slice(0, 12)}: ${p.notes.join(" ")}`.trim());
+      notes.push(`Transaction ${p.txHash.slice(0, 12)}: ${p.notes.join(" ")}`.trim());
     }
   }
-  if (extra.length > 0) statement = { ...statement, notes: [...statement.notes, ...extra] };
-  return { statement, source, provenance, links, ...(status ? { status } : {}), authority };
+  // A transaction the pool recorded and the chain does not have makes the pool's record wrong, whatever the sums say.
+  const missing = usePool ? provenance.filter((p) => p.absent) : [];
+  if (missing.length > 0) {
+    notes.push(
+      `${missing.length} outgoing transaction${missing.length === 1 ? " the pool recorded is" : "s the pool recorded are"} not on the chain, so the pool's record cannot be right and this statement is not proved.`,
+    );
+    statement = { ...statement, proven: false };
+  }
+  statement = { ...statement, notes: [...statement.notes, ...notes] };
+  return {
+    statement,
+    source: opened.source,
+    provenance,
+    links,
+    ...(opened.status ? { status: opened.status } : {}),
+    authority,
+  };
 }
 
 /** The hash of the transaction inside a fee-bump, as Horizon reports it; undefined for an ordinary transaction or when it cannot be read. */
@@ -311,7 +491,7 @@ export async function linkProposals(
   wanted: boolean,
 ): Promise<{ links: Map<string, ProposalLink>; lookedUp: boolean }> {
   const links = new Map<string, ProposalLink>();
-  if (!wanted || ctx.offline) return { links, lookedUp: false };
+  if (!wanted) return { links, lookedUp: false };
   const hashes = new Set<string>();
   for (const a of st.assets) {
     for (const l of a.lines) {
@@ -337,7 +517,6 @@ export async function linkProposals(
             links.set(hash, {
               id: hit.id,
               ...(hit.number === undefined ? {} : { number: hit.number }),
-              ...(hit.label ? { label: hit.label } : {}),
             });
           }
         }),
@@ -376,6 +555,7 @@ export async function checkpointFromChain(
   o: Opts,
   tokens: readonly string[],
 ): Promise<Opening> {
+  refuseOffline(ctx, "carried books checkpoint");
   const env = booksEnv(ctx, o);
   if (!StrKey.isValidContract(treasury)) {
     const read = await readClassicBalances(env.horizon, treasury);
@@ -387,7 +567,7 @@ export async function checkpointFromChain(
     throw new UsageError("Reading a smart treasury needs a Soroban RPC: give --rpc URL.");
   const assets = new Set<string>(["native"]);
   for (const t of tokens) assets.add(StrKey.isValidContract(t) ? `contract:${t}` : t);
-  if (!ctx.offline && o.direct !== true && ctx.network.name === "testnet") {
+  if (o.direct !== true && ctx.network.name === "testnet") {
     try {
       for (const m of await ctx.client(false).movements(treasury)) assets.add(m.asset);
     } catch {

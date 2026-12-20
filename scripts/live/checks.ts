@@ -15,6 +15,14 @@ export const isTransient = (text: string): boolean => TRANSIENT.test(text);
 
 /** A thrown value as text. The RPC client rejects with plain objects at times; they must not read "[object Object]". */
 export function describeError(e: unknown): string {
+  // A bug in code (not a refusal or a network failure) is no use without the place it came from.
+  if (e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError) {
+    const frames = (e.stack ?? "").split("\n").filter((l) => l.trimStart().startsWith("at "));
+    return `${e.message} (${frames
+      .slice(0, 3)
+      .map((l) => l.trim())
+      .join("; ")})`;
+  }
   if (e instanceof Error) return e.message;
   if (typeof e === "string") return e;
   try {
@@ -102,4 +110,31 @@ export function shownDecode(stderr: string): string[] {
       /^-{10,}$/.test(l.trim()),
   );
   return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The first 12 characters of an id: how the program itself names a proposal in a command. */
+export const shortId = (id: string): string => id.slice(0, 12);
+
+/** A value copied through JSON, as it travels between processes. */
+export const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/**
+ * What a signer must have been shown before signing a payout: every payee's whole address, each
+ * amount with its unit, and the fingerprint to compare on another device. Throws naming what is
+ * missing, so a decode that printed something else cannot pass as "on screen".
+ */
+export function assertDecodeShows(
+  shown: readonly string[],
+  payouts: readonly { readonly payee: string; readonly amount: number }[],
+  unit = "XLM",
+): void {
+  const screen = shown.join("\n");
+  const missing: string[] = [];
+  for (const p of payouts) {
+    if (!screen.includes(p.payee)) missing.push(`the whole address of the payee of ${p.amount}`);
+    if (!new RegExp(`(^|[^0-9.])${p.amount} ${unit}\\b`).test(screen))
+      missing.push(`the amount ${p.amount} ${unit}`);
+  }
+  if (!/Fingerprint to compare/.test(screen)) missing.push("the fingerprint to compare");
+  if (missing.length > 0) throw new Error(`the decode on screen lacks ${missing.join(", ")}`);
 }

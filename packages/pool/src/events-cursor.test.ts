@@ -7,12 +7,12 @@ import { test } from "node:test";
 import { PoolClient, PoolError, type PoolEvent } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { makeContext } from "./context.js";
-import { makeWorld, T0 } from "./fixtures.js";
 import { createPool } from "./handlers.js";
 import { sentence } from "./messages.js";
 import { events } from "./routes/feed.js";
 import { SqliteStore } from "./sqlite.js";
-import { call, setup, signed } from "./testkit.js";
+import { makeWorld, T0 } from "./test-support/fixtures.js";
+import { call, setup, signed } from "./test-support/testkit.js";
 
 const NET = "testnet" as const;
 

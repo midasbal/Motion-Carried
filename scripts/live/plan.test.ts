@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   FAUCET_GRANT,
+  FULL_PLAN_XLM,
   NEEDS,
   PLAN,
   PLAN_CEILING,
@@ -14,6 +15,11 @@ import {
 
 test("the full funding plan fits the faucet grant with room for the root's reserve and fees", () => {
   assert.ok(planTotal() <= PLAN_CEILING, `the plan asks for ${planTotal()} XLM`);
+  assert.equal(
+    planTotal(),
+    FULL_PLAN_XLM,
+    "the README and AGENTS.md state this total: change them with the plan",
+  );
   assert.ok(planTotal() + ROOT_KEEPS <= FAUCET_GRANT);
   assert.ok(PLAN_CEILING + ROOT_KEEPS <= FAUCET_GRANT, "the ceiling leaves the root its own needs");
   // The create-and-govern set's helper key spends 44 XLM and fees: one small account is enough.
@@ -62,6 +68,30 @@ test("a dead network ends the loop at the budget instead of looping", async () =
   );
   assert.equal(made.length, 0);
   assert.equal(tries, 12);
+});
+
+test("a failure that says the network is not answering ends the loop, and the rest is not tried", async () => {
+  let tries = 0;
+  const made = await submitInHalves(
+    Array.from({ length: 50 }, (_, i) => i),
+    async () => {
+      tries++;
+      throw new Error("outcome unknown");
+    },
+    { budget: 12, giveUp: (e) => /unknown/.test(String(e)) },
+  );
+  assert.equal(made.length, 0);
+  assert.equal(tries, 1, "one batch was tried and no half of it");
+});
+
+test("the ledger wait ends with a plain sentence when the network stops closing ledgers", async () => {
+  const { waitForLedgerPast } = await import("./support.js");
+  let ledger = 100;
+  await waitForLedgerPast(102, { latest: async () => ledger++, pollMs: 1, maxMs: 1000 });
+  await assert.rejects(
+    waitForLedgerPast(500, { latest: async () => 100, pollMs: 1, maxMs: 30 }),
+    /did not pass 500 within 0 minutes: the network may have stopped closing ledgers/,
+  );
 });
 
 test("a script run alone names its set as the demo does, so a claim has one id everywhere", async () => {

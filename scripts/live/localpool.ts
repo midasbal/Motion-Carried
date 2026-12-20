@@ -1,12 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import type { Json } from "./carried-driver.js";
+import { poolMain } from "./repo.js";
 
 /**
  * Pool processes on a free local port, for the live checks that drive the pool. One helper for all
- * of them. By default a pool gets its own SQLite file and never the Postgres a script may have set
- * up; a script that wants the shared Postgres says so with `inheritDatabase`.
+ * of them. By default a pool gets its own SQLite file and never a Postgres from the environment; a
+ * script that runs its own Postgres engine hands the pool its address with `database`.
  */
-const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
 export const children: ChildProcess[] = [];
 
 export interface StartedPool {
@@ -20,8 +22,8 @@ export interface StartOptions {
   readonly file?: string;
   /** Fixed port, to restart a pool where it was; default is a free one. */
   readonly port?: number;
-  /** Keep DATABASE_URL, so the pool uses the Postgres the script started. */
-  readonly inheritDatabase?: boolean;
+  /** A Postgres the script started: the pool uses it instead of a SQLite file. */
+  readonly database?: { readonly url: string; readonly connections: number };
 }
 
 export function startPool(dir: string, opts: StartOptions = {}): Promise<StartedPool> {
@@ -33,12 +35,15 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
       // Lets a receiver on this machine be a webhook target. Never set on a hosted pool.
       POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
     };
-    if (!opts.inheritDatabase) delete env.DATABASE_URL;
-    const proc = spawn(
-      process.execPath,
-      ["--disable-warning=ExperimentalWarning", join(repo, "packages", "pool", "dist", "cli.js")],
-      { env, stdio: ["ignore", "pipe", "inherit"] },
-    );
+    delete env.DATABASE_URL;
+    if (opts.database) {
+      env.DATABASE_URL = opts.database.url;
+      env.POOL_DB_CONNECTIONS = String(opts.database.connections);
+    }
+    const proc = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", poolMain], {
+      env,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
     children.push(proc);
     let out = "";
     const giveUp = setTimeout(() => reject(new Error("the pool did not start")), 15_000);
@@ -55,6 +60,85 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
       reject(new Error(`the pool exited early (${code})`));
     });
   });
+}
+
+/** Ask the pool for the treasury's statement: this also brings its books up to the chain, which a read of the books alone does not. */
+export async function settleBooks(poolUrl: string, treasury: string): Promise<void> {
+  for (let i = 0; i < 2; i++) {
+    await fetch(`${poolUrl}/v1/treasuries/${treasury}/statement`, {
+      signal: AbortSignal.timeout(60_000),
+    });
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+/** What a lying pool changes in the answer for one proposal, to the shape the real pool serves it in. */
+export type Forgery = (answer: Json) => void;
+
+export interface LyingPool {
+  readonly url: string;
+  /** Run `fn` while the pool lies in the named way, and never after. */
+  lying<T>(lie: string, fn: () => Promise<T>): Promise<T>;
+  close(): void;
+}
+
+/**
+ * A pool that lies: a proxy between a signer's process and the real pool that passes everything
+ * through and, while a lie is on, rewrites the answer for one proposal with the named forgery. It
+ * is an adversary the signer's client must catch, not a stand-in for the pool. A failure inside the
+ * proxy is answered 502, so a stray error never takes the whole run down.
+ */
+export async function startLyingPool(
+  poolUrl: string,
+  forgeries: Readonly<Record<string, Forgery>>,
+): Promise<LyingPool> {
+  let lie = "off";
+  const answer = async (req: IncomingMessage, res: ServerResponse, body: Buffer): Promise<void> => {
+    const target = await fetch(`${poolUrl}${req.url}`, {
+      method: req.method ?? "GET",
+      headers: { accept: "application/json" },
+      ...(req.method === "POST" ? { body } : {}),
+    });
+    let out = await target.text();
+    const forge = forgeries[lie];
+    if (forge && req.method === "GET" && /^\/v1\/proposals\/[0-9a-f]{64}$/.test(req.url ?? "")) {
+      const parsed = JSON.parse(out) as Json;
+      forge(parsed);
+      out = JSON.stringify(parsed);
+    }
+    res.writeHead(target.status, { "content-type": "application/json" });
+    res.end(out);
+  };
+  const server: Server = createServer((req, res) => {
+    const body: Buffer[] = [];
+    req.on("data", (d: Buffer) => body.push(d));
+    req.on("end", () => {
+      answer(req, res, Buffer.concat(body)).catch((e: unknown) => {
+        if (res.headersSent) return res.destroy();
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { code: "proxy_failed", message: e instanceof Error ? e.message : String(e) },
+          }),
+        );
+      });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    async lying(name, fn) {
+      lie = name;
+      try {
+        return await fn();
+      } finally {
+        lie = "off";
+      }
+    },
+    close: () => {
+      server.close();
+    },
+  };
 }
 
 /** Stop one pool and wait until it has gone. */

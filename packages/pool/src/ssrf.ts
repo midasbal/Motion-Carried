@@ -2,8 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP } from "node:net";
-import { webhookUrlDigest } from "@motion-carried/core";
-import { replaceControls } from "./messages.js";
+import { replaceControls, webhookUrlDigest } from "@motion-carried/core";
 
 /**
  * Everything the pool does to reach a webhook goes through here, because a webhook URL is chosen by

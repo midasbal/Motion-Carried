@@ -18,7 +18,8 @@ import {
 } from "@motion-carried/core";
 import { type BookState, bookStatement } from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
-import { chainCall, limited, type PoolContext } from "../context.js";
+import { chainCall, chainReadAllowed, limited, type PoolContext } from "../context.js";
+import { FIXED } from "../limits.js";
 import {
   BASE_HEADERS,
   etagMatches,
@@ -28,6 +29,7 @@ import {
   readBody,
   reply,
 } from "../respond.js";
+import { BookCapReached } from "../store.js";
 import { actionProof } from "./actions.js";
 
 function treasuryOf(address: string): { kind: ProposalKind; address: string } {
@@ -61,6 +63,13 @@ export const statusOf = (ctx: PoolContext, s: BookState): BookStatus => ({
   version: s.version,
   serverTime: ctx.now(),
 });
+
+const capMessage = (e: { scope: "pool" | "registrant" | "open"; limit: number }): string =>
+  e.scope === "pool"
+    ? `This pool keeps books for at most ${e.limit} treasuries and is full. Books nobody has used for a while are released; try again later, or run your own pool.`
+    : e.scope === "open"
+      ? `This pool keeps at most ${e.limit} books whose creation was not shown, and they are taken. Name the transaction that created the treasury (--creation-tx) to use a place kept for those, or try again later.`
+      : `One address may have at most ${e.limit} books kept at once on this pool.`;
 
 /** A keyed hash of the address a request came from, to count books per address without keeping addresses. */
 const registrantOf = (ctx: PoolContext, ip: string): string =>
@@ -99,6 +108,23 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   // Every registration and every attempt to change one costs the pool reads of the chain.
   limited(ctx.limiters.registrations.hit(ip), "registrations from this address");
   const known = await ctx.store.getBook(network, t.address);
+  const caps = {
+    pool: ctx.lim.maxTreasuries,
+    perRegistrant: ctx.lim.booksPerAddress,
+    // A fifth of the places is kept for treasuries whose creation was shown (see BookCaps.open).
+    open: ctx.lim.maxTreasuries - Math.floor(ctx.lim.maxTreasuries / 5),
+  };
+  if (!known) {
+    // A full pool, or an address that holds its share, is refused before the chain is read for it.
+    // The store checks both limits again in the transaction that inserts, which is the check that
+    // cannot be raced.
+    if ((await ctx.store.countBooks()) >= caps.pool) {
+      return fail("too_large", capMessage({ scope: "pool", limit: caps.pool }));
+    }
+    if ((await ctx.store.countBooksBy(registrantOf(ctx, ip))) >= caps.perRegistrant) {
+      return fail("too_large", capMessage({ scope: "registrant", limit: caps.perRegistrant }));
+    }
+  }
   let creation: number | undefined;
   if (draft.creationTx !== undefined) {
     const check = await chainCall(() =>
@@ -117,36 +143,32 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
     t.kind === "classic" ? 0 : (creation ?? Math.max(oldest, Math.min(fromRaw ?? latest, latest)));
 
   if (!known) {
-    if ((await ctx.store.countBooks()) >= ctx.lim.maxTreasuries) {
-      return fail(
-        "too_large",
-        `This pool keeps books for at most ${ctx.lim.maxTreasuries} treasuries and is full.`,
-      );
-    }
-    const registrant = registrantOf(ctx, ip);
-    if ((await ctx.store.countBooksBy(registrant)) >= ctx.lim.booksPerAddress) {
-      return fail(
-        "too_large",
-        `One address may have at most ${ctx.lim.booksPerAddress} books kept at once on this pool.`,
-      );
-    }
     const verdict = await chainCall(() => books.inspect(t.address, t.kind));
     if (!verdict.ok) return fail("invalid_proposal", verdict.message);
-    const { state, created } = await ctx.store.registerBook({
-      network,
-      treasury: t.address,
-      kind: t.kind,
-      fromLedger: start,
-      atCreation: creation !== undefined,
-      ...(creation !== undefined ? { creationTx: draft.creationTx as string } : {}),
-      registeredAt: ctx.now(),
-      registrant,
-    });
-    ctx.wake();
-    return reply(created ? 201 : 200, statusOf(ctx, state), { etag: etagOf(state.version) });
+    try {
+      const { state, created } = await ctx.store.registerBook(
+        {
+          network,
+          treasury: t.address,
+          kind: t.kind,
+          fromLedger: start,
+          atCreation: creation !== undefined,
+          ...(creation !== undefined ? { creationTx: draft.creationTx as string } : {}),
+          registeredAt: ctx.now(),
+          registrant: registrantOf(ctx, ip),
+        },
+        caps,
+      );
+      ctx.wake();
+      return reply(created ? 201 : 200, statusOf(ctx, state), { etag: etagOf(state.version) });
+    } catch (e) {
+      if (e instanceof BookCapReached) return fail("too_large", capMessage(e));
+      throw e;
+    }
   }
 
-  // A registration that exists. A request that would change nothing is answered as it stands.
+  // A registration that exists is in use again, whatever else this request does.
+  await touch(ctx, known.registration);
   const reg = known.registration;
   const earlier = t.kind === "smart" && start < reg.fromLedger;
   const newCreation = creation !== undefined && !reg.atCreation;
@@ -192,7 +214,7 @@ async function requireSigner(
     creationTx: draft.creationTx,
     at: draft.at,
   });
-  const check = await checkMessageProof(message, proof);
+  const check = await checkMessageProof(message, proof, { origins: ctx.allowedOrigins });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   const state = await chainCall(() => ctx.chain.state(t.kind, t.address));
   const signer = treasurySigner(state, proof, {
@@ -216,6 +238,15 @@ async function requireSigner(
   }
 }
 
+/** Note that a book is in use, so it is not released as idle; written at most once an hour per book. */
+async function touch(ctx: PoolContext, reg: BookState["registration"]): Promise<void> {
+  const key = `${reg.network}:${reg.treasury}`;
+  if (ctx.touched.fresh(key)) return;
+  ctx.touched.set(key, ctx.now());
+  await ctx.store.touchBook(reg.network, reg.treasury, ctx.now(), FIXED.bookTouchSeconds);
+}
+
+/** The book of a treasury, which a read counts as using. */
 async function registered(ctx: PoolContext, address: string): Promise<BookState> {
   booksOf(ctx);
   const t = treasuryOf(address);
@@ -226,6 +257,7 @@ async function registered(ctx: PoolContext, address: string): Promise<BookState>
       "The pool keeps no books for this treasury. Register it first (carried treasury register).",
     );
   }
+  await touch(ctx, state.registration);
   return state;
 }
 
@@ -269,37 +301,79 @@ export async function movements(
   return reply(200, page, { etag });
 }
 
-/** The statement, with the chain balance read at the moment of the request and shown with its ledger. */
+/**
+ * The statement, with the chain balance read at the moment of the request and shown with its ledger.
+ * Building one reads the chain, so a new build costs the address a share of its small budget for such
+ * reads and the pool a share of the budget for all of them. When either is spent, or the chain cannot
+ * be read, a statement built earlier is served as it is (it states the ledger its balances were read
+ * at, and `age` says how old it is); only a treasury with none to serve is refused.
+ */
 export async function statement(
   ctx: PoolContext,
   req: Request,
+  ip: string,
   address: string,
 ): Promise<Response> {
   const books = booksOf(ctx);
   const s = await registered(ctx, address);
   const key = `${s.registration.network}:${s.registration.treasury}`;
   const cached = ctx.statements.get(key);
+  const age = cached ? ctx.now() - cached.at : Infinity;
   let body: string;
-  if (cached && ctx.now() - cached.at < ctx.lim.statementCacheSeconds) {
+  let served = 0;
+  if (cached && age < ctx.lim.statementCacheSeconds) {
     body = cached.body;
   } else {
-    const built = await chainCall(() =>
-      bookStatement(books.env, ctx.store, s.registration.network, s.registration.treasury),
-    );
-    if (!built) return fail("not_found", "The pool keeps no books for this treasury.");
-    body = canonicalJson(built.statement);
-    ctx.statements.set(key, { at: ctx.now(), body });
-    if (ctx.statements.size > 200) {
-      const oldest = ctx.statements.keys().next().value;
-      if (oldest !== undefined) ctx.statements.delete(oldest);
+    const stale = cached && age < ctx.lim.statementStaleSeconds ? cached : undefined;
+    // A build already running for this book is joined, not repeated and not charged to anyone.
+    const running = ctx.statementBuilds.get(key);
+    if (!running && !chainReadAllowed(ctx, ip)) {
+      if (!stale) {
+        return fail(
+          "rate_limited",
+          "Too many statements are being built right now. Try again in a minute.",
+          { retryAfter: 60 },
+        );
+      }
+      body = stale.body;
+      served = ctx.now() - stale.at;
+    } else {
+      const build =
+        running ??
+        (async () => {
+          const built = await chainCall(() =>
+            bookStatement(books.env, ctx.store, s.registration.network, s.registration.treasury),
+          );
+          if (!built) return fail("not_found", "The pool keeps no books for this treasury.");
+          const made = canonicalJson(built.statement);
+          ctx.statements.set(key, made, ctx.now());
+          return made;
+        })();
+      if (!running) {
+        ctx.statementBuilds.set(key, build);
+        const clear = (): void => {
+          ctx.statementBuilds.delete(key);
+        };
+        build.then(clear, clear);
+      }
+      try {
+        body = await build;
+      } catch (e) {
+        if (!stale || !(e instanceof PoolError) || e.code !== "chain_unavailable") throw e;
+        body = stale.body;
+        served = ctx.now() - stale.at;
+      }
     }
   }
   const etag = `"st-${toHex(sha256(utf8(body))).slice(0, 16)}"`;
   if (etagMatches(req, etag)) return notModified(etag);
   return new Response(body, {
     status: 200,
-    headers: { ...BASE_HEADERS, "content-type": "application/json; charset=utf-8", etag },
+    headers: {
+      ...BASE_HEADERS,
+      "content-type": "application/json; charset=utf-8",
+      etag,
+      ...(served > 0 ? { age: String(served) } : {}),
+    },
   });
 }
-
-export { PoolError };

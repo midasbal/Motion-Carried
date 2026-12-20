@@ -1,10 +1,9 @@
 import { Address, Operation, type rpc, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { fromBase64, fromUtf8, toBase64, toHex } from "../bytes.js";
-import { fetchContractWasmHash, freshAccount } from "../chain.js";
+import { fetchContractWasmHash, freshAccount, simulate } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkName } from "../network.js";
 import { type NetworkConfig, networkByName } from "../network.js";
-import { archivedReadError } from "../rent/archived.js";
 import { checkSimulatedBalances } from "./balances.js";
 import { authDigest, authDigestPreimage, signaturePayload } from "./digest.js";
 import {
@@ -185,7 +184,11 @@ export async function draftSmartProposal(
     )
     .setTimeout(120)
     .build();
-  const sim = await server.simulateTransaction(tx, undefined, "record", true);
+  const sim = await simulate(server, tx, {
+    what: "This call",
+    target: params.account,
+    authMode: "record",
+  });
   if ("error" in sim) {
     const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error, {
       batchContracts: params.batchContracts ?? [],
@@ -193,8 +196,6 @@ export async function draftSmartProposal(
     });
     throw new Error(`The call cannot be simulated: ${why.message}`);
   }
-  const archived = archivedReadError(sim, "This call", params.account);
-  if (archived) throw archived;
   const mine = (sim.result?.auth ?? []).filter((e) => {
     const c = addressCredentials(e);
     return c !== undefined && Address.fromScAddress(c.address).toString() === params.account;

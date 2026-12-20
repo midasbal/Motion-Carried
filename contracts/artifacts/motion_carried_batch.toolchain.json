@@ -1,0 +1,10 @@
+{
+  "file": "motion_carried_batch.wasm",
+  "sha256": "0117ad899cf91d63cc308fac7907771bbda6f9edc62a37b264331a9153f84a5f",
+  "builtWith": {
+    "rustc": "1.100.1",
+    "stellar": "30.0.1",
+    "target": "wasm32v1-none",
+    "command": "stellar contract build --package motion-carried-batch"
+  }
+}

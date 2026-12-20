@@ -1,20 +1,28 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { addClassicSigner, createHorizon, loadClassicAccount } from "@motion-carried/core";
 import { Account, type Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { carried, carriedOk, carriedRefused, type Json } from "./carried-driver.js";
-import { startPool, stopPools } from "./localpool.js";
 import {
+  carried,
+  carriedOk,
+  carriedRefused,
+  type Json,
+  keystoreAs,
+  LIVE_PASSPHRASE,
+  txsOf,
+} from "./carried-driver.js";
+import { shortId } from "./checks.js";
+import { startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
+import {
+  allOnChain,
   explorer,
   finish,
   funded,
+  links,
   network,
   refusal,
-  server,
   setup,
   step,
-  submitClassic,
 } from "./support.js";
 
 /**
@@ -28,23 +36,14 @@ import {
  * weak signer sets, which the product has no command to make weak on purpose. Those use throwaway
  * funded keys held only in this process. Reads of the chain for assertions use the library.
  */
-const scratch = mkdtempSync(join(tmpdir(), "carried-xrayfix-"));
-const keys = join(scratch, "keys");
-process.env.CARRIED_PAYEES_DIR = join(scratch, "payees");
-process.env.CARRIED_STATE_DIR = join(scratch, "state");
-const PASS = "live check passphrase";
+const scratch = scratchDir("xrayfix");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
 
-const pool = await startPool(scratch);
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
+const as = keystoreAs(keys);
 const horizon = createHorizon(network);
-const short = (id: string): string => id.slice(0, 12);
-const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
-const txsOf = (j: Json): string[] =>
-  ((j.chunks ?? []) as { txHash?: string }[]).map((c) => c.txHash ?? "").filter((h) => h !== "");
 
 async function newKey(name: string): Promise<string> {
   const r = await carriedOk(["key", "new", name, "--keys-dir", keys, "--passphrase-stdin"], {
@@ -99,11 +98,11 @@ async function fixThrough(
   const id = posted.id as string;
   for (const who of approvers) {
     const w = as(who);
-    await carriedOk(["approve", id, ...where, ...w.args, "--expect", short(id)], {
+    await carriedOk(["approve", id, ...where, ...w.args, "--expect", shortId(id)], {
       stdin: w.stdin,
     });
   }
-  const ran = await carriedOk(["execute", id, ...where, "--key-stdin", "--expect", short(id)], {
+  const ran = await carriedOk(["execute", id, ...where, "--key-stdin", "--expect", shortId(id)], {
     stdin: [payer.secret()],
   });
   if (ran.status !== "executed") throw new Error(`the fix ended ${ran.status}`);
@@ -277,22 +276,6 @@ await refusal(
   /--fix is not available on the mainnet/,
 );
 
-async function onChain(hash: string): Promise<boolean> {
-  for (let i = 0; i < 12; i++) {
-    const r = await server.getTransaction(hash);
-    if (r.status === "SUCCESS") return true;
-    if (r.status === "FAILED") return false;
-    await new Promise((res) => setTimeout(res, 1500));
-  }
-  return false;
-}
-
-async function allOnChain(hashes: readonly string[]): Promise<void> {
-  if (hashes.length === 0) throw new Error("no transaction hash was printed");
-  for (const h of hashes)
-    if (!(await onChain(h))) throw new Error(`${h} is not successful on chain`);
-}
-
 stopPools();
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 finish("X-ray fixes");

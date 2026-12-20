@@ -1,9 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   address,
   TESTNET_CONTRACTS as C,
@@ -26,19 +23,28 @@ import {
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, type Json } from "./carried-driver.js";
-import { decodeEvidence, shownDecode } from "./checks.js";
-import { children, type StartedPool, startPool, stopPool, stopPools } from "./localpool.js";
+import { decodeEvidence, shortId, shownDecode } from "./checks.js";
+import {
+  children,
+  type StartedPool,
+  startLyingPool,
+  startPool,
+  stopPool,
+  stopPools,
+} from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
 import {
   ed25519Approver,
   explorer,
   finish,
   funded,
   network,
+  onChain,
   sendNative,
   server,
   setup,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
 
@@ -48,9 +54,10 @@ import {
  * proposal id and its own key, and talks to the pool over HTTP. Fees are paid by a throwaway
  * Friendbot-funded key held by the executor process, not by the SDF relayer proxy.
  */
-const scratch = mkdtempSync(join(tmpdir(), "pool-live-"));
-/** Stops the Postgres engine this script started (LIVE_POSTGRES=1), if any. */
+const scratch = scratchDir("pool");
+/** Stops the Postgres engine this script started (LIVE_POSTGRES=1), if any, and says where it listens. */
 let stopDatabase: () => Promise<void> = async () => {};
+let database: { url: string; connections: number } | undefined;
 
 /** What a party prints; each command fills the fields it has. */
 interface Result {
@@ -170,18 +177,6 @@ const refused = (r: Result, code: string, pattern: RegExp): string => {
     throw new Error(`refused, but the message is unclear: ${r.error.message}`);
   return `${r.error.code}: ${r.error.message}`;
 };
-const short = (s: string): string => `${s.slice(0, 8)}...${s.slice(-6)}`;
-
-async function onChain(hash: string): Promise<boolean> {
-  for (let i = 0; i < 10; i++) {
-    const r = await server.getTransaction(hash);
-    if (r.status === "SUCCESS") return true;
-    if (r.status === "FAILED") return false;
-    await new Promise((res) => setTimeout(res, 1500));
-  }
-  return false;
-}
-
 // ------------------------------------------------------------------ setup
 
 const [a, b, c] = [Keypair.random(), Keypair.random(), Keypair.random()] as [
@@ -272,16 +267,18 @@ if (process.env.LIVE_POSTGRES === "1" && !hosted) {
   const engine = await PGlite.create();
   const server = new PGLiteSocketServer({ db: engine, port: 0, host: "127.0.0.1" });
   await server.start();
-  process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
   // The embedded engine is one session: the pool holds one connection to it.
-  process.env.POOL_DB_CONNECTIONS = "1";
+  database = {
+    url: `postgres://postgres:postgres@${server.getServerConn()}/postgres`,
+    connections: 1,
+  };
   stopDatabase = async () => {
     await server.stop();
     await engine.close();
   };
 }
 let pool!: StartedPool;
-const db1 = join(scratch, "pool-one.sqlite");
+const db1 = scratch.path("pool-one.sqlite");
 await step(
   hosted
     ? "the hosted pool answers health on testnet"
@@ -292,7 +289,7 @@ await step(
       children.push(dummy);
       pool = { proc: dummy, url: hosted, port: 0 };
     } else {
-      pool = await startPool(scratch, { file: db1, inheritDatabase: true });
+      pool = await startPool(scratch.dir, { file: db1, ...(database ? { database } : {}) });
     }
     const h = await new PoolClient({ baseUrl: pool.url }).health();
     if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
@@ -403,7 +400,7 @@ await step(
       ),
     );
     id = r.id;
-    return `proposal ${short(id)}, ${r.chunkCount} chunks, status ${r.status}`;
+    return `proposal ${shortId(id)}, ${r.chunkCount} chunks, status ${r.status}`;
   },
 );
 
@@ -436,14 +433,14 @@ if (!hosted)
     "restart: the pool is stopped and started again on its database, nothing is lost",
     async () => {
       await stopPool(pool);
-      pool = await startPool(scratch, {
+      pool = await startPool(scratch.dir, {
         file: db1,
         port: pool.port,
-        inheritDatabase: true,
+        ...(database ? { database } : {}),
       });
       const r = ok(await agent("inspect", { pool: pool.url, id }));
       if (r.approvers !== 1) throw new Error(`expected 1 approver, found ${r.approvers}`);
-      return `proposal ${short(id)} still there with ${r.approvers} approval, status ${r.status}`;
+      return `proposal ${shortId(id)} still there with ${r.approvers} approval, status ${r.status}`;
     },
   );
 
@@ -459,51 +456,29 @@ await step("C posts a genuine approval and the proposal becomes ready", async ()
 });
 
 // Tamper tests: a pool that lies, between the signer process and the real pool.
-let mode = "off";
 let swapWith = "";
-const forgedArg = (v: bigint): string => i128(v).toXDR("base64");
-const proxy: Server = createServer((req, res) => {
-  const body: Buffer[] = [];
-  req.on("data", (d: Buffer) => body.push(d));
-  req.on("end", async () => {
-    const target = await fetch(`${pool.url}${req.url}`, {
-      method: req.method ?? "GET",
-      headers: { accept: "application/json" },
-      ...(req.method === "POST" ? { body: Buffer.concat(body) } : {}),
-    });
-    let text = await target.text();
-    if (
-      mode !== "off" &&
-      req.method === "GET" &&
-      /^\/v1\/proposals\/[0-9a-f]{64}$/.test(req.url ?? "")
-    ) {
-      const j = JSON.parse(text);
-      const call = j.proposal.chunks[0].signable.call;
-      if (mode === "amount") call.args[2] = forgedArg(999n * XLM);
-      if (mode === "recipient") call.args[1] = address(outsider.publicKey()).toXDR("base64");
-      if (mode === "digest") j.proposal.chunks[0].signable.digest = "11".repeat(32);
-      if (mode === "swap") j.proposal = JSON.parse(swapWith);
-      text = JSON.stringify(j);
-    }
-    res.writeHead(target.status, { "content-type": "application/json" });
-    res.end(text);
-  });
+const liar = await startLyingPool(pool.url, {
+  amount: (answer) => {
+    answer.proposal.chunks[0].signable.call.args[2] = i128(999n * XLM).toXDR("base64");
+  },
+  recipient: (answer) => {
+    answer.proposal.chunks[0].signable.call.args[1] = address(outsider.publicKey()).toXDR("base64");
+  },
+  digest: (answer) => {
+    answer.proposal.chunks[0].signable.digest = "11".repeat(32);
+  },
+  swap: (answer) => {
+    answer.proposal = JSON.parse(swapWith);
+  },
 });
-await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
-const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
 
-const tamper = (m: string, pattern: RegExp, what: string) =>
+const tamper = (lie: string, pattern: RegExp, what: string) =>
   step(
-    `a pool that serves ${what} is refused by the signer's client`,
-    async () => {
-      mode = m;
-      try {
-        const r = await agent("inspect", { pool: proxyUrl, id });
-        return refused(r, "tampered", pattern);
-      } finally {
-        mode = "off";
-      }
-    },
+    `a pool that serves ${what} is refused when a signer inspects the proposal`,
+    () =>
+      liar.lying(lie, async () =>
+        refused(await agent("inspect", { pool: liar.url, id }), "tampered", pattern),
+      ),
     // A read through the proxy: nothing is sent, so a dropped request may be asked again.
     { retry: "read-only" },
   );
@@ -511,7 +486,7 @@ await tamper("amount", /stated call differs|does not verify/, "a changed amount"
 await tamper("recipient", /stated call differs|does not verify/, "a changed recipient");
 await tamper("digest", /digest does not match/, "a changed digest");
 await step(
-  "a pool that serves a different proposal in place of the one asked for is refused",
+  "a pool that serves a different proposal in place of the one asked for is refused when a signer inspects it",
   async () => {
     const other = ok(
       await agent(
@@ -529,22 +504,19 @@ await step(
     );
     const real = await fetch(`${pool.url}/v1/proposals/${other.id}`);
     swapWith = JSON.stringify(((await real.json()) as { proposal: unknown }).proposal);
-    mode = "swap";
-    try {
-      return refused(
-        await agent("inspect", { pool: proxyUrl, id }),
+    return liar.lying("swap", async () =>
+      refused(
+        await agent("inspect", { pool: liar.url, id }),
         "tampered",
         /different proposal than the one asked for/,
-      );
-    } finally {
-      mode = "off";
-    }
+      ),
+    );
   },
 );
 await step(
   "through an honest path the same proposal is read fine (the proxy changes nothing when off)",
   async () => {
-    const r = ok(await agent("inspect", { pool: proxyUrl, id }));
+    const r = ok(await agent("inspect", { pool: liar.url, id }));
     return `status ${r.status}, ready ${r.ready}`;
   },
 );
@@ -638,9 +610,9 @@ await step(
       ),
     );
     ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
-    const file = join(scratch, "proposal.mcproposal.json");
+    const file = scratch.path("proposal.mcproposal.json");
     const ex = ok(await agent("export", { pool: pool.url, id: made.id, out: file }));
-    second = await startPool(scratch, { file: join(scratch, "pool-two.sqlite") });
+    second = await startPool(scratch.dir, { file: scratch.path("pool-two.sqlite") });
     const empty = await new PoolClient({ baseUrl: second.url }).health();
     if (empty.proposals !== 0) throw new Error("the second pool is not empty");
     const imp = ok(await agent("import", { pool: second.url, file }));
@@ -761,10 +733,15 @@ await step(
       headers: { "content-type": "application/json", origin: "https://evil.example" },
       body,
     });
-    if (plain.status !== 400 || foreign.status !== 400) {
-      throw new Error(`text/plain ${plain.status}, foreign origin ${foreign.status}`);
-    }
-    return `text/plain: HTTP ${plain.status}; origin https://evil.example: HTTP ${foreign.status}`;
+    const reasonOf = async (r: Response): Promise<string> =>
+      ((await r.json()) as { error?: { message?: string } }).error?.message ?? "";
+    const [plainWhy, foreignWhy] = [await reasonOf(plain), await reasonOf(foreign)];
+    // Each refusal must name its own cause: a malformed body is also a 400, so the status alone proves nothing.
+    if (plain.status !== 400 || !/as application\/json/.test(plainWhy))
+      throw new Error(`text/plain: HTTP ${plain.status} "${plainWhy}"`);
+    if (foreign.status !== 400 || !/this pool's own web app only/.test(foreignWhy))
+      throw new Error(`foreign origin: HTTP ${foreign.status} "${foreignWhy}"`);
+    return `text/plain: HTTP ${plain.status} "${plainWhy}"; origin https://evil.example: HTTP ${foreign.status} "${foreignWhy}"`;
   },
 );
 
@@ -772,8 +749,8 @@ receiver.close();
 
 // ------------------------------------------------------------------ done
 
-proxy.close();
+liar.close();
 stopPools();
 await stopDatabase();
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 finish("pool");

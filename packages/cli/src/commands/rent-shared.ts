@@ -1,6 +1,8 @@
 import {
   type ArchivalSettings,
+  assertServesNetwork,
   assertSigningAllowed,
+  contractOfAsset,
   type Dependency,
   describeLedgerKey,
   type EntryHealth,
@@ -28,6 +30,15 @@ export const RENT_OPTIONS = {
     value: "URL",
     help: "Soroban RPC to read from (required on mainnet, which has no default; the testnet default is used otherwise)",
   },
+  token: {
+    type: "list",
+    value: "ASSET",
+    help: "also check the treasury's balance entry in this token (repeat); a contract address or CODE:ISSUER. The native asset and the tokens its rules cover are always checked",
+  },
+  "pool-tokens": {
+    type: "boolean",
+    help: "also check the tokens the pool's books show this treasury has moved (asks the pool: --pool URL, or the hosted testnet pool)",
+  },
   "payees-dir": {
     type: "string",
     value: "DIR",
@@ -38,9 +49,16 @@ export const RENT_OPTIONS = {
 export const explorerTx = (network: string, tx: string): string =>
   `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
 
-/** The Soroban RPC this command reads: --rpc, else the network's own; mainnet has none by default. */
-export function serverFor(ctx: Ctx, o: Record<string, unknown>): rpc.Server {
-  if (typeof o.rpc === "string") return retryingReads(new rpc.Server(o.rpc));
+/**
+ * The Soroban RPC this command reads: --rpc, else the network's own; mainnet has none by default. An
+ * RPC given with --rpc is asked which network it serves and refused when that is not the one named.
+ */
+export async function serverFor(ctx: Ctx, o: Record<string, unknown>): Promise<rpc.Server> {
+  if (typeof o.rpc === "string") {
+    const server = retryingReads(new rpc.Server(o.rpc));
+    await assertServesNetwork(server, ctx.network);
+    return server;
+  }
   if (ctx.network.rpcUrl === undefined) {
     throw new UsageError(
       `The ${ctx.network.name} has no default Soroban RPC: give one you trust with --rpc URL. Nothing was read.`,
@@ -81,11 +99,41 @@ export function daysOption(o: Record<string, unknown>, fallback: number): number
   return n;
 }
 
+/**
+ * The token contracts to check a treasury's balance entry in, besides the ones every health read
+ * covers: the ones named with --token, and with --pool-tokens the tokens the pool's books show it moved.
+ */
+export async function tokensToCheck(
+  ctx: Ctx,
+  o: Record<string, unknown>,
+  treasury: string,
+): Promise<string[]> {
+  const out = new Set<string>();
+  const given = Array.isArray(o.token) ? (o.token as string[]) : [];
+  for (const asset of given) {
+    const contract = StrKey.isValidContract(asset)
+      ? asset
+      : contractOfAsset(asset, ctx.network.passphrase);
+    if (contract === undefined) {
+      throw new UsageError(`"${asset}" is not a token: give a contract address or CODE:ISSUER.`);
+    }
+    out.add(contract);
+  }
+  if (o["pool-tokens"] === true) {
+    for (const m of await ctx.client(false).movements(treasury)) {
+      const contract = contractOfAsset(m.asset, ctx.network.passphrase);
+      if (contract !== undefined && StrKey.isValidContract(contract)) out.add(contract);
+    }
+  }
+  return [...out];
+}
+
 /** The entries of a contract or treasury and where each stands, with the network's settings. */
 export async function readSubject(
   server: rpc.Server,
   ctx: Ctx,
   address: string,
+  tokens: readonly string[] = [],
 ): Promise<{
   entries: readonly EntryHealth[];
   ledger: number;
@@ -93,7 +141,7 @@ export async function readSubject(
   smart: boolean;
   notes: readonly string[];
 }> {
-  const list = await listDependencies(server, ctx.network, address);
+  const list = await listDependencies(server, ctx.network, address, { tokens });
   const reading = await readEntries(server, ctx.network, list.dependencies);
   return {
     entries: reading.entries,
@@ -106,7 +154,9 @@ export async function readSubject(
 
 /** Ledger keys given as XDR text, as entries to look at. Only entries that have rent are accepted. */
 export function entriesOfKeys(texts: readonly string[]): Dependency[] {
-  return texts.map((text) => {
+  const seen = new Set<string>();
+  const entries: Dependency[] = [];
+  for (const text of texts) {
     let key: xdr.LedgerKey;
     try {
       key = xdr.LedgerKey.fromXDR(text, "base64");
@@ -118,8 +168,12 @@ export function entriesOfKeys(texts: readonly string[]): Dependency[] {
         "Only contract data and contract code entries have rent: that key is neither.",
       );
     }
-    return { ...describeLedgerKey(key), role: "storage" };
-  });
+    const entry = { ...describeLedgerKey(key), role: "storage" } as const;
+    if (seen.has(entry.keyXdr)) continue;
+    seen.add(entry.keyXdr);
+    entries.push(entry);
+  }
+  return entries;
 }
 
 /** What pays and how it is known before the plan is confirmed. */
@@ -157,8 +211,17 @@ export async function openPayer(ctx: Ctx, o: KeyOptions, payer: Payer): Promise<
   return payer.keypair ?? (await loadSigner(o, ctx.network, ctx.io)).keypair;
 }
 
-/** Refuse before anything is sent when the payer cannot cover the price. */
-export async function requireFunds(ctx: Ctx, payer: string, total: bigint): Promise<void> {
+/**
+ * Refuse before anything is sent when the payer cannot cover the plan. The network checks the
+ * payer's balance against what each transaction bids, which is more than the price (the resource
+ * fee's margin and the inclusion bid), so that is what has to be on hand; the unused part is refunded.
+ */
+export async function requireFunds(
+  ctx: Ctx,
+  payer: string,
+  price: bigint,
+  mostCharged: bigint,
+): Promise<void> {
   let account: Awaited<ReturnType<ReturnType<Ctx["horizon"]>["loadAccount"]>>;
   try {
     account = await ctx.horizon().loadAccount(payer);
@@ -171,9 +234,36 @@ export async function requireFunds(ctx: Ctx, payer: string, total: bigint): Prom
     throw e;
   }
   const spendable = spendableStroops(account as unknown as Parameters<typeof spendableStroops>[0]);
-  if (spendable < total) {
+  if (spendable < mostCharged) {
     throw new UsageError(
-      `The paying account can spend ${stroopsText(spendable < 0n ? 0n : spendable)} (its balance after the reserve) and the plan costs ${priceText(total)}. Fund it and run the same command again. Nothing was sent.`,
+      `The paying account can spend ${stroopsText(spendable < 0n ? 0n : spendable)} (its balance after the reserve). The plan costs ${priceText(price)}, and the network needs up to ${priceText(mostCharged)} on hand to take it (the fee bid; what is not used is refunded). Fund the account and run the same command again. Nothing was sent.`,
+    );
+  }
+}
+
+/** What the plan needs on hand, said once in a plan screen. */
+export const needsOnHand = (mostCharged: bigint): string =>
+  `On hand: the payer needs up to ${priceText(mostCharged)} to submit it (the fee bid; the unused part is refunded).`;
+
+/** The ceiling for unattended runs: --max-price in stroops. */
+export const MAX_PRICE_OPTION = {
+  "max-price": {
+    type: "string",
+    value: "STROOPS",
+    help: "refuse a plan that costs more than this many stroops (a ceiling for unattended runs with --expect)",
+  },
+} as const;
+
+/** Refuse a plan above --max-price, before anything is asked or sent. */
+export function assertWithinMaxPrice(o: Record<string, unknown>, total: bigint): void {
+  const text = o["max-price"];
+  if (text === undefined) return;
+  if (typeof text !== "string" || !/^\d+$/.test(text)) {
+    throw new UsageError("--max-price is a whole number of stroops.");
+  }
+  if (total > BigInt(text)) {
+    throw new UsageError(
+      `The plan costs ${priceText(total)}, more than --max-price ${text} stroops. Nothing was sent.`,
     );
   }
 }

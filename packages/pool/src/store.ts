@@ -9,8 +9,17 @@ import type {
   WebhookStatus,
 } from "@motion-carried/core";
 import { OPEN_STATUSES } from "@motion-carried/core";
-import type { BooksStore } from "@motion-carried/indexer";
+import type { BookRegistration, BookState, BooksStore } from "@motion-carried/indexer";
 import type { EventInfo } from "./events.js";
+import type { SecretBox } from "./secret-box.js";
+
+/** What both stores are given when they are opened. */
+export interface StoreOptions {
+  /** Seals webhook URLs and secrets in the database; without it they are stored as given. */
+  readonly secretBox?: SecretBox;
+  /** The clock for schema steps that stamp a time. Seconds. */
+  readonly now?: () => number;
+}
 
 export interface StoredProposal {
   readonly proposal: Proposal;
@@ -19,8 +28,9 @@ export interface StoredProposal {
   readonly version: number;
   /**
    * The pool's own running number for this treasury: 1 for the first proposal it stored, then 2, and so on.
-   * It is a convenience for people ("#12"), assigned here, never signed, never part of the id, and
-   * different in another pool. Nothing is decided by it.
+   * A number is never issued twice, even after the proposal that had it is deleted. It is a
+   * convenience for people ("#12"), assigned here, never signed, never part of the id, and different
+   * in another pool. Nothing is decided by it.
    */
   readonly number: number;
   /** Unix seconds of the last change. */
@@ -60,9 +70,6 @@ export function txHashesOf(p: Proposal): string[] {
   return [...out];
 }
 
-/** Stored as " h1 h2 " so a lookup is a plain substring match on one indexed-free column. */
-export const txColumn = (p: Proposal): string => ` ${txHashesOf(p).join(" ")} `;
-
 /** A registered webhook as stored. `url` and `secret` are bearer secrets and never leave the pool. */
 export interface WebhookRow {
   readonly id: string;
@@ -83,6 +90,8 @@ export interface WebhookRow {
   /** Failed attempts in a row since the last success. */
   readonly failStreak: number;
   readonly createdAt: number;
+  /** When the hook was last registered again, which replaces its secret. */
+  readonly rotatedAt?: number;
   readonly lastAt?: number;
   readonly lastOk?: boolean;
   readonly lastResult?: string;
@@ -90,7 +99,14 @@ export interface WebhookRow {
 
 export type NewWebhook = Omit<
   WebhookRow,
-  "status" | "reason" | "failStreak" | "createdAt" | "lastAt" | "lastOk" | "lastResult"
+  | "status"
+  | "reason"
+  | "failStreak"
+  | "createdAt"
+  | "rotatedAt"
+  | "lastAt"
+  | "lastOk"
+  | "lastResult"
 >;
 
 /** After this many failed attempts in a row a webhook is disabled until a signer registers it again. */
@@ -118,6 +134,46 @@ export class WebhookCapReached extends Error {
     this.scope = scope;
     this.limit = limit;
   }
+}
+
+/** Limits `registerBook` enforces in the same transaction that stores the book. */
+export interface BookCaps {
+  /** Books the pool keeps in all. */
+  readonly pool: number;
+  /** Books one registrant may have at once. */
+  readonly perRegistrant: number;
+  /**
+   * Books that may be kept without a verified creation transaction. The rest of the pool is kept for
+   * treasuries that proved their creation, which are the ones the product itself creates, so a
+   * crowd of bare registrations cannot take every place from them.
+   */
+  readonly open?: number;
+}
+
+/** A new book would pass a cap. `scope` says which one. */
+export class BookCapReached extends Error {
+  readonly scope: "pool" | "registrant" | "open";
+  readonly limit: number;
+  constructor(scope: "pool" | "registrant" | "open", limit: number) {
+    super(
+      scope === "pool"
+        ? "The pool keeps as many books as it may"
+        : scope === "open"
+          ? "The pool keeps as many books without a verified creation as it may"
+          : "This registrant has as many books as it may",
+    );
+    this.name = "BookCapReached";
+    this.scope = scope;
+    this.limit = limit;
+  }
+}
+
+/** How big the data is, for the operator's alerts. */
+export interface StoreFootprint {
+  /** The size of the database in bytes, when the store can tell. */
+  readonly databaseBytes?: number;
+  /** The largest stored proposal document, in bytes. */
+  readonly largestProposalBytes: number;
 }
 
 export interface ClaimedDelivery {
@@ -175,7 +231,8 @@ export interface PoolStore extends BooksStore {
   /**
    * Insert when `expectedVersion` is null (a stored id is a conflict), otherwise replace if the
    * stored version equals it. Returns the new version (1 on insert). Compare and swap, so two
-   * writers never overwrite each other.
+   * writers never overwrite each other. Every write that can add events first takes the treasury's
+   * lock, so a treasury's events commit in the order their `seq` is given.
    */
   put(
     entry: {
@@ -199,7 +256,13 @@ export interface PoolStore extends BooksStore {
    * cap that only one fits under; a refused one throws WebhookCapReached. Updating a hook never
    * resets its failure count; a disabled hook that is switched back on has one failure left.
    */
-  upsertWebhook(w: NewWebhook, now: number, caps?: WebhookCaps): Promise<WebhookRow>;
+  upsertWebhook(
+    w: NewWebhook,
+    now: number,
+    caps?: WebhookCaps,
+    /** The signer who registered it. With it the change is written to the treasury's event log, in the same transaction. */
+    by?: string,
+  ): Promise<WebhookRow>;
   /**
    * Record that a registration or removal proof was used. True the first time, false when the same
    * proof (`key`) was already used and has not yet expired. Expired records are dropped here.
@@ -207,8 +270,11 @@ export interface PoolStore extends BooksStore {
   useWebhookProof(key: string, now: number, expiresAt: number): Promise<boolean>;
   webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]>;
   getWebhook(id: string): Promise<WebhookRow | undefined>;
-  /** Delete the webhook and every delivery waiting for it. */
-  removeWebhook(id: string): Promise<boolean>;
+  /** Delete the webhook and every delivery waiting for it. With `change` (the signer and the time) the removal is written to the event log. */
+  removeWebhook(
+    id: string,
+    change?: { readonly by: string; readonly at: number },
+  ): Promise<boolean>;
   /**
    * Take up to `limit` deliveries that are due for active webhooks and hold them for `leaseSeconds`
    * (so another pool process, or a slow attempt, does not send them twice at once).
@@ -226,13 +292,29 @@ export interface PoolStore extends BooksStore {
   listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]>;
   /** Proposals with a chunk whose transaction hash is `hash`. */
   findByTx(network: NetworkName, hash: string, limit: number): Promise<readonly StoredProposal[]>;
+  /** How many proposals a treasury has stored, ended ones included. */
+  countStored(network: NetworkName, treasury: string): Promise<number>;
   stats(): Promise<{ readonly proposals: number; readonly open: number }>;
+  footprint(): Promise<StoreFootprint>;
   /**
-   * Delete proposals that ended without ever paying and never received an approval (expired or
-   * cancelled), last changed before `time`. Executed proposals and any proposal that ever received
-   * an approval are kept. Returns how many were deleted.
+   * Delete proposals that ended without paying anything (expired or cancelled, approved or not),
+   * last changed before `time`, with their events and queued deliveries. A proposal that paid a chunk,
+   * fully or in part, is the books' record and is kept. Returns how many were deleted.
    */
-  pruneUnapproved(time: number): Promise<number>;
+  pruneEnded(time: number): Promise<number>;
+  /**
+   * Add a treasury, or return the one already registered. With `caps` the counts and the insert are
+   * one transaction, so two registrations cannot both pass a cap that only one fits under; a
+   * refused one throws BookCapReached.
+   */
+  registerBook(
+    reg: BookRegistration,
+    caps?: BookCaps,
+  ): Promise<{ readonly state: BookState; readonly created: boolean }>;
+  /** Record that a book was read, registered again or given movements, at most once per `gapSeconds`. */
+  touchBook(network: NetworkName, treasury: string, now: number, gapSeconds: number): Promise<void>;
+  /** Delete the books (and their movements) nobody has used since `before`. Returns how many. */
+  releaseIdleBooks(before: number): Promise<number>;
   close(): Promise<void>;
 }
 

@@ -80,6 +80,12 @@ export interface CreateInput {
   /** The funded account that pays every fee and rent. It need not be a signer. */
   readonly deployer: { readonly address: string; readonly keyName?: string };
   /**
+   * Days from creation the treasury's own entries are extended to as the last step. A new account's
+   * instance lives 7 days and its stored data 30, so without it a treasury can lapse within a week.
+   * Absent means no extension step.
+   */
+  readonly extendDays?: number;
+  /**
    * Keystore keys whose own accounts sign nested approvals: for a Delegated signer that is a
    * plain G key, or a key of a classic multisig that is a signer.
    */
@@ -89,7 +95,7 @@ export interface CreateInput {
 export type CreateMode = "full" | "handover";
 
 export interface PlannedStep {
-  readonly id: "deploy-batch" | "deploy" | "add-rule" | "prove" | "remove-rule-0";
+  readonly id: "deploy-batch" | "deploy" | "add-rule" | "prove" | "remove-rule-0" | "extend";
   readonly text: string;
 }
 
@@ -214,6 +220,12 @@ function inputProblems(input: CreateInput): string[] {
       );
     }
   }
+  if (
+    input.extendDays !== undefined &&
+    !(Number.isFinite(input.extendDays) && input.extendDays > 0)
+  ) {
+    out.push("The rent horizon must be a number of days above zero.");
+  }
   if (input.tokens.length === 0)
     out.push("Give at least one token to pay out (the default is XLM).");
   for (const t of input.tokens) {
@@ -315,6 +327,13 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
     steps.push({
       id: "remove-rule-0",
       text: "remove the bootstrap rule 0 under the governance rule",
+    });
+  }
+
+  if (input.extendDays !== undefined) {
+    steps.push({
+      id: "extend",
+      text: `extend the rent of the treasury's own entries (the account${input.batch?.kind === "deploy" ? ", the new batch contract" : ""}, its rules and their policy settings) to ${input.extendDays} days; the shared policy, verifier and token contracts are not paid for`,
     });
   }
 
@@ -456,7 +475,31 @@ export const SETUP_FEE_ESTIMATES = {
   sharedRentAllowance: 4_000_000n,
   /** Added per Delegated signer in a rule's call: its nested authorization is part of the call. */
   perDelegatedSigner: 400_000n,
+  /**
+   * Rent for one stored entry, per day it is extended, and the fixed part of the transaction. Measured
+   * on testnet 2026-12-19 by simulating the extension of an existing treasury's stored entries to
+   * 60, 90, 120 and 179 days: one entry costs about 40,500 stroops for each day added.
+   */
+  extendPerEntryPerDay: 41_000n,
+  extendFixed: 100_000n,
 } as const;
+
+/** A new account's instance has this many days of rent; its stored data has more, so this is the most an extension adds. */
+const NEW_INSTANCE_DAYS = 7;
+
+/**
+ * How many rent-bearing entries the creation writes, rounded up: the account, one stored entry per
+ * rule, per signer and two per installed policy (its record on the account and its settings in the
+ * policy contract), the bootstrap rule that a handover leaves in place, and a deployed batch contract.
+ */
+export function ownEntryEstimate(plan: Omit<CreatePlan, "token">): bigint {
+  const installs = plan.rules.reduce((n, r) => n + r.policies.length, 0);
+  const bootstrap = plan.mode === "handover" ? 3 : 0;
+  const batch = plan.input.batch?.kind === "deploy" ? 1 : 0;
+  return BigInt(
+    1 + plan.rules.length + plan.input.signers.length + 2 * installs + bootstrap + batch,
+  );
+}
 
 export interface CostLine {
   readonly text: string;
@@ -512,6 +555,17 @@ export function estimateCreateCost(
     stroops: SETUP_FEE_ESTIMATES.sharedRentAllowance,
     simulated: false,
   });
+  const days = plan.input.extendDays;
+  if (days !== undefined) {
+    const added = BigInt(Math.max(0, Math.ceil(days) - NEW_INSTANCE_DAYS));
+    lines.push({
+      text: `extend the treasury's own entries to ${days} days (about ${ownEntryEstimate(plan)} entries)`,
+      stroops:
+        SETUP_FEE_ESTIMATES.extendFixed +
+        ownEntryEstimate(plan) * added * SETUP_FEE_ESTIMATES.extendPerEntryPerDay,
+      simulated: false,
+    });
+  }
   return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n) };
 }
 

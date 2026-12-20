@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NEEDS, PLAN, PLAN_CEILING, planFor, planTotal, SIZE_XLM, type Size } from "./plan.js";
-import { STORY_NEEDS, storyHeader } from "./story-plan.js";
+import { STORY_NEEDS, STORY_SPENDS_XLM, storyHeader } from "./story-plan.js";
 
 test("the story's planned accounts are the funded() calls in story.ts", () => {
   const source = readFileSync(
@@ -28,13 +28,22 @@ test("the story asks for little and runs only when named", () => {
   );
 });
 
+test("the story's one account covers what it hands out, the rent of the extension and room for fees", () => {
+  const handedOut = Object.values(STORY_SPENDS_XLM).reduce((a, b) => a + b, 0);
+  assert.equal(handedOut, 31);
+  assert.ok(handedOut + 10 <= SIZE_XLM.small, "10 XLM are kept for the deployments and fees");
+});
+
 test("the header opens the table with the run time, the faucet calls and the requirements", () => {
   const lines = storyHeader({
     seconds: 301,
     prefundSeconds: 12.4,
     faucet: { fallbacks: 0, direct: 0 },
-    rustBuilt: true,
+    digest: { built: true, seconds: 74 },
+    toolSkips: 0,
+    poolBuild: "4f9c2ab",
   });
+  assert.ok(lines.some((l) => l === "The pool in this run reports build 4f9c2ab."));
   assert.match(
     lines[0] ?? "",
     /^Run time: 5 min 1 s from the first faucet call to the last claim \(12 s of it/,
@@ -47,11 +56,20 @@ test("the header opens the table with the run time, the faucet calls and the req
     seconds: 60,
     prefundSeconds: 5,
     faucet: { fallbacks: 1, direct: 0 },
-    rustBuilt: false,
+    digest: { built: false, reason: "no Rust toolchain here" },
+    toolSkips: 2,
   });
+  assert.ok(without.some((l) => /started from this checkout and reports no build id/.test(l)));
   assert.match(
     without[1] ?? "",
     /2 \(1 for the root account, 1 for accounts the plan did not cover\)/,
   );
-  assert.ok(without.some((l) => /not built here, so that check is reported as SKIP/.test(l)));
+  assert.ok(
+    without.some((l) =>
+      /not built here \(no Rust toolchain here\), so that check is reported as SKIP/.test(l),
+    ),
+  );
+  assert.ok(lines.includes("No claim was skipped for a missing tool."));
+  assert.ok(lines.some((l) => /digest check \(74 s\) is not counted/.test(l)));
+  assert.ok(without.some((l) => /^2 claims were skipped because a tool is missing here/.test(l)));
 });

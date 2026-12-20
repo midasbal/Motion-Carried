@@ -8,12 +8,15 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   freshAccount,
+  inclusionFee,
   refuseUnlessAccepted,
+  TRANSACTION_WAIT_SECONDS,
+  TransactionUnknown,
   type TxOutcome,
   waitForTransaction,
 } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
-import { simulationAccount } from "./ttl.js";
+import { firstLine, simulationAccount } from "./ttl.js";
 import { BASE_FEE_STROOPS } from "./types.js";
 
 /** Which operation a transaction carries. */
@@ -45,7 +48,38 @@ const footprintFor = (o: RentOperation, keys: readonly xdr.LedgerKey[]): Soroban
     ? new SorobanDataBuilder().setFootprint([...keys], [])
     : new SorobanDataBuilder().setFootprint([], [...keys]);
 
-/** Simulate one transaction that extends or restores the keys, and price it. Throws with the network's reason when it is refused. */
+/** The simulation said no to these entries (too many, too large, or not reachable). The reason is the network's. */
+export class PriceRefused extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "PriceRefused";
+  }
+}
+
+/**
+ * The footprint the simulation answers with must hold only entries the plan names, in the part the
+ * operation uses. The node leaves out an entry that needs nothing (one that already lives long
+ * enough, one that is not archived), so it may hold fewer; one it was not asked about, or one in
+ * the other part, would have the payer sign an extension or a restore of something the plan never showed.
+ */
+function assertFootprintWithin(
+  operation: RentOperation,
+  keys: readonly xdr.LedgerKey[],
+  data: SorobanDataBuilder,
+): void {
+  const [used, other] =
+    operation.kind === "extend"
+      ? [data.getReadOnly(), data.getReadWrite()]
+      : [data.getReadWrite(), data.getReadOnly()];
+  const named = new Set(keys.map((k) => k.toXDR("base64")));
+  if (other.length > 0 || used.some((k) => !named.has(k.toXDR("base64")))) {
+    throw new Error(
+      "The RPC answered with other entries than the plan names, so nothing is signed. Use an RPC you trust (--rpc).",
+    );
+  }
+}
+
+/** Simulate one transaction that extends or restores the keys, and price it. Throws PriceRefused with the network's reason when it is refused. */
 export async function priceTransaction(
   server: rpc.Server,
   network: NetworkConfig,
@@ -61,9 +95,10 @@ export async function priceTransaction(
     .setTimeout(30)
     .build();
   const sim = await server.simulateTransaction(tx);
-  if ("error" in sim) throw new Error(sim.error.split("\n")[0] ?? "the simulation failed");
+  if ("error" in sim) throw new PriceRefused(firstLine(sim.error));
   const data = (sim as { transactionData?: SorobanDataBuilder }).transactionData;
   if (!data) throw new Error("the simulation returned no resources");
+  assertFootprintWithin(operation, keys, data);
   const resourceFee = BigInt(sim.minResourceFee);
   return {
     operation,
@@ -78,7 +113,8 @@ export async function priceTransaction(
 /**
  * Pack the keys into as few transactions as the network's limits allow. All of them go in one
  * simulation first; one the network refuses (too many entries, too many bytes) is split in halves
- * and each half tried, down to a single entry, whose refusal is raised. No limit is assumed.
+ * and each half tried, down to a single entry, whose refusal is raised. No limit is assumed. Only a
+ * refusal splits: a failure to reach the node, or an answer that does not match the plan, stops at once.
  */
 export async function packTransactions(
   server: rpc.Server,
@@ -87,12 +123,15 @@ export async function packTransactions(
   keys: readonly xdr.LedgerKey[],
 ): Promise<PricedTx[]> {
   if (keys.length === 0) return [];
-  const sorted = [...keys].sort((a, b) => a.toXDR("base64").localeCompare(b.toXDR("base64")));
+  const unique = new Map(keys.map((k) => [k.toXDR("base64"), k] as const));
+  const sorted = [...unique.values()].sort((a, b) =>
+    a.toXDR("base64").localeCompare(b.toXDR("base64")),
+  );
   const go = async (part: readonly xdr.LedgerKey[]): Promise<PricedTx[]> => {
     try {
       return [await priceTransaction(server, network, operation, part)];
     } catch (e) {
-      if (part.length === 1) throw e;
+      if (part.length === 1 || !(e instanceof PriceRefused)) throw e;
       const half = Math.ceil(part.length / 2);
       return [...(await go(part.slice(0, half))), ...(await go(part.slice(half)))];
     }
@@ -102,8 +141,20 @@ export async function packTransactions(
 
 /** Extra room on the resource fee when sending: the price can move by a ledger or two between simulation and inclusion. */
 export const RENT_FEE_MARGIN_PERCENT = 20;
-/** What is bid for inclusion; the network charges its base fee and returns the rest. */
-const INCLUSION_BID_STROOPS = 100_000n;
+
+/** The resource fee a sent transaction declares: the simulated one with the margin on top. */
+const declaredResourceFee = (priced: PricedTx): bigint =>
+  (priced.resourceFee * BigInt(100 + RENT_FEE_MARGIN_PERCENT) + 99n) / 100n;
+
+/**
+ * The most the payer can be charged for the transactions at once: the fee each one bids (the
+ * resource fee with its margin, plus the inclusion bid). The network checks the payer's balance
+ * against the bid, not the price, so this is what must be on hand. What is not used is refunded.
+ */
+export async function maxFeeOf(server: rpc.Server, txs: readonly PricedTx[]): Promise<bigint> {
+  const inclusion = await inclusionFee(server);
+  return txs.reduce((sum, t) => sum + declaredResourceFee(t) + inclusion, 0n);
+}
 
 /** What a sent rent transaction cost and where it landed. */
 export interface SentRentTx {
@@ -120,15 +171,16 @@ export async function sendPriced(
   priced: PricedTx,
 ): Promise<SentRentTx> {
   assertSigningAllowed(network);
-  const resource = (priced.resourceFee * BigInt(100 + RENT_FEE_MARGIN_PERCENT) + 99n) / 100n;
+  const resource = declaredResourceFee(priced);
   const data = new SorobanDataBuilder(priced.data).setResourceFee(resource).build();
   const tx = new TransactionBuilder(await freshAccount(server, payer.publicKey()), {
-    fee: (resource + INCLUSION_BID_STROOPS).toString(),
+    // The builder adds the declared resource fee to this inclusion bid.
+    fee: (await inclusionFee(server)).toString(),
     networkPassphrase: network.passphrase,
   })
     .addOperation(operationOf(priced.operation))
     .setSorobanData(data)
-    .setTimeout(120)
+    .setTimeout(TRANSACTION_WAIT_SECONDS)
     .build();
   tx.sign(payer);
   const sent = await server.sendTransaction(tx);
@@ -137,4 +189,73 @@ export async function sendPriced(
   const charged = (outcome.raw as { resultXdr?: { feeCharged?: bigint | number | string } })
     .resultXdr?.feeCharged;
   return { outcome, ...(charged === undefined ? {} : { feeCharged: BigInt(charged) }) };
+}
+
+/** A run of several transactions that stopped part of the way: what landed, and that running it again is safe. */
+export class RentStopped extends Error {
+  /** The transactions that landed before it stopped. */
+  readonly hashes: readonly string[];
+  /** The transaction whose result is not known, when that is why it stopped. */
+  readonly unknown?: string;
+  constructor(
+    what: "extension" | "restore",
+    hashes: readonly string[],
+    total: number,
+    reason: unknown,
+  ) {
+    const why = reason instanceof Error ? reason.message : String(reason);
+    super(
+      `The ${what} stopped after ${hashes.length} of ${total} transactions landed${hashes.length > 0 ? ` (${hashes.join(", ")})` : ""}. ${why} Run the same command again: it reads the entries again and sends only what is still needed.`,
+      { cause: reason },
+    );
+    this.name = "RentStopped";
+    this.hashes = hashes;
+    if (reason instanceof TransactionUnknown) this.unknown = reason.hash;
+  }
+}
+
+/** The transactions of a plan, sent in order. */
+export interface PlanRun {
+  readonly hashes: readonly string[];
+  readonly feeCharged: bigint;
+  /** The ledger each entry's transaction landed in (key to ledger). */
+  readonly landedAt: ReadonlyMap<string, number>;
+}
+
+/**
+ * Send a plan's transactions one after the other. A transaction that fails, is refused or has no
+ * result in time stops the run with `RentStopped`, which names what already landed.
+ */
+export async function sendPlan(
+  server: rpc.Server,
+  network: NetworkConfig,
+  payer: Keypair,
+  txs: readonly PricedTx[],
+  what: "extension" | "restore",
+  onSent?: (sent: SentRentTx, index: number) => void,
+): Promise<PlanRun> {
+  const hashes: string[] = [];
+  const landedAt = new Map<string, number>();
+  let fee = 0n;
+  for (const [i, tx] of txs.entries()) {
+    let sent: SentRentTx;
+    try {
+      sent = await sendPriced(server, network, payer, tx);
+    } catch (e) {
+      throw new RentStopped(what, hashes, txs.length, e);
+    }
+    if (sent.outcome.status !== "SUCCESS") {
+      throw new RentStopped(
+        what,
+        hashes,
+        txs.length,
+        `The ${what} failed on the network (${sent.outcome.hash}).`,
+      );
+    }
+    hashes.push(sent.outcome.hash);
+    fee += sent.feeCharged ?? 0n;
+    for (const k of tx.keys) landedAt.set(k, sent.outcome.ledger);
+    onSent?.(sent, i);
+  }
+  return { hashes, feeCharged: fee, landedAt };
 }

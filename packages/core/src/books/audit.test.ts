@@ -103,7 +103,7 @@ test("an audit pack round trips, is re-checked against the chain, and fails when
   assert.equal(by(ok, "movements"), "holds");
   assert.equal(by(ok, "balance-now"), "holds");
   assert.equal(
-    by(ok, "provenance"),
+    by(ok, "approvers"),
     "cannot-check",
     "a pack with no approvers says so instead of passing",
   );

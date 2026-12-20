@@ -21,6 +21,9 @@ export interface HorizonEffect {
   readonly bought_asset_code?: string;
   readonly bought_asset_issuer?: string;
   readonly liquidity_pool?: { readonly id?: string };
+  /** A trade against a liquidity pool names what the account sold and bought as an asset and an amount. */
+  readonly sold?: { readonly asset: string; readonly amount: string };
+  readonly bought?: { readonly asset: string; readonly amount: string };
   readonly reserves_deposited?: readonly { readonly asset: string; readonly amount: string }[];
   readonly reserves_received?: readonly { readonly asset: string; readonly amount: string }[];
   readonly shares_received?: string;
@@ -39,6 +42,10 @@ export interface HorizonTransaction {
   readonly fee_account: string;
   readonly fee_charged: string | number;
   readonly source_account: string;
+  /** Present on a full transaction record; the approvers are recovered from it. */
+  readonly envelope_xdr?: string;
+  /** Present when this is a fee bump: the transaction it wraps. */
+  readonly inner_transaction?: { readonly hash: string };
 }
 
 const pad = (n: string, width = 19): string => n.padStart(width, "0");
@@ -64,14 +71,16 @@ function keyOf(type?: string, code?: string, issuer?: string): AssetKey {
   return `${code}:${issuer}`;
 }
 
-/** An asset as a liquidity pool effect names it: `native` or `CODE:ISSUER`. */
-const poolAssetKey = (a: string): AssetKey => (a === "native" ? "native" : a);
-
 export interface EffectNotes {
   /** Effects of an unknown kind that name the treasury: surfaced, never silently ignored. */
   readonly unknown: string[];
 }
 
+/**
+ * Effect types that name no balance change of the account, taken from Horizon's list of effects. A
+ * type that is on neither this list nor the cases below is reported in the account's notes, so a new
+ * kind of effect is never skipped without a word.
+ */
 const IGNORED = new Set([
   "account_removed",
   "account_home_domain_updated",
@@ -116,7 +125,6 @@ const IGNORED = new Set([
   "signer_sponsorship_updated",
   "liquidity_pool_created",
   "liquidity_pool_removed",
-  "liquidity_pool_trade",
   "liquidity_pool_claimable_asset_balance_created",
   "contract_credited",
   "contract_debited",
@@ -192,9 +200,16 @@ export function movementsOfEffects(
           );
         break;
       }
+      case "liquidity_pool_trade": {
+        // An offer of the account that crossed a pool: the same rule as a trade against another offer.
+        if (debitedOps.has(toid.toString())) break;
+        if (e.sold) add(".sold", e.sold.asset, -unitsOf(e.sold.amount), "trade");
+        if (e.bought) add(".bought", e.bought.asset, unitsOf(e.bought.amount), "trade");
+        break;
+      }
       case "liquidity_pool_deposited": {
         (e.reserves_deposited ?? []).forEach((r, i) => {
-          add(`.r${i}`, poolAssetKey(r.asset), -unitsOf(r.amount), "pool");
+          add(`.r${i}`, r.asset, -unitsOf(r.amount), "pool");
         });
         if (e.shares_received && e.liquidity_pool?.id)
           add(".shares", `pool:${e.liquidity_pool.id}`, unitsOf(e.shares_received), "pool");
@@ -202,7 +217,7 @@ export function movementsOfEffects(
       }
       case "liquidity_pool_withdrew": {
         (e.reserves_received ?? []).forEach((r, i) => {
-          add(`.r${i}`, poolAssetKey(r.asset), unitsOf(r.amount), "pool");
+          add(`.r${i}`, r.asset, unitsOf(r.amount), "pool");
         });
         if (e.shares_redeemed && e.liquidity_pool?.id)
           add(".shares", `pool:${e.liquidity_pool.id}`, -unitsOf(e.shares_redeemed), "pool");

@@ -596,7 +596,7 @@ const sixSigners = [11, 12, 13, 14, 15, 16].map((n) => ed25519Signer(C.ed25519Ve
 const warn = (d: ReturnType<typeof describeProposal>, code: string) =>
   d.warnings.find((w) => w.code === code);
 
-test("set_threshold shows the account's own rule, and a made-up signer list cannot hide a threshold above the real count (M22)", () => {
+test("set_threshold shows the account's own rule, and a made-up signer list cannot hide a threshold above the real count", () => {
   // The review's trigger: the call carries a rule named "treasurer" with six signers, so a
   // threshold of 5 passes the policy's own check, while the real rule has three signers.
   const call = (name: string, threshold: number) =>
@@ -646,7 +646,7 @@ test("a policy call that changes another account's settings is flagged", () => {
   assert.ok(warn(d, "policy-call-other-account"));
 });
 
-test("removals say which policy, which signer and which rule they remove (M23)", () => {
+test("removals say which policy, which signer and which rule they remove", () => {
   const policy = describeProposal(
     proposalFor(accountCall("remove_policy", [u32(1), u32(2)])),
     undefined,
@@ -675,7 +675,7 @@ test("removals say which policy, which signer and which rule they remove (M23)",
   assert.deepEqual(rule.warnings, []);
 });
 
-test("removing the last governance rule is a critical lockout, and adding its replacement in the same proposal is not (M23)", () => {
+test("removing the last governance rule is a critical lockout, and adding its replacement in the same proposal is not", () => {
   const last = describeProposal(
     proposalFor(accountCall("remove_context_rule", [u32(0)])),
     undefined,
@@ -699,7 +699,7 @@ test("removing the last governance rule is a critical lockout, and adding its re
   assert.equal(warn(swapped, "lockout"), undefined);
 });
 
-test("a change that leaves a rule no set of signers can satisfy is critical (M23)", () => {
+test("a change that leaves a rule no set of signers can satisfy is critical", () => {
   // The governance rule needs 3 of 3: removing one signer makes it unsatisfiable.
   const d = describeProposal(
     proposalFor(accountCall("remove_signer", [u32(0), u32(5)])),
@@ -729,7 +729,7 @@ test("a change that leaves a rule no set of signers can satisfy is critical (M23
   assert.deepEqual(one.warnings, []);
 });
 
-test("an expiry on the last governance rule is a lockout that is only a matter of time (M23)", () => {
+test("an expiry on the last governance rule is a lockout that is only a matter of time", () => {
   const set = describeProposal(
     proposalFor(accountCall("update_context_rule_valid_until", [u32(0), u32(5_000_000)])),
     undefined,
@@ -753,7 +753,7 @@ test("an expiry on the last governance rule is a lockout that is only a matter o
   assert.equal(warn(payout, "lockout"), undefined);
 });
 
-test("a signer behind an unreviewed verifier or a contract delegate is flagged, critically when governance adds it (M24)", () => {
+test("a signer behind an unreviewed verifier or a contract delegate is flagged, critically when governance adds it", () => {
   const stranger = externalSigner(OTHER, raw(0x44));
   const add = (signer: xdr.ScVal) =>
     describeProposal(
@@ -802,7 +802,7 @@ test("a signer behind an unreviewed verifier or a contract delegate is flagged, 
   assert.equal(warn(paying, "rule-unknown-verifier")?.severity, "warning");
 });
 
-test("the pinned code is compared with the chain's when the decode is given the hashes (M25)", () => {
+test("the pinned code is compared with the chain's when the decode is given the hashes", () => {
   const batch = (hash: string | undefined) => {
     const pay = scStruct({ to: address(PAYEE), amount: i128(5_000_000n) });
     return describeProposal(
@@ -849,7 +849,7 @@ test("the pinned code is compared with the chain's when the decode is given the 
   assert.equal(warn(addLimit(undefined), "pinned-contract-unchecked"), undefined);
 });
 
-test("a batch whose tree holds calls the list does not mention names and shows them (E8)", () => {
+test("a batch whose tree holds calls the list does not mention names and shows them", () => {
   const pay = scStruct({ to: address(PAYEE), amount: i128(5_000_000n) });
   const d = describeProposal(
     proposalFor(
@@ -881,7 +881,7 @@ test("a batch whose tree holds calls the list does not mention names and shows t
   assert.equal(d.hasPower, true);
 });
 
-test("a Default-scope rule with a policy is critical, not just a warning (E15)", () => {
+test("a Default-scope rule with a policy is critical, not just a warning", () => {
   const d = describeProposal(
     proposalFor(
       accountCall("add_context_rule", [
@@ -897,7 +897,7 @@ test("a Default-scope rule with a policy is critical, not just a warning (E15)",
   assert.equal(warn(d, "default-rule-without-policy"), undefined);
 });
 
-test("the decode text never abbreviates a payee, token, spender or contract (H4)", () => {
+test("the decode text never abbreviates a payee, token, spender or contract", () => {
   const muxed = StrKey.encodeMed25519PublicKey(new Uint8Array([...raw(9), 0, 0, 0, 0, 0, 0, 0, 7]));
   const cases: SmartCall[] = [
     {

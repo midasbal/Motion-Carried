@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { codeKey, instanceKey } from "@motion-carried/core";
 import {
   Account,
+  Asset,
   type Horizon,
   Keypair,
   type rpc,
@@ -14,6 +15,7 @@ import { makeContext } from "../context.js";
 import type { Io } from "../io.js";
 import { extend } from "./extend.js";
 import { health } from "./health.js";
+import { assertWithinMaxPrice, tokensToCheck } from "./rent-shared.js";
 import { restore } from "./restore.js";
 
 const DAY = 17_280;
@@ -113,7 +115,7 @@ function world(opts: { instanceDays: number; codeDays?: number; archivedCode?: b
       const env = tx.toEnvelope().v1.tx;
       const op = env.operations[0]?.body.type;
       if (op === "invokeHostFunction")
-        return { error: "HostError: not a smart account", events: [] };
+        return { error: "HostError: Error(WasmVm, MissingValue)", events: [] };
       const fp = env.ext.sorobanData.resources.footprint;
       const keys = [...fp.readOnly, ...fp.readWrite];
       if (
@@ -128,6 +130,7 @@ function world(opts: { instanceDays: number; codeDays?: number; archivedCode?: b
         events: [],
       };
     },
+    _simulateTransaction: async () => ({ id: "1", latestLedger: w.ledger }),
     sendTransaction: async (tx: {
       hash(): Uint8Array;
       toEnvelope(): {
@@ -444,4 +447,67 @@ test("restore takes a ledger key and refuses a key that has no rent", async () =
     restore.run(argsOf([], { "ledger-key": [x(account)] }), ctxFor(quiet(), w)),
     /Only contract data and contract code entries have rent/,
   );
+});
+
+test("extend says what the payer must have on hand, and --max-price refuses a plan that costs more before a key is asked for", async () => {
+  const w = world({ instanceDays: 6 });
+  const dry = quiet();
+  await extend.run(argsOf([CONTRACT], { "dry-run": true, days: 90 }), ctxFor(dry, w));
+  assert.match(
+    dry.err.join(""),
+    /On hand: the payer needs up to [\d.]+ XLM \([\d,]+ stroops\) to submit it \(the fee bid; the unused part is refunded\)\./,
+  );
+  const t = quiet({ stdin: [payer.secret()] });
+  await assert.rejects(
+    extend.run(argsOf([CONTRACT], { "key-stdin": true, "max-price": "1", days: 90 }), ctxFor(t, w)),
+    /more than --max-price 1 stroops\. Nothing was sent\./,
+  );
+  assert.equal(w.sent.length, 0);
+  const ok = quiet();
+  assert.equal(
+    await extend.run(
+      argsOf([CONTRACT], { "max-price": "999999999", "dry-run": true, days: 90 }),
+      ctxFor(ok, w),
+    ),
+    0,
+  );
+});
+
+test("--max-price is a whole number of stroops and a plan at the ceiling passes", () => {
+  assertWithinMaxPrice({}, 10n ** 12n);
+  assertWithinMaxPrice({ "max-price": "5000" }, 5000n);
+  assert.throws(
+    () => assertWithinMaxPrice({ "max-price": "5000" }, 5001n),
+    /more than --max-price 5000/,
+  );
+  for (const bad of ["1.5", "-3", "ten", ""]) {
+    assert.throws(() => assertWithinMaxPrice({ "max-price": bad }, 1n), /whole number of stroops/);
+  }
+});
+
+test("tokens to check come from --token as a contract or CODE:ISSUER and from the pool's books with --pool-tokens", async () => {
+  const w = world({ instanceDays: 100 });
+  const issuer = Keypair.random().publicKey();
+  const asset = Asset.fromOperation(
+    xdr.Asset.fromXDR(new Asset("USDC", issuer).toXDRObject().toXDR()),
+  );
+  const token = StrKey.encodeContract(Buffer.alloc(32, 12));
+  const t = quiet();
+  const client = { movements: async () => [{ asset: `USDC:${issuer}` }, { asset: "native" }] };
+  const ctx = makeContext(
+    {},
+    t.io,
+    {},
+    { rpc: () => w.server, horizon: () => w.horizon, client: () => client as never },
+  );
+  const got = await tokensToCheck(
+    ctx,
+    { token: [token, `USDC:${issuer}`], "pool-tokens": true },
+    CONTRACT,
+  );
+  assert.ok(got.includes(token));
+  assert.ok(got.includes(asset.contractId(ctx.network.passphrase)));
+  assert.equal(new Set(got).size, got.length, "each token once");
+  assert.deepEqual(await tokensToCheck(ctx, {}, CONTRACT), []);
+  await assert.rejects(tokensToCheck(ctx, { token: ["not a token"] }, CONTRACT), /is not a token/);
 });

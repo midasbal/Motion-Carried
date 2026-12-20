@@ -11,12 +11,13 @@ import {
 import type { Keypair } from "@stellar/stellar-sdk";
 import { makeContext } from "./context.js";
 import { makeDeliverer } from "./deliver.js";
-import { type Loose, makeWorld, T0, type World } from "./fixtures.js";
 import { createPool, type Pool } from "./handlers.js";
 import { render, slackSafe } from "./messages.js";
 import { SqliteStore } from "./sqlite.js";
 import type { OutgoingRequest, WebhookIo } from "./ssrf.js";
-import { call } from "./testkit.js";
+import { type Loose, makeWorld, T0, type World } from "./test-support/fixtures.js";
+import { skipNotices } from "./test-support/notices.js";
+import { call } from "./test-support/testkit.js";
 
 const NET = "testnet" as const;
 
@@ -108,7 +109,7 @@ async function start(world: World, pool: Pool, at = T0): Promise<string> {
   return proposal.id;
 }
 
-// ---------------------------------------------------------------- N3: a proof works once
+// ---------------------------------------------------------------- a proof works once
 
 test("a registration proof replayed inside its window is refused, and does not issue a new secret", async () => {
   const { world, pool, store, clock } = build();
@@ -161,7 +162,7 @@ test("a registration that is refused for another reason does not spend the proof
   );
 });
 
-// ---------------------------------------------------------------- M14: one receiver, many treasuries
+// ---------------------------------------------------------------- one receiver, many treasuries
 
 test("at most five active hooks send to one host across treasuries; a shared chat service counts per channel", async () => {
   const { world, pool, clock } = build({ webhooksPerTreasury: 20 });
@@ -244,7 +245,7 @@ test("a receiver is sent to a few times at once and then made to wait, without t
   );
 });
 
-// ---------------------------------------------------------------- M15: a slow name or host cannot hold the workers
+// ---------------------------------------------------------------- a slow name or host cannot hold the workers
 
 test("a name that never resolves costs one deadline, not the whole run; its other deliveries wait for the next run", async () => {
   const { world, pool, io, store, clock, deliverer } = build();
@@ -253,6 +254,7 @@ test("a name that never resolves costs one deadline, not the whole run; its othe
   await register(pool, treasury, a, "https://slow.example.com/a", clock.t);
   await register(pool, treasury, a, "https://ok.example.com/a", clock.t);
   await register(pool, treasury, a, "https://slow.example.com/b", clock.t);
+  await skipNotices(store, clock.t);
   io.hang.add("slow.example.com");
   io.resolved.length = 0;
   await start(world, pool);
@@ -276,12 +278,13 @@ test("a name that never resolves costs one deadline, not the whole run; its othe
 });
 
 test("one delivery per host at a time, while other hosts go on in parallel", async () => {
-  const { world, pool, io, clock, deliverer } = build();
+  const { world, pool, io, store, clock, deliverer } = build();
   const [a] = world.keys as [Keypair];
   const { treasury } = world.smartDraft().proposal;
   await register(pool, treasury, a, "https://same.example.com/a", clock.t);
   await register(pool, treasury, a, "https://same.example.com/b", clock.t);
   await register(pool, treasury, a, "https://other.example.com/a", clock.t);
+  await skipNotices(store, clock.t);
   io.sendDelayMs = 40;
   await start(world, pool);
   const r = await deliverer({})();
@@ -290,7 +293,7 @@ test("one delivery per host at a time, while other hosts go on in parallel", asy
   assert.equal(io.mostAtOnce.get("other.example.com"), 1);
 });
 
-// ---------------------------------------------------------------- N6: more than the first address
+// ---------------------------------------------------------------- more than the first address
 
 test("delivery tries each vetted address in turn and stops at the first that answers", async () => {
   const { world, pool, io, store, clock } = build();
@@ -314,7 +317,7 @@ test("delivery tries each vetted address in turn and stops at the first that ans
   assert.match((await store.webhooksOf(NET, treasury))[0]?.lastResult ?? "", /connection failed/);
 });
 
-// ---------------------------------------------------------------- N10: the public name of a hook
+// ---------------------------------------------------------------- the public name of a hook
 
 test("a hook's public fingerprint is random, so a guessed URL cannot be checked against it", async () => {
   const { world, pool, clock } = build();
@@ -338,7 +341,7 @@ test("a hook's public fingerprint is random, so a guessed URL cannot be checked 
   assert.equal(list.json.items[0].fingerprint, one.webhook.fingerprint);
 });
 
-// ---------------------------------------------------------------- N7: a label cannot ping or link
+// ---------------------------------------------------------------- a label cannot ping or link
 
 const event: PoolEvent = {
   seq: 1,
@@ -386,7 +389,7 @@ test("the Discord format still switches every mention off", () => {
   assert.ok(!/(^|[^\\])@everyone/.test(body.content), "the text is escaped as well");
 });
 
-// ---------------------------------------------------------------- N11: receivers can check a delivery
+// ---------------------------------------------------------------- receivers can check a delivery
 
 test("a receiver verifies a real delivery with the helper, and a changed, stale or wrongly keyed one fails", async () => {
   const { world, pool, io, clock } = build();

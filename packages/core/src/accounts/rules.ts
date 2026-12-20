@@ -1,4 +1,5 @@
 import {
+  Account,
   Address,
   Operation,
   type rpc,
@@ -7,10 +8,9 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, toHex } from "../bytes.js";
-import { freshAccount, readContract } from "../chain.js";
+import { ContractReadError, readContract, simulate } from "../chain.js";
 import { contractCodeOf, contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkConfig } from "../network.js";
-import { archivedReadError } from "../rent/archived.js";
 import { address, sym, u32, vec } from "../scval.js";
 import { type SignerRef, signerId } from "./signers.js";
 
@@ -326,7 +326,7 @@ async function readRuleValue(
   account: string,
   id: number,
 ): Promise<xdr.ScVal | undefined> {
-  const tx = new TransactionBuilder(await freshAccount(server, source), {
+  const tx = new TransactionBuilder(new Account(source, "0"), {
     fee: "1000000",
     networkPassphrase: network.passphrase,
   })
@@ -339,15 +339,15 @@ async function readRuleValue(
     )
     .setTimeout(60)
     .build();
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulate(server, tx, {
+    what: "Reading a rule of the account",
+    target: account,
+  });
   if ("error" in sim) {
     const text = contractErrorFromEvents(sim.events) ?? sim.error;
     if (contractCodeOf(text) === CONTEXT_RULE_NOT_FOUND) return undefined;
-    const why = explainError(text);
-    throw new Error(`get_context_rule could not be read: ${why.message} (${why.name})`);
+    throw new ContractReadError("get_context_rule", account, explainError(text));
   }
-  const archived = archivedReadError(sim, "Reading a rule of the account", account);
-  if (archived) throw archived;
   if (!sim.result) throw new Error("get_context_rule returned nothing");
   return sim.result.retval;
 }

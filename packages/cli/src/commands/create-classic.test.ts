@@ -249,6 +249,12 @@ test("create classic: --dry-run signs and sends nothing; --yes is not accepted f
   assert.equal(await runCreate(s, [...args, "--dry-run"], true), 0);
   assert.equal(s.submitted.length, 0);
   assert.equal(JSON.parse(s.out.join("")).dryRun, true);
+  const screen = s.err.join("");
+  assert.match(
+    screen,
+    /\nA proposal on a shared pool can be read by anyone who knows the treasury's address; a team that wants them private runs its own pool \(npm run pool\)\./,
+    "the first screen says who can read a proposal on a shared pool",
+  );
   const s2 = standIn(kp.publicKey());
   s2.setKey(kp.secret());
   await assert.rejects(() => runCreate(s2, [...args, "--yes"]), /--yes is not accepted/);

@@ -5,7 +5,7 @@
  *
  *   GET  /v1/health                          PoolHealth
  *   POST /v1/proposals                       CreateRequest        -> PoolProposal (201, or 200 if known)
- *   GET  /v1/proposals?treasury=&status=&limit=&cursor=   -> PoolList      (status: a list of statuses or "open")
+ *   GET  /v1/proposals?treasury=&status=&limit=&cursor=   -> PoolList      (status: a list of statuses or "open"; public by treasury address, without labels)
  *   GET  /v1/proposals/{id}                  -> PoolProposal      (ETag; If-None-Match gives 304)
  *   POST /v1/proposals/{id}/approvals        ApprovalsRequest     -> PoolProposal
  *   POST /v1/proposals/{id}/executions       ExecutionRequest     -> ExecutionResult   (a hint, see below)
@@ -21,6 +21,11 @@
  *   GET  /v1/treasuries/{address}/books      -> BookStatus        (ETag; where the pool's books of the treasury stand)
  *   GET  /v1/treasuries/{address}/movements?asset=&after=&limit=  -> MovementPage  (ETag)
  *   GET  /v1/treasuries/{address}/statement  -> Statement         (proved against the chain at the moment of the request)
+ *
+ * Privacy: a pool hides nothing by itself. Listing a treasury's proposals needs only the treasury's
+ * address, and one proposal needs its id, which is a hash of its content and not a secret. A list
+ * leaves out each proposal's label; everything else (payees, amounts, creator) is in the proposal
+ * itself. Whoever must keep a payment plan private runs their own pool.
  *
  * Events (PoolEvent) are written by the pool whenever a stored proposal changes, one log per treasury,
  * and drive both the feed and the webhooks. Registering or removing a webhook takes a proof from a
@@ -49,6 +54,7 @@ import type {
   ProposalStatus,
   Signable,
 } from "../proposals/model.js";
+import type { ProposalPurpose } from "../proposals/purpose.js";
 
 /** Limits both sides know, so a client can refuse before sending what the pool would refuse. */
 export const POOL_LIMITS = {
@@ -197,7 +203,8 @@ export interface PoolListItem {
   readonly creator: string;
   readonly createdAt: number;
   readonly expiry: Expiry;
-  readonly label?: string;
+  /** What the proposal is for. Never the label: a list is public by treasury address. */
+  readonly purpose: ProposalPurpose;
   readonly chunks: number;
   readonly executed: number;
   readonly approvers: number;
@@ -215,9 +222,22 @@ export interface PoolHealth {
   readonly ok: boolean;
   readonly network: NetworkName;
   readonly store: string;
+  /** The commit the pool was built from, when the host says (Railway does). Absent otherwise. */
+  readonly build?: string;
   readonly ledger?: number;
+  /** Proposals stored, and how many of them are open. */
   readonly proposals: number;
   readonly open: number;
+  /** Most proposals the pool keeps before it refuses new ones. */
+  readonly proposalCeiling: number;
+  /** Books kept now and the most the pool keeps; absent on a pool that keeps no books. */
+  readonly books?: { readonly live: number; readonly ceiling: number };
+  /** How long data is kept: ended proposals that never paid, and books nobody has used. */
+  readonly retention: { readonly proposalSeconds: number; readonly idleBookSeconds: number };
+  /** The size of the database in bytes, when the store can tell. */
+  readonly databaseBytes?: number;
+  /** Plain sentences for an operator, empty when the pool is well inside its limits. */
+  readonly alerts: readonly string[];
   readonly serverTime: number;
   /** The address the pool counts this caller as for its limits (what its proxy setup resolves to). */
   readonly client?: string;
@@ -297,7 +317,7 @@ export class PoolTampered extends Error {
 export const PROPOSAL_ID_PATTERN = /^[0-9a-f]{64}$/;
 export const TX_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
-/** Statuses with nothing left to do. */
+/** Statuses that still have work to do: a proposal in one of them is watched against the chain. */
 export const OPEN_STATUSES: readonly ProposalStatus[] = [
   "collecting",
   "ready",
@@ -322,6 +342,8 @@ export const OPEN_STATUSES: readonly ProposalStatus[] = [
  * - proposal.expired: the proposal ran out of time.
  * - proposal.invalidated: a chunk can no longer run as approved (`reason` is a short code).
  * - proposal.cancelled: a signer or the creator cancelled it.
+ * - webhook.changed: a signer registered, changed or removed a webhook of the treasury. It says
+ *   how many hooks are active and who did it, never the URL.
  */
 export const EVENT_TYPES = [
   "proposal.created",
@@ -335,6 +357,7 @@ export const EVENT_TYPES = [
   "proposal.expired",
   "proposal.invalidated",
   "proposal.cancelled",
+  "webhook.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -346,10 +369,12 @@ export interface PoolEvent {
   readonly type: EventType;
   readonly network: NetworkName;
   readonly treasury: string;
-  /** The full proposal id. */
+  /** The full proposal id; empty for an event about the treasury itself (`webhook.changed`). */
   readonly proposal: string;
-  /** The first 8 characters of the proposal id, how people refer to it. */
+  /** The first 8 characters of the proposal id, how people refer to it; empty with an empty proposal. */
   readonly short: string;
+  /** What the proposal is for; absent from events written before it was recorded and from treasury events. */
+  readonly purpose?: ProposalPurpose;
   /** Unix seconds the pool wrote the event. */
   readonly at: number;
   readonly ledger?: number;
@@ -360,6 +385,13 @@ export interface PoolEvent {
   readonly chunks?: { readonly done: number; readonly total: number };
   /** Short code for why a proposal was invalidated or stopped. */
   readonly reason?: string;
+  /** Only on `webhook.changed`: what was done, by whom (a short signer id) and how many hooks are active now. */
+  readonly webhook?: {
+    readonly action: "registered" | "removed";
+    readonly by: string;
+    readonly active: number;
+    readonly total: number;
+  };
 }
 
 /**
@@ -410,6 +442,8 @@ export interface WebhookInfo {
   /** Why it is disabled, when it is. */
   readonly reason?: string;
   readonly createdAt: number;
+  /** When the hook was last registered again, which replaces its secret; absent if it never was. */
+  readonly rotatedAt?: number;
   readonly last?: { readonly at: number; readonly ok: boolean; readonly result: string };
 }
 

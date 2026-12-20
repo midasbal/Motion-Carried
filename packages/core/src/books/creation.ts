@@ -6,9 +6,23 @@ import { NotFound } from "./read.js";
 
 /** What reading a creation transaction from the chain showed. */
 export type CreationCheck =
-  { readonly ok: true; readonly ledger: number } | { readonly ok: false; readonly message: string };
+  | { readonly ok: true; readonly ledger: number }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      /** The network does not show the transaction (too old, or never there): nothing is refuted, nothing is shown. */
+      readonly notShown?: true;
+    };
 
 const BAD = (message: string): CreationCheck => ({ ok: false, message });
+const NOT_SHOWN = (message: string): CreationCheck => ({ ok: false, message, notShown: true });
+
+/** What reading a creation transaction needs of a network: its passphrase. */
+interface CreationEnv {
+  readonly network: Pick<NetworkConfig, "passphrase">;
+  readonly horizon: JsonGet;
+  readonly rpc?: JsonRpc;
+}
 
 /**
  * Check that a transaction is the one that created this treasury, reading everything from the
@@ -20,7 +34,7 @@ const BAD = (message: string): CreationCheck => ({ ok: false, message });
  * then ask for a stated checkpoint instead.
  */
 export async function verifyCreation(
-  env: { readonly network: NetworkConfig; readonly horizon: JsonGet; readonly rpc?: JsonRpc },
+  env: CreationEnv,
   kind: "smart" | "classic",
   treasury: string,
   txHash: string,
@@ -33,7 +47,7 @@ export async function verifyCreation(
 }
 
 async function verifySmart(
-  env: { readonly network: NetworkConfig; readonly rpc?: JsonRpc },
+  env: Pick<CreationEnv, "network" | "rpc">,
   treasury: string,
   txHash: string,
 ): Promise<CreationCheck> {
@@ -43,7 +57,7 @@ async function verifySmart(
     { hash: txHash },
   );
   if (res.status === "NOT_FOUND") {
-    return BAD(
+    return NOT_SHOWN(
       "The network does not show this transaction. A Soroban RPC keeps about seven days, so the creation of an older treasury cannot be shown this way: state its balances at a ledger (a checkpoint) instead.",
     );
   }
@@ -90,7 +104,7 @@ async function verifyClassic(
     tx = await horizon.get(`/transactions/${txHash}`);
     ops = await horizon.get(`/transactions/${txHash}/operations?limit=200`);
   } catch (e) {
-    if (e instanceof NotFound) return BAD("The network does not show this transaction.");
+    if (e instanceof NotFound) return NOT_SHOWN("The network does not show this transaction.");
     throw e;
   }
   if (tx.successful !== true || typeof tx.ledger !== "number") {

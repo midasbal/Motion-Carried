@@ -117,9 +117,17 @@ export async function simulateRestore(
   return server.simulateTransaction(tx);
 }
 
+/** What the network says of a restore simulation for an entry that exists nowhere. */
+const NO_SUCH_ENTRY = /missing entry to restore/i;
+
+/** The first line of a simulation's error: the rest is the host's trace. */
+export const firstLine = (text: string): string => text.split("\n")[0] ?? text;
+
 /**
  * Which of the keys (that are not live) can be restored: an archived entry can, an entry that never
- * existed (or was never kept) cannot. One simulation for all of them when it succeeds, else one each.
+ * existed (or was never kept) cannot. One simulation for all of them when it succeeds, else one
+ * each. Only the network's own "missing entry" answer counts as "cannot": any other failure is
+ * raised, because calling an entry missing on the strength of a busy node would be a false verdict.
  */
 export async function restorableKeys(
   server: rpc.Server,
@@ -133,10 +141,16 @@ export async function restorableKeys(
     for (const k of keys) out.add(k.toXDR("base64"));
     return out;
   }
+  if (!NO_SUCH_ENTRY.test(all.error)) {
+    throw new Error(`The restore simulation failed: ${firstLine(all.error)}`);
+  }
   if (keys.length === 1) return out;
   for (const k of keys) {
     const one = await simulateRestore(server, network, [k]);
     if (!("error" in one)) out.add(k.toXDR("base64"));
+    else if (!NO_SUCH_ENTRY.test(one.error)) {
+      throw new Error(`The restore simulation failed: ${firstLine(one.error)}`);
+    }
   }
   return out;
 }

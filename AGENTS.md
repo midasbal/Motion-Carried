@@ -7,7 +7,7 @@ Motion Carried: treasury operations for Stellar teams. Several people approve a 
 - `packages/core`: signing library (digests, decode, linter, proposals, revalidation, create and govern planners, classic X-ray and fixes, books). Browser safe.
 - `packages/cli`: the `carried` program, built on core. `packages/pool`: the signature pool (HTTP, SQLite or Postgres), holds no key. `packages/indexer`: chain reader behind the books. `packages/web`: Vite and React app.
 - `contracts/`: `batch` (shipped, its wasm is pinned in `contracts/artifacts`), `digest-check` (second, independent digest implementation), `fee-token` and `decimals-token` (test only, never deployed by product code).
-- `scripts/live`: the live testnet claims, each a script that ends in PASS, FAIL, OBSERVED or SKIP with its evidence. Ids are `<set>.<NN>`, the set being the name `npm run demo -- --list` prints. A claim's number never changes: new claims are appended, a left-out claim keeps its number.
+- `scripts/live`: the live testnet claims, each a script that ends in PASS, FAIL, OBSERVED or SKIP with its evidence. Ids are `<set>.<NN>`, the set being the name `npm run demo -- --list` prints. A claim's number never changes: new claims are appended, setup steps take a number too, and in `transfers` a claim that cannot run because a setup step broke is recorded as SKIP in its place, so the ids after it hold. In the other sets a broken setup step ends the script, so only what ran before it exists. `cli.14` was split: `cli.14` is the `--yes` refusal on a warning and `cli.15` is the independent digest check that disagrees with the program. Read the real ids from a table, not from a range: a number inside a range can be a setup step.
 
 ## Commands
 
@@ -15,10 +15,12 @@ Motion Carried: treasury operations for Stellar teams. Several people approve a 
 npm ci --ignore-scripts                  # install, no scripts, no global installs
 npm test                                 # offline unit tests, a few seconds
 npm run lint                             # Biome
-npm run demo -- --only story             # one treasury from creation to audit pack, about 3 minutes, one faucet request, Node only
-npm run demo                             # every claim, about an hour
+npm run story                            # one treasury from creation to audit pack, about 5 minutes, one faucet request, Node only
+npm run demo                             # every claim, more than an hour (not timed as one run since the newest sets); at least two faucet requests
+npm run demo -- --help                   # the options and the exit status (0 ok, 1 failed, 2 usage or old Node, 3 network unreachable, 4 shared contracts missing)
 npm run carried -- verify <proposal-id>  # recompute a proposal from its own contents
-npm run carried -- health <treasury>     # rent of every contract entry it depends on, prices first; extend and restore follow
+npm run carried -- health <treasury>     # rent of every contract entry it depends on (balance entries of the tokens it names, --token, --pool-tokens), prices first; extend and restore follow
+npm run carried -- books <address> --timeout 300   # a long classic read: it stops and says where when the time is up
 npm run build:web                        # typecheck and build the web app
 npm run contracts:test                   # Rust unit tests
 npm run live:<set>                       # one set of claims, for example live:govern
@@ -26,21 +28,22 @@ npm run live:<set>                       # one set of claims, for example live:g
 
 ## Prerequisites
 
-Node 22.13 to 24 and npm 10.9. Rust with `wasm32v1-none` and the Stellar CLI only for the contracts; without Rust the independent digest check says so and its claim is SKIP, never a pass. Needs Friendbot, Soroban RPC and Horizon reachable.
+Node 22.13 or newer up to 24 (the demo refuses an older Node in one sentence) and npm 10.9 or newer (Node 24 comes with npm 11). Rust with `wasm32v1-none` and the Stellar CLI only for the contracts and the independent digest check; the digest check is built once, announced before it starts, and `--no-digest-build` skips it. Without Rust the independent digest check says so and its claim is SKIP, never a pass. `artifacts.03` (byte for byte rebuild) is SKIP unless rustc and stellar are the versions recorded in `contracts/artifacts/motion_carried_batch.toolchain.json`; there is no `rust-toolchain.toml` because it would make a judge's cargo download a toolchain unasked. Claims that need util-linux `script`, a POSIX shell with `sed` or `unshare` are SKIP when those are missing. Needs Friendbot, Soroban RPC and Horizon reachable (checked first, exit status 3).
 
 ## Hard rules
 
-- Sign and submit on testnet only. Mainnet is read only: `carried xray`, `books`, `health` and `verify` read it, nothing writes; `extend` and `restore` are testnet only.
+- Sign and submit on testnet only. Mainnet is read only: `carried xray`, `books`, `health` and `verify` read it, nothing writes; `extend` and `restore` are testnet only. A pool holds no key and its proposals are readable by anyone who knows the treasury's address; a signed read-token mode is a later round.
 - Never print, log, store in the repo or send to a pool a secret key. Live scripts make throwaway Friendbot keys at run time; no seed literal is in the repository.
 - A claim step runs once. Only a check that reads and never sends is marked retryable.
 - Governance changes need the typed change id; `--yes` is refused for them and for any critical finding.
-- No mocks in product code. Stand-ins, each stated in the README under Mocks: a software authenticator for passkeys (a real P-256 key, no browser), a local key where a wallet would sign, `mock_all_auths` in most Rust contract tests, recorded Horizon and RPC answers in the books tests, PGlite for Postgres in unit tests.
+- No mocks in product code. Every stand-in, test double and adversary simulation is listed in the README under Mocks: a software authenticator for passkeys, a local key where a wallet would sign, `mock_all_auths` in most Rust contract tests, fixed and recorded chain answers and small fake service objects in unit tests, fake webhook transports, PGlite, and the lying pool and the corrupted digest checker in the live checks.
+- The pool's schema is versioned in `packages/pool/src/schema.ts`: add a numbered, forward only step, never edit an old one. Pool test helpers live in `packages/pool/src/test-support/`.
 
 ## Where each promise is proved
 
-- Create a safe treasury, books registered at a verified creation: `govern.03`, `govern.04`. Govern signers, threshold, limit, expiry: `govern.06` to `govern.17`.
+- Create a safe treasury, books registered at a verified creation: `govern.03`, `govern.04`. Govern signers, threshold, limit, expiry: the claims `govern.06` to `govern.17` (`govern.10` and `govern.12` are setup steps).
 - Refusals: Default-rule bypass `safe.10`, over-limit payout `proposals.13`, a single signature `transfers.04` and `transfers.16`.
-- Payout from propose to execute in separate processes, full decode, independent digest check: `cli.05`, `cli.06`.
+- Payout from propose to execute in separate processes, full decode, independent digest check: `cli.05`, `cli.06`; the independent digest check that disagrees with the program stops a signature: `cli.15`.
 - A pool that serves a changed amount, recipient or digest is refused: `pool.11`, `pool.12`, `pool.13`.
 - Books proof, dust bucket, audit pack, one-stroop edit refused: `books.05`, `books.07`, `books.10`, `books.11`.
 - Rent: health, extend and the typed plan code on a fresh treasury `health.03` to `health.05`, a classic account has no rent `health.07`, restore of an archived entry `health.08` (SKIP when nothing is archived), mainnet read only `health.10`.

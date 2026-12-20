@@ -8,12 +8,12 @@ import {
   TESTNET,
 } from "@motion-carried/core";
 import { Keypair, type Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
-import { T0 } from "./fixtures.js";
-import { call, setup, signed } from "./testkit.js";
+import { T0 } from "./test-support/fixtures.js";
+import { call, setup, signed } from "./test-support/testkit.js";
 
 const net = "testnet" as const;
 
-test("P15: a cancel proof that is old, or has no time, is refused, and a withdraw proof works once", async () => {
+test("a cancel proof that is old, or has no time, is refused, and a withdraw proof works once", async () => {
   const { world, pool } = setup();
   const { proposal, draft } = world.smartDraft();
   const [a, b, c] = world.keys as [Keypair, Keypair, Keypair];
@@ -67,7 +67,7 @@ test("P15: a cancel proof that is old, or has no time, is refused, and a withdra
   assert.notEqual(replayed.status, 200);
 });
 
-test("M27: after the first chunk ran, a signer who replaces an offboarded one can approve the chunks still open", async () => {
+test("after the first chunk ran, a signer who replaces an offboarded one can approve the chunks still open", async () => {
   const { world, pool } = setup();
   const [a, b, c] = world.keys as [Keypair, Keypair, Keypair];
   const proposal: Proposal = createClassicProposal({
@@ -131,7 +131,7 @@ test("M27: after the first chunk ran, a signer who replaces an offboarded one ca
   assert.notEqual(gap.status, 200);
 });
 
-test("M29: the pool refuses a classic proposal whose transaction already carries a signature", async () => {
+test("the pool refuses a classic proposal whose transaction already carries a signature", async () => {
   const { world, pool } = setup();
   const [a] = world.keys as [Keypair];
   const { proposal, draft } = world.classicDraft();

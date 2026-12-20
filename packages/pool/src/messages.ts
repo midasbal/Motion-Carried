@@ -6,9 +6,6 @@ import {
   type WebhookFormat,
 } from "@motion-carried/core";
 
-/** Kept here for the callers that import it from this file; the one definition is in core. */
-export { replaceControls };
-
 /** The largest body a delivery sends. A label is dropped before a body goes past it. */
 export const MAX_BODY_BYTES = 4096;
 const LABEL_MAX = 80;
@@ -35,10 +32,26 @@ export function proposalLink(template: string, e: PoolEvent): string | undefined
 export const linkFor = (e: PoolEvent, template: string): string | undefined =>
   e.tx ? explorerLink(e.network, e.tx) : proposalLink(template, e);
 
+/** What a proposal's chunks are called: payments for a payout, steps for anything else. */
+const stepWord = (e: PoolEvent): string => (e.purpose === "payout" ? "payments" : "steps");
+const oneStep = (e: PoolEvent): string => (e.purpose === "payout" ? "payment" : "step");
+
+/** What happened to the treasury's webhooks, in plain words. */
+function webhookSentence(e: PoolEvent): string {
+  const w = e.webhook;
+  const treasury = `${e.network} treasury ${short(e.treasury)}`;
+  if (!w) return `A webhook of ${treasury} changed.`;
+  const hooks = `${w.active} of ${w.total} webhooks active now`;
+  return w.action === "removed"
+    ? `A webhook of ${treasury} was removed by ${w.by} (${hooks}).`
+    : `A webhook of ${treasury} was registered or registered again by ${w.by} (${hooks}). Registering again replaces its secret.`;
+}
+
 /** What happened, in numbers and plain words. No payee, amount or label. */
 export function sentence(e: PoolEvent): string {
+  if (e.type === "webhook.changed") return webhookSentence(e);
   const who = `Proposal ${e.short} (${e.network}, treasury ${short(e.treasury)})`;
-  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} payments` : "";
+  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} ${stepWord(e)}` : "";
   switch (e.type) {
     case "proposal.created":
       return `${who} was created${e.approvals ? `: ${approvalsText(e)} so far` : ""}.`;
@@ -51,9 +64,9 @@ export function sentence(e: PoolEvent): string {
     case "chunk.executed":
       return `${who}: ${parts} executed on chain.`;
     case "proposal.executed":
-      return `${who} was fully executed on chain${e.chunks ? ` (${e.chunks.total} payments)` : ""}.`;
+      return `${who} was fully executed on chain${e.chunks ? ` (${e.chunks.total} ${stepWord(e)})` : ""}.`;
     case "chunk.consumed":
-      return `${who}: a payment's authorization was used on chain but no matching transaction is known yet. Do not send it again.`;
+      return `${who}: a ${oneStep(e)}'s authorization was used on chain but no matching transaction is known yet. Do not send it again.`;
     case "proposal.stopped":
       return `${who} stopped after ${parts}: the rest can no longer run as approved (reason: ${plain(e.reason ?? "unknown")}).`;
     case "proposal.expired":
@@ -67,6 +80,9 @@ export function sentence(e: PoolEvent): string {
 
 /** A short line for a feed entry title. */
 export function headline(e: PoolEvent): string {
+  if (e.type === "webhook.changed") {
+    return `Treasury ${short(e.treasury)}: a webhook was ${e.webhook?.action === "removed" ? "removed" : "registered"}`;
+  }
   switch (e.type) {
     case "proposal.created":
       return `Proposal ${e.short} created`;
@@ -77,11 +93,11 @@ export function headline(e: PoolEvent): string {
     case "proposal.ready":
       return `Proposal ${e.short} is ready to run`;
     case "chunk.executed":
-      return `Proposal ${e.short}: ${e.chunks?.done ?? "?"} of ${e.chunks?.total ?? "?"} payments executed`;
+      return `Proposal ${e.short}: ${e.chunks?.done ?? "?"} of ${e.chunks?.total ?? "?"} ${stepWord(e)} executed`;
     case "proposal.executed":
       return `Proposal ${e.short} executed`;
     case "chunk.consumed":
-      return `Proposal ${e.short}: a payment was used on chain, transaction unknown`;
+      return `Proposal ${e.short}: a ${oneStep(e)} was used on chain, transaction unknown`;
     case "proposal.stopped":
       return `Proposal ${e.short} stopped`;
     case "proposal.expired":

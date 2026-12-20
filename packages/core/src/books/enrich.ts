@@ -59,6 +59,7 @@ export async function collectProvenance(
         txHash: hash,
         kind: "unrecognized",
         approvers: [],
+        ...(e instanceof NotFound ? { absent: true as const } : {}),
         notes: [
           e instanceof NotFound
             ? "Horizon does not have this transaction, so its approvers could not be read."

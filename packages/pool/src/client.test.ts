@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import {
   canonicalJson,
@@ -10,11 +12,14 @@ import {
   PoolError,
   PoolTampered,
   parseBundle,
+  registerOnCreation,
   watchProposal,
 } from "@motion-carried/core";
-import { type Loose, makeWorld, T0, type World } from "./fixtures.js";
 import { createPool, type Pool } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
+import { type Loose, makeWorld, T0, type World } from "./test-support/fixtures.js";
+
+const A_TREASURY = "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR";
 
 type Mutate = (url: string, json: Loose) => Loose;
 
@@ -424,4 +429,112 @@ test("an executed chunk the chain has never seen is refused; one the RPC cannot 
   // A pool that never says anything about unchecked chunks shows none.
   const plain = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool), chain: false });
   assert.equal((await plain.fetch(proposal.id)).unverified, undefined);
+});
+
+// ---------------------------------------------------------------- a pool that stalls or sends too much
+
+test("a pool that never answers is given up on after the time limit, with the way out named", async () => {
+  const server = createServer(() => {
+    // Accepts the request and never answers.
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const client = new PoolClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      timeoutMs: 200,
+      chain: false,
+    });
+    const started = Date.now();
+    await assert.rejects(
+      () => client.fetch("ab".repeat(32)),
+      (e: unknown) =>
+        e instanceof PoolError &&
+        e.code === "chain_unavailable" &&
+        /cannot be reached/.test(e.message),
+    );
+    assert.ok(Date.now() - started < 3000, "it did not wait for the pool");
+    const feed = client.feed(A_TREASURY);
+    await assert.rejects(feed, /cannot be reached/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("an answer larger than the limit is refused as tampered, announced or not", async () => {
+  const body = "x".repeat(5000);
+  const announced = new PoolClient({
+    baseUrl: "http://pool.test",
+    maxResponseBytes: 1000,
+    chain: false,
+    fetch: async () => new Response(body, { status: 200, headers: { "content-length": "5000" } }),
+  });
+  await assert.rejects(() => announced.fetch("ab".repeat(32)), PoolTampered);
+  const streamed = new PoolClient({
+    baseUrl: "http://pool.test",
+    maxResponseBytes: 1000,
+    chain: false,
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          pull(c) {
+            c.enqueue(new TextEncoder().encode("x".repeat(400)));
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  await assert.rejects(() => streamed.fetch("ab".repeat(32)), PoolTampered);
+});
+
+test("registering a new treasury with a pool that is full or busy fails with the pool's own sentence, which the setup records", async () => {
+  const world = makeWorld();
+  const pool = createPool({
+    store: new SqliteStore(":memory:"),
+    chain: world.chain,
+    now: () => T0,
+    books: {
+      env: { network: world.chain.network, horizon: {} as never, now: () => T0 },
+      inspect: async () => ({ ok: true }),
+    },
+    limits: { maxTreasuries: 0 },
+  });
+  const client = new PoolClient({ baseUrl: "http://pool.test", fetch: wire(pool), chain: false });
+  const hook = registerOnCreation(client);
+  await assert.rejects(
+    () =>
+      hook({
+        account: world.classicAccount.publicKey(),
+        startLedger: 5,
+        creationTx: "ab".repeat(32),
+      }),
+    (e: unknown) => e instanceof PoolError && e.code === "too_large" && /is full/.test(e.message),
+  );
+  const busy = new PoolClient({
+    baseUrl: "http://pool.test",
+    chain: false,
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "rate_limited",
+            message: "Too many registrations. Try again in a minute.",
+          },
+        }),
+        {
+          status: 429,
+          headers: { "retry-after": "60", "content-type": "application/json" },
+        },
+      ),
+  });
+  await assert.rejects(
+    () =>
+      registerOnCreation(busy)({
+        account: "C".padEnd(56, "A"),
+        startLedger: 5,
+        creationTx: "ab".repeat(32),
+      }),
+    (e: unknown) => e instanceof PoolError && e.code === "rate_limited",
+  );
 });

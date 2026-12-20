@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Address, Asset, Networks, nativeToScVal } from "@stellar/stellar-sdk";
 import { loadFixture } from "../fixtures.js";
+import { dustOnlySenders } from "./dust.js";
 import type { RpcEvent } from "./events.js";
 import { movementsOfEvent } from "./events.js";
 import { readClassicBalances, scanClassicAccount, scanTreasuryEvents } from "./read.js";
 import { type ChainRecording, replayHorizon, replayRpc } from "./replay.js";
-import { buildStatement, type ChainBalance, dustOnlySenders, proveAsset } from "./statement.js";
+import { buildStatement, type ChainBalance, proveAsset } from "./statement.js";
 import type { Movement } from "./types.js";
 
 const PASS = Networks.TESTNET;

@@ -46,6 +46,7 @@ import {
   server,
   setup,
   step,
+  waitForLedgerPast,
   XLM,
 } from "./support.js";
 
@@ -536,8 +537,10 @@ if (heldAccount) {
         undefined,
         1,
       );
-      while ((await live(heldAccount)).ledger <= ends + 1)
-        await new Promise((r) => setTimeout(r, 4000));
+      await waitForLedgerPast(ends + 1, {
+        latest: async () => (await live(heldAccount)).ledger,
+        pollMs: 4000,
+      });
       const held = await refresh(h);
       h = held.p;
       if (!held.rv.held || held.rv.invalid || h.status === "invalidated")

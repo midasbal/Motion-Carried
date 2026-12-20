@@ -10,6 +10,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { toHex } from "../bytes.js";
+import { simulate } from "../chain.js";
 import { address, bytes, scStruct, u32, vec } from "../scval.js";
 import type { DigestScheme } from "./registry.js";
 
@@ -103,7 +104,10 @@ export async function crossCheckDigest(
     )
     .setTimeout(60)
     .build();
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulate(server, tx, {
+    what: "Reading the account's auth digest",
+    target: params.account,
+  });
   if ("error" in sim) throw new Error(`auth_digest simulation failed: ${sim.error}`);
   const retval = sim.result?.retval;
   if (retval?.type !== "scvBytes") throw new Error("auth_digest returned an unexpected value");

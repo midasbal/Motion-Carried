@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   ArchivedEntryError,
   address,
@@ -18,17 +15,28 @@ import {
   u32,
 } from "@motion-carried/core";
 import { Asset, Keypair, Networks } from "@stellar/stellar-sdk";
-import { carried, carriedOk, type Json, type Run } from "./carried-driver.js";
+import {
+  carried,
+  carriedOk,
+  type Json,
+  keystoreAs,
+  LIVE_PASSPHRASE,
+  text,
+} from "./carried-driver.js";
+import { scratchDir } from "./scratch.js";
 import {
   createAccounts,
   explorer,
   finish,
   funded,
+  links,
   network,
   Skip,
+  sendNative,
   server,
   setup,
   step,
+  XLM,
 } from "./support.js";
 
 /**
@@ -40,18 +48,11 @@ import {
  * What is NOT done through `carried`: asking the faucet for the one funded key and creating the
  * plain classic account the health claim reads. Reads of the chain for assertions use the library.
  */
-const scratch = mkdtempSync(join(tmpdir(), "carried-health-"));
-const keys = join(scratch, "keys");
-process.env.CARRIED_PAYEES_DIR = join(scratch, "payees");
-process.env.CARRIED_STATE_DIR = join(scratch, "state");
-const PASS = "live check passphrase";
+const scratch = scratchDir("health");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
 const horizon = createHorizon(network);
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
-const text = (r: Run): string => `${r.stderr}\n${r.stdout}`;
-const links = (hashes: readonly string[]): string => hashes.map(explorer).join(" ");
+const as = keystoreAs(keys);
 const sequenceOf = async (account: string): Promise<string> =>
   (await loadClassicAccount(horizon, account)).sequence;
 const days = (n: number | undefined): string => (n === undefined ? "archived" : `${n.toFixed(1)}`);
@@ -78,7 +79,7 @@ await setup("keystore keys: the funded payer and two more signers", async () => 
 });
 
 await setup(
-  "create a fresh smart treasury with a batch contract (carried treasury create smart)",
+  "create a fresh smart treasury with a batch contract (carried treasury create smart) and fund it with 5 XLM",
   async () => {
     const args = [
       "treasury",
@@ -99,6 +100,7 @@ await setup(
       "--limit",
       "100",
       "--batch",
+      "--no-extend",
       "--no-register",
       "--key",
       "payer",
@@ -114,7 +116,9 @@ await setup(
     treasury = made.account as string;
     batch = (made.batchContract as string | null) ?? "";
     if (!made.complete) throw new Error("the treasury was not finished");
-    return `${treasury}${batch ? `, batch contract ${batch}` : ""}`;
+    // A funded treasury has a balance entry in the native asset, which has its own rent.
+    const funding = await sendNative(payer, treasury, 5n * XLM);
+    return `${treasury}${batch ? `, batch contract ${batch}` : ""}, funded with 5 XLM (${explorer(funding)})`;
   },
 );
 
@@ -127,13 +131,15 @@ const isOwn = (e: EntryHealth): boolean =>
 // ------------------------------------------------------------------ 1. health of a fresh treasury
 let fresh: Json = {};
 await step(
-  "`carried health` on a fresh smart treasury lists its account, policies, verifier and batch contract with their time to live and a verdict, prices before the entries",
+  "`carried health` on a fresh smart treasury lists its account, policies, verifier, batch contract and its balance entry in the native asset with their time to live and a verdict, and says which tokens it checked, prices before the entries",
   async () => {
     const t = await carried(["health", treasury]);
     if (t.code !== 0) throw new Error(`exit ${t.code}: ${text(t).slice(-300)}`);
     const first = t.stdout.split("\n")[0] ?? "";
     if (
-      !/^(healthy:|needs extending by \d{4}-\d{2}-\d{2}:|archived and needs restoring:)/.test(first)
+      !/^(healthy for the \d+ entr|needs extending by \d{4}-\d{2}-\d{2}:|archived and needs restoring:)/.test(
+        first,
+      )
     ) {
       throw new Error(`the first line is not a verdict: ${first}`);
     }
@@ -161,6 +167,14 @@ await step(
     if (!has("token", "contract-instance", C.nativeAsset))
       throw new Error("the token is not listed");
     if (!es.some((e) => e.role === "storage")) throw new Error("no stored data is listed");
+    const balance = es.find((e) => e.role === "balance");
+    if (!balance || !/native asset contract \(XLM\) balance of the treasury/.test(balance.label))
+      throw new Error("the treasury's balance entry in the native asset is not listed");
+    const checked = (fresh.tokens as { label: string; held?: boolean }[]).find((t) =>
+      /native asset contract \(XLM\)/.test(t.label),
+    );
+    if (checked?.held !== true)
+      throw new Error("the native asset was not reported as checked and held");
     if (es.some((e) => e.state === "archived" || e.state === "missing"))
       throw new Error("a fresh treasury has an archived or missing entry");
     const own = es.filter(isOwn);
@@ -174,7 +188,7 @@ await step(
 // ------------------------------------------------------------------ 2. extend
 let horizonDays = 0;
 await step(
-  "`carried extend` to a horizon above what the treasury's own entries have extends only the entries below it, in the fewest transactions, and `carried health` then shows the new horizon on the chain",
+  "`carried extend` to a horizon above what the treasury's own entries have extends only the entries below it, in at most two transactions, and `carried health` then shows the new horizon on the chain",
   async () => {
     const before = entriesOf(fresh);
     const ownLeast = Math.min(...before.filter(isOwn).map((e) => e.daysLeft as number));
@@ -208,6 +222,9 @@ await step(
       );
     const alone = before.filter((e) => (e.daysLeft as number) >= horizonDays);
     const touched = new Set((ran.entries as { keyXdr: string }[]).map((e) => e.keyXdr));
+    const balanceKey = before.find((e) => e.role === "balance")?.keyXdr;
+    if (balanceKey === undefined || !touched.has(balanceKey))
+      throw new Error("the treasury's balance entry was not extended");
     if (alone.some((e) => touched.has(e.keyXdr)))
       throw new Error("an entry that already had the horizon was touched");
     const shown = await healthOf(treasury, ["--days", String(horizonDays)]);
@@ -317,7 +334,7 @@ await step(
     }
     if (!chosen)
       throw new Skip(`nothing archived to restore today. Candidates: ${states.join("; ")}`);
-    // Before restoring, the typed error a read gives on an archived contract (the E13 claim reports it).
+    // Before restoring, the typed error a read gives on an archived contract (the claim after it reports it).
     if (chosen.c.args[0] === C.weightedThresholdPolicy) {
       try {
         await readContract(
@@ -370,7 +387,7 @@ await step(
   "`carried health` on mainnet is read only: a real contract's entries are read and a real classic account shows no rent, with no key and nothing signed",
   async () => {
     const nativeSac = Asset.native().contractId(Networks.PUBLIC);
-    const none = join(scratch, "no-keys");
+    const none = scratch.path("no-keys");
     const env = { CARRIED_KEYS_DIR: none };
     const sac = await carried(
       ["health", nativeSac, "--network", "mainnet", "--rpc", MAINNET_RPC, "--json"],
@@ -380,7 +397,11 @@ await step(
     const es = entriesOf(sac.json);
     if (es.length < 1 || es.some((e) => e.liveUntil === undefined && e.state !== "archived"))
       throw new Error(`${es.length} entries read`);
-    if (!/^(healthy:|needs extending by|archived and needs restoring:)/.test(sac.json.verdict.line))
+    if (
+      !/^(healthy for the |needs extending by|archived and needs restoring:)/.test(
+        sac.json.verdict.line,
+      )
+    )
       throw new Error(`verdict: ${sac.json.verdict.line}`);
     const cl = await carried(["health", MAINNET_XRAY_ACCOUNT, "--network", "mainnet"], { env });
     if (
@@ -400,7 +421,7 @@ await step(
   { retry: "read-only" },
 );
 
-// ------------------------------------------------------------------ 7. E13
+// ------------------------------------------------------------------ 7. the typed error for an archived entry
 await step(
   "a read of a contract whose entry is archived gives a typed error that names the entry and the restore command",
   async () => {
@@ -414,5 +435,5 @@ await step(
   },
 );
 
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 finish("health, extend and restore");

@@ -19,7 +19,8 @@ export const BASE_FEE_STROOPS = 100n;
 export type EntryKind = "contract-instance" | "contract-code" | "contract-data";
 
 /** What a treasury relies on an entry as. */
-export type EntryRole = "account" | "policy" | "verifier" | "batch" | "token" | "storage";
+export type EntryRole =
+  "account" | "policy" | "verifier" | "batch" | "token" | "balance" | "storage";
 
 /** `missing`: neither live nor archived, so there is nothing to extend or restore. */
 export type EntryState = "live" | "expiring" | "archived" | "missing";
@@ -55,3 +56,12 @@ export const daysOf = (ledgers: number): number => ledgers / LEDGERS_PER_DAY;
 
 /** `days` as ledgers counted from now, rounded up. */
 export const ledgersOf = (days: number): number => Math.ceil(days * LEDGERS_PER_DAY);
+
+/** The entry as it was listed, without what was read about it. */
+export const dependencyOf = ({
+  state: _state,
+  liveUntil: _liveUntil,
+  ledgersLeft: _ledgersLeft,
+  daysLeft: _daysLeft,
+  ...dependency
+}: EntryHealth): Dependency => dependency;

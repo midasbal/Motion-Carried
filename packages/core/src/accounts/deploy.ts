@@ -1,16 +1,21 @@
 import {
   Address,
+  hash,
   type Keypair,
   Operation,
-  rpc,
+  type rpc,
+  StrKey,
   TransactionBuilder,
-  type xdr,
+  xdr,
 } from "@stellar/stellar-sdk";
 import { fromHex, randomBytes, toHex } from "../bytes.js";
 import {
   addressOf,
   freshAccount,
+  inclusionFee,
   refuseUnlessAccepted,
+  simulate,
+  TransactionUnknown,
   type TxOutcome,
   waitForTransaction,
 } from "../chain.js";
@@ -46,7 +51,7 @@ async function sendPrepared(
   assertSigningAllowed(network);
   const account = await freshAccount(server, source.publicKey());
   const tx = new TransactionBuilder(account, {
-    fee: "10000000",
+    fee: (await inclusionFee(server)).toString(),
     networkPassphrase: network.passphrase,
   })
     .addOperation(operation)
@@ -59,6 +64,65 @@ async function sendPrepared(
   const out = await waitForTransaction(server, sent.hash);
   if (out.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} failed`);
   return out;
+}
+
+/**
+ * The address a contract created by `deployer` with this salt gets: the network id, the deployer
+ * and the salt decide it, so it is known before the transaction lands.
+ */
+export function contractIdFromSalt(passphrase: string, deployer: string, salt: Uint8Array): string {
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: hash(new TextEncoder().encode(passphrase)),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: new Address(deployer).toScAddress(),
+          salt: salt as never,
+        }),
+      ),
+    }),
+  );
+  return StrKey.encodeContract(hash(preimage.toXDR()));
+}
+
+/**
+ * A deployment the network took but whose result did not show up in time. The transaction may still
+ * land; the contract it would create is at `contract`, derived from the deployer and the salt, so a
+ * person can look that address up (and the hash) instead of deploying a second one.
+ */
+export class DeploymentUnknown extends TransactionUnknown {
+  readonly contract: string;
+  constructor(unknown: TransactionUnknown, contract: string) {
+    super(
+      unknown.hash,
+      unknown.attempts,
+      unknown.seconds,
+      `If it landed, the contract it created is ${contract}.`,
+    );
+    this.name = "DeploymentUnknown";
+    this.contract = contract;
+  }
+}
+
+/** Send a deployment; a result that does not arrive in time says where the contract would be. */
+async function sendDeployment(
+  server: rpc.Server,
+  network: NetworkConfig,
+  funder: Keypair,
+  operation: xdr.Operation,
+  salt: Uint8Array,
+): Promise<TxOutcome> {
+  try {
+    return await sendPrepared(server, network, funder, operation);
+  } catch (e) {
+    if (e instanceof TransactionUnknown) {
+      throw new DeploymentUnknown(
+        e,
+        contractIdFromSalt(network.passphrase, funder.publicKey(), salt),
+      );
+    }
+    throw e;
+  }
 }
 
 export interface DeployAccountParams {
@@ -98,13 +162,14 @@ export async function deploySmartAccount(
     params.readWasmHashes ?? chainReader(server),
     reliedOn(params.signers, params.policies),
   );
+  const salt = randomBytes(32);
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
     wasmHash: fromHex(params.wasmHash),
-    salt: randomBytes(32),
+    salt,
     constructorArgs: [vec(params.signers.map(signerScVal)), policiesMap(params.policies)],
   });
-  const outcome = await sendPrepared(server, network, funder, op);
+  const outcome = await sendDeployment(server, network, funder, op, salt);
   if (!outcome.returnValue) throw new Error("The deployment returned no address");
   return { account: addressOf(outcome.returnValue), outcome };
 }
@@ -136,18 +201,19 @@ export async function deployContract(
   wasmHash: string,
   constructorArgs: readonly xdr.ScVal[] = [],
 ): Promise<{ contract: string; outcome: TxOutcome }> {
+  const salt = randomBytes(32);
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
     wasmHash: fromHex(wasmHash),
-    salt: randomBytes(32),
+    salt,
     constructorArgs: [...constructorArgs],
   });
-  const outcome = await sendPrepared(server, network, funder, op);
+  const outcome = await sendDeployment(server, network, funder, op, salt);
   if (!outcome.returnValue) throw new Error("The deployment returned no address");
   return { contract: addressOf(outcome.returnValue), outcome };
 }
 
-/** The fee every transaction pays for being included, per operation, in stroops. */
+/** The base fee every operation pays for being included when the network is not congested, in stroops. */
 const INCLUSION_FEE = 100n;
 
 /**
@@ -169,15 +235,8 @@ async function simulateCreationFee(
     .addOperation(operation)
     .setTimeout(120)
     .build();
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(`The network would refuse this deployment: ${sim.error}`);
-  }
-  if (rpc.Api.isSimulationRestore(sim)) {
-    throw new Error(
-      "The deployment needs contract code that has expired and must be restored first; the network would refuse it as it stands",
-    );
-  }
+  const sim = await simulate(server, tx, { what: "The deployment" });
+  if ("error" in sim) throw new Error(`The network would refuse this deployment: ${sim.error}`);
   return BigInt(sim.minResourceFee) + INCLUSION_FEE;
 }
 

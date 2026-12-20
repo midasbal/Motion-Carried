@@ -136,7 +136,7 @@ test("governance must need more approvals than payouts, and payouts without a li
   assert.ok(codes(f, "warning").includes("payout-without-limit"));
 });
 
-test("a threshold that is not a whole number from 1 refuses before anything is deployed (E9)", () => {
+test("a threshold that is not a whole number from 1 refuses before anything is deployed", () => {
   const base = { signers: team, tokens: [{ contract: TOKEN, label: "XLM", limit: 100n }] };
   for (const bad of [Number.NaN, 1.5, 0, -1, 2 ** 32]) {
     assert.throws(
@@ -425,7 +425,7 @@ test("a rule without a limit that can call a token is flagged for approve, and t
   assert.ok(!lintRules(rules, ctx).some((x) => x.code === "unlimited-rule-can-approve"));
 });
 
-test("an expired governance rule is seen once the linter is given the ledger, and a batch rule is no payout rule (M26)", () => {
+test("an expired governance rule is seen once the linter is given the ledger, and a batch rule is no payout rule", () => {
   const expired = { ...gov, validUntil: 100 };
   // Without a ledger the expired rule counts as live and the account looks sound.
   assert.deepEqual(codes(lintRules([expired, payout, batch], ctx), "error"), []);
@@ -444,7 +444,7 @@ test("an expired governance rule is seen once the linter is given the ledger, an
   );
 });
 
-test("a weighted rule shows what it needs and is an error when its weights cannot reach it (M26)", () => {
+test("a weighted rule shows what it needs and is an error when its weights cannot reach it", () => {
   const weights = (list: number[]) => team.map((s, i) => ({ signer: s, weight: list[i] ?? 1 }));
   const weighted = (threshold: number, w: number[]): RuleView => ({
     ...gov,
@@ -477,7 +477,7 @@ test("a weighted rule shows what it needs and is an error when its weights canno
   assert.ok(codes(unread, "warning").includes("weighted-unread"));
 });
 
-test("a signer behind an unreviewed verifier, or a contract used as a signer, is a warning on the rule (M24)", () => {
+test("a signer behind an unreviewed verifier, or a contract used as a signer, is a warning on the rule", () => {
   const stranger: SignerRef = {
     kind: "external",
     verifier: contract(7),

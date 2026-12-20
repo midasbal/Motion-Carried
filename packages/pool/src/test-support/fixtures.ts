@@ -27,7 +27,7 @@ import {
 } from "@motion-carried/core";
 import { proposalFromFixture } from "@motion-carried/core/fixtures";
 import { Keypair } from "@stellar/stellar-sdk";
-import type { PoolChain } from "./chain.js";
+import type { PoolChain } from "../chain.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: the tests read arbitrary JSON answers
 export type Loose = any;
@@ -56,7 +56,7 @@ export class FixedChain implements PoolChain {
   }
 
   async ledger(): Promise<number> {
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return this.ledgerNow;
   }
 
@@ -64,23 +64,23 @@ export class FixedChain implements PoolChain {
   oldest = 1;
 
   async oldestLedger(): Promise<number> {
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return this.oldest;
   }
 
   async state(kind: ProposalKind, _treasury: string): Promise<TreasuryState> {
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return kind === "smart" ? { ...this.smart, ledger: this.ledgerNow } : this.classic;
   }
 
   async confirm(_chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation> {
     this.lookups.push(txHash);
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return this.outcomes.get(txHash) ?? { state: "pending" };
   }
 
   async nonceUsed(chunk: ChunkRecord): Promise<boolean> {
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return this.used.has((chunk.signable as { digest?: string }).digest ?? "");
   }
 
@@ -88,7 +88,7 @@ export class FixedChain implements PoolChain {
   readonly found = new Map<string, string>();
 
   async findExecution(chunk: ChunkRecord): Promise<string | undefined> {
-    if (this.failReads) throw new Error("network down");
+    if (this.failReads) throw new TypeError("fetch failed");
     return this.found.get((chunk.signable as { digest?: string }).digest ?? "");
   }
 }

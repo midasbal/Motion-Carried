@@ -56,7 +56,16 @@ export interface PoolClientOptions {
    * checked for the site it was made on, the same check the pool makes on the way in.
    */
   readonly passkey?: PasskeyOrigins;
+  /** How long one request may take, in milliseconds, answer included. Default 20 seconds. */
+  readonly timeoutMs?: number;
+  /** The most bytes of one answer that are read. Default 16 MiB. */
+  readonly maxResponseBytes?: number;
 }
+
+/** How long one request to a pool may take before the client gives up. */
+export const POOL_TIMEOUT_MS = 20_000;
+/** The most a client reads from one answer, so a pool cannot make it buffer without end. */
+export const POOL_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 /** How a client reads the chain to check an executed chunk. */
 export interface ChainCheck {
@@ -78,6 +87,8 @@ export class PoolClient {
   private readonly doFetch: typeof fetch;
   private readonly chain: ChainCheck | false | undefined;
   private readonly passkey: PasskeyOrigins | undefined;
+  private readonly timeoutMs: number;
+  private readonly maxBytes: number;
   private readonly defaults = new Map<string, ChainCheck>();
   /** Highest version seen per proposal: a pool that goes backwards is refused. */
   private readonly seen = new Map<string, number>();
@@ -89,6 +100,68 @@ export class PoolClient {
     this.doFetch = opts.fetch ?? ((input, init) => fetch(input, init));
     this.chain = opts.chain;
     this.passkey = opts.passkey;
+    this.timeoutMs = opts.timeoutMs ?? POOL_TIMEOUT_MS;
+    this.maxBytes = opts.maxResponseBytes ?? POOL_RESPONSE_BYTES;
+  }
+
+  /**
+   * One request, with the client's time limit over the whole exchange and a cap on how much of the
+   * answer is read. A pool that does not answer or never stops sending is reported like one that
+   * cannot be reached, never waited on for the host's own much longer limits.
+   */
+  private async exchange(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ status: number; ok: boolean; etag: string | undefined; text: string }> {
+    try {
+      const res = await this.doFetch(`${this.base}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      const etag = res.headers.get("etag") ?? undefined;
+      if (res.status === 304) return { status: 304, ok: true, etag, text: "" };
+      return { status: res.status, ok: res.ok, etag, text: await this.readCapped(res) };
+    } catch (e) {
+      if (e instanceof PoolTampered) throw e;
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      throw new PoolError(
+        "chain_unavailable",
+        `The pool at ${this.base} cannot be reached (${
+          timedOut
+            ? `no complete answer within ${Math.round(this.timeoutMs / 1000)} seconds`
+            : e instanceof Error
+              ? e.message
+              : String(e)
+        }). Your proposal can still be exported to a file and imported elsewhere.`,
+      );
+    }
+  }
+
+  /** The body as text, stopping with an error as soon as it is larger than the cap. */
+  private async readCapped(res: Response): Promise<string> {
+    const tooLarge = (): PoolTampered =>
+      new PoolTampered(
+        `The pool's answer is larger than ${Math.round(this.maxBytes / (1024 * 1024))} MiB, so it was not read.`,
+      );
+    if (Number(res.headers.get("content-length") ?? 0) > this.maxBytes) {
+      await res.body?.cancel();
+      throw tooLarge();
+    }
+    if (!res.body) return "";
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > this.maxBytes) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
   }
 
   /** Verify an answer, then refuse a version older than one already seen, and check executed chunks on the chain. */
@@ -190,28 +263,20 @@ export class PoolClient {
     body?: unknown,
     headers: Record<string, string> = {},
   ): Promise<{ status: number; json: unknown; etag?: string }> {
-    let res: Response;
-    try {
-      res = await this.doFetch(`${this.base}${path}`, {
-        method,
-        headers: {
-          accept: "application/json",
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-          ...headers,
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-    } catch (e) {
-      throw new PoolError(
-        "chain_unavailable",
-        `The pool at ${this.base} cannot be reached (${e instanceof Error ? e.message : String(e)}). Your proposal can still be exported to a file and imported elsewhere.`,
-      );
-    }
-    const etag = res.headers.get("etag") ?? undefined;
-    if (res.status === 304) return { status: 304, json: undefined, ...(etag ? { etag } : {}) };
+    const res = await this.exchange(path, {
+      method,
+      headers: {
+        accept: "application/json",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...headers,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (res.status === 304)
+      return { status: 304, json: undefined, ...(res.etag ? { etag: res.etag } : {}) };
     let json: unknown;
     try {
-      json = await res.json();
+      json = JSON.parse(res.text);
     } catch {
       throw new PoolError(
         "bad_request",
@@ -231,7 +296,7 @@ export class PoolClient {
           : `The pool refused the request (HTTP ${res.status}).`,
       );
     }
-    return { status: res.status, json, ...(etag ? { etag } : {}) };
+    return { status: res.status, json, ...(res.etag ? { etag: res.etag } : {}) };
   }
 
   async health(): Promise<PoolHealth> {
@@ -424,22 +489,13 @@ export class PoolClient {
     treasury: string,
     etag?: string,
   ): Promise<{ status: 200 | 304; text?: string; etag?: string }> {
-    let res: Response;
-    try {
-      res = await this.doFetch(`${this.base}/v1/treasuries/${treasury}/feed.atom`, {
-        headers: { accept: "application/atom+xml", ...(etag ? { "if-none-match": etag } : {}) },
-      });
-    } catch (e) {
-      throw new PoolError(
-        "chain_unavailable",
-        `The pool at ${this.base} cannot be reached (${e instanceof Error ? e.message : String(e)}).`,
-      );
-    }
-    const tag = res.headers.get("etag") ?? undefined;
-    if (res.status === 304) return { status: 304, ...(tag ? { etag: tag } : {}) };
+    const res = await this.exchange(`/v1/treasuries/${treasury}/feed.atom`, {
+      headers: { accept: "application/atom+xml", ...(etag ? { "if-none-match": etag } : {}) },
+    });
+    if (res.status === 304) return { status: 304, ...(res.etag ? { etag: res.etag } : {}) };
     if (!res.ok)
       throw new PoolError("bad_request", `The pool refused the feed request (HTTP ${res.status}).`);
-    return { status: 200, text: await res.text(), ...(tag ? { etag: tag } : {}) };
+    return { status: 200, text: res.text, ...(res.etag ? { etag: res.etag } : {}) };
   }
 
   /** Ask the pool to keep a treasury's books. Open to anyone for a new treasury; a change to one it keeps needs the creation transaction or a signer's proof. */

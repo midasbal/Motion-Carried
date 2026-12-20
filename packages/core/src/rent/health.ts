@@ -4,13 +4,18 @@ import { type PinProblem, type PinTarget, pinProblem, readWasmHashes } from "../
 import { BATCH_WASM_HASHES, pinnedContract } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import type { NetworkConfig } from "../network.js";
-import { type DependencyList, type InstanceInfo, listDependencies } from "./dependencies.js";
+import {
+  type DependencyList,
+  type InstanceInfo,
+  listDependencies,
+  type TokenCheck,
+} from "./dependencies.js";
 import { type ExtendPlan, horizonLedgers, planExtend } from "./extend.js";
 import { planRestore, type RestorePlan } from "./restore.js";
 import { type ArchivalSettings, readArchivalSettings, readEntries } from "./ttl.js";
 import { DEFAULT_HORIZON_DAYS, type EntryHealth, EXPIRING_SOON_DAYS } from "./types.js";
 
-export type VerdictKind = "healthy" | "needs-extending" | "archived" | "missing";
+export type VerdictKind = "healthy" | "incomplete" | "needs-extending" | "archived" | "missing";
 
 export interface Verdict {
   readonly kind: VerdictKind;
@@ -35,25 +40,32 @@ export interface VerdictContext {
   readonly ledgerSeconds: number;
   /** What to restore: the argument of the restore command, a treasury or a contract. */
   readonly target: string;
+  /** The tokens whose balance entry was looked for, in words. Named in a healthy verdict, so it cannot read as more than the list. */
+  readonly tokens?: readonly string[];
+  /** What could not be read: any of it makes a clean bill of health "incomplete". */
+  readonly unchecked?: readonly string[];
 }
 
 /**
  * The first line of a health screen. Archived outranks missing outranks expiring outranks healthy:
- * the worst thing the treasury depends on decides it.
+ * the worst thing the treasury depends on decides it. A healthy line says which entries and which
+ * tokens it covers; when something could not be read, a clean list is "incomplete", never healthy.
  */
 export function verdictOf(entries: readonly EntryHealth[], ctx: VerdictContext): Verdict {
+  const unchecked = ctx.unchecked ?? [];
+  const incomplete = unchecked.length > 0 ? "; the list is incomplete, see the notes" : "";
   const archived = entries.filter((e) => e.state === "archived");
   if (archived.length > 0) {
     return {
       kind: "archived",
-      line: `archived and needs restoring: ${plural(archived.length, "entry", "entries")} (carried restore ${ctx.target} --key NAME)`,
+      line: `archived and needs restoring: ${plural(archived.length, "entry", "entries")} (carried restore ${ctx.target} --key NAME)${incomplete}`,
     };
   }
   const missing = entries.filter((e) => e.state === "missing");
   if (missing.length > 0) {
     return {
       kind: "missing",
-      line: `not found: ${plural(missing.length, "entry does", "entries do")} not exist on the network, neither live nor archived, so there is nothing to extend or restore`,
+      line: `not found: ${plural(missing.length, "entry does", "entries do")} not exist on the network, neither live nor archived, so there is nothing to extend or restore${incomplete}`,
     };
   }
   const ends = (list: readonly EntryHealth[]): string =>
@@ -62,13 +74,21 @@ export function verdictOf(entries: readonly EntryHealth[], ctx: VerdictContext):
   if (soon.length > 0) {
     return {
       kind: "needs-extending",
-      line: `needs extending by ${ends(soon)}: ${plural(soon.length, "entry has", "entries have")} under ${EXPIRING_SOON_DAYS} days left`,
+      line: `needs extending by ${ends(soon)}: ${plural(soon.length, "entry has", "entries have")} under ${EXPIRING_SOON_DAYS} days left${incomplete}`,
     };
   }
   const least = Math.min(...entries.map((e) => e.daysLeft ?? Number.POSITIVE_INFINITY));
+  const covered = `${plural(entries.length, "entry listed has", "entries listed have")} at least ${Math.floor(least)} days left (earliest ends ${ends(entries)})`;
+  const tokens = ctx.tokens ?? [];
+  if (unchecked.length > 0) {
+    return {
+      kind: "incomplete",
+      line: `incomplete: the ${covered}, but ${plural(unchecked.length, "part could", "parts could")} not be read (see the notes)`,
+    };
+  }
   return {
     kind: "healthy",
-    line: `healthy: every entry has at least ${Math.floor(least)} days left (earliest ends ${ends(entries)})`,
+    line: `healthy for the ${plural(entries.length, "entry", "entries")} listed: ${entries.length === 1 ? "it has" : "every one has"} at least ${Math.floor(least)} days left (earliest ends ${ends(entries)})${tokens.length > 0 ? `. Balance entries checked in: ${tokens.join(", ")}; the treasury's balance in any other token was not checked` : ""}`,
   };
 }
 
@@ -163,14 +183,20 @@ export interface ContractHealth {
   readonly restore: PriceBlock<RestorePlan>;
   readonly ruleExpiries: readonly Finding[];
   readonly pins: readonly PinResult[];
+  /** The tokens the treasury's balance entry was looked for in. */
+  readonly tokens: readonly TokenCheck[];
   readonly notes: readonly string[];
   readonly settings: ArchivalSettings;
+  /** Seconds a ledger takes on this network, for the dates the screen prints. */
+  readonly ledgerSeconds: number;
   /** When the screen was read, ms since the epoch, for the dates it prints. */
   readonly readAt: number;
 }
 
 export interface HealthOptions {
   readonly days?: number;
+  /** Token contracts to check the treasury's balance entry in, besides the ones listed by default (see `ListOptions`). */
+  readonly tokens?: readonly string[];
   /** For tests: the clock. */
   readonly now?: () => number;
   readonly list?: DependencyList;
@@ -190,7 +216,11 @@ export async function contractHealth(
   const days = options.days ?? DEFAULT_HORIZON_DAYS;
   const settings = await readArchivalSettings(server);
   horizonLedgers(days, settings);
-  const list = options.list ?? (await listDependencies(server, network, subject));
+  const list =
+    options.list ??
+    (await listDependencies(server, network, subject, {
+      ...(options.tokens ? { tokens: options.tokens } : {}),
+    }));
   const reading = await readEntries(server, network, list.dependencies);
   const readAt = (options.now ?? Date.now)();
   const entries = reading.entries;
@@ -233,13 +263,19 @@ export async function contractHealth(
       ms: readAt,
       ledgerSeconds: network.ledgerSeconds,
       target: subject,
+      tokens: list.tokens
+        .filter((t) => t.held !== undefined)
+        .map((t) => (t.held ? t.label : `${t.label} (none held)`)),
+      unchecked: list.unchecked,
     }),
     extend,
     restore,
     ruleExpiries: expiries,
     pins,
+    tokens: list.tokens,
     notes: list.notes,
     settings,
+    ledgerSeconds: network.ledgerSeconds,
     readAt,
   };
 }

@@ -48,6 +48,11 @@ export interface Movement {
    * still in the sum, so a stranger cannot fill a book with it.
    */
   readonly folded?: number;
+  /**
+   * Set on a folded row that includes incoming transfers above the dust line. They were folded
+   * because the book was filling up, not because they were tiny, so the row is not dust.
+   */
+  readonly bulk?: true;
 }
 
 /** A movement as it travels in JSON: the amount is a decimal string of base units. */
@@ -64,6 +69,7 @@ export interface MovementJson {
   readonly muxedId?: string;
   readonly token?: string;
   readonly folded?: number;
+  readonly bulk?: true;
 }
 
 export const movementToJson = (m: Movement): MovementJson => ({ ...m, delta: m.delta.toString() });
@@ -98,6 +104,16 @@ export interface Opening {
    * person gave the balances. `unknown`: neither, so the opening is not known and nothing can be proved.
    */
   readonly kind: "creation" | "stated" | "unknown";
+  /**
+   * The transaction that created the treasury, when `kind` is `creation` and it is known: a smart
+   * treasury's deployment, so a verifier can read it from the chain again.
+   */
+  readonly creationTx?: string;
+  /**
+   * Set when the opening at creation was taken from the pool that kept the books and could not be
+   * shown from the chain here (a smart treasury's creation is only on the RPC for about a week).
+   */
+  readonly fromPool?: true;
 }
 
 export interface AssetMeta {
@@ -119,14 +135,6 @@ export function assetMeta(key: AssetKey, decimals?: number): AssetMeta {
   if (key.startsWith("pool:")) return { code: "pool shares", decimals: STELLAR_DECIMALS };
   const [code = key, issuer] = key.split(":");
   return { code, ...(issuer ? { issuer } : {}), decimals: STELLAR_DECIMALS };
-}
-
-export function assetLabelOf(key: AssetKey): string {
-  const m = assetMeta(key);
-  if (key.startsWith("pool:")) return `pool shares ${key.slice(5, 11)}...`;
-  if (m.contract) return `token ${m.contract.slice(0, 4)}...${m.contract.slice(-4)}`;
-  if (m.issuer) return `${m.code} (issuer ${m.issuer.slice(0, 4)}...${m.issuer.slice(-4)})`;
-  return m.code;
 }
 
 /** The contract address of a classic asset's Stellar Asset Contract. */

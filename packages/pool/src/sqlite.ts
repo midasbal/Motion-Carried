@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   canonicalJson,
-  type EventType,
+  FOLD_PREFIX,
   type MovementJson,
   type NetworkName,
   type PoolEvent,
@@ -17,13 +17,18 @@ import {
   type BookRow,
   type BookState,
   emptyState,
+  isStale,
   type MovementQuery,
   type SyncUpdate,
   stateFromRow,
 } from "@motion-carried/indexer";
-import { deriveEvents, type EventInfo, type NewEvent } from "./events.js";
-import { hostKeyOf, newFingerprintTag } from "./hostkey.js";
+import { deriveEvents, type EventInfo, type NewEvent, webhookEvent } from "./events.js";
+import { hostKeyOf } from "./hostkey.js";
+import { migrate, type Param, type SchemaDb } from "./schema.js";
+import { type SecretBox, sealStored } from "./secret-box.js";
 import {
+  BookCapReached,
+  type BookCaps,
   type ClaimedDelivery,
   type DeliveryOutcome,
   type EventMark,
@@ -36,362 +41,102 @@ import {
   type PoolStore,
   StoreConflict,
   type StoredProposal,
-  txColumn,
+  type StoreFootprint,
+  type StoreOptions,
+  txHashesOf,
   WEBHOOK_DISABLE_AFTER,
   WebhookCapReached,
   type WebhookCaps,
   type WebhookRow,
 } from "./store.js";
+import {
+  EVENT_COLUMNS,
+  type EventDbRow,
+  eventData,
+  eventOf,
+  type MovementDbRow,
+  movementOf,
+  PROPOSAL_COLUMNS,
+  type ProposalDbRow,
+  proposalColumnList,
+  toStored,
+  type WebhookDbRow,
+  webhookOf,
+} from "./store-rows.js";
 
-interface Row {
-  proposal: string;
-  proof: string;
-  version: number;
-  updated_at: number;
-  number: number | null;
-}
-
-interface EventRow {
-  seq: number;
-  id: string;
-  network: string;
-  treasury: string;
-  proposal: string;
-  type: string;
-  at: number;
-  data: string;
-}
-
-const eventOf = (r: EventRow): PoolEvent =>
-  ({
-    ...(JSON.parse(r.data) as Record<string, unknown>),
-    seq: Number(r.seq),
-    id: r.id,
-    type: r.type as EventType,
-    network: r.network as NetworkName,
-    treasury: r.treasury,
-    proposal: r.proposal,
-    at: Number(r.at),
-  }) as PoolEvent;
-
-/** The parts of an event kept in its JSON column. */
-const eventData = (e: NewEvent): string =>
-  canonicalJson({
-    short: e.short,
-    ...(e.ledger === undefined ? {} : { ledger: e.ledger }),
-    ...(e.tx === undefined ? {} : { tx: e.tx }),
-    ...(e.approvals === undefined ? {} : { approvals: e.approvals }),
-    ...(e.chunks === undefined ? {} : { chunks: e.chunks }),
-    ...(e.reason === undefined ? {} : { reason: e.reason }),
-  });
-
-interface WebhookDbRow {
-  id: string;
-  network: string;
-  treasury: string;
-  url: string;
-  digest: string;
-  fingerprint: string;
-  format: string;
-  events: string;
-  labels: number;
-  secret: string | null;
-  status: string;
-  reason: string | null;
-  fail_streak: number;
-  created_at: number;
-  last_at: number | null;
-  last_ok: number | null;
-  last_result: string | null;
-}
-
-const webhookOf = (r: WebhookDbRow): WebhookRow => ({
-  id: r.id,
-  network: r.network as NetworkName,
-  treasury: r.treasury,
-  url: r.url,
-  digest: r.digest,
-  fingerprint: r.fingerprint,
-  format: r.format as WebhookRow["format"],
-  events: JSON.parse(r.events) as EventType[],
-  labels: r.labels === 1,
-  secret: r.secret,
-  status: r.status as WebhookRow["status"],
-  ...(r.reason === null ? {} : { reason: r.reason }),
-  failStreak: Number(r.fail_streak),
-  createdAt: Number(r.created_at),
-  ...(r.last_at === null ? {} : { lastAt: Number(r.last_at) }),
-  ...(r.last_ok === null ? {} : { lastOk: r.last_ok === 1 }),
-  ...(r.last_result === null ? {} : { lastResult: r.last_result }),
-});
-
-interface MovementRow {
-  id: string;
-  source: string;
-  ledger: number | string;
-  closed_at: number | string;
-  tx_hash: string;
-  asset: string;
-  delta: string;
-  kind: string;
-  counterparty: string | null;
-  muxed_id: string | null;
-  token: string | null;
-  folded: number | null;
-}
-
-const movementOf = (r: MovementRow): MovementJson => ({
-  id: r.id,
-  source: r.source as MovementJson["source"],
-  ledger: Number(r.ledger),
-  closedAt: Number(r.closed_at),
-  txHash: r.tx_hash,
-  asset: r.asset,
-  delta: r.delta,
-  kind: r.kind as MovementJson["kind"],
-  ...(r.counterparty === null ? {} : { counterparty: r.counterparty }),
-  ...(r.muxed_id === null ? {} : { muxedId: r.muxed_id }),
-  ...(r.token === null ? {} : { token: r.token }),
-  ...(r.folded === null || r.folded === undefined ? {} : { folded: Number(r.folded) }),
-});
-
-const toStored = (r: Row): StoredProposal => ({
-  proposal: JSON.parse(r.proposal) as Proposal,
-  proof: JSON.parse(r.proof) as ProposerProof,
-  version: r.version,
-  updatedAt: r.updated_at,
-  number: Number(r.number ?? 0),
-});
+const paidOf = (p: Proposal): number => (p.chunks.some((c) => c.state === "executed") ? 1 : 0);
 
 /**
  * The local store: one SQLite file (or ":memory:") through Node's built-in node:sqlite, which
  * needs no flag on Node 22.13 or later. Each proposal is one canonical JSON document plus the
- * few columns that are queried.
+ * few columns that are queried. The schema is made and kept current by schema.ts the first time
+ * the store is used.
  */
 export class SqliteStore implements PoolStore {
   readonly kind = "sqlite";
   private readonly db: DatabaseSync;
   private readonly cache = new Map<string, StatementSync>();
+  private readonly box: SecretBox | undefined;
+  private readonly now: () => number;
+  private ready: Promise<void> | undefined;
 
-  constructor(path: string) {
+  constructor(path: string, options: StoreOptions = {}) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec("pragma journal_mode = wal");
     this.db.exec("pragma synchronous = normal");
-    this.db.exec(`
-      create table if not exists proposals (
-        id text primary key,
-        network text not null,
-        treasury text not null,
-        creator text not null,
-        status text not null,
-        open integer not null,
-        created_at integer not null,
-        updated_at integer not null,
-        version integer not null,
-        proposal text not null,
-        proof text not null
-      );
-      create index if not exists proposals_by_treasury on proposals (network, treasury, created_at desc, id desc);
-      create index if not exists proposals_open on proposals (open, updated_at);
-      create table if not exists events (
-        seq integer primary key autoincrement,
-        id text not null unique,
-        network text not null,
-        treasury text not null,
-        proposal text not null,
-        type text not null,
-        at integer not null,
-        data text not null
-      );
-      create index if not exists events_by_treasury on events (network, treasury, seq desc);
-      create index if not exists events_by_proposal on events (proposal);
-      create table if not exists webhooks (
-        id text primary key,
-        network text not null,
-        treasury text not null,
-        url text not null,
-        digest text not null,
-        fingerprint text not null,
-        format text not null,
-        events text not null,
-        labels integer not null,
-        secret text,
-        status text not null,
-        reason text,
-        fail_streak integer not null default 0,
-        created_at integer not null,
-        last_at integer,
-        last_ok integer,
-        last_result text,
-        unique (network, treasury, digest)
-      );
-      create table if not exists deliveries (
-        id integer primary key autoincrement,
-        webhook text not null,
-        event text not null,
-        status text not null,
-        attempts integer not null default 0,
-        next_at integer not null,
-        last_at integer,
-        last_result text
-      );
-      create index if not exists deliveries_due on deliveries (status, next_at);
-      create index if not exists deliveries_by_webhook on deliveries (webhook);
-      create table if not exists books (
-        network text not null,
-        treasury text not null,
-        kind text not null,
-        from_ledger integer not null,
-        at_creation integer not null,
-        creation_tx text,
-        registrant text,
-        registered_at integer not null,
-        through_ledger integer not null default 0,
-        cursors text not null default '{}',
-        gaps text not null default '[]',
-        authority text not null default '[]',
-        unknown_effects text not null default '[]',
-        starts_at_creation integer,
-        movements integer not null default 0,
-        last_sync_at integer not null default 0,
-        last_error text,
-        cross_checks text not null default '[]',
-        version integer not null default 1,
-        primary key (network, treasury)
-      );
-      create table if not exists book_movements (
-        network text not null,
-        treasury text not null,
-        id text not null,
-        source text not null,
-        ledger integer not null,
-        closed_at integer not null,
-        tx_hash text not null,
-        asset text not null,
-        delta text not null,
-        kind text not null,
-        counterparty text,
-        muxed_id text,
-        token text,
-        folded integer,
-        primary key (network, treasury, id)
-      );
-      create index if not exists book_movements_order on book_movements (network, treasury, ledger, id);
-    `);
-    const columns = new Set(
-      (this.db.prepare("pragma table_info(proposals)").all() as { name: string }[]).map(
-        (c) => c.name,
-      ),
-    );
-    const added = !columns.has("txs") || !columns.has("approvals");
-    if (!columns.has("txs"))
-      this.db.exec("alter table proposals add column txs text not null default ''");
-    if (!columns.has("approvals"))
-      this.db.exec("alter table proposals add column approvals integer not null default 0");
-    // Books made before the opening was verified: the creation transaction and registrant columns are
-    // new. A row with `at_creation` set but no creation transaction is read as "opening not verified".
-    const bookColumns = new Set(
-      (this.db.prepare("pragma table_info(books)").all() as { name: string }[]).map((c) => c.name),
-    );
-    if (!bookColumns.has("creation_tx"))
-      this.db.exec("alter table books add column creation_tx text");
-    if (!bookColumns.has("registrant"))
-      this.db.exec("alter table books add column registrant text");
-    const moveColumns = new Set(
-      (this.db.prepare("pragma table_info(book_movements)").all() as { name: string }[]).map(
-        (c) => c.name,
-      ),
-    );
-    if (!moveColumns.has("folded"))
-      this.db.exec("alter table book_movements add column folded integer");
-    if (added) this.backfill();
-    if (!columns.has("number")) {
-      this.db.exec("alter table proposals add column number integer");
-      this.numberExisting();
-    }
-    this.hookSchema();
+    this.box = options.secretBox;
+    this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
-  /**
-   * Webhook columns and tables added after the first release: the receiver key the per-host cap
-   * counts, and the record of used proofs. Hooks stored before get their key from their URL and a
-   * new random public tag (their old tag was derived from the URL).
-   */
-  private hookSchema(): void {
-    this.db.exec(
-      "create table if not exists webhook_proofs (key text primary key, expires_at integer not null)",
-    );
-    const cols = new Set(
-      (this.db.prepare("pragma table_info(webhooks)").all() as { name: string }[]).map(
-        (c) => c.name,
-      ),
-    );
-    if (!cols.has("host_key")) {
-      this.db.exec("alter table webhooks add column host_key text not null default ''");
-      const rows = this.db.prepare("select id, url from webhooks").all() as {
-        id: string;
-        url: string;
-      }[];
-      const update = this.db.prepare(
-        "update webhooks set host_key = ?, fingerprint = ? where id = ?",
+  /** Make the schema current once, before anything else is read or written. */
+  private init(): Promise<void> {
+    this.ready ??= (async () => {
+      const db: SchemaDb = {
+        dialect: "sqlite",
+        run: async (sql, ...params) => {
+          this.db.prepare(sql).run(...params);
+        },
+        all: async <T>(sql: string, ...params: Param[]) =>
+          this.db.prepare(sql).all(...params) as unknown as T[],
+        columns: async (table) =>
+          new Set(
+            (this.db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map(
+              (c) => c.name,
+            ),
+          ),
+      };
+      await migrate(
+        {
+          exclusive: async (fn) => {
+            this.db.exec("begin immediate");
+            try {
+              await fn(db);
+              this.db.exec("commit");
+            } catch (e) {
+              this.db.exec("rollback");
+              throw e;
+            }
+          },
+        },
+        this.now,
       );
-      for (const r of rows) {
-        let host = "";
-        try {
-          host = new URL(r.url).hostname;
-        } catch {
-          // A stored URL that no longer parses keeps an empty key and is never counted.
-        }
-        update.run(hostKeyOf(r.url), `${host}/${newFingerprintTag()}`, r.id);
-      }
-    }
-    this.db.exec("create index if not exists webhooks_by_host on webhooks (host_key, status)");
+      if (this.box) this.sealWebhooks(this.box);
+    })();
+    return this.ready;
   }
 
-  /** Give rows stored before numbers existed their running number, oldest first, per treasury. */
-  private numberExisting(): void {
-    this.db.exec("begin immediate");
-    try {
-      const rows = this.db
-        .prepare("select id, network, treasury from proposals order by created_at asc, id asc")
-        .all() as { id: string; network: string; treasury: string }[];
-      const next = new Map<string, number>();
-      const update = this.db.prepare("update proposals set number = ? where id = ?");
-      for (const r of rows) {
-        const k = `${r.network}|${r.treasury}`;
-        const n = (next.get(k) ?? 0) + 1;
-        next.set(k, n);
-        update.run(n, r.id);
-      }
-      this.db.exec("commit");
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
-  }
-
-  /**
-   * Rows written before the queried columns existed carry their defaults. Fill both from the stored
-   * document, once, so the transaction lookup finds old payouts and retention never treats an
-   * approved proposal as unapproved.
-   */
-  private backfill(): void {
-    this.db.exec("begin immediate");
-    try {
-      const rows = this.db.prepare("select id, proposal from proposals").all() as {
-        id: string;
-        proposal: string;
-      }[];
-      const update = this.db.prepare("update proposals set txs = ?, approvals = ? where id = ?");
-      for (const r of rows) {
-        const p = JSON.parse(r.proposal) as Proposal;
-        update.run(txColumn(p), p.approvals.length, r.id);
-      }
-      this.db.exec("commit");
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
+  /** Seal the webhook values stored before a key was set. */
+  private sealWebhooks(box: SecretBox): void {
+    const rows = this.db
+      .prepare("select id, url, secret from webhooks where url not like 'enc1:%'")
+      .all() as { id: string; url: string; secret: string | null }[];
+    for (const r of rows) {
+      this.stmt("update webhooks set url = ?, secret = ? where id = ?").run(
+        box.seal(r.url),
+        r.secret === null ? null : box.seal(r.secret),
+        r.id,
+      );
     }
   }
 
@@ -404,11 +149,43 @@ export class SqliteStore implements PoolStore {
     return s;
   }
 
+  /** Run `fn` as one transaction that takes the write lock at once; a failure undoes all of it. */
+  private transaction<T>(fn: () => T): T {
+    this.db.exec("begin immediate");
+    try {
+      const out = fn();
+      this.db.exec("commit");
+      return out;
+    } catch (e) {
+      this.db.exec("rollback");
+      throw e;
+    }
+  }
+
   async get(id: string): Promise<StoredProposal | undefined> {
-    const row = this.stmt(
-      "select proposal, proof, version, updated_at, number from proposals where id = ?",
-    ).get(id) as Row | undefined;
+    await this.init();
+    const row = this.stmt(`select ${PROPOSAL_COLUMNS} from proposals where id = ?`).get(id) as
+      | ProposalDbRow
+      | undefined;
     return row ? toStored(row) : undefined;
+  }
+
+  /** Store the events, and queue each new one for every active webhook of its treasury. */
+  /**
+   * Store the events and queue each new one for every active webhook of its treasury, except
+   * `exceptHook`: a hook is not told about its own registration, only the others are.
+   */
+  private writeEvents(events: readonly NewEvent[], exceptHook = ""): void {
+    for (const e of events) {
+      const ins = this.stmt(
+        "insert or ignore into events (id, network, treasury, proposal, type, at, data) values (?, ?, ?, ?, ?, ?, ?)",
+      ).run(e.id, e.network, e.treasury, e.proposal, e.type, e.at, eventData(e));
+      if (Number(ins.changes) === 1) {
+        this.stmt(
+          "insert into deliveries (webhook, event, status, attempts, next_at) select id, ?, 'pending', 0, ? from webhooks where network = ? and treasury = ? and status = 'active' and id != ?",
+        ).run(e.id, e.at, e.network, e.treasury, exceptHook);
+      }
+    }
   }
 
   async put(
@@ -416,18 +193,28 @@ export class SqliteStore implements PoolStore {
     expectedVersion: number | null,
     info: EventInfo = {},
   ): Promise<number> {
+    await this.init();
     const p = entry.proposal;
     const open = isOpenStatus(p.status) ? 1 : 0;
     const body = canonicalJson(p);
     const proof = canonicalJson(entry.proof);
     // The proposal and its events are one transaction: a change is never stored without its events.
-    this.db.exec("begin immediate");
-    try {
+    return this.transaction(() => {
       let prev: Proposal | undefined;
       if (expectedVersion === null) {
+        // A number is issued from a counter that outlives the proposals, so it is never given twice.
+        // The counter is never behind the numbers in the table, even if an older build, running
+        // beside this one during a deploy, numbered a proposal without it.
+        const highest =
+          "(select coalesce(max(number), 0) from proposals where network = ? and treasury = ?)";
+        const counter = this.stmt(
+          `insert into proposal_counters (network, treasury, last) values (?, ?, 1 + ${highest}) on conflict (network, treasury) do update set last = max(last, ${highest}) + 1 returning last`,
+        ).get(p.network, p.treasury, p.network, p.treasury, p.network, p.treasury) as {
+          last: number;
+        };
         try {
           this.stmt(
-            "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, txs, approvals, number) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (select coalesce(max(number), 0) + 1 from proposals where network = ? and treasury = ?))",
+            "insert into proposals (id, network, treasury, creator, status, open, created_at, updated_at, version, proposal, proof, paid, number) values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
           ).run(
             p.id,
             p.network,
@@ -439,10 +226,8 @@ export class SqliteStore implements PoolStore {
             entry.updatedAt,
             body,
             proof,
-            txColumn(p),
-            p.approvals.length,
-            p.network,
-            p.treasury,
+            paidOf(p),
+            counter.last,
           );
         } catch (e) {
           if (/UNIQUE constraint failed|PRIMARY KEY/i.test(String(e))) throw new StoreConflict();
@@ -456,61 +241,63 @@ export class SqliteStore implements PoolStore {
         if (!old) throw new StoreConflict();
         prev = JSON.parse(old.proposal) as Proposal;
         const res = this.stmt(
-          "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ?, txs = ?, approvals = max(approvals, ?) where id = ? and version = ?",
-        ).run(
-          p.status,
-          open,
-          entry.updatedAt,
-          body,
-          proof,
-          txColumn(p),
-          p.approvals.length,
-          p.id,
-          expectedVersion,
-        );
+          "update proposals set status = ?, open = ?, updated_at = ?, version = version + 1, proposal = ?, proof = ?, paid = max(paid, ?) where id = ? and version = ?",
+        ).run(p.status, open, entry.updatedAt, body, proof, paidOf(p), p.id, expectedVersion);
         if (Number(res.changes) !== 1) throw new StoreConflict();
       }
-      for (const e of deriveEvents(prev, p, entry.updatedAt, info)) {
-        const ins = this.stmt(
-          "insert or ignore into events (id, network, treasury, proposal, type, at, data) values (?, ?, ?, ?, ?, ?, ?)",
-        ).run(e.id, e.network, e.treasury, e.proposal, e.type, e.at, eventData(e));
-        if (Number(ins.changes) === 1) {
-          this.stmt(
-            "insert into deliveries (webhook, event, status, attempts, next_at) select id, ?, 'pending', 0, ? from webhooks where network = ? and treasury = ? and status = 'active'",
-          ).run(e.id, e.at, e.network, e.treasury);
-        }
+      // The index lists the hashes the proposal carries now, so a hash it no longer has finds nothing.
+      if (expectedVersion !== null)
+        this.stmt("delete from proposal_txs where proposal = ?").run(p.id);
+      for (const hash of txHashesOf(p)) {
+        this.stmt(
+          "insert into proposal_txs (network, hash, proposal) values (?, ?, ?) on conflict do nothing",
+        ).run(p.network, hash, p.id);
       }
-      this.db.exec("commit");
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
-    return expectedVersion === null ? 1 : expectedVersion + 1;
+      this.writeEvents(deriveEvents(prev, p, entry.updatedAt, info));
+      return expectedVersion === null ? 1 : expectedVersion + 1;
+    });
   }
 
   async listEvents(q: EventQuery): Promise<readonly PoolEvent[]> {
+    await this.init();
     const rows = (q.after === undefined
       ? this.stmt(
-          "select seq, id, network, treasury, proposal, type, at, data from events where network = ? and treasury = ? order by seq desc limit ?",
+          `select ${EVENT_COLUMNS} from events where network = ? and treasury = ? order by seq desc limit ?`,
         ).all(q.network, q.treasury, q.limit)
       : this.stmt(
-          "select seq, id, network, treasury, proposal, type, at, data from events where network = ? and treasury = ? and seq > ? order by seq asc limit ?",
-        ).all(q.network, q.treasury, q.after, q.limit)) as unknown as EventRow[];
+          `select ${EVENT_COLUMNS} from events where network = ? and treasury = ? and seq > ? order by seq asc limit ?`,
+        ).all(q.network, q.treasury, q.after, q.limit)) as unknown as EventDbRow[];
     return rows.map(eventOf);
   }
 
   async eventMark(network: NetworkName, treasury: string): Promise<EventMark> {
+    await this.init();
     const r = this.stmt(
       "select count(*) as n, coalesce(max(seq), 0) as top from events where network = ? and treasury = ?",
     ).get(network, treasury) as { n: number; top: number };
     return { count: Number(r.n), maxSeq: Number(r.top) };
   }
 
-  async upsertWebhook(w: NewWebhook, now: number, caps?: WebhookCaps): Promise<WebhookRow> {
+  /** How many webhooks a treasury has now, and how many of them are active. */
+  private hookCounts(network: string, treasury: string): { active: number; total: number } {
+    const r = this.stmt(
+      "select count(*) as total, coalesce(sum(status = 'active'), 0) as active from webhooks where network = ? and treasury = ?",
+    ).get(network, treasury) as { total: number; active: number };
+    return { active: Number(r.active), total: Number(r.total) };
+  }
+
+  async upsertWebhook(
+    w: NewWebhook,
+    now: number,
+    caps?: WebhookCaps,
+    by?: string,
+  ): Promise<WebhookRow> {
+    await this.init();
     const hostKey = hostKeyOf(w.url);
+    const url = sealStored(this.box, w.url);
+    const secret = w.secret === null ? null : sealStored(this.box, w.secret);
     // Count and write in one transaction: two registrations cannot both fit under a cap for one.
-    this.db.exec("begin immediate");
-    try {
+    return this.transaction(() => {
       const existing = this.stmt(
         "select id, status from webhooks where network = ? and treasury = ? and digest = ?",
       ).get(w.network, w.treasury, w.digest) as { id: string; status: string } | undefined;
@@ -533,13 +320,14 @@ export class SqliteStore implements PoolStore {
         // The failure count is kept: registering again must not be a way to start counting from zero.
         // A hook that was switched off has one failure left, so a receiver that still fails is off again at once.
         this.stmt(
-          "update webhooks set format = ?, events = ?, labels = ?, secret = ?, status = 'active', reason = null, fail_streak = min(fail_streak, ?) where id = ?",
+          "update webhooks set format = ?, events = ?, labels = ?, secret = ?, status = 'active', reason = null, fail_streak = min(fail_streak, ?), rotated_at = ? where id = ?",
         ).run(
           w.format,
           canonicalJson(w.events),
           w.labels ? 1 : 0,
-          w.secret,
+          secret,
           WEBHOOK_DISABLE_AFTER - 1,
+          now,
           existing.id,
         );
       } else {
@@ -549,13 +337,13 @@ export class SqliteStore implements PoolStore {
           w.id,
           w.network,
           w.treasury,
-          w.url,
+          url,
           w.digest,
           w.fingerprint,
           w.format,
           canonicalJson(w.events),
           w.labels ? 1 : 0,
-          w.secret,
+          secret,
           now,
           hostKey,
         );
@@ -563,15 +351,28 @@ export class SqliteStore implements PoolStore {
       const row = this.stmt(
         "select * from webhooks where network = ? and treasury = ? and digest = ?",
       ).get(w.network, w.treasury, w.digest) as unknown as WebhookDbRow;
-      this.db.exec("commit");
-      return webhookOf(row);
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+      if (by !== undefined) {
+        this.writeEvents(
+          [
+            webhookEvent({
+              network: w.network,
+              treasury: w.treasury,
+              action: "registered",
+              by,
+              ...this.hookCounts(w.network, w.treasury),
+              at: now,
+              key: row.id,
+            }),
+          ],
+          row.id,
+        );
+      }
+      return webhookOf(row, this.box);
+    });
   }
 
   async useWebhookProof(key: string, now: number, expiresAt: number): Promise<boolean> {
+    await this.init();
     this.stmt("delete from webhook_proofs where expires_at < ?").run(now);
     const res = this.stmt(
       "insert or ignore into webhook_proofs (key, expires_at) values (?, ?)",
@@ -580,30 +381,46 @@ export class SqliteStore implements PoolStore {
   }
 
   async webhooksOf(network: NetworkName, treasury: string): Promise<readonly WebhookRow[]> {
+    await this.init();
     const rows = this.stmt(
       "select * from webhooks where network = ? and treasury = ? order by created_at asc, id asc",
     ).all(network, treasury) as unknown as WebhookDbRow[];
-    return rows.map(webhookOf);
+    return rows.map((r) => webhookOf(r, this.box));
   }
 
   async getWebhook(id: string): Promise<WebhookRow | undefined> {
+    await this.init();
     const row = this.stmt("select * from webhooks where id = ?").get(id) as
       | WebhookDbRow
       | undefined;
-    return row ? webhookOf(row) : undefined;
+    return row ? webhookOf(row, this.box) : undefined;
   }
 
-  async removeWebhook(id: string): Promise<boolean> {
-    this.db.exec("begin immediate");
-    try {
+  async removeWebhook(
+    id: string,
+    change?: { readonly by: string; readonly at: number },
+  ): Promise<boolean> {
+    await this.init();
+    return this.transaction(() => {
+      const hook = this.stmt("select network, treasury from webhooks where id = ?").get(id) as
+        | { network: NetworkName; treasury: string }
+        | undefined;
       this.stmt("delete from deliveries where webhook = ?").run(id);
       const res = this.stmt("delete from webhooks where id = ?").run(id);
-      this.db.exec("commit");
+      if (hook && change) {
+        this.writeEvents([
+          webhookEvent({
+            ...hook,
+            action: "removed",
+            by: change.by,
+            ...this.hookCounts(hook.network, hook.treasury),
+            at: change.at,
+            key: id,
+          }),
+        ]);
+      }
       return Number(res.changes) === 1;
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
   }
 
   async claimDeliveries(
@@ -611,8 +428,8 @@ export class SqliteStore implements PoolStore {
     limit: number,
     leaseSeconds: number,
   ): Promise<readonly ClaimedDelivery[]> {
-    this.db.exec("begin immediate");
-    try {
+    await this.init();
+    return this.transaction(() => {
       const due = this.stmt(
         "select d.id as id, d.attempts as attempts, d.webhook as webhook, d.event as event from deliveries d join webhooks w on w.id = d.webhook where d.status = 'pending' and d.next_at <= ? and w.status = 'active' order by d.next_at asc, d.id asc limit ?",
       ).all(now, limit) as unknown as {
@@ -627,9 +444,9 @@ export class SqliteStore implements PoolStore {
         const w = this.stmt("select * from webhooks where id = ?").get(d.webhook) as
           | WebhookDbRow
           | undefined;
-        const e = this.stmt(
-          "select seq, id, network, treasury, proposal, type, at, data from events where id = ?",
-        ).get(d.event) as EventRow | undefined;
+        const e = this.stmt(`select ${EVENT_COLUMNS} from events where id = ?`).get(d.event) as
+          | EventDbRow
+          | undefined;
         if (!w || !e) {
           this.stmt("update deliveries set status = 'dead', last_result = 'gone' where id = ?").run(
             d.id,
@@ -639,28 +456,21 @@ export class SqliteStore implements PoolStore {
         out.push({
           id: Number(d.id),
           attempts: Number(d.attempts),
-          webhook: webhookOf(w),
+          webhook: webhookOf(w, this.box),
           event: eventOf(e),
         });
       }
-      this.db.exec("commit");
       return out;
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
   }
 
   async finishDelivery(id: number, outcome: DeliveryOutcome, now: number): Promise<void> {
-    this.db.exec("begin immediate");
-    try {
+    await this.init();
+    this.transaction(() => {
       const d = this.stmt("select webhook from deliveries where id = ?").get(id) as
         | { webhook: string }
         | undefined;
-      if (!d) {
-        this.db.exec("commit");
-        return;
-      }
+      if (!d) return;
       if (outcome.kind === "skip") {
         this.stmt("update deliveries set status = 'done', last_at = ? where id = ?").run(now, id);
       } else if (outcome.kind === "defer") {
@@ -701,11 +511,7 @@ export class SqliteStore implements PoolStore {
           this.disable(d.webhook, "Deliveries kept failing");
         }
       }
-      this.db.exec("commit");
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
   }
 
   private disable(webhook: string, reason: string): void {
@@ -719,6 +525,7 @@ export class SqliteStore implements PoolStore {
   }
 
   async list(q: ListQuery): Promise<ListPage> {
+    await this.init();
     const where = ["network = ?", "treasury = ?"];
     const args: (string | number)[] = [q.network, q.treasury];
     if (q.statuses && q.statuses.length > 0) {
@@ -729,8 +536,8 @@ export class SqliteStore implements PoolStore {
       where.push("(created_at < ? or (created_at = ? and id < ?))");
       args.push(q.cursor.createdAt, q.cursor.createdAt, q.cursor.id);
     }
-    const sql = `select proposal, proof, version, updated_at, number from proposals where ${where.join(" and ")} order by created_at desc, id desc limit ?`;
-    const rows = this.db.prepare(sql).all(...args, q.limit + 1) as unknown as Row[];
+    const sql = `select ${PROPOSAL_COLUMNS} from proposals where ${where.join(" and ")} order by created_at desc, id desc limit ?`;
+    const rows = this.db.prepare(sql).all(...args, q.limit + 1) as unknown as ProposalDbRow[];
     const items = rows.slice(0, q.limit).map(toStored);
     const last = items[items.length - 1];
     return rows.length > q.limit && last
@@ -739,20 +546,30 @@ export class SqliteStore implements PoolStore {
   }
 
   async countOpen(network: NetworkName, treasury: string): Promise<number> {
+    await this.init();
     const r = this.stmt(
       "select count(*) as n from proposals where network = ? and treasury = ? and open = 1",
     ).get(network, treasury) as { n: number };
     return Number(r.n);
   }
 
+  async countStored(network: NetworkName, treasury: string): Promise<number> {
+    await this.init();
+    const r = this.stmt(
+      "select count(*) as n from proposals where network = ? and treasury = ?",
+    ).get(network, treasury) as { n: number };
+    return Number(r.n);
+  }
+
   async listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]> {
+    await this.init();
     const rows = (after
       ? this.stmt(
-          "select proposal, proof, version, updated_at, number from proposals where open = 1 and (updated_at > ? or (updated_at = ? and id > ?)) order by updated_at asc, id asc limit ?",
+          `select ${PROPOSAL_COLUMNS} from proposals where open = 1 and (updated_at > ? or (updated_at = ? and id > ?)) order by updated_at asc, id asc limit ?`,
         ).all(after.updatedAt, after.updatedAt, after.id, limit)
       : this.stmt(
-          "select proposal, proof, version, updated_at, number from proposals where open = 1 order by updated_at asc, id asc limit ?",
-        ).all(limit)) as unknown as Row[];
+          `select ${PROPOSAL_COLUMNS} from proposals where open = 1 order by updated_at asc, id asc limit ?`,
+        ).all(limit)) as unknown as ProposalDbRow[];
     return rows.map(toStored);
   }
 
@@ -761,77 +578,122 @@ export class SqliteStore implements PoolStore {
     hash: string,
     limit: number,
   ): Promise<readonly StoredProposal[]> {
+    await this.init();
     const rows = this.stmt(
-      "select proposal, proof, version, updated_at, number from proposals where network = ? and instr(txs, ?) > 0 order by created_at desc, id desc limit ?",
-    ).all(network, ` ${hash} `, limit) as unknown as Row[];
+      `select ${proposalColumnList("p.").join(", ")} from proposal_txs t join proposals p on p.id = t.proposal where t.network = ? and t.hash = ? order by p.created_at desc, p.id desc limit ?`,
+    ).all(network, hash, limit) as unknown as ProposalDbRow[];
     return rows.map(toStored);
   }
 
   async stats(): Promise<{ proposals: number; open: number }> {
+    await this.init();
     const r = this.stmt(
       "select count(*) as n, coalesce(sum(open), 0) as o from proposals",
     ).get() as { n: number; o: number };
     return { proposals: Number(r.n), open: Number(r.o) };
   }
 
-  async pruneUnapproved(time: number): Promise<number> {
-    this.db.exec("begin immediate");
-    try {
-      const where =
-        "open = 0 and approvals = 0 and status in ('expired', 'invalidated') and updated_at < ?";
-      // Events go with their proposal, so the log never outlives what it describes.
+  async footprint(): Promise<StoreFootprint> {
+    await this.init();
+    const size = this.db
+      .prepare(
+        "select page_count * page_size as bytes from pragma_page_count(), pragma_page_size()",
+      )
+      .get() as { bytes: number };
+    const big = this.stmt(
+      "select coalesce(max(length(cast(proposal as blob))), 0) as bytes from proposals",
+    ).get() as { bytes: number };
+    return { databaseBytes: Number(size.bytes), largestProposalBytes: Number(big.bytes) };
+  }
+
+  async pruneEnded(time: number): Promise<number> {
+    await this.init();
+    return this.transaction(() => {
+      const gone =
+        "select id from proposals where open = 0 and paid = 0 and status in ('expired', 'invalidated') and updated_at < ?";
+      // Events and the transaction index go with their proposal, so nothing outlives what it describes.
       this.stmt(
-        `delete from deliveries where event in (select id from events where proposal in (select id from proposals where ${where}))`,
+        `delete from deliveries where event in (select id from events where proposal in (${gone}))`,
       ).run(time);
-      this.stmt(
-        `delete from events where proposal in (select id from proposals where ${where})`,
-      ).run(time);
-      const res = this.stmt(`delete from proposals where ${where}`).run(time);
+      this.stmt(`delete from events where proposal in (${gone})`).run(time);
+      this.stmt(`delete from proposal_txs where proposal in (${gone})`).run(time);
+      const res = this.stmt(`delete from proposals where id in (${gone})`).run(time);
       // Finished delivery records are kept only as long as proposals are. A record that was never
       // tried (its hook was removed or switched off) has no last_at, so its due time dates it.
       this.stmt(
         "delete from deliveries where status != 'pending' and coalesce(last_at, next_at) < ?",
       ).run(time);
-      this.db.exec("commit");
       return Number(res.changes);
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
   }
 
   async registerBook(
     reg: BookRegistration,
+    caps?: BookCaps,
   ): Promise<{ readonly state: BookState; readonly created: boolean }> {
-    const res = this.stmt(
-      "insert or ignore into books (network, treasury, kind, from_ledger, at_creation, creation_tx, registrant, registered_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(
-      reg.network,
-      reg.treasury,
-      reg.kind,
-      reg.fromLedger,
-      reg.atCreation ? 1 : 0,
-      reg.creationTx ?? null,
-      reg.registrant ?? null,
-      reg.registeredAt,
-    );
-    const created = Number(res.changes) === 1;
+    await this.init();
+    const created = this.transaction(() => {
+      if (caps) {
+        const known = this.stmt("select 1 as x from books where network = ? and treasury = ?").get(
+          reg.network,
+          reg.treasury,
+        );
+        if (!known) {
+          const all = this.stmt("select count(*) as n from books").get() as { n: number };
+          if (Number(all.n) >= caps.pool) throw new BookCapReached("pool", caps.pool);
+          if (caps.open !== undefined && !(reg.atCreation && reg.creationTx)) {
+            const open = this.stmt(
+              "select count(*) as n from books where not (at_creation = 1 and creation_tx is not null)",
+            ).get() as { n: number };
+            if (Number(open.n) >= caps.open) throw new BookCapReached("open", caps.open);
+          }
+          if (reg.registrant !== undefined) {
+            const mine = this.stmt("select count(*) as n from books where registrant = ?").get(
+              reg.registrant,
+            ) as { n: number };
+            if (Number(mine.n) >= caps.perRegistrant) {
+              throw new BookCapReached("registrant", caps.perRegistrant);
+            }
+          }
+        }
+      }
+      const res = this.stmt(
+        "insert or ignore into books (network, treasury, kind, from_ledger, at_creation, creation_tx, registrant, registered_at, last_active_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        reg.network,
+        reg.treasury,
+        reg.kind,
+        reg.fromLedger,
+        reg.atCreation ? 1 : 0,
+        reg.creationTx ?? null,
+        reg.registrant ?? null,
+        reg.registeredAt,
+        reg.registeredAt,
+      );
+      return Number(res.changes) === 1;
+    });
     const existing = await this.getBook(reg.network, reg.treasury);
     return { state: existing ?? emptyState(reg), created };
   }
 
   async reviseBook(network: NetworkName, treasury: string, rev: BookRevision): Promise<BookState> {
-    this.db.exec("begin immediate");
-    try {
+    await this.init();
+    this.transaction(() => {
       const row = this.stmt("select * from books where network = ? and treasury = ?").get(
         network,
         treasury,
       ) as BookRow | undefined;
       if (!row) throw new Error("This treasury is not registered.");
       const widen = row.kind === "smart" && rev.fromLedger < Number(row.from_ledger);
-      // An earlier start restarts the scan from it; movements already kept are not kept twice.
+      // An earlier start restarts the scan from it. Movements already kept are not kept twice, but the
+      // folded rows go: the scan reads those transfers again and folds them under its own grouping.
+      if (widen) {
+        this.stmt(
+          "delete from book_movements where network = ? and treasury = ? and id like ?",
+        ).run(network, treasury, `${FOLD_PREFIX}%`);
+      }
       this.stmt(
-        `update books set from_ledger = ?, at_creation = ?, creation_tx = ?${widen ? ", through_ledger = 0, gaps = '[]'" : ""}, version = version + 1 where network = ? and treasury = ?`,
+        `update books set from_ledger = ?, at_creation = ?, creation_tx = ?${widen ? ", through_ledger = 0, gaps = '[]', movements = (select count(*) from book_movements where network = books.network and treasury = books.treasury)" : ""}, version = version + 1 where network = ? and treasury = ?`,
       ).run(
         widen ? rev.fromLedger : Number(row.from_ledger),
         rev.atCreation || stateFromRow(row).registration.atCreation ? 1 : 0,
@@ -839,17 +701,14 @@ export class SqliteStore implements PoolStore {
         network,
         treasury,
       );
-      this.db.exec("commit");
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
     const state = await this.getBook(network, treasury);
     if (!state) throw new Error("This treasury is not registered.");
     return state;
   }
 
   async countBooksBy(registrant: string): Promise<number> {
+    await this.init();
     const row = this.stmt("select count(*) as n from books where registrant = ?").get(
       registrant,
     ) as { n: number };
@@ -857,6 +716,7 @@ export class SqliteStore implements PoolStore {
   }
 
   async getBook(network: NetworkName, treasury: string): Promise<BookState | undefined> {
+    await this.init();
     const row = this.stmt("select * from books where network = ? and treasury = ?").get(
       network,
       treasury,
@@ -865,6 +725,7 @@ export class SqliteStore implements PoolStore {
   }
 
   async listBooks(limit: number): Promise<readonly BookState[]> {
+    await this.init();
     const rows = this.stmt(
       "select * from books order by last_sync_at asc, treasury asc limit ?",
     ).all(limit) as unknown as BookRow[];
@@ -872,22 +733,46 @@ export class SqliteStore implements PoolStore {
   }
 
   async countBooks(): Promise<number> {
+    await this.init();
     const row = this.stmt("select count(*) as n from books").get() as { n: number };
     return Number(row.n);
   }
 
+  async touchBook(
+    network: NetworkName,
+    treasury: string,
+    now: number,
+    gapSeconds: number,
+  ): Promise<void> {
+    await this.init();
+    this.stmt(
+      "update books set last_active_at = ? where network = ? and treasury = ? and last_active_at < ?",
+    ).run(now, network, treasury, now - gapSeconds);
+  }
+
+  async releaseIdleBooks(before: number): Promise<number> {
+    await this.init();
+    return this.transaction(() => {
+      const idle = "select network, treasury from books where last_active_at < ?";
+      this.stmt(`delete from book_movements where (network, treasury) in (${idle})`).run(before);
+      return Number(this.stmt("delete from books where last_active_at < ?").run(before).changes);
+    });
+  }
+
   async applySync(network: NetworkName, treasury: string, update: SyncUpdate): Promise<BookState> {
-    this.db.exec("begin immediate");
-    try {
+    await this.init();
+    return this.transaction(() => {
       const row = this.stmt("select * from books where network = ? and treasury = ?").get(
         network,
         treasury,
       ) as BookRow | undefined;
       if (!row) throw new Error("This treasury is not registered.");
       const insert = this.stmt(
-        "insert or ignore into book_movements (network, treasury, id, source, ledger, closed_at, tx_hash, asset, delta, kind, counterparty, muxed_id, token, folded) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert or ignore into book_movements (network, treasury, id, source, ledger, closed_at, tx_hash, asset, delta, kind, counterparty, muxed_id, token, folded, bulk) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
-      for (const m of update.movements) {
+      const current = stateFromRow(row);
+      // An update measured against a position the book has left changes nothing, its rows included.
+      for (const m of isStale(current, update) ? [] : update.movements) {
         insert.run(
           network,
           treasury,
@@ -903,14 +788,17 @@ export class SqliteStore implements PoolStore {
           m.muxedId ?? null,
           m.token ?? null,
           m.folded ?? null,
+          m.bulk ? 1 : null,
         );
       }
       const count = this.stmt(
         "select count(*) as n from book_movements where network = ? and treasury = ?",
       ).get(network, treasury) as { n: number };
-      const next = applyUpdate(stateFromRow(row), update, Number(count.n));
+      const next = applyUpdate(current, update, Number(count.n));
+      // A book that got new movements is in use, however long ago anyone read it.
+      const active = Number(count.n) > Number(row.movements) ? update.now : null;
       this.stmt(
-        "update books set through_ledger = ?, cursors = ?, gaps = ?, authority = ?, unknown_effects = ?, starts_at_creation = ?, movements = ?, last_sync_at = ?, last_error = ?, cross_checks = ?, version = ? where network = ? and treasury = ?",
+        "update books set through_ledger = ?, cursors = ?, gaps = ?, authority = ?, unknown_effects = ?, starts_at_creation = ?, movements = ?, last_sync_at = ?, last_error = ?, cross_checks = ?, version = ?, last_active_at = max(last_active_at, coalesce(?, 0)) where network = ? and treasury = ?",
       ).run(
         next.throughLedger,
         JSON.stringify(next.cursors),
@@ -923,15 +811,12 @@ export class SqliteStore implements PoolStore {
         next.lastError ?? null,
         JSON.stringify(next.crossChecks),
         next.version,
+        active,
         network,
         treasury,
       );
-      this.db.exec("commit");
       return next;
-    } catch (e) {
-      this.db.exec("rollback");
-      throw e;
-    }
+    });
   }
 
   async movementsOf(
@@ -939,6 +824,7 @@ export class SqliteStore implements PoolStore {
     treasury: string,
     q: MovementQuery,
   ): Promise<readonly MovementJson[]> {
+    await this.init();
     const rows = this.stmt(
       `select * from book_movements where network = ? and treasury = ?${q.asset ? " and asset = ?" : ""}${q.after ? " and (ledger, id) > (select ledger, id from book_movements where network = ? and treasury = ? and id = ?)" : ""} order by ledger asc, id asc limit ?`,
     ).all(
@@ -946,7 +832,7 @@ export class SqliteStore implements PoolStore {
       ...(q.asset ? [q.asset] : []),
       ...(q.after ? [network, treasury, q.after] : []),
       q.limit,
-    ) as unknown as MovementRow[];
+    ) as unknown as MovementDbRow[];
     return rows.map(movementOf);
   }
 

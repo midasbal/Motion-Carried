@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertDecodeShows,
   decodeEvidence,
+  describeError,
   isTransient,
   judgeRefusal,
+  roundTrip,
+  shortId,
   shownDecode,
   THRESHOLD_REFUSED,
   withRetry,
@@ -114,4 +118,84 @@ test("an empty decode is a failure, and a long one says how much it left out", (
   const long = Array.from({ length: 15 }, (_, i) => `line ${i}`);
   assert.match(decodeEvidence(long, 12), /\(3 more lines not repeated here\)$/);
   assert.equal(decodeEvidence(["a", "b"]), "a | b");
+});
+
+const PAYEE_A = `G${"A".repeat(55)}`;
+const PAYEE_B = `G${"B".repeat(55)}`;
+const screen = [
+  "Chunk 1 of 2   state open",
+  `  Send 2 XLM to ${PAYEE_A}.`,
+  "  Fingerprint to compare on another device: 1a2b",
+  "Chunk 2 of 2   state open",
+  `  Send 3 XLM to ${PAYEE_B}.`,
+];
+const payouts = [
+  { payee: PAYEE_A, amount: 2 },
+  { payee: PAYEE_B, amount: 3 },
+];
+
+test("a decode on screen must hold every payee whole, every amount and the fingerprint", () => {
+  assertDecodeShows(screen, payouts);
+  assert.throws(
+    () =>
+      assertDecodeShows(
+        screen.filter((l) => !l.includes(PAYEE_B)),
+        payouts,
+      ),
+    /lacks the whole address of the payee of 3, the amount 3 XLM/,
+  );
+  assert.throws(
+    () =>
+      assertDecodeShows(
+        screen.map((l) => l.replace(PAYEE_A, `${PAYEE_A.slice(0, 8)}...`)),
+        payouts,
+      ),
+    /whole address of the payee of 2/,
+  );
+  assert.throws(
+    () =>
+      assertDecodeShows(
+        screen.filter((l) => !/Fingerprint/.test(l)),
+        payouts,
+      ),
+    /the fingerprint to compare/,
+  );
+  assert.throws(
+    () =>
+      assertDecodeShows(
+        screen.map((l) => l.replace("3 XLM", "13 XLM")),
+        payouts,
+      ),
+    /the amount 3 XLM/,
+  );
+});
+
+test("a decode that prints something else is not 'on screen'", () => {
+  assert.throws(
+    () => assertDecodeShows(["Chunk 1 of 1", "  something unrelated"], payouts),
+    /lacks/,
+  );
+  assert.throws(() => assertDecodeShows([], payouts), /lacks/);
+});
+
+test("short ids and round trips are what the commands and the wire use", () => {
+  assert.equal(shortId("0123456789abcdef"), "0123456789ab");
+  const v = { a: [1, { b: "x" }] };
+  const copy = roundTrip(v);
+  assert.deepEqual(copy, v);
+  assert.notEqual(copy, v);
+});
+
+test("an error that is a bug in code says where it came from, a plain error does not", () => {
+  const bug = (() => {
+    try {
+      return Object.keys(undefined as unknown as object);
+    } catch (e) {
+      return e;
+    }
+  })();
+  const said = describeError(bug);
+  assert.match(said, /^Cannot convert undefined or null to object \(at /);
+  assert.equal(describeError(new Error("the pool refused it")), "the pool refused it");
+  assert.equal(describeError("plain"), "plain");
 });

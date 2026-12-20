@@ -12,6 +12,7 @@ import { describeRecipient } from "../accounts/payout.js";
 import { fromUtf8 } from "../bytes.js";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
+import { ArchivedEntryError } from "../rent/archived.js";
 import { address as addressVal } from "../scval.js";
 import { assetKey, type PayeeAsset, type PayeeLine } from "./list.js";
 
@@ -153,7 +154,9 @@ export async function readContractDecimals(
       scValToNative(await readContract(server, network, source, token, "decimals", [])),
     );
     return Number.isInteger(d) && d >= 0 && d <= 38 ? d : undefined;
-  } catch {
+  } catch (e) {
+    // A token whose entries are archived is not one that does not answer: it needs a restore first.
+    if (e instanceof ArchivedEntryError) throw e;
     return undefined;
   }
 }
@@ -207,8 +210,10 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
             tokenAssets.set(c, { kind: "issued", code, issuer });
           }
         }
-      } catch {
+      } catch (e) {
         // A token that will not name itself is treated as an opaque token: only the enforcing simulation decides.
+        // One whose entries are archived is a different case: it names itself once restored.
+        if (e instanceof ArchivedEntryError) throw e;
       }
     }
   }

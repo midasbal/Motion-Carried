@@ -5,6 +5,7 @@ import {
   type ChainBalance,
   type CoverageGap,
   foldToFit,
+  horizonTip,
   type JsonGet,
   type JsonRpc,
   movementFromJson,
@@ -13,6 +14,7 @@ import {
   type Opening,
   readClassicBalances,
   readSmartBalances,
+  readTokenDecimals,
   type Statement,
   scanClassicAccount,
   scanTreasuryEvents,
@@ -22,6 +24,7 @@ import {
   type BooksStore,
   type CrossCheck,
   MAX_MOVEMENTS_PER_BOOK,
+  SOFT_MOVEMENTS_PER_BOOK,
 } from "./types.js";
 
 /** What a sync needs from the network: Horizon, the Soroban RPC, and an optional second RPC to compare with. */
@@ -73,28 +76,19 @@ export async function syncBook(
       if (state.cursors.effects === undefined && scan.startsAtCreation !== undefined) {
         startsAtCreation = scan.startsAtCreation;
       }
-      const room = Math.max(0, MAX_MOVEMENTS_PER_BOOK - state.movements);
       const fitted = foldToFit(scan.movements, {
-        room,
-        scanFrom: `${state.cursors.effects ?? ""}|${state.cursors.transactions ?? ""}`,
+        ...roomOf(state),
         ...(env.dustAt ? { dustAt: env.dustAt } : {}),
       });
-      const gaps: CoverageGap[] = [...scan.gaps];
-      if (fitted.droppedFrom !== undefined) {
-        gaps.push({
-          from: fitted.droppedFrom,
-          to: scan.throughLedger,
-          reason: `this treasury has more than ${MAX_MOVEMENTS_PER_BOOK} movements; the rest are not kept`,
-        });
-      }
+      const full = fullBook(fitted, scan.throughLedger);
       const next = await store.applySync(reg.network, reg.treasury, {
         basedOn: { throughLedger: state.throughLedger, fromLedger: reg.fromLedger },
         movements: fitted.movements.map(movementToJson),
         throughLedger: scan.throughLedger,
         cursors: scan.cursors,
-        gaps,
+        gaps: [...scan.gaps, ...full.gaps],
         authority: scan.authority,
-        unknownEffects: scan.unknownEffects,
+        unknownEffects: [...scan.unknownEffects, ...full.notes],
         ...(startsAtCreation === undefined ? {} : { startsAtCreation }),
         now,
       });
@@ -121,32 +115,26 @@ export async function syncBook(
       }
       return true;
     });
-    const room = Math.max(0, MAX_MOVEMENTS_PER_BOOK - state.movements);
+    const decimals = await decimalsOf(env.rpc, env.network.passphrase, real);
     const fitted = foldToFit(real, {
-      room,
-      scanFrom: from,
+      ...roomOf(state),
+      decimals,
       ...(env.dustAt ? { dustAt: env.dustAt } : {}),
     });
-    const gaps = [...scan.gaps];
-    if (fitted.droppedFrom !== undefined) {
-      gaps.push({
-        from: fitted.droppedFrom,
-        to: scan.throughLedger,
-        reason: `this treasury has more than ${MAX_MOVEMENTS_PER_BOOK} movements; the rest are not kept`,
-      });
-    }
+    const full = fullBook(fitted, scan.throughLedger);
     const next = await store.applySync(reg.network, reg.treasury, {
       basedOn: { throughLedger: state.throughLedger, fromLedger: reg.fromLedger },
       movements: fitted.movements.map(movementToJson),
       throughLedger: scan.throughLedger,
-      gaps,
-      ...(ignored > 0
-        ? {
-            unknownEffects: [
+      gaps: [...scan.gaps, ...full.gaps],
+      unknownEffects: [
+        ...full.notes,
+        ...(ignored > 0
+          ? [
               `ignored: ${ignored} transfer${ignored === 1 ? "" : "s"} of token contracts that are not proved (only ${MAX_UNVERIFIED_TOKENS} are kept per read)`,
-            ],
-          }
-        : {}),
+            ]
+          : []),
+      ],
       now,
     });
     return await crossCheckSecondRpc(env, store, next, fitted.movements.length > 0);
@@ -157,6 +145,95 @@ export async function syncBook(
       error: e instanceof Error ? e.message : String(e),
       now,
     });
+  }
+}
+
+/** What a read may add: rows in all, and rows incoming transfers may take before they are all folded. */
+const roomOf = (state: BookState): { room: number; noiseRoom: number } => ({
+  room: Math.max(0, MAX_MOVEMENTS_PER_BOOK - state.movements),
+  noiseRoom: Math.max(0, SOFT_MOVEMENTS_PER_BOOK - state.movements),
+});
+
+/** The gap and the note a read leaves when the book was too full to keep all of it: from where, and how much. */
+function fullBook(
+  fitted: ReturnType<typeof foldToFit>,
+  through: number,
+): { gaps: CoverageGap[]; notes: string[] } {
+  if (fitted.droppedFrom === undefined) return { gaps: [], notes: [] };
+  return {
+    gaps: [
+      {
+        from: fitted.droppedFrom,
+        to: through,
+        reason: `this treasury has more than ${MAX_MOVEMENTS_PER_BOOK} movements; the rest are not kept`,
+      },
+    ],
+    notes: [
+      `ignored: ${fitted.dropped} movement${fitted.dropped === 1 ? "" : "s"} from ledger ${fitted.droppedFrom} on, because this treasury's book is full`,
+    ],
+  };
+}
+
+/** The decimals of the verified token contracts in a read (others have seven), so dust is judged by the token's own scale. */
+async function decimalsOf(
+  rpc: NonNullable<BooksEnv["rpc"]>,
+  passphrase: string,
+  movements: readonly { asset: string }[],
+): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const asset of new Set(movements.map((m) => m.asset))) {
+    if (!asset.startsWith("contract:")) continue;
+    const d = await readTokenDecimals(rpc, passphrase, asset.slice(9));
+    if (d !== undefined) out[asset] = d;
+  }
+  return out;
+}
+
+export interface CatchUp {
+  readonly state: BookState;
+  /** The book is at the ledger the chain had when the last read began. */
+  readonly reachedEnd: boolean;
+  /** The ledger the chain had when the last read began. */
+  readonly chainLedger: number;
+}
+
+/**
+ * Read one book to the end of what the chain holds, one budgeted read after another, for at most
+ * `seconds`. A read that fails or stops moving ends it: the state says why (`lastError`), and
+ * `reachedEnd` is false whenever the books are not yet at the chain's ledger. Nothing is claimed
+ * about a book that did not get there.
+ */
+export async function syncUntilCaughtUp(
+  env: BooksEnv,
+  store: BooksStore,
+  start: BookState,
+  opts: { readonly seconds: number; readonly progress?: (state: BookState, chain: number) => void },
+): Promise<CatchUp> {
+  const until = Date.now() + opts.seconds * 1000;
+  const slice = env.budget ?? DEFAULT_BUDGET;
+  let state = start;
+  for (;;) {
+    const chainLedger =
+      state.registration.kind === "classic"
+        ? (await horizonTip(env.horizon)).latest
+        : ((await env.rpc?.call<{ latestLedger: number }>("getHealth"))?.latestLedger ?? 0);
+    const before = JSON.stringify([state.throughLedger, state.cursors]);
+    const left = (until - Date.now()) / 1000;
+    state = await syncBook(
+      {
+        ...env,
+        budget: { pages: slice.pages, seconds: Math.max(1, Math.min(slice.seconds, left)) },
+      },
+      store,
+      state,
+    );
+    if (state.lastError !== undefined) return { state, reachedEnd: false, chainLedger };
+    opts.progress?.(state, chainLedger);
+    if (state.throughLedger >= chainLedger) return { state, reachedEnd: true, chainLedger };
+    // Out of time, or a read that moved nothing: the book is not there, and the state says how far it is.
+    if (Date.now() >= until || JSON.stringify([state.throughLedger, state.cursors]) === before) {
+      return { state, reachedEnd: false, chainLedger };
+    }
   }
 }
 
@@ -409,7 +486,12 @@ export async function bookStatement(
       opts.checkpoint ??
       (needsCheckpoint
         ? { ledger: startLedger, balances: {}, kind: "unknown" }
-        : { ledger: startLedger, balances: {}, kind: "creation" }),
+        : {
+            ledger: startLedger,
+            balances: {},
+            kind: "creation",
+            ...(reg.creationTx ? { creationTx: reg.creationTx } : {}),
+          }),
     coverage: {
       fromLedger: reg.kind === "classic" ? 1 : reg.fromLedger,
       throughLedger: state.throughLedger,

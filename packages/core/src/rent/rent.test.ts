@@ -443,7 +443,11 @@ const ctx = {
 test("the verdict is healthy, needs extending by a date, or archived and needs restoring, the worst one first", () => {
   assert.equal(
     verdictOf([entry("live", 100), entry("live", 120.5)], ctx).line,
-    "healthy: every entry has at least 100 days left (earliest ends 2027-03-29)",
+    "healthy for the 2 entries listed: every one has at least 100 days left (earliest ends 2027-03-29)",
+  );
+  assert.equal(
+    verdictOf([entry("live", 100)], ctx).line,
+    "healthy for the 1 entry listed: it has at least 100 days left (earliest ends 2027-03-29)",
   );
   assert.equal(
     verdictOf([entry("live", 100), entry("expiring", 7), entry("expiring", 20)], ctx).line,
@@ -565,7 +569,7 @@ test("sponsorship moves the minimum, and a balance near or below it is a warning
   assert.match(under.verdict.line, /^below its reserve/);
 });
 
-// ------------------------------------------------------------------ E13: the archived entry is named
+// ------------------------------------------------------------------ the archived entry is named
 
 const archivedKey = codeKey(THRESHOLD_CODE);
 const preamble = (): { minResourceFee: string; transactionData: SorobanDataBuilder } => ({

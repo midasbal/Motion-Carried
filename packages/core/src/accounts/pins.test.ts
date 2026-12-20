@@ -104,7 +104,7 @@ test("a pinned contract passes only with its pinned code, and unreadable or unre
   );
 });
 
-test("a treasury is never deployed on a policy or verifier that is not the pinned code (M25)", async () => {
+test("a treasury is never deployed on a policy or verifier that is not the pinned code", async () => {
   const payer = Keypair.random();
   const signers = [ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 5))];
   const policies = [{ policy: C.thresholdPolicy, params: thresholdParams(1) }];
@@ -135,7 +135,7 @@ test("a treasury is never deployed on a policy or verifier that is not the pinne
   ]);
 });
 
-test("setup refuses before deploying when the batch contract is not the pinned build (M25)", async () => {
+test("setup refuses before deploying when the batch contract is not the pinned build", async () => {
   const server = { getLatestLedger: async () => ({ sequence: 1 }) } as unknown as rpc.Server;
   await assert.rejects(
     setupSafeTreasury(server, TESTNET, {
@@ -152,7 +152,7 @@ test("setup refuses before deploying when the batch contract is not the pinned b
   );
 });
 
-test("batch contracts are found among the rules' scopes by their code (M26)", async () => {
+test("batch contracts are found among the rules' scopes by their code", async () => {
   const rule = (id: number, contract: string): RuleView => ({
     id,
     name: `r${id}`,
@@ -219,7 +219,7 @@ function ruleNode(weights: { signer: ReturnType<typeof ed25519Signer>; weight: n
   return server;
 }
 
-test("the rules reader keeps policy ids and reads a weighted policy's threshold and weights from the chain (M23, M26)", async () => {
+test("the rules reader keeps policy ids and reads a weighted policy's threshold and weights from the chain", async () => {
   const keys = [1, 2, 3].map((n) => ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, n)));
   const server = ruleNode([
     { signer: keys[0] as never, weight: 2 },
@@ -251,7 +251,7 @@ test("the rules reader keeps policy ids and reads a weighted policy's threshold 
   );
 });
 
-test("a read whose data has been archived says so instead of looking empty or failing without a reason (E13)", async () => {
+test("a read whose data has been archived says so instead of looking empty or failing without a reason", async () => {
   const server = {
     getAccount: async () => ({
       accountId: () => Keypair.random().publicKey(),

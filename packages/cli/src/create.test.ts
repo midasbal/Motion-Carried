@@ -7,6 +7,7 @@ import { buildCreatePlan, SetupFailed, TESTNET_CONTRACTS } from "@motion-carried
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { parseArgs } from "./args.js";
 import { recoveryText, treasuryCreateSmart } from "./commands/create.js";
+import { makeContext } from "./context.js";
 import {
   CREATE_EXAMPLE,
   CREATE_OPTIONS,
@@ -163,6 +164,7 @@ test("what is missing: signers, the paying key, and a limit unless --no-limit", 
     memberKeys: [],
     tokens: [],
     batch: false,
+    noExtend: false,
   };
   assert.equal(missingInputs(empty).length, 3);
   assert.equal(
@@ -341,3 +343,64 @@ test("recovery text names the account, rule 0, and the exact commands", () => {
 function buildCreatePlanOf(input: Parameters<typeof buildCreatePlan>[0]) {
   return buildCreatePlan(input);
 }
+
+test("the rent horizon is a flag or a file field, and --no-extend turns the last step off", async () => {
+  assert.equal(parse(["--signer", "a"]).extendDays, undefined);
+  assert.equal(parse(["--signer", "a"]).noExtend, false);
+  assert.equal(parse(["--days", "30"]).extendDays, 30);
+  assert.equal(parse(["--no-extend"]).noExtend, true);
+  await workspace(async (dir) => {
+    const file = join(dir, "treasury.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ days: 45, "no-extend": false, signer: ["a"], limit: "1" }),
+    );
+    assert.equal(parse(["--file", file]).extendDays, 45);
+    assert.equal(parse(["--file", file, "--days", "10"]).extendDays, 10, "a flag wins");
+    writeFileSync(file, JSON.stringify({ "no-extend": true, signer: ["a"], limit: "1" }));
+    assert.equal(parse(["--file", file]).noExtend, true);
+  });
+});
+
+test("a horizon past what the network allows is refused with the maximum named, before anything is made", async () => {
+  await workspace(async (_dir, keys) => {
+    await keystore(keys, ["alice", "bob", "deployer"]);
+    const settings = {
+      key: {},
+      val: {
+        type: "configSetting",
+        configSetting: {
+          type: "configSettingStateArchival",
+          stateArchivalSettings: {
+            maxEntryTtl: 3_110_400,
+            minTemporaryTtl: 720,
+            minPersistentTtl: 120_960,
+          },
+        },
+      },
+    };
+    const server = {
+      getLedgerEntries: async () => ({ latestLedger: 1, entries: [settings] }),
+    } as never;
+    const a = fakeIo();
+    const ctx = makeContext({}, a.io, {}, { rpc: () => server });
+    const args = parseArgs(
+      [
+        "--keys-dir",
+        keys,
+        "--key",
+        "deployer",
+        "--signer",
+        "alice",
+        "--signer",
+        "bob",
+        "--limit",
+        "10",
+        "--days",
+        "400",
+      ],
+      { ...CREATE_OPTIONS, ...treasuryCreateSmart.options },
+    );
+    await assert.rejects(treasuryCreateSmart.run(args, ctx), /179 days.*Nothing was created\./s);
+  });
+});

@@ -39,6 +39,7 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
+import { submitClassic } from "./submit.js";
 import {
   ed25519Approver,
   explorer,
@@ -49,7 +50,6 @@ import {
   sendNative,
   server,
   setup,
-  submitClassic,
   XLM,
 } from "./support.js";
 

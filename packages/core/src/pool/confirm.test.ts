@@ -164,3 +164,94 @@ test("a wrapper that carries the entry but whose chunk asks for another call is 
   );
   assert.equal(out.state, "mismatch");
 });
+
+// ---------------------------------------------------------------- classic chunks
+
+const CLASSIC_HASH = "ab".repeat(32);
+const OUTER_HASH = "cd".repeat(32);
+const classicChunk = (): ChunkRecord => ({
+  index: 0,
+  signable: { txXdr: "AAAA", txHash: CLASSIC_HASH } as never,
+  state: "pending",
+});
+
+/** Horizon as far as confirmChunk uses it: one transaction by hash, or an error with a status. */
+const horizonFor = (answer: () => Promise<unknown>) =>
+  ({
+    transactions: () => ({ transaction: () => ({ call: answer }) }),
+  }) as never;
+
+test("a classic chunk is executed when its own transaction succeeded, and failed when it did not", async () => {
+  const ok = await confirmChunk(
+    {
+      horizon: horizonFor(async () => ({ hash: CLASSIC_HASH, successful: true, ledger_attr: 77 })),
+    },
+    TESTNET,
+    classicChunk(),
+    CLASSIC_HASH,
+  );
+  assert.deepEqual(ok, { state: "executed", ledger: 77 });
+  const failed = await confirmChunk(
+    { horizon: horizonFor(async () => ({ hash: CLASSIC_HASH, successful: false })) },
+    TESTNET,
+    classicChunk(),
+    CLASSIC_HASH,
+  );
+  assert.equal(failed.state, "failed");
+});
+
+test("a classic chunk sent inside a fee bump is found by the outer hash and matched by the inner one", async () => {
+  const out = await confirmChunk(
+    {
+      horizon: horizonFor(async () => ({
+        hash: OUTER_HASH,
+        successful: true,
+        ledger_attr: 90,
+        inner_transaction: { hash: CLASSIC_HASH },
+      })),
+    },
+    TESTNET,
+    classicChunk(),
+    OUTER_HASH,
+  );
+  assert.deepEqual(out, { state: "executed", ledger: 90 });
+});
+
+test("another transaction is not a classic chunk's execution, and an unknown hash is not seen yet", async () => {
+  const other = await confirmChunk(
+    { horizon: horizonFor(async () => ({ hash: OUTER_HASH, successful: true, ledger_attr: 5 })) },
+    TESTNET,
+    classicChunk(),
+    OUTER_HASH,
+  );
+  assert.equal(other.state, "mismatch");
+  const unknown = await confirmChunk(
+    {
+      horizon: horizonFor(async () => {
+        throw Object.assign(new Error("Not Found"), { response: { status: 404 } });
+      }),
+    },
+    TESTNET,
+    classicChunk(),
+    CLASSIC_HASH,
+  );
+  assert.deepEqual(unknown, { state: "pending" });
+  // Any other failure is the caller's to see, never a verdict on the transaction.
+  await assert.rejects(
+    confirmChunk(
+      {
+        horizon: horizonFor(async () => {
+          throw new Error("Horizon answered 503");
+        }),
+      },
+      TESTNET,
+      classicChunk(),
+      CLASSIC_HASH,
+    ),
+    /503/,
+  );
+  await assert.rejects(
+    confirmChunk({}, TESTNET, classicChunk(), CLASSIC_HASH),
+    /Horizon connection/,
+  );
+});

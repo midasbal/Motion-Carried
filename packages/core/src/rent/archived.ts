@@ -1,4 +1,4 @@
-import { Address, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, Networks, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
   BATCH_WASM_HASHES,
   lookupWasm,
@@ -7,7 +7,6 @@ import {
 } from "../accounts/registry.js";
 import { toHex } from "../bytes.js";
 import { ExecutionRefused } from "../refused.js";
-import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { EntryRef } from "./types.js";
 
 /**
@@ -72,6 +71,14 @@ export function storageHint(key: xdr.ScVal): string {
   }
 }
 
+/** The native asset's contract on each network the product reads. */
+const NATIVE_ASSET_CONTRACTS: ReadonlySet<string> = new Set([
+  Asset.native().contractId(Networks.TESTNET),
+  Asset.native().contractId(Networks.PUBLIC),
+]);
+
+export const NATIVE_ASSET_LABEL = "native asset contract (XLM)";
+
 /** A contract's name: the caller's own label, else its pinned name, else the native asset, else "contract". */
 export function labelOfContract(
   address: string,
@@ -80,7 +87,7 @@ export function labelOfContract(
   return (
     labels(address) ??
     pinnedContract(address)?.name ??
-    (address === TESTNET_CONTRACTS.nativeAsset ? "native asset contract (XLM)" : "contract")
+    (NATIVE_ASSET_CONTRACTS.has(address) ? NATIVE_ASSET_LABEL : "contract")
   );
 }
 

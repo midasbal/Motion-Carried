@@ -25,6 +25,10 @@ export interface RawCreate {
   readonly batch: boolean;
   readonly batchContract?: string;
   readonly key?: string;
+  /** Days the treasury's own entries are extended to at the end; absent means the default. */
+  readonly extendDays?: number;
+  /** True when the extension is skipped. */
+  readonly noExtend: boolean;
 }
 
 export const CREATE_OPTIONS = {
@@ -96,6 +100,15 @@ export const CREATE_OPTIONS = {
     value: "C...",
     help: "use this already deployed batch contract instead of deploying one (implies --batch)",
   },
+  days: {
+    type: "number",
+    value: "N",
+    help: "extend the treasury's own entries to N days from creation as the last step (default 90); a new account's instance lives only 7 days and its stored data 30",
+  },
+  "no-extend": {
+    type: "boolean",
+    help: "do not extend the treasury's rent at the end (carried extend does it later; a new treasury lapses within a week otherwise)",
+  },
   "no-register": {
     type: "boolean",
     help: "do not ask the pool to keep this treasury's books from its creation (register later with carried treasury register)",
@@ -126,6 +139,8 @@ const FILE_KEYS = new Set([
   "batch",
   "batch-contract",
   "key",
+  "days",
+  "no-extend",
   "tokens",
 ]);
 const TOKEN_KEYS = new Set(["token", "label", "limit", "no-limit", "period", "threshold"]);
@@ -225,6 +240,7 @@ export function parseCreateFile(content: string): Partial<RawCreate> {
   const batchContract = text(o["batch-contract"], "batch-contract");
   const name = text(o.name, "name");
   const key = text(o.key, "key");
+  const extendDays = count(o.days, "days");
   const governanceThreshold = count(o["governance-threshold"], "governance-threshold");
   const payoutThreshold = count(o["payout-threshold"], "payout-threshold");
   return {
@@ -251,6 +267,8 @@ export function parseCreateFile(content: string): Partial<RawCreate> {
     batch: flag(o.batch, "batch"),
     ...(batchContract !== undefined ? { batchContract } : {}),
     ...(key !== undefined ? { key } : {}),
+    ...(extendDays !== undefined ? { extendDays } : {}),
+    noExtend: flag(o["no-extend"], "no-extend"),
   };
 }
 
@@ -298,6 +316,7 @@ export function rawCreateOf(args: Parsed): RawCreate {
     (o["governance-threshold"] as number | undefined) ?? file.governanceThreshold;
   const payoutThreshold = (o["payout-threshold"] as number | undefined) ?? file.payoutThreshold;
   const batchContract = (o["batch-contract"] as string | undefined) ?? file.batchContract;
+  const extendDays = (o.days as number | undefined) ?? file.extendDays;
   return {
     ...(name !== undefined ? { name } : {}),
     signers: strings(o.signer) ?? file.signers ?? [],
@@ -309,6 +328,8 @@ export function rawCreateOf(args: Parsed): RawCreate {
     batch: o.batch === true || file.batch === true || batchContract !== undefined,
     ...(batchContract !== undefined ? { batchContract } : {}),
     ...(key !== undefined ? { key } : {}),
+    ...(extendDays !== undefined ? { extendDays } : {}),
+    noExtend: o["no-extend"] === true || file.noExtend === true,
   };
 }
 

@@ -2,6 +2,7 @@ import { sha256 } from "../accounts/digest.js";
 import { toHex, utf8 } from "../bytes.js";
 import { type ProposalBundle, parseBundle } from "../pool/bundle.js";
 import { canonicalJson } from "../proposals/canonical.js";
+import { verifyCreation } from "./creation.js";
 import {
   type AuthorityEvent,
   type AuthoritySigner,
@@ -14,6 +15,7 @@ import {
 import {
   type JsonGet,
   type JsonRpc,
+  NotFound,
   readClassicBalances,
   readSmartBalances,
   scanClassicAccount,
@@ -35,8 +37,9 @@ export const AUDIT_FORMAT = "motion-carried-audit";
 export const AUDIT_LIMITS: readonly string[] = [
   "A pack is a record made at one moment. It shows the chain's balances at the ledger named in it, not at any later or earlier one.",
   "Approvers are read from the transactions: who signed, not who the person is, and not why.",
-  "A proposal's label and number come from the pool that held it and are not on the chain.",
-  "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements are checked against the arithmetic and the signed proposals only.",
+  "A proposal's number comes from the pool that held it and is not on the chain; its content and approvals are signed and are checked.",
+  "An opening that was stated, not shown from the treasury's creation, is not checked: only what happened after it is.",
+  "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements, and the creation transaction of an older smart treasury, are checked against the arithmetic and the signed proposals only.",
   "A token that reports false balances or false events is not caught by a balance proof; only the Stellar Asset Contract assets are identified by their own contract.",
 ];
 
@@ -148,11 +151,6 @@ export function parseAuditPack(text: string): AuditPack {
   return raw as unknown as AuditPack;
 }
 
-export interface ProposalIndex {
-  /** Proposals by transaction hash. */
-  readonly byTx: ReadonlyMap<string, ProposalLink & { readonly bundle?: ProposalBundle }>;
-}
-
 /**
  * Put approvers and proposal links on the statement's lines, by transaction hash. An outgoing
  * movement with no proposal found says only that: no proposal was found in the pool that was asked.
@@ -240,6 +238,8 @@ interface Fresh {
   /** The first ledger the read covers (older movements cannot be compared). */
   readonly from: number;
   readonly authority: readonly AuthorityEvent[];
+  /** A classic account's first effect is its own creation. */
+  readonly startsAtCreation: boolean;
 }
 
 function checkDigest(pack: AuditPack, add: Add): void {
@@ -336,6 +336,7 @@ async function readFresh(st: Statement, deps: AuditDeps): Promise<Fresh | undefi
       through: scan.throughLedger,
       from: 0,
       authority: scan.authority,
+      startsAtCreation: scan.startsAtCreation === true,
     };
   }
   if (!deps.rpc) return undefined;
@@ -350,7 +351,112 @@ async function readFresh(st: Statement, deps: AuditDeps): Promise<Fresh | undefi
     through: scan.throughLedger,
     from: scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : st.coverage.fromLedger,
     authority: [],
+    startsAtCreation: false,
   };
+}
+
+/**
+ * The opening is what every later number rests on, so it is checked on its own. An opening at
+ * creation must be shown from the chain: a classic account's history has to begin with its
+ * creation, and a smart treasury's creation transaction (named in the pack) is read again and must
+ * be the deployment of this treasury, closed one ledger after the opening. A stated opening, or one
+ * whose creation the network no longer shows, cannot be checked, and is said so.
+ */
+async function checkOpening(
+  st: Statement,
+  fresh: Fresh | undefined,
+  deps: AuditDeps,
+  add: Add,
+): Promise<void> {
+  const o = st.opening;
+  if (o.kind === "unknown") {
+    add(
+      "opening",
+      "cannot-check",
+      "The pack's opening balance is not known: the treasury's creation was not shown, so nothing in it is proved from the beginning.",
+    );
+    return;
+  }
+  if (o.kind === "stated") {
+    add(
+      "opening",
+      "cannot-check",
+      `The opening balances were stated, not shown from the chain (at the end of ledger ${o.ledger}). Nothing before that ledger is checked; what came after it is.`,
+    );
+    return;
+  }
+  const empty = Object.keys(o.balances).length === 0;
+  if (st.kind === "classic") {
+    if (o.ledger !== 0 || !empty || st.coverage.fromLedger !== 1) {
+      add(
+        "opening",
+        "failed",
+        `The pack says the account opens at zero at its creation, but its opening is at ledger ${o.ledger}${empty ? "" : " with balances"} and its coverage starts at ledger ${st.coverage.fromLedger}. A classic account's history starts at ledger 1 with nothing in it.`,
+      );
+    } else if (!fresh) {
+      add("opening", "cannot-check", "The account's first effect could not be read.");
+    } else if (fresh.startsAtCreation) {
+      add(
+        "opening",
+        "holds",
+        "The account's first effect on the chain is its own creation, and the pack opens at zero there.",
+      );
+    } else {
+      add(
+        "opening",
+        "cannot-check",
+        "Horizon no longer shows the beginning of this account's history, so the opening at its creation cannot be checked.",
+      );
+    }
+    return;
+  }
+  if (!o.creationTx) {
+    add(
+      "opening",
+      "cannot-check",
+      "The pack says the treasury opens at zero at its creation but names no creation transaction, so the opening was not shown.",
+    );
+    return;
+  }
+  if (!deps.rpc) {
+    add(
+      "opening",
+      "cannot-check",
+      "No Soroban RPC was given, so the creation transaction could not be read again.",
+    );
+    return;
+  }
+  const created = await verifyCreation(
+    { network: { passphrase: deps.passphrase }, horizon: deps.horizon, rpc: deps.rpc },
+    "smart",
+    st.treasury,
+    o.creationTx,
+  );
+  if (!created.ok) {
+    add(
+      "opening",
+      created.notShown ? "cannot-check" : "failed",
+      created.notShown
+        ? `The network no longer shows the creation transaction (${o.creationTx.slice(0, 12)}...): a public RPC keeps about seven days. The opening at creation cannot be checked.`
+        : `The creation transaction named in the pack does not create this treasury: ${created.message}`,
+    );
+  } else if (
+    o.ledger !== created.ledger - 1 ||
+    !empty ||
+    st.coverage.fromLedger !== created.ledger
+  ) {
+    add(
+      "opening",
+      "failed",
+      `The treasury was created in ledger ${created.ledger}, so it opens at zero at the end of ledger ${created.ledger - 1} and its movements start at ledger ${created.ledger}. The pack opens at ledger ${o.ledger}${empty ? "" : " with balances"} and starts at ledger ${st.coverage.fromLedger}.`,
+    );
+  } else {
+    add(
+      "opening",
+      "holds",
+      `The creation transaction was read again from the chain: it created this treasury in ledger ${created.ledger}, and the pack opens at zero just before it.`,
+    );
+  }
 }
 
 /** The pack's movements are exactly the chain's, for the part of the history the chain still shows. */
@@ -368,6 +474,14 @@ function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): vo
   );
   const checkable = [...inPack.values()].filter((m) => m.ledger >= fresh.from);
   const older = inPackList.length - checkable.length;
+  if (fresh.from > asOf) {
+    add(
+      "movements",
+      "cannot-check",
+      `The RPC keeps ledgers from ${fresh.from}, and the pack was made at ledger ${asOf}: none of its movements can be read again.`,
+    );
+    return;
+  }
   const absent = checkable.filter((m) => !onChain.has(key(m)));
   const extra = [...onChain.values()].filter((m) => !inPack.has(key(m)));
   if (absent.length === 0 && extra.length === 0) {
@@ -400,6 +514,14 @@ async function checkBalanceNow(
   deps: AuditDeps,
   add: Add,
 ): Promise<void> {
+  if (fresh.from > asOf + 1) {
+    add(
+      "balance-now",
+      "cannot-check",
+      `The RPC keeps ledgers from ${fresh.from} and the pack was made at ledger ${asOf}: what moved in ledgers ${asOf + 1} to ${fresh.from - 1} cannot be seen, so the balance now cannot be compared with the pack's.`,
+    );
+    return;
+  }
   const closing = new Map(st.assets.map((a) => [a.asset, BigInt(a.closing)]));
   const delta = sumMap(fresh.movements.filter((m) => m.ledger > asOf));
   const assets = [...new Set([...closing.keys(), ...delta.keys()])];
@@ -440,20 +562,48 @@ async function checkBalanceNow(
   );
 }
 
-/** The approvers are recovered again from the transactions and compared. */
-async function checkProvenance(
+const outgoing = (l: StatementLine): boolean =>
+  BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee";
+
+/** The approvers a line shows, as one comparable text: who, how they were recognised, with what weight. */
+const approversText = (xs: readonly ApproverSummary[] | undefined): string =>
+  canonicalJson(
+    [...(xs ?? [])]
+      .map((x) => ({ signer: x.signer, kind: x.kind, weight: x.weight ?? null }))
+      .sort((a, b) => (a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0)),
+  );
+
+/**
+ * Who approved each outgoing payment. Every outgoing transaction of the statement needs an
+ * approver record in the pack; each record is recovered again from the transaction on the chain,
+ * and the approvers shown on each line must be the ones in its record. A transaction with no record
+ * is said so, never counted as checked.
+ */
+async function checkApprovers(
   pack: AuditPack,
   fresh: Fresh,
   deps: AuditDeps,
   add: Add,
 ): Promise<void> {
   const st = pack.statement;
-  if (pack.provenance.length === 0) {
-    add("provenance", "cannot-check", "The pack names no approvers.");
+  const lines = st.assets.flatMap((a) => a.lines).filter(outgoing);
+  const hashes = [...new Set(lines.map((l) => l.movement.txHash))];
+  if (hashes.length === 0 && pack.provenance.length === 0) {
+    add(
+      "no-outgoing",
+      "holds",
+      "The statement has no outgoing transactions, so there are no approvers to check.",
+    );
     return;
   }
-  let failed = 0;
-  let checked = 0;
+  const record = new Map(pack.provenance.map((p) => [p.txHash, p]));
+  const names = (xs: readonly { signer: string }[]): string =>
+    xs
+      .map((x) => x.signer)
+      .sort()
+      .join(",");
+  let changed = 0;
+  let recovered = 0;
   for (const p of pack.provenance) {
     try {
       const tx = await deps.horizon.get<{ envelope_xdr: string; paging_token: string }>(
@@ -468,44 +618,137 @@ async function checkProvenance(
               p.txHash,
               signersAtTx(st.treasury, fresh.authority, tx.paging_token),
             );
-      checked += 1;
-      const names = (xs: readonly { signer: string }[]): string =>
-        xs
-          .map((x) => x.signer)
-          .sort()
-          .join(",");
-      if (names(again.approvers) !== names(p.approvers)) failed += 1;
+      recovered += 1;
+      if (names(again.approvers) !== names(p.approvers)) changed += 1;
     } catch {
-      // A transaction Horizon cannot return is counted as not checked below.
+      // A transaction that cannot be read is counted as not read again, below.
     }
   }
-  if (failed > 0) {
+  const unrecorded = hashes.filter((h) => !record.has(h));
+  // A line must show the approvers of its own record; with no record it can show none.
+  // Every line counts, fees and incoming ones too: any approver shown must come from the record.
+  const shownWrong = new Set(
+    st.assets
+      .flatMap((a) => a.lines)
+      .filter(
+        (l) =>
+          approversText(l.approvers) !== approversText(record.get(l.movement.txHash)?.approvers),
+      )
+      .map((l) => l.movement.txHash),
+  );
+  if (changed > 0 || shownWrong.size > 0) {
+    const parts: string[] = [];
+    if (changed > 0) {
+      parts.push(
+        `${changed} of ${pack.provenance.length} recorded transactions have different approvers on the chain than in the pack`,
+      );
+    }
+    if (shownWrong.size > 0) {
+      parts.push(
+        `${shownWrong.size} transaction${shownWrong.size === 1 ? "" : "s"} show approvers on the statement that are not the ones in the pack's own record`,
+      );
+    }
+    add("approvers", "failed", `${parts.join("; ")}.`);
+    return;
+  }
+  if (unrecorded.length > 0) {
     add(
-      "provenance",
-      "failed",
-      `${failed} of ${checked} transactions have different approvers on the chain than in the pack.`,
+      "approvers",
+      "cannot-check",
+      `${unrecorded.length} outgoing transaction${unrecorded.length === 1 ? " has" : "s have"} no approver record in the pack, so who approved ${unrecorded.length === 1 ? "it" : "them"} cannot be checked.`,
     );
-  } else if (checked === pack.provenance.length) {
+    return;
+  }
+  if (recovered < pack.provenance.length) {
     add(
-      "provenance",
-      "holds",
-      `The approvers of ${checked} transaction${checked === 1 ? "" : "s"} were recovered again from the chain and match.`,
+      "approvers",
+      "cannot-check",
+      `${recovered} of ${pack.provenance.length} recorded transactions could be read again.`,
+    );
+    return;
+  }
+  add(
+    "approvers",
+    "holds",
+    `The approvers of ${recovered} transaction${recovered === 1 ? "" : "s"} were recovered again from the chain, match the pack's record, and are the ones shown on the statement.`,
+  );
+}
+
+/**
+ * Every line that names a proposal names one that is in the pack, for this treasury, and that
+ * proposal's executed transaction is the line's own transaction (for a classic treasury, or the
+ * transaction a fee bump wrapped).
+ */
+async function checkLinks(pack: AuditPack, deps: AuditDeps, add: Add): Promise<void> {
+  const st = pack.statement;
+  const linked = st.assets.flatMap((a) => a.lines).filter((l) => l.proposal);
+  if (linked.length === 0) return;
+  const bundles = new Map(pack.proposals.map((b) => [b.proposal.id, b.proposal]));
+  const hashesOf = (id: string): Set<string> =>
+    new Set((bundles.get(id)?.chunks ?? []).flatMap((c) => (c.txHash ? [c.txHash] : [])));
+  let wrong = 0;
+  let unread = 0;
+  for (const l of linked) {
+    const id = l.proposal?.id ?? "";
+    const p = bundles.get(id);
+    if (!p || p.treasury !== st.treasury || p.network !== st.network) {
+      wrong += 1;
+      continue;
+    }
+    const hashes = hashesOf(id);
+    if (hashes.has(l.movement.txHash)) continue;
+    if (st.kind !== "classic") {
+      wrong += 1;
+      continue;
+    }
+    // A classic payout sent inside a fee bump is on the chain under the wrapper's hash.
+    try {
+      const tx = await deps.horizon.get<{ inner_transaction?: { hash?: string } }>(
+        `/transactions/${l.movement.txHash}`,
+      );
+      if (!tx.inner_transaction?.hash || !hashes.has(tx.inner_transaction.hash)) wrong += 1;
+    } catch (e) {
+      if (e instanceof NotFound) wrong += 1;
+      else unread += 1;
+    }
+  }
+  if (wrong > 0) {
+    add(
+      "links",
+      "failed",
+      `${wrong} line${wrong === 1 ? "" : "s"} name${wrong === 1 ? "s" : ""} a proposal that is not in the pack, is for another treasury, or did not execute that transaction.`,
+    );
+  } else if (unread > 0) {
+    add(
+      "links",
+      "cannot-check",
+      `${unread} line${unread === 1 ? "" : "s"} could not be matched to a proposal's transaction: the transaction could not be read.`,
     );
   } else {
     add(
-      "provenance",
-      "cannot-check",
-      `${checked} of ${pack.provenance.length} transactions could be read again.`,
+      "links",
+      "holds",
+      `${linked.length} payment${linked.length === 1 ? "" : "s"} link to a proposal in the pack whose executed transaction is that payment.`,
     );
   }
 }
 
+/** Checks that need the chain and say something about it when they hold. */
+const CHAIN_CHECKS: readonly string[] = [
+  "opening",
+  "movements",
+  "balance-now",
+  "approvers",
+  "links",
+];
+
 /**
  * Check a pack against the chain and say, check by check, what still holds and what can no longer
  * be checked. Nothing here trusts the pack's own proof text: the arithmetic is redone, the
- * statement is built again from the pack's own data, the movements are read again, the approvers
- * are recovered again from the transactions, and the balance is read now and shown to follow from
- * the pack's closing balance and what happened since.
+ * statement is built again from the pack's own data, the opening is shown from the creation, the
+ * movements are read again, the approvers are recovered again from the transactions and compared
+ * with every line, and the balance is read now and shown to follow from the pack's closing balance
+ * and what happened since.
  */
 export async function verifyAuditPack(
   pack: AuditPack,
@@ -523,6 +766,7 @@ export async function verifyAuditPack(
   const asOf = Math.max(0, ...st.assets.map((a) => a.proof.chain?.ledger ?? 0));
   try {
     const fresh = await readFresh(st, deps);
+    await checkOpening(st, fresh, deps, add);
     if (!fresh) {
       add(
         "movements",
@@ -532,8 +776,9 @@ export async function verifyAuditPack(
     } else {
       checkMovements(st, fresh, asOf, add);
       await checkBalanceNow(st, fresh, asOf, deps, add);
-      await checkProvenance(pack, fresh, deps, add);
+      await checkApprovers(pack, fresh, deps, add);
     }
+    await checkLinks(pack, deps, add);
   } catch (e) {
     add(
       "chain",
@@ -542,9 +787,27 @@ export async function verifyAuditPack(
     );
   }
   const checkedAgainstChain = checks.some(
-    (c) => c.status === "holds" && ["movements", "balance-now", "provenance"].includes(c.id),
+    (c) => c.status === "holds" && CHAIN_CHECKS.includes(c.id),
   );
   return { checks, ok: !checks.some((c) => c.status === "failed"), checkedAgainstChain };
+}
+
+/**
+ * One plain sentence for the end of a verification: what the result means. A pack with checks that
+ * could not be made is never described as simply fine, and one whose opening was not shown says
+ * that what came before the opening is not established.
+ */
+export function verificationSummary(v: AuditVerification): string {
+  if (!v.ok) return "Something failed: do not rely on this pack.";
+  const cannot = v.checks.filter((c) => c.status === "cannot-check");
+  if (!v.checkedAgainstChain) {
+    return "Nothing failed, but nothing could be compared with the chain, so this pack is neither confirmed nor refuted.";
+  }
+  if (cannot.length === 0) return "Nothing failed, and every check could be made.";
+  const opening = cannot.some((c) => c.id === "opening")
+    ? " The opening was not shown from the chain, so what happened before it is not established."
+    : "";
+  return `Nothing failed. ${cannot.length} check${cannot.length === 1 ? "" : "s"} could not be made (marked CANNOT CHECK) and ${cannot.length === 1 ? "is" : "are"} not covered by this verification.${opening}`;
 }
 
 /** Build the statement again from the pack's own data, and list every field that differs. */

@@ -1,7 +1,6 @@
-import { assertSigningAllowed } from "@motion-carried/core";
+import { fundFromFriendbot } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
-import type { Ctx } from "../context.js";
 import {
   describeKey,
   keysDirectory,
@@ -25,25 +24,6 @@ const store = {
   "passphrase-stdin": KEY_OPTIONS["passphrase-stdin"],
 } as const;
 
-/** Fund a testnet account from the faucet, retrying a few times: the faucet drops a request now and then. */
-async function fundFromFriendbot(ctx: Ctx, address: string): Promise<void> {
-  assertSigningAllowed(ctx.network);
-  const url = ctx.network.friendbotUrl;
-  if (!url) throw new UsageError("This network has no faucet.");
-  let last = "";
-  for (let i = 0; i < 4; i++) {
-    try {
-      const res = await fetch(`${url}/?addr=${encodeURIComponent(address)}`);
-      if (res.ok) return;
-      last = `HTTP ${res.status}`;
-    } catch (e) {
-      last = e instanceof Error ? e.message : String(e);
-    }
-    await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
-  }
-  throw new Error(`The test network's faucet did not fund ${address} (${last}).`);
-}
-
 export const keyNew: Command = {
   name: "key new",
   summary: "Make a new key, sealed with a passphrase, in the local keystore",
@@ -60,7 +40,7 @@ export const keyNew: Command = {
     const name = nameArg(args.positionals[0]);
     const kp = Keypair.random();
     const { publicKey } = await createStoredKey(name, kp, args.options, ctx.io, ctx.now());
-    if (args.options.fund) await fundFromFriendbot(ctx, publicKey);
+    if (args.options.fund) await fundFromFriendbot(ctx.network, publicKey);
     emit(
       ctx,
       `Created key "${name}": ${publicKey}${args.options.fund ? " (funded on the test network)" : ""}\nIt is stored in ${dirOf(args.options)}. Back that directory up; without the passphrase the key cannot be recovered.`,

@@ -1,5 +1,4 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addApprovalSession,
@@ -39,8 +38,11 @@ import {
   scValToNative,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
-import { carried, carriedOk, carriedTyped } from "./carried-driver.js";
+import { carried, carriedOk, carriedTyped, keystoreAs, LIVE_PASSPHRASE } from "./carried-driver.js";
 import { startPool, stopPools } from "./localpool.js";
+import { repoPath } from "./repo.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
 import {
   ed25519Approver,
   explorer,
@@ -51,27 +53,23 @@ import {
   server,
   setup,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
+import { requireTerminal } from "./tooling.js";
 
 /**
  * Payout composer and preflight, end to end through the real `carried` program: one payee list with
  * deliberately broken lines, refused line by line from what the chain says, then fixed and executed
  * on a classic and a smart treasury.
  */
-const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
-const scratch = mkdtempSync(join(tmpdir(), "carried-payouts-"));
-const keys = join(scratch, "keys");
-const payeesDir = join(scratch, "payees");
-const PASS = "live check passphrase";
-const pool = await startPool(scratch);
+const scratch = scratchDir("payouts");
+const keys = scratch.path("keys");
+const payeesDir = scratch.path("payees");
+const PASS = LIVE_PASSPHRASE;
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const book = ["--payees-dir", payeesDir];
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
+const as = keystoreAs(keys);
 const horizon = createHorizon(network);
 
 const signers: Record<string, Keypair> = {
@@ -179,7 +177,7 @@ await setup(
 );
 
 const csvOf = (rows: string[]): string => {
-  const file = join(scratch, `list-${Math.random().toString(36).slice(2, 8)}.csv`);
+  const file = scratch.path(`list-${Math.random().toString(36).slice(2, 8)}.csv`);
   writeFileSync(file, `address,amount,asset,memo\n${rows.join("\n")}\n`);
   return file;
 };
@@ -498,7 +496,7 @@ await step(
       tx.sign(k);
       return tx.toXDR();
     };
-    const dir = mkdtempSync(join(scratch, "wallet-"));
+    const dir = mkdtempSync(scratch.path("wallet-"));
     const files = {
       ben: join(dir, "ben.xdr"),
       cai: join(dir, "cai.xdr"),
@@ -594,7 +592,7 @@ await step(
       if (over.maxTime === "none") b.setTimeout(0);
       return b.build().toXDR();
     };
-    const dir = mkdtempSync(join(scratch, "lab-"));
+    const dir = mkdtempSync(scratch.path("lab-"));
     const put = (name: string, text: string): string => {
       const f = join(dir, name);
       writeFileSync(f, text);
@@ -873,7 +871,7 @@ await setup(
   "a test-only token that takes a fee on every transfer, and a smart treasury that holds it",
   async () => {
     const wasm = readFileSync(
-      join(repo, "contracts", "test-artifacts", "motion_carried_test_token_fee.wasm"),
+      repoPath("contracts", "test-artifacts", "motion_carried_test_token_fee.wasm"),
     );
     const up = await uploadWasm(server, network, funder, wasm);
     const dep = await deployContract(server, network, funder, up.wasmHash);
@@ -945,6 +943,7 @@ await step(
 await step(
   "reconciliation at execution: a token that took no fee when the proposal was drafted and announces one afterwards (as transfer events, which is what the event layer reads) is stopped before anything is sent",
   async () => {
+    requireTerminal();
     await invokeAsSource(server, network, funder, {
       contract: feeToken,
       function: "set_fee",
@@ -1114,7 +1113,7 @@ await setup(
   "a test-only token with 6 decimals (not 7), and a smart treasury that holds 5000 of it",
   async () => {
     const wasm = readFileSync(
-      join(repo, "contracts", "test-artifacts", "motion_carried_test_token_decimals.wasm"),
+      repoPath("contracts", "test-artifacts", "motion_carried_test_token_decimals.wasm"),
     );
     const up = await uploadWasm(server, network, funder, wasm);
     const dep = await deployContract(server, network, funder, up.wasmHash);
@@ -1258,4 +1257,5 @@ await step(
 );
 
 stopPools();
+scratch.remove();
 finish("Payout composer and preflight");

@@ -1,12 +1,33 @@
-import type { Horizon, rpc } from "@stellar/stellar-sdk";
+import { type Horizon, NotFoundError, type rpc } from "@stellar/stellar-sdk";
 import { type Headroom, readHeadroom, type UnitFormat } from "../accounts/headroom.js";
 import { contractsToCheck, readWasmHashes, type WasmHashes } from "../accounts/pins.js";
 import { hasLimit, type PolicyDirectory, readAccountRules } from "../accounts/rules.js";
-import { fetchContractWasmHash } from "../chain.js";
+import { ContractNotFound, fetchContractWasmHash } from "../chain.js";
 import { loadClassicAccount } from "../classic/account.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
 import type { NetworkConfig } from "../network.js";
+import { ArchivedEntryError } from "../rent/archived.js";
 import type { ClassicState, SmartState } from "./revalidate.js";
+
+/**
+ * The network has no such account or contract: a classic account nobody funded yet (or a mistyped
+ * address that is still a valid key), or a contract that was never deployed. Funding or fixing the
+ * address is the remedy, never trying again.
+ */
+export class AccountNotFound extends Error {
+  readonly address: string;
+  readonly kind: "classic" | "smart";
+  constructor(address: string, kind: "classic" | "smart") {
+    super(
+      kind === "classic"
+        ? "This account does not exist on the network yet. Fund it first."
+        : "No contract exists at this address on the network.",
+    );
+    this.name = "AccountNotFound";
+    this.address = address;
+    this.kind = kind;
+  }
+}
 
 /**
  * Read a smart treasury's current state: ledger, code hash, rules and the live headroom of every
@@ -24,11 +45,36 @@ export async function readSmartState(
     readonly horizon?: Horizon.Server;
   },
 ): Promise<SmartState> {
-  const [ledger, wasmHash, rules] = await Promise.all([
+  // A contract with no live instance is either absent or archived. The rules read says which: an
+  // archived one answers with the entries to restore, so that answer wins over "not found".
+  const wasm = fetchContractWasmHash(server, account).then(
+    (hash) => ({ hash }),
+    (error: unknown) => ({ error }),
+  );
+  const rulesRead = readAccountRules(server, network, directory, account, source).catch(
+    async (e: unknown) => {
+      const read = await wasm;
+      if (
+        !(e instanceof ArchivedEntryError) &&
+        "error" in read &&
+        read.error instanceof ContractNotFound
+      ) {
+        throw new AccountNotFound(account, "smart");
+      }
+      throw e;
+    },
+  );
+  const [ledger, found, rules] = await Promise.all([
     server.getLatestLedger().then((l) => l.sequence),
-    fetchContractWasmHash(server, account),
-    readAccountRules(server, network, directory, account, source),
+    wasm,
+    rulesRead,
   ]);
+  if ("error" in found) {
+    throw found.error instanceof ContractNotFound
+      ? new AccountNotFound(account, "smart")
+      : found.error;
+  }
+  const wasmHash = found.hash;
   const headroom: Record<number, Headroom> = {};
   for (const rule of rules) {
     if (!hasLimit(rule)) continue;
@@ -80,5 +126,15 @@ export async function readClassicState(
   account: string,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<ClassicState> {
-  return { now: nowSeconds, account: await loadClassicAccount(horizon, account) };
+  try {
+    return { now: nowSeconds, account: await loadClassicAccount(horizon, account) };
+  } catch (e) {
+    if (
+      e instanceof NotFoundError ||
+      (e as { response?: { status?: number } }).response?.status === 404
+    ) {
+      throw new AccountNotFound(account, "classic");
+    }
+    throw e;
+  }
 }

@@ -21,13 +21,13 @@ function lineText(l: StatementLine, decimals: number): string {
   const sign = d >= 0n ? "+" : "";
   const who = m.counterparty ? ` ${d >= 0n ? "from" : "to"} ${t(short(m.counterparty))}` : "";
   const parts = [
-    `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? (m.folded !== undefined && m.folded > 1 ? `  [dust, ${m.folded} transfers folded]` : "  [dust]") : ""}`,
+    `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? (m.folded !== undefined && m.folded > 1 ? `  [dust, ${m.folded} transfers folded]` : "  [dust]") : m.bulk ? `  [${m.folded} incoming transfers folded]` : ""}`,
     `balance ${amountText(l.balanceAfter, decimals)}`,
   ];
   const extra: string[] = [];
   if (l.proposal) {
     extra.push(
-      `proposal ${l.proposal.number === undefined ? "" : `#${l.proposal.number} `}(${l.proposal.id.slice(0, 8)})${l.proposal.label ? ` "${t(l.proposal.label)}"` : ""}`,
+      `proposal ${l.proposal.number === undefined ? "" : `#${l.proposal.number} `}(${l.proposal.id.slice(0, 8)})`,
     );
   }
   if (l.approvers && l.approvers.length > 0) {
@@ -49,10 +49,12 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
         ? `a stated checkpoint at ledger ${st.opening.ledger}; nothing before it is proved`
         : st.opening.kind === "unknown"
           ? "not known (the treasury's creation was not shown), so nothing can be proved without a checkpoint"
-          : "zero, at its creation (shown from the creation itself)"
+          : st.opening.fromPool
+            ? "zero, at its creation (stated by the pool: the creation transaction is no longer on the RPC, so it could not be read again here)"
+            : "zero, at its creation (shown from the creation itself)"
     }.`,
     st.proven
-      ? "PROVEN: for every asset listed, the opening balance plus every movement equals the balance the chain reports, at the same ledger. A token the treasury holds that never moved is not listed."
+      ? `PROVEN: for every asset listed, the opening balance plus every movement equals the balance the chain reports, at the same ledger${st.assets.some((a) => a.proof.status === "issuer") ? ", except an asset this account issues: it holds none of it, so there is no balance to compare" : ""}. A token the treasury holds that never moved is not listed.`
       : "NOT PROVEN: see the assets below for exactly what does not add up or could not be checked.",
     "",
   );

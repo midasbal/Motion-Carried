@@ -1,4 +1,5 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { type PasskeyOrigins, passkeyContextProblem } from "../accounts/approvals.js";
 import { sha256 } from "../accounts/digest.js";
 import {
   decodeWebAuthnSignature,
@@ -207,10 +208,15 @@ export function actionProofFromAssertion(
 
 /**
  * Check the mathematics of a proof over a message. Membership is a separate check against the
- * chain. A passkey proof is checked like an approval is: the challenge, the flags and the signature
- * (the relying party is not known to a pool; the browser and authenticator enforce it).
+ * chain. A passkey proof is checked like an approval is: the challenge, the flags and the signature.
+ * With `passkey` (the sites a service accepts passkey proofs from) it must also have been made on
+ * one of those sites, the same rule approvals follow; the chain's verifier does not look at that.
  */
-export async function checkMessageProof(message: string, proof: ActionProof): Promise<ProofCheck> {
+export async function checkMessageProof(
+  message: string,
+  proof: ActionProof,
+  passkey?: PasskeyOrigins,
+): Promise<ProofCheck> {
   if (isPasskeyProof(proof)) {
     if (!/^[0-9a-f]{130,512}$/.test(proof.keyData) || proof.keyData.length % 2 !== 0) {
       return { ok: false, reason: "The passkey key data is malformed" };
@@ -218,6 +224,8 @@ export async function checkMessageProof(message: string, proof: ActionProof): Pr
     if (!/^[0-9a-f]+$/.test(proof.signature) || proof.signature.length > 4096) {
       return { ok: false, reason: "The passkey signature is malformed" };
     }
+    const wrongSite = passkey ? passkeyContextProblem(proof, passkey) : undefined;
+    if (wrongSite) return { ok: false, reason: wrongSite };
     try {
       const key = fromHex(proof.keyData);
       const check = await verifyWebAuthnAssertion({
@@ -251,7 +259,8 @@ export const checkActionProof = (
   kind: "cancel" | "withdraw",
   p: ActionTarget,
   proof: ActionProof,
-): Promise<ProofCheck> => checkMessageProof(actionMessage(kind, p), proof);
+  passkey?: PasskeyOrigins,
+): Promise<ProofCheck> => checkMessageProof(actionMessage(kind, p), proof, passkey);
 
 // ---------------------------------------------------------------- webhooks
 

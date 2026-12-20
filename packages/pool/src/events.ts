@@ -3,6 +3,7 @@ import {
   type EventType,
   type PoolEvent,
   type Proposal,
+  purposeOf,
   revalidateProposal,
   sha256,
   type TreasuryState,
@@ -39,7 +40,13 @@ export function deriveEvents(
   info: EventInfo = {},
 ): NewEvent[] {
   const out: NewEvent[] = [];
-  const base = { network: next.network, treasury: next.treasury, proposal: next.id, at };
+  const base = {
+    network: next.network,
+    treasury: next.treasury,
+    proposal: next.id,
+    purpose: purposeOf(next),
+    at,
+  };
   const short = next.id.slice(0, 8);
   const done = (p: Proposal): number => p.chunks.filter((c) => c.state === "executed").length;
   const chunks = { done: done(next), total: next.chunks.length };
@@ -67,7 +74,9 @@ export function deriveEvents(
     return out;
   }
 
-  // New approvers, in the order they approved.
+  // New approvers, in the order they approved. The history length is part of the key: a signer who
+  // withdrew and approved again in the same second is a different event, because the withdrawal
+  // is in the history between the two.
   const known = new Set(distinctSigners(prev));
   let have = known.size;
   const seen = new Set(known);
@@ -75,7 +84,9 @@ export function deriveEvents(
     if (seen.has(a.signer)) continue;
     seen.add(a.signer);
     have += 1;
-    push("approval.added", `${a.signer}|${a.createdAt}`, { approvals: { have, need } });
+    push("approval.added", `${a.signer}|${a.createdAt}|h${prev.history.length}`, {
+      approvals: { have, need },
+    });
   }
 
   const finished = prev.status !== "executed" && next.status === "executed";
@@ -131,6 +142,44 @@ export function deriveEvents(
     }
   });
   return out;
+}
+
+/** A signer id shortened for a notification: a G address as `GABC...WXYZ`, any other signer as its kind and the end of its key. */
+export function signerShort(signer: string): string {
+  if (/^G[A-Z2-7]{55}$/.test(signer)) return `${signer.slice(0, 4)}...${signer.slice(-4)}`;
+  const kind = signer.split(":")[0] ?? "signer";
+  return `${kind} ...${signer.slice(-8)}`;
+}
+
+/**
+ * The event for a change to a treasury's webhooks: what was done, by whom and how many are active
+ * now. Never the URL, so the feed and every other hook can show it. `key` tells two changes apart.
+ */
+export function webhookEvent(change: {
+  readonly network: NewEvent["network"];
+  readonly treasury: string;
+  readonly action: "registered" | "removed";
+  readonly by: string;
+  readonly active: number;
+  readonly total: number;
+  readonly at: number;
+  readonly key: string;
+}): NewEvent {
+  return {
+    id: eventId(change.treasury, "webhook.changed", `${change.action}|${change.key}|${change.at}`),
+    type: "webhook.changed",
+    network: change.network,
+    treasury: change.treasury,
+    proposal: "",
+    short: "",
+    at: change.at,
+    webhook: {
+      action: change.action,
+      by: signerShort(change.by),
+      active: change.active,
+      total: change.total,
+    },
+  };
 }
 
 /** What an event needs to know about the moment: the ledger and how many approvals are required. */

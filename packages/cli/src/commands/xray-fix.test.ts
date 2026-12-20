@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   TESTNET_CONTRACTS as C,
@@ -258,12 +261,11 @@ test("treasury list marks a classic account with a critical finding, with that f
   assert.equal(classicStatus(sound.findings).safeToFund, true);
 });
 
-test("treasury list reads the chain for a treasury on this network and notes plainly what it did not read", async () => {
-  const dir = (await import("node:fs")).mkdtempSync(
-    (await import("node:path")).join((await import("node:os")).tmpdir(), "carried-list-"),
-  );
+test("treasury list reads the chain for a treasury on this network and notes plainly what it did not read", async (testContext) => {
+  const dir = mkdtempSync(join(tmpdir(), "carried-list-"));
+  testContext.after(() => rmSync(dir, { recursive: true, force: true }));
   const { rememberTreasury } = await import("../treasuries.js");
-  const payees = (await import("node:path")).join(dir, "payees");
+  const payees = join(dir, "payees");
   rememberTreasury(payees, {
     network: "testnet",
     address: treasury.publicKey(),

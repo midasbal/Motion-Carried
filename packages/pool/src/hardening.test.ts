@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { test } from "node:test";
@@ -14,11 +13,12 @@ import {
   verifySmartProposal,
   webAuthnKeyData,
 } from "@motion-carried/core";
-import { type Loose, T0 } from "./fixtures.js";
 import { createPool } from "./handlers.js";
 import { listen } from "./http.js";
 import { RateLimiter } from "./limits.js";
-import { call, setup, signed } from "./testkit.js";
+import { type Loose, T0 } from "./test-support/fixtures.js";
+import { makePasskey } from "./test-support/passkey.js";
+import { call, setup, signed } from "./test-support/testkit.js";
 
 test("a creation attempt by a stranger does not use up the treasury's creation budget", async () => {
   const { world, pool } = setup({ createsPerTreasuryPerHour: 1, createsPerCreatorPerHour: 5 });
@@ -353,45 +353,6 @@ test("a configured edge header names the client, a forged copy on the left of th
 });
 
 // ---------------------------------------------------------------- passkey signers
-
-function makePasskey() {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const jwk = publicKey.export({ format: "jwk" });
-  const publicKey65 = new Uint8Array(
-    Buffer.concat([
-      Buffer.from([4]),
-      Buffer.from(jwk.x as string, "base64url"),
-      Buffer.from(jwk.y as string, "base64url"),
-    ]),
-  );
-  const credentialId = new Uint8Array(randomBytes(32));
-  const answer = (challenge: Uint8Array) => {
-    const clientDataJson = Buffer.from(
-      JSON.stringify({
-        type: "webauthn.get",
-        challenge: Buffer.from(challenge).toString("base64url"),
-        origin: "https://motion-carried.vercel.app",
-      }),
-    );
-    const authenticatorData = Buffer.concat([
-      createHash("sha256").update("motion-carried.vercel.app").digest(),
-      Buffer.from([0x1d]),
-      Buffer.from([0, 0, 0, 3]),
-    ]);
-    const msg = Buffer.concat([
-      authenticatorData,
-      createHash("sha256").update(clientDataJson).digest(),
-    ]);
-    return {
-      signature: new Uint8Array(
-        sign("sha256", msg, { key: privateKey, dsaEncoding: "ieee-p1363" }),
-      ),
-      authenticatorData: new Uint8Array(authenticatorData),
-      clientDataJson: new Uint8Array(clientDataJson),
-    };
-  };
-  return { publicKey65, credentialId, answer };
-}
 
 test("a passkey signer can withdraw their approval and cancel with a WebAuthn assertion over the same message", async () => {
   const { world, pool } = setup();

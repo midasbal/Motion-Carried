@@ -1,0 +1,142 @@
+import { newFundedKeypair } from "@motion-carried/core";
+import { describeError } from "./checks.js";
+import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
+import { installCrashNet } from "./crash-net.js";
+import { EXIT, parseArgs } from "./demo-args.js";
+import { type DigestState, ensureDigestCheck } from "./digest-build.js";
+import { planCount, planFor, planTotal } from "./plan.js";
+import { reachabilityProbes, sharedContractsProblem, unreachableProblem } from "./preflight.js";
+import { storyHeader, toolingLine } from "./story-plan.js";
+import {
+  directFaucetCalls,
+  faucetCallsAfterPrefund,
+  mode,
+  network,
+  prefund,
+  ScriptEnded,
+  server,
+} from "./support.js";
+import { toolingSkips } from "./tooling.js";
+
+/**
+ * The run behind `npm run demo`: every live check in this repository as one run on the Stellar test
+ * network, from a fresh clone, ending in one table of claims, each PASS, FAIL, OBSERVED or SKIP
+ * with its evidence, and an exit status that is 0 only if no claim failed and no setup step broke.
+ *
+ * Funding: one faucet call makes a root account. Every other account is created from it, in as
+ * few transactions as it takes, before the checks start (the plan is plan.ts: what the chosen sets
+ * ask for, under the faucet's grant); a check that needs more than was planned, or an account the
+ * network would not create, falls back to the faucet and the run says so. The root key is held in
+ * memory for this run and never written or printed, so a run that stops partway cannot be
+ * continued, but any part can be run again with --only or --from, which makes a fresh root. The
+ * printed root address shows what was left.
+ *
+ * Before the faucet is asked, three light reads (the network answers, the shared contracts are
+ * there) decide whether the run can work at all; each failure is one sentence and its own exit
+ * status (see --help). The options are in demo-args.ts. The set `story` (one treasury from
+ * creation to audit pack, the core of the product in a few minutes) runs only when named, alone.
+ */
+const parsed = parseArgs(process.argv);
+if (parsed.kind !== "run") throw new Error("demo-run starts from demo.ts");
+const { chosen } = parsed;
+const isStory = chosen.some((s) => s.name === "story");
+
+let started = Date.now();
+let claimsStarted = started;
+let claimsEnded = 0;
+let digest: DigestState = { built: false, reason: "not checked yet" };
+mode.demo = true;
+
+/** Print the one table of what exists and return the exit status. */
+function printReport(): number {
+  const all = claimResults();
+  const title = isStory
+    ? `Motion Carried, the story: ${all.length} claims on the Stellar ${network.name}`
+    : `Motion Carried: ${all.length} claims on the Stellar ${network.name}`;
+  const end = claimsEnded || Date.now();
+  return report(all, {
+    title,
+    slow: 8,
+    setups: setupResults(),
+    header: isStory
+      ? storyHeader({
+          seconds: (end - started) / 1000,
+          prefundSeconds: (claimsStarted - started) / 1000,
+          faucet: { fallbacks: faucetCallsAfterPrefund(), direct: directFaucetCalls() },
+          digest,
+          toolSkips: toolingSkips(),
+          poolBuild: mode.poolBuild,
+        })
+      : [toolingLine(toolingSkips())],
+  });
+}
+
+installCrashNet(printReport);
+
+/** Stop with one sentence and the exit status that names the cause. */
+function stop(sentence: string, code: number): never {
+  console.error(sentence);
+  process.exit(code);
+}
+
+digest = ensureDigestCheck(parsed.digestBuild);
+
+console.log(`Motion Carried demo on the ${network.name}: ${chosen.map((s) => s.name).join(", ")}`);
+const unreachable = await unreachableProblem(reachabilityProbes(network, server));
+if (unreachable) stop(unreachable, EXIT.unreachable);
+const shared = await sharedContractsProblem(server, network).catch((e: unknown) =>
+  stop(`The shared contracts could not be read: ${describeError(e)}`, EXIT.unreachable),
+);
+if (shared) stop(shared, EXIT.sharedContracts);
+
+started = Date.now();
+const root = await newFundedKeypair(network, {
+  attempts: 6,
+  onRetry: (why) => console.log(`The faucet did not answer (${why}); trying again.`),
+}).catch((e: unknown) =>
+  stop(`The test network's faucet is not answering: ${describeError(e)}`, EXIT.unreachable),
+);
+console.log(
+  `Root account ${root.publicKey()}: made once from the faucet, it pays for every account below.`,
+);
+const plan = planFor(chosen.map((s) => s.name));
+console.log(`Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000.`);
+const funding = await prefund(root, plan);
+console.log(
+  `Created ${funding.created} of ${funding.wanted} accounts from the root in ${funding.hashes.length} transaction${funding.hashes.length === 1 ? "" : "s"}: ${funding.hashes.join(", ") || "none"}`,
+);
+
+claimsStarted = Date.now();
+for (const s of chosen) {
+  const t0 = Date.now();
+  beginSet(s.name);
+  console.log(`\n--- ${s.name}: ${s.title}`);
+  try {
+    await import(s.module);
+  } catch (e) {
+    if (!(e instanceof ScriptEnded)) {
+      record(
+        s.name,
+        `${s.title}: the set ran to its end`,
+        "FAIL",
+        describeError(e),
+        Date.now() - t0,
+      );
+    }
+  }
+  console.log(`--- ${s.name} took ${Math.round((Date.now() - t0) / 1000)} s`);
+}
+claimsEnded = Date.now();
+
+const code = printReport();
+const secs = Math.round((Date.now() - started) / 1000);
+const fallbacks = faucetCallsAfterPrefund();
+const direct = directFaucetCalls();
+const faucetParts = [
+  ...(direct ? [`${direct} for \`carried key new --fund\``] : []),
+  ...(fallbacks ? [`${fallbacks} more because a set needed more accounts than planned`] : []),
+];
+console.log(
+  `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${1 + fallbacks + direct}, 1 for the root${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
+);
+process.exit(code);

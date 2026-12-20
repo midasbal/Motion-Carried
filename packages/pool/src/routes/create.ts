@@ -17,14 +17,10 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { chainCall, limited, type PoolContext, viewOf } from "../context.js";
+import { FIXED } from "../limits.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 import { StoreConflict } from "../store.js";
 import { sessionOf } from "./session.js";
-
-const MAX_CLASSIC_LIFETIME = 60 * 24 * 3600;
-
-/** Most characters the free-form headroom list of one proposal may take, in its JSON form. */
-const MAX_HEADROOM_JSON = 20_000;
 
 export async function create(ctx: PoolContext, req: Request, ip: string): Promise<Response> {
   const raw = await readBody(req);
@@ -59,7 +55,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   }
   if (d.headroom !== undefined) {
     const size = Array.isArray(d.headroom) ? JSON.stringify(d.headroom).length : Infinity;
-    if (size > MAX_HEADROOM_JSON) {
+    if (size > FIXED.maxHeadroomJson) {
       return fail("too_large", "The headroom list of a proposal is too long.");
     }
   }
@@ -132,6 +128,12 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       `This treasury already has ${ctx.lim.openPerTreasury} open proposals. Finish or let some expire first.`,
     );
   }
+  if ((await ctx.store.countStored(built.network, built.treasury)) >= ctx.lim.storedPerTreasury) {
+    return fail(
+      "wrong_state",
+      `This treasury already has ${ctx.lim.storedPerTreasury} proposals stored. Ended ones are cleared ${Math.round(ctx.retention / 86400)} days after they end.`,
+    );
+  }
   const state = await chainCall(() => ctx.chain.state(built.kind, built.treasury));
   if ("ledger" in state) {
     if (built.expiry.value <= state.ledger + 6)
@@ -153,7 +155,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   } else {
     if (built.expiry.value === 0)
       return fail("invalid_proposal", "A classic proposal needs an expiry time.");
-    if (built.expiry.value <= t + 60 || built.expiry.value > t + MAX_CLASSIC_LIFETIME) {
+    if (built.expiry.value <= t + 60 || built.expiry.value > t + FIXED.maxClassicLifetimeSeconds) {
       return fail(
         "invalid_proposal",
         "A classic proposal must expire between a minute and 60 days from now.",
@@ -218,8 +220,13 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     const rv = revalidateProposal(p, state);
     need = approvalsNeeded(rv);
     p = applyRevalidation(p, rv, t);
-  } catch {
-    // A proposal that cannot be revalidated yet stays collecting.
+  } catch (e) {
+    // A proposal that cannot be revalidated yet stays collecting; what went wrong is logged, so a
+    // bug in revalidation is not mistaken for a proposal that was merely early.
+    console.error(
+      "pool: a new proposal could not be revalidated:",
+      e instanceof Error ? e.message : String(e),
+    );
   }
   try {
     const version = await ctx.store.put({ proposal: p, proof: pr, updatedAt: t }, null, {

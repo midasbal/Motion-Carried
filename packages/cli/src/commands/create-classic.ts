@@ -20,7 +20,7 @@ import type { Ctx } from "../context.js";
 import { describeKey, keysDirectory } from "../keystore.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
-import { emit } from "./shared.js";
+import { emit, POOL_PRIVACY_NOTE } from "./shared.js";
 import { treasuryAdd } from "./xray.js";
 
 const MAX_FILE_BYTES = 64 * 1024;
@@ -407,7 +407,7 @@ export const treasuryCreateClassic: Command = {
           ]
         : []),
     ];
-    ctx.io.err(renderCreatePlan(plan, notes));
+    ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, notes)}`);
     if (dryRun) {
       emit(ctx, "Dry run: nothing was signed or sent.", {
         dryRun: true,

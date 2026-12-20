@@ -1,15 +1,6 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   TESTNET_CONTRACTS as C,
@@ -25,49 +16,51 @@ import {
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { carried, carriedOk, carriedRefused, carriedTyped } from "./carried-driver.js";
-import { startPool, stopPools } from "./localpool.js";
 import {
+  carried,
+  carriedOk,
+  carriedRefused,
+  carriedTyped,
+  keystoreAs,
+  LIVE_PASSPHRASE,
+} from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
+import { cliMain, digestCheckBinary } from "./repo.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
+import {
+  allOnChain,
   ed25519Approver,
   explorer,
   finish,
   funded,
   network,
-  Skip,
   sendNative,
   server,
   setup,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
+import {
+  digestBuilt,
+  namespaceMissing,
+  requireShell,
+  requireTerminal,
+  skipForTooling,
+} from "./tooling.js";
 
 /**
  * The command line, end to end: the real `carried` program, as separate processes, against a pool
  * started here, on the test network. Keys live in a keystore made here with `carried key new`;
  * they reach the program on standard input and nowhere else.
  */
-const repo = join(new URL(".", import.meta.url).pathname, "..", "..", "..");
-const scratch = mkdtempSync(join(tmpdir(), "carried-live-"));
-const keys = join(scratch, "keys");
-const PASS = "live check passphrase";
-async function onChain(hash: string): Promise<boolean> {
-  for (let i = 0; i < 10; i++) {
-    const r = await server.getTransaction(hash);
-    if (r.status === "SUCCESS") return true;
-    if (r.status === "FAILED") return false;
-    await new Promise((res) => setTimeout(res, 1500));
-  }
-  return false;
-}
+const scratch = scratchDir("cli");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
 
-const pool = await startPool(scratch);
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
-/** Arguments to sign as a keystore key, the passphrase on stdin. */
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
+const as = keystoreAs(keys);
 
 // ------------------------------------------------------------------ keys
 
@@ -193,7 +186,6 @@ await setup("a classic 2 of 3 treasury with the same three signers", async () =>
 
 // ------------------------------------------------------------------ smart payout
 
-const independentHere = existsSync(join(repo, "contracts", "target", "release", "digest-check"));
 let smartId = "";
 await step(
   "a smart payout goes from `carried propose` to the chain through four separate processes",
@@ -236,8 +228,7 @@ await step(
     );
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
-    for (const h of hashes)
-      if (!(await onChain(h))) throw new Error(`transaction ${h} is not successful on chain`);
+    await allOnChain(hashes);
     return `proposal ${smartId.slice(0, 12)}, ${made.chunkCount} chunks, ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -250,8 +241,8 @@ await step(
     const ind = r.independent as { available: boolean; checks: unknown[]; failed: number };
     if (ind.failed !== 0) throw new Error("the independent implementation disagrees");
     // Without the Rust binary the claim's second half cannot be checked: say so, never PASS.
-    if (!independentHere || !ind.available)
-      throw new Skip(
+    if (!digestBuilt() || !ind.available)
+      skipForTooling(
         "the independent Rust check is not built here (run npm run digest:build); the recomputation itself verified",
       );
     return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
@@ -260,7 +251,7 @@ await step(
 );
 
 await step(
-  "a governance action is never run on --yes; the id it was told to expect must match",
+  "`carried execute` refuses --yes and an --expect that does not match the proposal, and `carried approve` with no terminal and no flag signs nothing",
   async () => {
     const a = await carriedRefused(["execute", smartId, ...where, "--key-stdin", "--yes"], {
       stdin: [payer.secret()],
@@ -326,19 +317,20 @@ await step(
       { stdin: ann.stdin },
     );
     const id = made.id as string;
-    const file = join(scratch, "classic.proposal.json");
+    const file = scratch.path("classic.proposal.json");
     await carriedOk(["export", id, ...where, "--out", file]);
-    const sig = join(scratch, "ben.sig.json");
+    const sig = scratch.path("ben.sig.json");
     // A new network namespace has no interface: if sign tried to connect, it would fail at once.
-    const probe = spawnSync("unshare", ["-rn", "true"]);
+    const noNamespace = namespaceMissing();
     const ben = as("ben");
     const argv = ["sign", file, ...ben.args, "--yes", "--out", sig, "--json"];
-    const cmd = probe.status === 0 ? "unshare" : process.execPath;
-    const full =
-      probe.status === 0
-        ? ["-rn", process.execPath, join(repo, "packages", "cli", "dist", "main.js"), ...argv]
-        : [join(repo, "packages", "cli", "dist", "main.js"), ...argv];
-    const run = spawnSync(cmd, full, { input: `${ben.stdin.join("\n")}\n`, encoding: "utf8" });
+    const cmd = noNamespace ? process.execPath : "unshare";
+    const full = noNamespace ? [cliMain, ...argv] : ["-rn", process.execPath, cliMain, ...argv];
+    const run = spawnSync(cmd, full, {
+      input: `${ben.stdin.join("\n")}\n`,
+      encoding: "utf8",
+      env: { ...process.env, ...scratch.env },
+    });
     if (run.status !== 0) throw new Error(`sign exited ${run.status}: ${run.stderr || run.stdout}`);
     if (!existsSync(sig)) throw new Error("no signature file");
     const posted = await carriedOk(["approve", id, ...where, "--signature-file", sig, "--yes"]);
@@ -362,10 +354,7 @@ await step(
     const summary = `proposal ${id.slice(0, 12)}, ${hashes.map(explorer).join(" ")}`;
     // Without a network namespace nothing stops the sign step from reaching the network, so the
     // "no network" half of the claim is unchecked: report it as skipped, never as passed.
-    if (probe.status !== 0)
-      throw new Skip(
-        `no network namespace tool here (unshare), so signing without a network was not enforced; the rest ran: ${summary}`,
-      );
+    if (noNamespace) skipForTooling(`${noNamespace}; the rest ran: ${summary}`);
     return `signed inside an empty network namespace; ${summary}`;
   },
 );
@@ -418,7 +407,7 @@ const hookUrl = `http://127.0.0.1:${(receiver.address() as { port: number }).por
 await step(
   "webhooks: add (URL from a file), list (never shows the URL), deliver, remove by id",
   async () => {
-    const urlFile = join(scratch, "hook.url");
+    const urlFile = scratch.path("hook.url");
     writeFileSync(urlFile, hookUrl, { mode: 0o600 });
     const ann = as("ann");
     const added = await carriedOk(
@@ -491,6 +480,7 @@ const typedTail = (a: string): string => a.slice(-8);
 await step(
   "a first-time payee is approved on a terminal only by typing the end of its address, and the screen shows the whole address",
   async () => {
+    requireTerminal();
     const fresh = await funded();
     const payee = fresh.publicKey();
     const ann = as("ann");
@@ -532,8 +522,9 @@ await step(
   },
 );
 
+let warned: { readonly file: string; readonly id: string; readonly out: string } | undefined;
 await step(
-  "--yes is refused when the decode carries a warning, and the independent check that disagrees stops a signature",
+  "--yes is refused when the decode carries a warning, and nothing is signed or written",
   async () => {
     const proposal = createClassicProposal({
       account: classic,
@@ -554,7 +545,7 @@ await step(
       network: "testnet",
       now: Math.floor(Date.now() / 1000),
     });
-    const file = join(scratch, "warned.proposal.json");
+    const file = scratch.path("warned.proposal.json");
     writeFileSync(
       file,
       exportBundle(
@@ -567,7 +558,7 @@ await step(
         Math.floor(Date.now() / 1000),
       ),
     );
-    const out = join(scratch, "warned.sig.json");
+    const out = scratch.path("warned.sig.json");
     const ben = as("ben");
     const refused = await carried(
       ["sign", file, ...ben.args, "--yes", "--out", out, "--digest-bin", "/none"],
@@ -578,24 +569,25 @@ await step(
         `--yes was not refused (exit ${refused.code}): ${refused.stderr.slice(0, 300)}`,
       );
     if (existsSync(out)) throw new Error("a signature was written");
+    warned = { file, id: proposal.id, out };
+    return "--yes refused with a warning present: exit 2, the warning named, no signature file written";
+  },
+);
+
+await step(
+  "an independent digest check that disagrees with the program stops a signature, even with a named --expect",
+  async () => {
+    if (!warned) throw new Error("the claim before it did not run, so there is no proposal to use");
+    const { file, id, out } = warned;
     // A checker that disagrees: the real one, with every answer after its stamp corrupted.
-    const realChecker = join(repo, "contracts", "target", "release", "digest-check");
-    if (!existsSync(realChecker)) throw new Skip("the Rust digest checker is not built");
-    const liar = join(scratch, "digest-check-liar");
-    writeFileSync(liar, `#!/bin/sh\n'${realChecker}' | sed '1!s/^[0-9a-f]/x/'\n`);
+    if (!digestBuilt()) skipForTooling("the Rust digest checker is not built here");
+    requireShell();
+    const liar = scratch.path("digest-check-liar");
+    writeFileSync(liar, `#!/bin/sh\n'${digestCheckBinary}' | sed '1!s/^[0-9a-f]/x/'\n`);
     chmodSync(liar, 0o755);
+    const ben = as("ben");
     const bad = await carried(
-      [
-        "sign",
-        file,
-        ...ben.args,
-        "--expect",
-        proposal.id.slice(0, 12),
-        "--out",
-        out,
-        "--digest-bin",
-        liar,
-      ],
+      ["sign", file, ...ben.args, "--expect", id.slice(0, 12), "--out", out, "--digest-bin", liar],
       { stdin: ben.stdin },
     );
     if (bad.code === 0 || !/independent check disagrees/.test(bad.stderr))
@@ -603,10 +595,10 @@ await step(
         `a disagreeing check did not stop the signature (exit ${bad.code}): ${bad.stderr.slice(0, 300)}`,
       );
     if (existsSync(out)) throw new Error("a signature was written after a failed check");
-    return "--yes refused with a warning present (nothing written); with the independent check corrupted, a named --expect still did not reach a signature";
+    return `the checker's answer was corrupted: exit ${bad.code}, "independent check disagrees", no signature written`;
   },
 );
 
 stopPools();
-rmSync(scratch, { recursive: true, force: true });
+scratch.remove();
 finish("command line");

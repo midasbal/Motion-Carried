@@ -2,6 +2,7 @@ import {
   assertSigningAllowed,
   DEFAULT_HORIZON_DAYS,
   type ExtendPlan,
+  maxFeeOf,
   planExtend,
   priceText,
   RentRefused,
@@ -13,8 +14,11 @@ import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import { KEY_OPTIONS, type KeyOptions } from "../secrets.js";
 import type { Command } from "./command.js";
 import {
+  assertWithinMaxPrice,
   daysOption,
   explorerTx,
+  MAX_PRICE_OPTION,
+  needsOnHand,
   openPayer,
   payerOf,
   planEntryLine,
@@ -23,11 +27,12 @@ import {
   requireFunds,
   resolveSubject,
   serverFor,
+  tokensToCheck,
 } from "./rent-shared.js";
 import { emit } from "./shared.js";
 
 /** The plan as shown before anything is sent: the price first. */
-function planText(p: ExtendPlan, subject: string, payer: string): string {
+function planText(p: ExtendPlan, subject: string, payer: string, mostCharged: bigint): string {
   return [
     `Extend ${subject} to ${p.horizonDays} days (plan code ${p.code})`,
     "",
@@ -38,6 +43,7 @@ function planText(p: ExtendPlan, subject: string, payer: string): string {
         )
       : []),
     `Paid by: ${payer}. Anyone can extend any entry: the treasury's owners do not have to approve, and the payer only pays the rent.`,
+    needsOnHand(mostCharged),
     "",
     `Entries to extend (${p.entries.length}):`,
     ...p.entries.map(planEntryLine),
@@ -61,7 +67,11 @@ export const extend: Command = {
   summary:
     "Extend the rent of every entry a treasury depends on, in as few transactions as possible",
   usage: "carried extend <treasury> [--days N] --key NAME [--dry-run] [--expect CODE]",
-  description: `Testnet only: mainnet is read only and this refuses it. Extends every entry the treasury depends on (see carried health) that has less than the horizon left (--days, default ${DEFAULT_HORIZON_DAYS}) to the horizon, in as few transactions as the network's limits allow. Entries that already have more are not touched. The plan comes first with its price from simulation, who pays (the account of --key), and the plan code. Anyone can extend an entry: no approval of the treasury's owners is needed, the payer only pays the rent. You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way. --dry-run shows the plan and stops, with no key. When every entry already has the horizon left it says so and sends nothing. After sending it reads the entries again and says the new horizon, and fails if an entry still has less than asked.`,
+  description: [
+    `Testnet only: mainnet is read only and this refuses it. Extends every entry the treasury depends on (see carried health) that has less than the horizon left (--days, default ${DEFAULT_HORIZON_DAYS}) to the horizon, in as few transactions as the network's limits allow. The treasury's balance entries are among them for the native asset, the tokens its rules cover and the ones you name with --token or --pool-tokens; a token that is not named is not extended. Entries that already have more are not touched.`,
+    "The plan comes first with its price from simulation, who pays (the account of --key), what the payer must hold to submit it, and the plan code. Anyone can extend an entry: no approval of the treasury's owners is needed, the payer only pays the rent.",
+    "You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way, and --max-price STROOPS refuses a plan that costs more. --dry-run shows the plan and stops, with no key. When every entry already has the horizon left it says so and sends nothing. After sending it reads the entries again and says the new horizon, and fails if an entry still has less than asked. If it stops half way it says which transactions landed; run the same command again.",
+  ].join("\n\n"),
   positionals: [
     { name: "treasury", help: "a smart treasury or any contract (C address), or a saved name" },
   ],
@@ -69,13 +79,14 @@ export const extend: Command = {
     days: {
       type: "number",
       value: "N",
-      help: `extend to N days from now (default ${DEFAULT_HORIZON_DAYS}; the network allows at most about 179)`,
+      help: `extend to N days from now (default ${DEFAULT_HORIZON_DAYS}; a horizon beyond the network's maximum is refused with the maximum named)`,
     },
     "dry-run": {
       type: "boolean",
       help: "show the plan and its price and stop: nothing is sent, no key is needed",
     },
     ...RENT_OPTIONS,
+    ...MAX_PRICE_OPTION,
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
@@ -102,8 +113,13 @@ export const extend: Command = {
       return 0;
     }
     const days = daysOption(o, DEFAULT_HORIZON_DAYS);
-    const server = serverFor(ctx, o);
-    const read = await readSubject(server, ctx, subject.address);
+    const server = await serverFor(ctx, o);
+    const read = await readSubject(
+      server,
+      ctx,
+      subject.address,
+      await tokensToCheck(ctx, o, subject.address),
+    );
     let plan: ExtendPlan;
     try {
       plan = await planExtend(server, ctx.network, read.entries, days, read.settings);
@@ -128,9 +144,11 @@ export const extend: Command = {
       });
       return 0;
     }
+    assertWithinMaxPrice(o, plan.total);
+    const mostCharged = await maxFeeOf(server, plan.txs);
     const payer = o["dry-run"] === true ? undefined : await payerOf(ctx, o);
     ctx.io.err(
-      `${planText(plan, subject.address, payer?.address ?? "the account given with --key")}\n\n`,
+      `${planText(plan, subject.address, payer?.address ?? "the account given with --key", mostCharged)}\n\n`,
     );
     if (o["dry-run"] === true || !payer) {
       emit(ctx, "Dry run: nothing was sent.", {
@@ -148,7 +166,7 @@ export const extend: Command = {
       });
       return 0;
     }
-    await requireFunds(ctx, payer.address, plan.total);
+    await requireFunds(ctx, payer.address, plan.total, mostCharged);
     await confirmAction(
       {
         verb: "extend",

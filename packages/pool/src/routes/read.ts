@@ -8,17 +8,20 @@ import {
   PROPOSAL_ID_PATTERN,
   PROPOSAL_STATUSES,
   type ProposalStatus,
+  purposeOf,
   sha256,
   TX_HASH_PATTERN,
   toHex,
   utf8,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
-import { type PoolContext, viewOf } from "../context.js";
-import { refresh } from "../refresh.js";
+import { chainReadAllowed, limited, type PoolContext, viewOf } from "../context.js";
+import { needsRefresh, refresh } from "../refresh.js";
 import { etagMatches, etagOf, fail, notModified, reply } from "../respond.js";
+import { poolStats } from "../stats.js";
 import type { ListCursor, StoredProposal } from "../store.js";
 
+/** A proposal as a list shows it: public by treasury address, so no label, only what a person needs to find the right one. */
 export const toItem = (s: StoredProposal): PoolListItem => ({
   id: s.proposal.id,
   kind: s.proposal.kind,
@@ -28,7 +31,7 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
   creator: s.proposal.creator,
   createdAt: s.proposal.createdAt,
   expiry: s.proposal.expiry,
-  ...(s.proposal.label === undefined ? {} : { label: s.proposal.label }),
+  purpose: purposeOf(s.proposal),
   chunks: s.proposal.chunks.length,
   executed: s.proposal.chunks.filter((c) => c.state === "executed").length,
   approvers: new Set(s.proposal.approvals.map((a) => a.signer)).size,
@@ -37,7 +40,7 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
 });
 
 export async function health(ctx: PoolContext, req: Request, client: string): Promise<Response> {
-  const stats = await ctx.store.stats();
+  const stats = await poolStats(ctx);
   // The chain is asked at most every 10 seconds, however often health is: it is a free route.
   let ledger: number | undefined;
   const cached = ctx.healthLedger;
@@ -54,9 +57,17 @@ export async function health(ctx: PoolContext, req: Request, client: string): Pr
     ok: true,
     network: ctx.chain.network.name,
     store: ctx.store.kind,
+    ...(ctx.build === undefined ? {} : { build: ctx.build }),
     ...(ledger === undefined ? {} : { ledger }),
     proposals: stats.proposals,
     open: stats.open,
+    proposalCeiling: ctx.lim.maxProposals,
+    ...(stats.books === undefined
+      ? {}
+      : { books: { live: stats.books, ceiling: ctx.lim.maxTreasuries } }),
+    retention: { proposalSeconds: ctx.retention, idleBookSeconds: ctx.idleBookSeconds },
+    ...(stats.databaseBytes === undefined ? {} : { databaseBytes: stats.databaseBytes }),
+    alerts: stats.alerts,
     serverTime: ctx.now(),
     client,
     ...(ctx.debugHeaders
@@ -71,10 +82,17 @@ export async function health(ctx: PoolContext, req: Request, client: string): Pr
   return reply(200, out);
 }
 
-export async function getOne(ctx: PoolContext, req: Request, id: string): Promise<Response> {
+export async function getOne(
+  ctx: PoolContext,
+  req: Request,
+  ip: string,
+  id: string,
+): Promise<Response> {
   let s = await ctx.store.get(id);
   if (!s) return fail("not_found", "No proposal has this id.");
-  s = await refresh(ctx, s);
+  // Looking the proposal up on the chain costs the pool a read, so a visitor who has used their
+  // share is given the stored answer instead of an error: it is the same proposal, a little older.
+  if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip)) s = await refresh(ctx, s);
   const etag = etagOf(s.version);
   if (etagMatches(req, etag)) return notModified(etag);
   return reply(200, viewOf(ctx, s), { etag });
@@ -135,9 +153,10 @@ export async function list(ctx: PoolContext, req: Request, url: URL): Promise<Re
 }
 
 /** The proposals that have a chunk behind a transaction hash, as summaries. */
-export async function byTransaction(ctx: PoolContext, hash: string): Promise<Response> {
+export async function byTransaction(ctx: PoolContext, ip: string, hash: string): Promise<Response> {
   if (!TX_HASH_PATTERN.test(hash))
     return fail("bad_request", "A transaction hash is 64 lowercase hexadecimal characters.");
+  limited(ctx.limiters.expensiveReads.hit(ip), "transaction lookups from this address");
   const found = await ctx.store.findByTx(ctx.chain.network.name, hash, 10);
   const out: PoolList = { items: found.map(toItem) };
   return reply(200, out);

@@ -36,7 +36,7 @@ test("a flood of dust is folded into one row per sender and day, with the exact 
   const flood: Movement[] = [];
   for (let i = 0; i < 3000; i++) flood.push(mv(i, 1n, 1000 + (i % 40), "native", S(1 + (i % 3))));
   const real = mv(9000, 5_000_000_000n, 1010, "native", S(7));
-  const out = foldToFit([...flood, real], { room: 100, scanFrom: 1000 });
+  const out = foldToFit([...flood, real], { room: 100, noiseRoom: 100_000 });
   assert.ok(out.movements.length <= 10, `folded to ${out.movements.length}`);
   assert.equal(out.droppedFrom, undefined);
   assert.ok(
@@ -53,18 +53,20 @@ test("a flood of dust is folded into one row per sender and day, with the exact 
     3000n,
   );
   // The same read folds to the same ids: reading it twice stores nothing twice.
-  const again = foldToFit([...flood, real], { room: 100, scanFrom: 1000 });
+  const again = foldToFit([...flood, real], { room: 100, noiseRoom: 100_000 });
   assert.deepEqual(again.movements.map((m) => m.id).sort(), out.movements.map((m) => m.id).sort());
 });
 
 test("when real movements exceed the room, whole ledgers are kept and the first left out is named", () => {
-  const rows = [mv(1, 1_000_000_000n, 10), mv(2, 1_000_000_000n, 10), mv(3, 1_000_000_000n, 11)];
-  const out = foldToFit(rows, { room: 2, scanFrom: 1 });
+  const rows = [mv(1, -1_000_000_000n, 10), mv(2, -1_000_000_000n, 10), mv(3, -1_000_000_000n, 11)];
+  const out = foldToFit(rows, { room: 2, noiseRoom: 100_000 });
   assert.equal(out.movements.length, 2);
   assert.equal(out.droppedFrom, 11, "half a ledger is never kept");
-  const tight = foldToFit(rows, { room: 1, scanFrom: 1 });
+  assert.equal(out.dropped, 1);
+  const tight = foldToFit(rows, { room: 1, noiseRoom: 100_000 });
   assert.equal(tight.movements.length, 0);
   assert.equal(tight.droppedFrom, 10);
+  assert.equal(tight.dropped, 3);
 });
 
 test("a read cut short by its page budget reports only what it covered, and the next read joins up", async () => {

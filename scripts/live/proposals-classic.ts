@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   type ApprovalData,
   addApprovalSession,
@@ -39,16 +36,9 @@ import {
 } from "@stellar/stellar-sdk";
 import { decodeEvidence } from "./checks.js";
 import { startPool, stopPool } from "./localpool.js";
-import {
-  explorer,
-  finish,
-  funded,
-  network,
-  refusal,
-  setup,
-  step,
-  submitClassic,
-} from "./support.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
+import { explorer, finish, funded, network, refusal, setup, step } from "./support.js";
 
 /**
  * The same proposal model on a classic multisig account: payments in chunks on consecutive
@@ -204,7 +194,7 @@ await step(
 );
 
 await refusal(
-  "a classic proposal whose transaction already carries a signature is refused (M29)",
+  "a classic proposal whose transaction already carries a signature is refused",
   async () => {
     const q = createClassicProposal({
       account,
@@ -227,7 +217,7 @@ await refusal(
 );
 
 await step(
-  "a payment that lands and fails is final: the chunk is failed with its hash and the proposal ends (L4)",
+  "a payment that lands and fails is final: the chunk is failed with its hash and the proposal ends",
   async () => {
     const make = async (to: string, label: string, seq?: string): Promise<Proposal> => {
       let q = openProposal(
@@ -275,10 +265,10 @@ await step(
 );
 
 await step(
-  "a withdraw or cancel proof works once: a replay is refused and a withdrawn approval given again stays (P15)",
+  "a withdraw or cancel proof works once: a replay is refused and a withdrawn approval given again stays",
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "carried-live-proofs-"));
-    const pool = await startPool(dir);
+    const dir = scratchDir("proofs");
+    const pool = await startPool(dir.dir);
     try {
       const client = new PoolClient({ baseUrl: pool.url, chain: false });
       const q = openProposal(
@@ -345,7 +335,7 @@ await step(
       return `replayed withdraw: ${replay.slice(0, 80)}; replayed cancel: ${second.slice(0, 80)}; no time: ${old.status}`;
     } finally {
       await stopPool(pool);
-      rmSync(dir, { recursive: true, force: true });
+      dir.remove();
     }
   },
 );

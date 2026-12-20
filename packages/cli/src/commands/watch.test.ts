@@ -26,8 +26,35 @@ test("an event is described from its numbers, including a withdrawn approval", (
   );
   assert.equal(
     describeEvent(
-      ev({ type: "proposal.stopped", chunks: { done: 1, total: 3 }, reason: "expired" }),
+      ev({
+        type: "proposal.stopped",
+        purpose: "payout",
+        chunks: { done: 1, total: 3 },
+        reason: "expired",
+      }),
     ),
     "Proposal bbbbbbbb stopped after 1 of 3 payments (expired)",
+  );
+  assert.equal(
+    describeEvent(
+      ev({
+        type: "proposal.stopped",
+        purpose: "governance",
+        chunks: { done: 1, total: 3 },
+        reason: "expired",
+      }),
+    ),
+    "Proposal bbbbbbbb stopped after 1 of 3 steps (expired)",
+  );
+  assert.equal(
+    describeEvent(
+      ev({
+        type: "webhook.changed",
+        proposal: "",
+        short: "",
+        webhook: { action: "registered", by: "GABC1234", active: 2, total: 2 },
+      }),
+    ),
+    "A webhook was registered (2 active)",
   );
 });

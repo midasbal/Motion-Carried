@@ -9,6 +9,8 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { fromBase64 } from "../bytes.js";
+import { mapLimit } from "../concurrency.js";
+import { isTransient } from "../network.js";
 import {
   type EffectNotes,
   feeMovement,
@@ -36,8 +38,8 @@ export interface JsonGet {
   get<T = unknown>(path: string): Promise<T>;
 }
 
-const TRANSIENT =
-  /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|\b50[0-9]\b|\b429\b/i;
+/** The longest one request may take. A hung endpoint must not hold a book "in flight" for minutes. */
+export const REQUEST_TIMEOUT_MS = 20_000;
 
 async function retried<T>(fn: () => Promise<T>): Promise<T> {
   let last: unknown;
@@ -46,15 +48,14 @@ async function retried<T>(fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (e) {
       last = e;
-      const text = e instanceof Error ? `${e.message} ${String(e.cause ?? "")}` : String(e);
-      if (!TRANSIENT.test(text)) throw e;
+      if (!isTransient(e)) throw e;
       await new Promise((r) => setTimeout(r, 400 * (i + 1)));
     }
   }
   throw last;
 }
 
-export function jsonRpc(url: string): JsonRpc {
+export function jsonRpc(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonRpc {
   return {
     url,
     call: (method, params) =>
@@ -63,6 +64,7 @@ export function jsonRpc(url: string): JsonRpc {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) throw new Error(`The RPC answered ${res.status}`);
         const body = (await res.json()) as { result?: unknown; error?: { message?: string } };
@@ -72,13 +74,16 @@ export function jsonRpc(url: string): JsonRpc {
   };
 }
 
-export function jsonGet(url: string): JsonGet {
+export function jsonGet(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonGet {
   const base = url.replace(/\/+$/, "");
   return {
     url: base,
     get: (path) =>
       retried(async () => {
-        const res = await fetch(`${base}${path}`, { headers: { accept: "application/json" } });
+        const res = await fetch(`${base}${path}`, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
         if (res.status === 404) throw new NotFound(path);
         if (!res.ok) throw new Error(`Horizon answered ${res.status} for ${path}`);
         return (await res.json()) as never;
@@ -106,8 +111,6 @@ export interface EventScan {
   /** Last ledger scanned completely. Equal to `from - 1` when there was nothing to scan. */
   readonly throughLedger: number;
   readonly gaps: CoverageGap[];
-  /** Events the RPC returned that the books did not read as a balance change, by name. */
-  readonly ignored: number;
   readonly oldestLedger: number;
   readonly latestLedger: number;
 }
@@ -191,7 +194,6 @@ export async function scanTreasuryEvents(
     start = health.oldestLedger;
   }
   let movements: Movement[] = [];
-  let ignored = 0;
   const filters = treasuryFilters(treasury);
   let latest = health.latestLedger;
   let target = health.latestLedger;
@@ -200,7 +202,6 @@ export async function scanTreasuryEvents(
       movements,
       throughLedger: from - 1,
       gaps,
-      ignored,
       oldestLedger: health.oldestLedger,
       latestLedger: latest,
     };
@@ -232,18 +233,19 @@ export async function scanTreasuryEvents(
     for (const ev of res.events) {
       if (seen.has(ev.id)) continue;
       seen.add(ev.id);
-      const got = movementsOfEvent(ev, treasury, passphrase);
-      if (got.length === 0) ignored += 1;
-      movements.push(...got);
+      movements.push(...movementsOfEvent(ev, treasury, passphrase));
     }
     const reached = res.cursor ? ledgerOfCursor(res.cursor) : target;
     if (res.events.length < PAGE && reached >= target) {
       complete = true;
       break;
     }
+    // A cursor that does not move while the target is still ahead is a node that stopped answering
+    // usefully. Calling that "complete" would claim ledgers nobody read.
     if (!res.cursor || res.cursor === cursor) {
-      complete = true;
-      break;
+      throw new Error(
+        `The RPC stopped advancing at ledger ${cursor ? ledgerOfCursor(cursor) : start} while the chain is at ${target}. Try again, or use another RPC.`,
+      );
     }
     cursor = res.cursor;
     covered = Math.max(covered, reached - 1);
@@ -257,7 +259,6 @@ export async function scanTreasuryEvents(
     movements,
     throughLedger: complete ? target : Math.max(from - 1, covered),
     gaps,
-    ignored,
     oldestLedger: health.oldestLedger,
     latestLedger: latest,
   };
@@ -489,19 +490,34 @@ export interface ClassicScan {
 }
 
 const LIMIT = 200;
+/** Operations looked up one by one in a read: only those the account's own listing does not hold. */
+const DEFAULT_LOOKUPS = 100;
 
-/** The pages one classic read may spend, shared by its two listings so a busy account cannot stall the pool. */
+/**
+ * The pages one classic read may spend, shared by everything it reads so a busy account cannot stall
+ * the pool. A slice is a share of it: the transaction listing may not take the pages the effects need.
+ */
 class PageBudget {
   constructor(
     private left: number,
     private readonly deadline: number | undefined,
+    private readonly parent?: PageBudget,
   ) {}
   /** Whether another page may be fetched; takes one when it may. */
   take(): boolean {
     if (this.left <= 0) return false;
     if (this.deadline !== undefined && Date.now() > this.deadline) return false;
+    if (this.parent && !this.parent.take()) return false;
     this.left -= 1;
     return true;
+  }
+  /** A share of what is left, drawn from this budget. */
+  slice(pages: number): PageBudget {
+    return new PageBudget(pages, this.deadline, this);
+  }
+  /** Whether the time limit has passed. */
+  get late(): boolean {
+    return this.deadline !== undefined && Date.now() > this.deadline;
   }
 }
 
@@ -527,7 +543,10 @@ async function pages<T extends { paging_token: string }>(
   }
 }
 
+/** An operation as Horizon lists it: which transaction it belongs to and who the other side was. */
 interface HorizonOperation {
+  readonly paging_token?: string;
+  readonly transaction_hash: string;
   readonly type?: string;
   readonly from?: string;
   readonly to?: string;
@@ -536,56 +555,96 @@ interface HorizonOperation {
   readonly into?: string;
 }
 
+/** The other side of a transfer, from the operation that made it. */
+function counterpartyOf(op: HorizonOperation, m: Movement, account: string): string | undefined {
+  const other =
+    m.delta > 0n
+      ? (op.from ?? op.funder ?? (op.type === "account_merge" ? op.account : undefined))
+      : (op.to ?? op.account ?? op.into);
+  return other && other !== account ? other : undefined;
+}
+
 /**
- * Horizon's effects say that money moved, not with whom. For every incoming and outgoing transfer
- * the operation names the other party (the sender of a payment, the funder of a new account, the
- * destination), which the statement shows and the look-alike guard needs. Best effort: an
- * operation that cannot be read leaves the line without a counterparty, never without its amount.
+ * Find the operations the effects came from: their transaction hash (a statement links a line to a
+ * proposal by it) and the other party of a transfer. The account's own operations listing holds
+ * nearly all of them, read in pages from the first one wanted, so a page of effects costs about one
+ * page of operations, however many transactions it spans. A transaction the listing does not show
+ * (an offer of the account that someone else's payment filled) is looked up by one of its operations,
+ * a few at a time and no more than `lookups` in a read.
+ *
+ * Returns the operations found, and the first operation whose transaction could not be named within
+ * the budget (everything from its transaction on is left for the next read).
  */
-async function withCounterparties(
+async function operationsOf(
   h: JsonGet,
   account: string,
-  movements: readonly Movement[],
-  maxLookups: number,
-): Promise<Movement[]> {
-  const wanted = movements.filter(
-    (m) => m.source === "effects" && m.kind === "transfer" && m.counterparty === undefined,
-  );
-  // One lookup per operation, newest first and no more than the budget: a stranger can send
-  // thousands of payments, and each would cost a request. A line left without its counterparty keeps its amount.
-  const ops = [...new Set(wanted.map((m) => BigInt(m.id.split("-")[0] ?? "0").toString()))]
-    .reverse()
-    .slice(0, maxLookups);
-  const cache = new Map<string, HorizonOperation | undefined>();
-  for (let i = 0; i < ops.length; i += 5) {
-    await Promise.all(
-      ops.slice(i, i + 5).map(async (id) => {
-        try {
-          cache.set(id, await h.get<HorizonOperation>(`/operations/${id}`));
-        } catch {
-          cache.set(id, undefined);
-        }
-      }),
+  wanted: readonly bigint[],
+  known: ReadonlyMap<string, string>,
+  budget: PageBudget,
+  lookups: number,
+): Promise<{ ops: Map<string, HorizonOperation>; stoppedAt?: bigint }> {
+  const ops = new Map<string, HorizonOperation>();
+  let at = 0;
+  while (at < wanted.length && budget.take()) {
+    const first = wanted[at] as bigint;
+    const page = await h.get<HorizonPage<HorizonOperation & { paging_token: string }>>(
+      `/accounts/${account}/operations?order=asc&limit=${LIMIT}&cursor=${first - 1n}`,
     );
+    const records = page._embedded.records;
+    for (const r of records) ops.set(BigInt(r.paging_token).toString(), r);
+    // A short page is the end of the listing: nothing after it is an operation of this account.
+    const last =
+      records.length < LIMIT
+        ? wanted[wanted.length - 1]
+        : BigInt(records[records.length - 1]?.paging_token ?? "0");
+    while (at < wanted.length && (wanted[at] as bigint) <= (last as bigint)) at += 1;
   }
-  return movements.map((m) => {
-    if (!(m.source === "effects" && m.kind === "transfer" && m.counterparty === undefined))
-      return m;
-    const op = cache.get(BigInt(m.id.split("-")[0] ?? "0").toString());
-    if (!op) return m;
-    const other =
-      m.delta > 0n
-        ? (op.from ?? op.funder ?? (op.type === "account_merge" ? op.account : undefined))
-        : (op.to ?? op.account ?? op.into);
-    return other && other !== account ? { ...m, counterparty: other } : m;
+  const named = new Set([
+    ...known.keys(),
+    ...[...ops.keys()].map((id) => txToidOf(BigInt(id)).toString()),
+  ]);
+  // The first operation of each transaction that nothing has named yet, among those the listing passed.
+  const unnamed: bigint[] = [];
+  for (const id of wanted.slice(0, at)) {
+    const tx = txToidOf(id).toString();
+    if (named.has(tx)) continue;
+    named.add(tx);
+    unnamed.push(id);
+  }
+  const room = unnamed.slice(0, lookups);
+  const looked = await mapLimit(room, 5, async (id) => {
+    if (budget.late) return undefined;
+    try {
+      return await h.get<HorizonOperation>(`/operations/${id}`);
+    } catch (e) {
+      if (e instanceof NotFound) return undefined;
+      throw e;
+    }
   });
+  const stillUnnamed: bigint[] = [];
+  room.forEach((id, i) => {
+    const op = looked[i];
+    if (op) ops.set(id.toString(), op);
+    else stillUnnamed.push(id);
+  });
+  const stopped = [
+    ...stillUnnamed,
+    ...unnamed.slice(lookups),
+    ...(at < wanted.length ? [wanted[at] as bigint] : []),
+  ];
+  const first = stopped.reduce<bigint | undefined>(
+    (m, id) => (m === undefined || id < m ? id : m),
+    undefined,
+  );
+  return { ops, ...(first === undefined ? {} : { stoppedAt: first }) };
 }
 
 /**
  * Read an account's balance changes from Horizon's full history: the effects (what moved) and the
  * transactions it paid fees for (what it cost), up to the ledger Horizon had ingested when the
  * read began. Resumes from the cursors of an earlier scan. The transaction hash of every effect is
- * found, because a statement links a line to a proposal by it.
+ * found, because a statement links a line to a proposal by it; an effect whose transaction cannot be
+ * named within the budget is left for the next read, never stored without it.
  */
 export async function scanClassicAccount(
   h: JsonGet,
@@ -594,13 +653,15 @@ export async function scanClassicAccount(
   opts: ClassicBudget = {},
 ): Promise<ClassicScan> {
   const tip = await horizonTip(h);
-  const budget = new PageBudget(opts.maxPages ?? MAX_PAGES, opts.deadline);
-  let txCovered = opts.priorThrough ?? 0;
-  let effCovered = opts.priorThrough ?? 0;
+  const total = opts.maxPages ?? MAX_PAGES;
+  const budget = new PageBudget(total, opts.deadline);
+  const floor = opts.priorThrough ?? 0;
+  let txCovered = floor;
+  let effCovered = floor;
   const movements: Movement[] = [];
   const notes: EffectNotes = { unknown: [] };
   const hashOf = new Map<string, string>(); // tx toid -> hash
-  const txs: HorizonTransaction[] = [];
+  // Fees come from the transaction listing; it may take a third of the pages, the effects the rest.
   const txRead = await pages<HorizonTransaction & { paging_token: string }>(
     h,
     `/accounts/${account}/transactions?include_failed=true`,
@@ -608,16 +669,15 @@ export async function scanClassicAccount(
     (t) => {
       if (t.ledger > tip.latest) return false;
       txCovered = Math.max(txCovered, t.ledger);
-      txs.push(t);
       hashOf.set(txToidOf(BigInt(t.paging_token)).toString(), t.hash);
       const fee = feeMovement(t, account);
       if (fee) movements.push(fee);
       return true;
     },
-    budget,
+    budget.slice(Math.ceil(total / 3)),
   );
   const txCursor = txRead.cursor;
-  const effects: HorizonEffect[] = [];
+  let effects: HorizonEffect[] = [];
   let startsAtCreation: boolean | undefined;
   const effRead = await pages<HorizonEffect>(
     h,
@@ -633,27 +693,57 @@ export async function scanClassicAccount(
       effects.push(e);
       return true;
     },
-    budget,
+    budget.slice(Math.ceil(total / 3)),
   );
   let effCursor = effRead.cursor;
+  let effDone = effRead.done;
+  /** Give back the effects from `index` on: the next read resumes just before them. */
+  const cutAt = (index: number): void => {
+    const first = effects[index];
+    if (!first) return;
+    effects = effects.slice(0, index);
+    effCursor = effects[index - 1]?.paging_token ?? prior.effects;
+    effCovered = Math.max(floor, ledgerOfToid(toidOf(first.paging_token)) - 1);
+    effDone = false;
+  };
+  const startOfTx = (token: string): number => {
+    const tx = txToidOf(toidOf(token)).toString();
+    const at = effects.findIndex((e) => txToidOf(toidOf(e.paging_token)).toString() === tx);
+    return at < 0 ? effects.length : at;
+  };
   if (!effRead.done) {
     // The budget ended the listing, maybe in the middle of a transaction. Effects of one transaction
     // are read together (a path payment's debit and its trades), so the unfinished one is left for
     // the next read, which resumes just before it.
     const last = effects[effects.length - 1];
-    if (last) {
-      const lastTx = txToidOf(toidOf(last.paging_token)).toString();
-      while (effects.length > 0) {
-        const e = effects[effects.length - 1];
-        if (!e || txToidOf(toidOf(e.paging_token)).toString() !== lastTx) break;
-        effects.pop();
-      }
-      effCursor = effects[effects.length - 1]?.paging_token ?? prior.effects;
-    }
-    effCovered = Math.max(opts.priorThrough ?? 0, effCovered - 1);
+    if (last) cutAt(startOfTx(last.paging_token));
   }
-  if (!txRead.done) txCovered = Math.max(opts.priorThrough ?? 0, txCovered - 1);
-  // Group by operation so a path payment's debit and trades are read together.
+  // Name the transaction of every effect, and the other side of every transfer.
+  const wanted = [...new Set(effects.map((e) => toidOf(e.paging_token)))].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const found = await operationsOf(
+    h,
+    account,
+    wanted,
+    hashOf,
+    budget,
+    opts.maxLookups ?? DEFAULT_LOOKUPS,
+  );
+  if (found.stoppedAt !== undefined) {
+    const stop = found.stoppedAt;
+    cutAt(startOfTx(`${stop}`));
+  }
+  const hashOfTx = (txToid: string, opToids: readonly string[]): string | undefined => {
+    const direct = hashOf.get(txToid);
+    if (direct) return direct;
+    for (const id of opToids) {
+      const op = found.ops.get(id);
+      if (op) return op.transaction_hash;
+    }
+    return undefined;
+  };
+  // Group by transaction so a path payment's debit and trades are read together.
   const byTx = new Map<string, HorizonEffect[]>();
   for (const e of effects) {
     const key = txToidOf(toidOf(e.paging_token)).toString();
@@ -662,19 +752,18 @@ export async function scanClassicAccount(
     else byTx.set(key, [e]);
   }
   for (const [txToid, list] of byTx) {
-    let hash = hashOf.get(txToid);
-    if (!hash) {
-      // The account was in this transaction only through an effect (an offer it owned was
-      // filled): its own transaction list does not name the transaction, the operation does.
-      const first = list[0];
-      const opId = first ? toidOf(first.paging_token).toString() : txToid;
-      const op = await h.get<{ transaction_hash: string }>(`/operations/${opId}`);
-      hash = op.transaction_hash;
-      hashOf.set(txToid, hash);
+    const hash = hashOfTx(
+      txToid,
+      list.map((e) => toidOf(e.paging_token).toString()),
+    );
+    if (!hash) throw new Error("Horizon did not name the transaction of an effect it listed.");
+    for (const m of movementsOfEffects(list, account, hash, notes)) {
+      const op = found.ops.get(BigInt(m.id.split("-")[0] ?? "0").toString());
+      const other = op && m.kind === "transfer" ? counterpartyOf(op, m, account) : undefined;
+      movements.push(other ? { ...m, counterparty: other } : m);
     }
-    movements.push(...movementsOfEffects(list, account, hash, notes));
   }
-  const named = await withCounterparties(h, account, movements, opts.maxLookups ?? 400);
+  if (!txRead.done) txCovered = Math.max(floor, txCovered - 1);
   const gaps: CoverageGap[] = [];
   if (startsAtCreation === false) {
     gaps.push({
@@ -684,21 +773,32 @@ export async function scanClassicAccount(
     });
   }
   return {
-    movements: named,
+    movements,
     cursors: {
       ...(effCursor ? { effects: effCursor } : {}),
       ...(txCursor ? { transactions: txCursor } : {}),
     },
     // A read the budget cut short has covered only up to the earlier of its two listings.
     throughLedger:
-      txRead.done && effRead.done
+      txRead.done && effDone
         ? tip.latest
-        : Math.min(txRead.done ? tip.latest : txCovered, effRead.done ? tip.latest : effCovered),
-    complete: txRead.done && effRead.done,
+        : Math.min(txRead.done ? tip.latest : txCovered, effDone ? tip.latest : effCovered),
+    complete: txRead.done && effDone,
     gaps,
     unknownEffects: notes.unknown,
     authority: authorityEventsOf(effects),
     elderLedger: tip.elder,
     startsAtCreation,
   };
+}
+
+/**
+ * Whether a classic account's history, as Horizon keeps it, begins with its creation: one read of its
+ * first effect. A statement opens at zero only when this holds.
+ */
+export async function classicStartsAtCreation(h: JsonGet, account: string): Promise<boolean> {
+  const page = await h.get<HorizonPage<{ type: string }>>(
+    `/accounts/${account}/effects?order=asc&limit=1`,
+  );
+  return page._embedded.records[0]?.type === "account_created";
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,11 +17,13 @@ import {
 } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { signBody } from "./deliver.js";
-import { type Loose, makeWorld, T0, type World } from "./fixtures.js";
 import { createPool, type Pool, type PoolOptions } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
 import type { OutgoingRequest, WebhookIo } from "./ssrf.js";
-import { call } from "./testkit.js";
+import { type Loose, makeWorld, T0, type World } from "./test-support/fixtures.js";
+import { skipNotices } from "./test-support/notices.js";
+import { makePasskey } from "./test-support/passkey.js";
+import { call } from "./test-support/testkit.js";
 
 class FakeIo implements WebhookIo {
   answers = new Map<string, string[]>();
@@ -245,45 +247,6 @@ test("a classic treasury's signer registers with a G key", async () => {
   assert.equal(ok.json.secret, undefined, "only the json format has a signing secret");
 });
 
-function makePasskey() {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const jwk = publicKey.export({ format: "jwk" });
-  const publicKey65 = new Uint8Array(
-    Buffer.concat([
-      Buffer.from([4]),
-      Buffer.from(jwk.x as string, "base64url"),
-      Buffer.from(jwk.y as string, "base64url"),
-    ]),
-  );
-  const credentialId = new Uint8Array(randomBytes(32));
-  const answer = (challenge: Uint8Array) => {
-    const clientDataJson = Buffer.from(
-      JSON.stringify({
-        type: "webauthn.get",
-        challenge: Buffer.from(challenge).toString("base64url"),
-        origin: "https://motion-carried.vercel.app",
-      }),
-    );
-    const authenticatorData = Buffer.concat([
-      createHash("sha256").update("motion-carried.vercel.app").digest(),
-      Buffer.from([0x1d]),
-      Buffer.from([0, 0, 0, 4]),
-    ]);
-    const msg = Buffer.concat([
-      authenticatorData,
-      createHash("sha256").update(clientDataJson).digest(),
-    ]);
-    return {
-      signature: new Uint8Array(
-        sign("sha256", msg, { key: privateKey, dsaEncoding: "ieee-p1363" }),
-      ),
-      authenticatorData: new Uint8Array(authenticatorData),
-      clientDataJson: new Uint8Array(clientDataJson),
-    };
-  };
-  return { publicKey65, credentialId, answer };
-}
-
 test("a passkey signer registers and removes a webhook with a WebAuthn assertion over the same message", async () => {
   const { world, pool, clock } = build();
   const passkey = makePasskey();
@@ -380,7 +343,7 @@ test("a treasury has a few webhooks at most, and a registration budget that stra
 });
 
 test("json deliveries are signed, carry an event id for deduplication, and say numbers only; chat formats get their own bodies", async () => {
-  const { world, pool, io, clock } = build();
+  const { world, pool, io, clock, store } = build();
   const [a, b, c] = world.keys as [Keypair, Keypair, Keypair];
   const { treasury } = world.smartDraft().proposal;
   const json = (await register(pool, treasury, a, URL1, clock.t)).json as WebhookRegistered;
@@ -392,6 +355,7 @@ test("json deliveries are signed, carry an event id for deduplication, and say n
     includeLabels: true,
     events: ["proposal.created"],
   });
+  await skipNotices(store, clock.t);
 
   const { proposalId } = await start(world, pool);
   for (const k of [b, c]) {
@@ -626,4 +590,39 @@ test("the pool refuses to start with the loopback switch on a hosted setup", () 
     assert.notEqual(r.status, 0, JSON.stringify(env));
     assert.match(r.stderr, /cannot be used on a hosted pool/, JSON.stringify(env));
   }
+});
+
+test("a change to a treasury's webhooks is an event its other hooks and its feed show, naming the signer and never a URL", async () => {
+  const { world, pool, io, clock, store } = build();
+  const [a, b] = world.keys as [Keypair, Keypair];
+  const { treasury } = world.smartDraft().proposal;
+  const one = "https://one.example.com/hook";
+  const two = "https://two.example.com/hook";
+  await register(pool, treasury, a, one, clock.t);
+  clock.t += 1;
+  assert.equal((await register(pool, treasury, b, two, clock.t)).status, 201);
+
+  const events = await call(pool, "GET", `/v1/treasuries/${treasury}/events?after=0`);
+  assert.equal(events.status, 200);
+  const changes = events.json.items.filter((e: Loose) => e.type === "webhook.changed");
+  assert.equal(changes.length, 2);
+  assert.equal(changes[1].webhook.action, "registered");
+  assert.equal(changes[1].webhook.active, 2);
+  assert.ok(!JSON.stringify(events.json).includes("example.com"), "no URL in the log");
+
+  // The first hook is told of the second one; the second is not told of its own registration.
+  await pool.deliver();
+  const told = io.sent.filter((s) => s.url.host === "one.example.com");
+  assert.equal(told.length, 1);
+  assert.equal(JSON.parse(told[0]?.body ?? "{}").event.type, "webhook.changed");
+  assert.equal(io.sent.filter((s) => s.url.host === "two.example.com").length, 0);
+
+  // Registering the same URL again replaces its secret, and the list shows when.
+  clock.t += 10;
+  assert.equal((await register(pool, treasury, a, two, clock.t)).status, 201);
+  const listed = await call(pool, "GET", `/v1/treasuries/${treasury}/webhooks`);
+  const rotated = listed.json.items.filter((w: Loose) => w.rotatedAt !== undefined);
+  assert.equal(rotated.length, 1);
+  assert.equal(rotated[0].rotatedAt, clock.t);
+  assert.equal((await store.webhooksOf(NET, treasury)).length, 2);
 });

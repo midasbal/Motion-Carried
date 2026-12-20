@@ -7,11 +7,11 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { canonicalJson, openProposal, type Proposal } from "@motion-carried/core";
 import postgres from "postgres";
-import { makeWorld, T0, type World } from "./fixtures.js";
-import { startTestPostgres, type TestPostgres } from "./pgserver.js";
 import { PostgresStore } from "./postgres.js";
 import { SqliteStore } from "./sqlite.js";
 import { type PoolStore, StoreConflict, WEBHOOK_DISABLE_AFTER } from "./store.js";
+import { makeWorld, T0, type World } from "./test-support/fixtures.js";
+import { startTestPostgres, type TestPostgres } from "./test-support/pgserver.js";
 
 function entry(world: World, at: number, status?: Proposal["status"]) {
   const base = openProposal(world.smartDraft(at).proposal, at);
@@ -129,19 +129,36 @@ async function proposalsContract(store: PoolStore): Promise<void> {
     assert.equal(seen.length, 5);
     assert.equal(new Set(seen).size, 5, "no row twice, none skipped");
 
-    // Retention: only an expired or cancelled proposal that never got an approval is pruned.
+    // Retention: a proposal that ended without paying anything is pruned, approved or not; one
+    // that paid something stays as the record of it.
     const lonely = entry(world, T0 + 200, "expired");
-    const approved = entry(world, T0 + 210, "expired");
-    const kept = {
+    const approved = entry(world, T0 + 205, "expired");
+    const approvedEnded = {
       ...approved,
       proposal: { ...approved.proposal, approvals: [{ chunk: 0, signer: "x" }] as never },
     };
+    const paidBase = entry(world, T0 + 210, "expired");
+    const kept = {
+      ...paidBase,
+      proposal: {
+        ...paidBase.proposal,
+        chunks: paidBase.proposal.chunks.map((c, i) =>
+          i === 0 ? { ...c, state: "executed" as const } : c,
+        ),
+      },
+    };
     await store.put(lonely, null);
+    await store.put(approvedEnded, null);
     await store.put(kept, null);
-    assert.equal(await store.pruneUnapproved(T0 + 100), 0, "not older than the cutoff");
-    assert.equal(await store.pruneUnapproved(Number.MAX_SAFE_INTEGER), 1);
+    assert.equal(await store.pruneEnded(T0 + 100), 0, "not older than the cutoff");
+    assert.equal(await store.pruneEnded(Number.MAX_SAFE_INTEGER), 2);
     assert.equal(await store.get(lonely.proposal.id), undefined);
-    assert.ok(await store.get(kept.proposal.id), "an approved proposal is kept");
+    assert.equal(
+      await store.get(approvedEnded.proposal.id),
+      undefined,
+      "approval does not keep it",
+    );
+    assert.ok(await store.get(kept.proposal.id), "a proposal that paid something is kept");
     assert.ok(await store.get(done.proposal.id), "an executed proposal is kept");
     assert.equal((await store.stats()).proposals, 7);
 
@@ -482,10 +499,16 @@ async function pruningContract(store: PoolStore): Promise<void> {
   const lonely = entry(world, T0 + 200, "expired");
   const treasury = lonely.proposal.treasury;
   await store.upsertWebhook(hook(1, treasury), NOW);
-  const approvedBase = entry(world, T0 + 210, "expired");
+  const paidBase = entry(world, T0 + 210, "expired");
   const approved = {
-    ...approvedBase,
-    proposal: { ...approvedBase.proposal, approvals: [approvalRecord("s1", T0 + 211)] },
+    ...paidBase,
+    proposal: {
+      ...paidBase.proposal,
+      approvals: [approvalRecord("s1", T0 + 211)],
+      chunks: paidBase.proposal.chunks.map((c, i) =>
+        i === 0 ? { ...c, state: "executed" as const } : c,
+      ),
+    },
   };
   const live = entry(world, T0 + 220);
   for (const e of [lonely, approved, live]) await store.put(e, null);
@@ -497,11 +520,11 @@ async function pruningContract(store: PoolStore): Promise<void> {
   const queuedBefore = (await store.claimDeliveries(NOW + 1000, 50, 1)).length;
   assert.equal(queuedBefore, 3);
 
-  assert.equal(await store.pruneUnapproved(T0 + 100), 0);
-  assert.equal(await store.pruneUnapproved(Number.MAX_SAFE_INTEGER), 1);
+  assert.equal(await store.pruneEnded(T0 + 100), 0);
+  assert.equal(await store.pruneEnded(Number.MAX_SAFE_INTEGER), 1);
   assert.equal(await store.get(lonely.proposal.id), undefined);
   assert.equal(await countFor(lonely.proposal.id), 0, "events go with their proposal");
-  assert.equal(await countFor(approved.proposal.id), 1, "an approved proposal keeps its events");
+  assert.equal(await countFor(approved.proposal.id), 1, "a proposal that paid keeps its events");
   assert.equal(await countFor(live.proposal.id), 1);
   const queuedAfter = (await store.claimDeliveries(NOW + 2000, 50, 1)).map((d) => d.event.proposal);
   assert.ok(!queuedAfter.includes(lonely.proposal.id), "its queued deliveries are gone too");
@@ -509,7 +532,7 @@ async function pruningContract(store: PoolStore): Promise<void> {
   // Finished deliveries are dropped once they are old.
   const [one] = queuedAfter.length > 0 ? await store.claimDeliveries(NOW + 3000, 1, 1) : [];
   if (one) await store.finishDelivery(one.id, { kind: "ok", result: "http 204" }, 50);
-  await store.pruneUnapproved(100);
+  await store.pruneEnded(100);
   assert.equal((await store.getWebhook(hook(1, treasury).id))?.lastResult, "http 204");
 }
 
@@ -564,14 +587,13 @@ async function migrationContract(
       [old.proposal.id],
       "the transaction lookup is filled in for rows written before the column existed",
     );
-    // The approvals count is filled in too, so pruning keeps an approved proposal.
-    const expired = { ...old.proposal, status: "expired" as const };
-    await store.put({ proposal: expired, proof: old.proof, updatedAt: T0 + 50 }, 1);
-    assert.equal(
-      await store.pruneUnapproved(Number.MAX_SAFE_INTEGER),
-      0,
-      "the approved row is kept",
+    // The paid flag is filled in too, so pruning keeps a proposal that paid something.
+    const paidChunks = old.proposal.chunks.map((c, i) =>
+      i === 0 ? { ...c, state: "executed" as const } : c,
     );
+    const expired = { ...old.proposal, status: "expired" as const, chunks: paidChunks };
+    await store.put({ proposal: expired, proof: old.proof, updatedAt: T0 + 50 }, 1);
+    assert.equal(await store.pruneEnded(Number.MAX_SAFE_INTEGER), 0, "the row that paid is kept");
     // New code writes to old rows: the log starts from the change, with the old row as the before.
     const row = await store.get(plain.proposal.id);
     assert.ok(row);

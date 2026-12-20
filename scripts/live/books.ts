@@ -1,6 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
   TESTNET_CONTRACTS as C,
   CSV_COLUMNS,
@@ -26,8 +24,10 @@ import {
   Operation,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
-import { carried, carriedOk } from "./carried-driver.js";
-import { startPool, stopPools } from "./localpool.js";
+import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE } from "./carried-driver.js";
+import { settleBooks, startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { submitClassic } from "./submit.js";
 import {
   ed25519Approver,
   explorer,
@@ -38,7 +38,6 @@ import {
   server,
   setup,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
 
@@ -49,17 +48,14 @@ import {
  * from the transactions, lines linked to their proposals, a CSV, and an audit pack that
  * `carried audit verify` re-checks and that refuses an edited copy.
  */
-const scratch = mkdtempSync(join(tmpdir(), "carried-books-"));
-const keys = join(scratch, "keys");
-const payeesDir = join(scratch, "payees");
-const PASS = "live check passphrase";
-const pool = await startPool(scratch);
+const scratch = scratchDir("books");
+const keys = scratch.path("keys");
+const payeesDir = scratch.path("payees");
+const PASS = LIVE_PASSPHRASE;
+const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const book = ["--payees-dir", payeesDir];
-const as = (name: string): { args: string[]; stdin: string[] } => ({
-  args: ["--key", name, "--passphrase-stdin", "--keys-dir", keys],
-  stdin: [PASS],
-});
+const as = keystoreAs(keys);
 const horizon = createHorizon(network);
 const client = new PoolClient({ baseUrl: pool.url, chain: false });
 
@@ -77,18 +73,10 @@ for (const [name, kp] of Object.entries(signers)) {
 }
 
 const csvOf = (name: string, rows: string[]): string => {
-  const file = join(scratch, `${name}.csv`);
+  const file = scratch.path(`${name}.csv`);
   writeFileSync(file, `address,amount,asset,memo\n${rows.join("\n")}\n`);
   return file;
 };
-
-/** Ask the pool for the statement: this also brings its books up to the chain, which a read of the books alone does not. */
-async function settle(treasury: string): Promise<void> {
-  for (let i = 0; i < 2; i++) {
-    await fetch(`${pool.url}/v1/treasuries/${treasury}/statement`);
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-}
 
 // biome-ignore lint/suspicious/noExplicitAny: a parsed statement under test
 type St = any;
@@ -266,7 +254,7 @@ let smartStatement: St;
 await step(
   "the smart treasury's books prove themselves: opening at zero plus every movement equals the chain's balance at the same ledger",
   async () => {
-    await settle(smart);
+    await settleBooks(pool.url, smart);
     const r = await carriedOk(["books", smart, ...where, "--all"]);
     smartStatement = r.statement;
     const xlm = assetOf(smartStatement, "native");
@@ -341,7 +329,7 @@ await step(
 );
 
 await step("the statement exports as CSV with the stable columns", async () => {
-  const out = join(scratch, "smart.csv");
+  const out = scratch.path("smart.csv");
   await carriedOk(["books", "export", smart, ...where, "--out", out]);
   const lines = readFileSync(out, "utf8").trim().split("\n");
   if (lines[0] !== CSV_COLUMNS.join(",")) throw new Error(`header: ${lines[0]}`);
@@ -354,7 +342,7 @@ let smartPack = "";
 await step(
   "an audit pack is written and carried audit verify re-checks it against the chain",
   async () => {
-    smartPack = join(scratch, "smart-audit.json");
+    smartPack = scratch.path("smart-audit.json");
     await carriedOk(["audit", "pack", smart, ...where, "--out", smartPack]);
     const r = await carriedOk(["audit", "verify", smartPack]);
     if (!r.ok) throw new Error(JSON.stringify(r.checks));
@@ -365,9 +353,11 @@ await step(
         "pack-unchanged",
         "arithmetic",
         "proposals",
+        "opening",
         "movements",
         "balance-now",
-        "provenance",
+        "approvers",
+        "links",
       ].every((id) => held.includes(id))
     ) {
       throw new Error(
@@ -382,7 +372,7 @@ await step("an edited audit pack is refused", async () => {
   const pack = JSON.parse(readFileSync(smartPack, "utf8"));
   const line = pack.statement.assets[0].lines.find((l: St) => BigInt(l.movement.delta) < 0n);
   line.movement.delta = String(BigInt(line.movement.delta) + 1n);
-  const edited = join(scratch, "smart-audit-edited.json");
+  const edited = scratch.path("smart-audit-edited.json");
   writeFileSync(edited, JSON.stringify(pack));
   const r = await carried(["audit", "verify", edited, "--json"]);
   const failed =
@@ -396,7 +386,8 @@ await step("an edited audit pack is refused", async () => {
 
 // ------------------------------------------------------------------ late registration and a stated checkpoint
 
-const pool2dir = mkdtempSync(join(tmpdir(), "carried-books-2-"));
+const pool2dir = scratch.path("pool-2");
+mkdirSync(pool2dir);
 const pool2 = await startPool(pool2dir);
 const where2 = ["--pool", pool2.url];
 let checkpointFile = "";
@@ -419,7 +410,7 @@ await step(
 await step(
   "with a checkpoint, only what happened after it is proved, and the statement says so",
   async () => {
-    checkpointFile = join(scratch, "checkpoint.json");
+    checkpointFile = scratch.path("checkpoint.json");
     const cp = await carriedOk(["books", "checkpoint", smart, ...where2, "--out", checkpointFile]);
     const third = await payoutSmart(
       pool2.url,
@@ -483,13 +474,17 @@ await step(
   },
 );
 
-const pool3dir = mkdtempSync(join(tmpdir(), "carried-books-3-"));
+const pool3dir = scratch.path("pool-3");
+mkdirSync(pool3dir);
 const pool3 = await startPool(pool3dir);
 await step(
   "a start older than the RPC keeps is moved up to what the RPC keeps, with no verified opening, and the statement refuses to prove",
   async () => {
     const latest = (await server.getLatestLedger()).sequence;
     const from = latest - 130_000;
+    // The window moves a ledger every few seconds: read its start before the
+    // pool does, so the pool's start can only be at or after it.
+    const oldest = (await server.getHealth()).oldestLedger;
     await carriedOk([
       "treasury",
       "register",
@@ -500,7 +495,6 @@ await step(
       String(from),
     ]);
     const s = await new PoolClient({ baseUrl: pool3.url, chain: false }).bookStatus(smart);
-    const oldest = (await server.getHealth()).oldestLedger;
     if (s.atCreation || s.fromLedger < oldest || s.fromLedger <= from) {
       throw new Error(
         `asked ${from}, kept from ${s.fromLedger}, oldest ${oldest}, ${s.atCreation}`,
@@ -634,7 +628,7 @@ let classicStatement: St;
 await step(
   "the classic treasury's books prove themselves from its creation, fees and every operation included",
   async () => {
-    await settle(classic);
+    await settleBooks(pool.url, classic);
     const r = await carriedOk(["books", classic, ...where, "--all"]);
     classicStatement = r.statement;
     const xlm = assetOf(classicStatement, "native");
@@ -689,7 +683,7 @@ await step(
 await step(
   "the classic audit pack verifies, and still verifies after the treasury moved on",
   async () => {
-    const pack = join(scratch, "classic-audit.json");
+    const pack = scratch.path("classic-audit.json");
     await carriedOk(["audit", "pack", classic, ...where, "--out", pack]);
     const sent = await classicTx(
       classicKey,
@@ -706,7 +700,9 @@ await step(
     if (!r.ok) throw new Error(JSON.stringify(r.checks));
     const now = (r.checks as St[]).find((c) => c.id === "balance-now");
     if (now?.status !== "holds") throw new Error(JSON.stringify(now));
-    return `${now.text} A payment made after the pack ${explorer(sent)}`;
+    const opening = (r.checks as St[]).find((c) => c.id === "opening");
+    if (opening?.status !== "holds") throw new Error(JSON.stringify(opening));
+    return `${opening.text} ${now.text} A payment made after the pack ${explorer(sent)}`;
   },
 );
 
@@ -731,7 +727,7 @@ await step(
     if (!reg.status.atCreation || reg.status.creationTx !== creationHash) {
       throw new Error(JSON.stringify(reg.status));
     }
-    await settle(classic);
+    await settleBooks(pool.url, classic);
     const r = await carriedOk(["books", classic, ...where, "--all"]);
     if (!r.statement.proven || r.statement.opening.kind !== "creation") {
       throw new Error(`${r.statement.opening.kind} ${r.statement.notes.join(" | ")}`);
@@ -779,4 +775,5 @@ await step(
 );
 
 stopPools();
+scratch.remove();
 finish("Books");

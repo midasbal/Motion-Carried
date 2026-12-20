@@ -1,6 +1,7 @@
 import {
   assertSigningAllowed,
   type EntryHealth,
+  maxFeeOf,
   planRestore,
   priceText,
   type RestorePlan,
@@ -15,8 +16,11 @@ import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import { KEY_OPTIONS, type KeyOptions } from "../secrets.js";
 import type { Command } from "./command.js";
 import {
+  assertWithinMaxPrice,
   entriesOfKeys,
   explorerTx,
+  MAX_PRICE_OPTION,
+  needsOnHand,
   openPayer,
   payerOf,
   planEntryLine,
@@ -25,10 +29,17 @@ import {
   requireFunds,
   resolveSubject,
   serverFor,
+  tokensToCheck,
 } from "./rent-shared.js";
 import { emit } from "./shared.js";
 
-function planText(p: RestorePlan, what: string, payer: string, days: number): string {
+function planText(
+  p: RestorePlan,
+  what: string,
+  payer: string,
+  days: number,
+  mostCharged: bigint,
+): string {
   return [
     `Restore ${what} (plan code ${p.code})`,
     "",
@@ -39,6 +50,7 @@ function planText(p: RestorePlan, what: string, payer: string, days: number): st
         )
       : []),
     `Paid by: ${payer}. Anyone can restore an entry: no approval of the treasury's owners is needed, the payer only pays.`,
+    needsOnHand(mostCharged),
     `A restored entry gets the network's minimum time to live, ${days.toFixed(0)} days; extend it afterwards with carried extend.`,
     "",
     `Archived entries to restore (${p.entries.length}):`,
@@ -51,8 +63,11 @@ export const restore: Command = {
   summary: "Bring back archived entries of a treasury or contract (their rent ran out)",
   usage:
     "carried restore <treasury|contract> --key NAME [--dry-run] [--expect CODE]\n       carried restore --ledger-key XDR [--ledger-key XDR ...] --key NAME",
-  description:
-    "Testnet only: mainnet is read only and this refuses it. An entry whose time to live ran out is archived: nothing that needs it works until it is restored. This finds the archived entries among everything the treasury or contract depends on (or restores exactly the ledger keys given with --ledger-key, the form the archived-entry error prints), prices the restore from simulation, and shows the plan first: the price, who pays, and the plan code. Anyone can restore an entry; the payer only pays. You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way. --dry-run shows the plan and stops, with no key. When nothing is archived it says so, sends nothing and asks for no key. A restored entry gets the network's minimum time to live (7 days on testnet): extend it afterwards with carried extend. After sending it reads the entries again and says what is live and for how long.",
+  description: [
+    "Testnet only: mainnet is read only and this refuses it. An entry whose time to live ran out is archived: nothing that needs it works until it is restored. This finds the archived entries among everything the treasury or contract depends on (the balance entries of the native asset, the tokens its rules cover and those you name with --token or --pool-tokens are among them), or restores exactly the ledger keys given with --ledger-key, the form the archived-entry error prints.",
+    "It prices the restore from simulation and shows the plan first: the price, who pays, what the payer must hold to submit it, and the plan code. Anyone can restore an entry; the payer only pays. You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way, and --max-price STROOPS refuses a plan that costs more. --dry-run shows the plan and stops, with no key.",
+    "When nothing is archived it says so, sends nothing and asks for no key. A restored entry gets the network's minimum time to live (7 days on testnet): extend it afterwards with carried extend. After sending it reads the entries again and says what is live and for how long. If it stops half way it says which transactions landed; run the same command again.",
+  ].join("\n\n"),
   positionals: [
     { name: "treasury", help: "a smart treasury or any contract (C address), or a saved name" },
   ],
@@ -67,6 +82,7 @@ export const restore: Command = {
       help: "show the plan and its price and stop: nothing is sent, no key is needed",
     },
     ...RENT_OPTIONS,
+    ...MAX_PRICE_OPTION,
     ...KEY_OPTIONS,
     ...CONFIRM_OPTIONS,
   },
@@ -92,9 +108,10 @@ export const restore: Command = {
         "Give a treasury or contract to restore, or a ledger key with --ledger-key.",
       );
     }
-    const server = serverFor(ctx, o);
+    const server = await serverFor(ctx, o);
     let what: string;
     let subject: string | undefined;
+    let tokens: string[] = [];
     let entries: readonly EntryHealth[];
     let settings: Awaited<ReturnType<typeof readArchivalSettings>>;
     if (keys.length > 0) {
@@ -113,7 +130,8 @@ export const restore: Command = {
         return 0;
       }
       subject = s.address;
-      const read = await readSubject(server, ctx, s.address);
+      tokens = await tokensToCheck(ctx, o, s.address);
+      const read = await readSubject(server, ctx, s.address, tokens);
       entries = read.entries;
       settings = read.settings;
       what = s.address;
@@ -138,9 +156,11 @@ export const restore: Command = {
       );
       return 0;
     }
+    assertWithinMaxPrice(o, plan.total);
+    const mostCharged = await maxFeeOf(server, plan.txs);
     const payer = o["dry-run"] === true ? undefined : await payerOf(ctx, o);
     ctx.io.err(
-      `${planText(plan, what, payer?.address ?? "the account given with --key", settings.minPersistentTtl / 17_280)}\n\n`,
+      `${planText(plan, what, payer?.address ?? "the account given with --key", restoredDays(settings), mostCharged)}\n\n`,
     );
     if (o["dry-run"] === true || !payer) {
       emit(ctx, "Dry run: nothing was sent.", {
@@ -152,7 +172,7 @@ export const restore: Command = {
       });
       return 0;
     }
-    await requireFunds(ctx, payer.address, plan.total);
+    await requireFunds(ctx, payer.address, plan.total, mostCharged);
     await confirmAction(
       {
         verb: "restore",
@@ -181,7 +201,7 @@ export const restore: Command = {
     // Entries that could only be named once the first ones were back (an instance names its code).
     let more = 0;
     if (subject) {
-      const again = await readSubject(server, ctx, subject);
+      const again = await readSubject(server, ctx, subject, tokens);
       more = again.entries.filter((e) => e.state === "archived").length;
     }
     emit(

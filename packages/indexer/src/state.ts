@@ -86,17 +86,24 @@ export function mergeGaps(
 }
 
 /**
+ * Whether an update was measured against a position the book has since left: another read moved it,
+ * or the registration was widened. A stale update changes nothing, its movements included: they are
+ * read again from the book's own position by the next read, and storing them twice under another
+ * reading's grouping would count them twice.
+ */
+export const isStale = (s: BookState, u: SyncUpdate): boolean =>
+  u.basedOn !== undefined &&
+  (u.basedOn.throughLedger !== s.throughLedger ||
+    u.basedOn.fromLedger !== s.registration.fromLedger);
+
+/**
  * The state after an update, as a pure step. The position only moves forward and only on a read
  * that succeeded; gaps, authority changes and unknown effects only accumulate; a cross-check
  * replaces the one with the same id.
  */
 export function applyUpdate(s: BookState, u: SyncUpdate, movementsNow: number): BookState {
   const failed = u.error !== undefined;
-  // A read that began before the registration was widened was measured against the old start.
-  const stale =
-    u.basedOn !== undefined &&
-    (u.basedOn.throughLedger !== s.throughLedger ||
-      u.basedOn.fromLedger !== s.registration.fromLedger);
+  const stale = isStale(s, u);
   const gaps = stale ? [...s.gaps] : mergeGaps(s.gaps, u.gaps ?? []);
   const seen = new Set(s.authority.map((a) => a.id));
   const authority = [...s.authority, ...(u.authority ?? []).filter((a) => !seen.has(a.id))];

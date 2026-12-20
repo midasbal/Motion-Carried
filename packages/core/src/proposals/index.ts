@@ -3,6 +3,7 @@ export * from "./create.js";
 export * from "./inflight.js";
 export * from "./lifecycle.js";
 export * from "./model.js";
+export * from "./purpose.js";
 export * from "./revalidate.js";
 export * from "./run.js";
 export * from "./spending.js";

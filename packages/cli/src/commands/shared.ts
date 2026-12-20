@@ -17,6 +17,13 @@ import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { loadBook, payeesDirectory } from "../payees.js";
 import { renderView } from "../render.js";
 
+/**
+ * Said once on the first screen of a treasury creation: a proposal kept on a shared pool is public
+ * by the treasury's address, so a team that wants its proposals private runs its own pool.
+ */
+export const POOL_PRIVACY_NOTE =
+  "A proposal on a shared pool can be read by anyone who knows the treasury's address; a team that wants them private runs its own pool (npm run pool).";
+
 /** The treasury as it is now, for a decode that names live rules and limits. Absent offline and where there is no reader. */
 export async function stateOf(ctx: Ctx, p: Proposal): Promise<RevalidationState | undefined> {
   if (ctx.offline) return undefined;

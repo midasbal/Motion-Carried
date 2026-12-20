@@ -27,7 +27,8 @@ import {
   verifySmartProposal,
 } from "@motion-carried/core";
 import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { THRESHOLD_REFUSED } from "./checks.js";
+import { roundTrip, THRESHOLD_REFUSED } from "./checks.js";
+import { submitClassic } from "./submit.js";
 import {
   explorer,
   finish,
@@ -37,12 +38,32 @@ import {
   sendNative,
   server,
   setup,
+  skip,
   step,
-  submitClassic,
   XLM,
 } from "./support.js";
 
-const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+/**
+ * The claims of one scenario, by title. Each is recorded whether or not the scenario got that far
+ * (a deployment that failed leaves the rest as SKIP with the reason), so the number of a claim in
+ * the table is the same in every run.
+ */
+const smartClaims = (label: string) => ({
+  digest: `${label}: draft the proposal and cross-check the digest with the account's own auth_digest`,
+  one: `${label}: one signature is refused with a plain reason`,
+  two: `${label}: two of three signers approve, enforcing simulation, submit`,
+  replay: `${label}: the same approvals cannot be replayed`,
+});
+const classicClaims = (label: string) => ({
+  verify: `${label}: signatures verify; one is not enough, two reach the threshold`,
+  refused: `${label}: the network refuses a single signature`,
+  fee: `${label}: submit with two signatures through a fee-bump paid by a separate account, and the chain shows the fee-bump and who paid`,
+});
+
+const skipAll = (titles: readonly string[], reason: string): void => {
+  for (const t of titles) skip(t, reason);
+};
+
 const threshold2: PolicyInstall[] = [{ policy: C.thresholdPolicy, params: thresholdParams(2) }];
 
 async function smartScenario(
@@ -66,7 +87,9 @@ async function smartScenario(
     account = d.account;
     return `${account} ${explorer(d.outcome.hash)}`;
   });
-  if (!account) return;
+  const claims = smartClaims(label);
+  if (!account)
+    return skipAll(Object.values(claims), "the account could not be deployed (see the setup line)");
   await setup(
     `${label}: fund the account with 20 XLM`,
     async () => `${explorer(await sendNative(funder, account, 20n * XLM))}`,
@@ -74,7 +97,7 @@ async function smartScenario(
 
   let proposal: SmartProposal | undefined;
   await step(
-    `${label}: draft the proposal and cross-check the digest with the account's own auth_digest`,
+    claims.digest,
     async () => {
       const draft = await draftSmartProposal(server, network, {
         account,
@@ -101,7 +124,11 @@ async function smartScenario(
     },
     { retry: "read-only" },
   );
-  if (!proposal) return;
+  if (!proposal)
+    return skipAll(
+      [claims.one, claims.two, claims.replay],
+      "the proposal could not be drafted (see the claim above)",
+    );
   const p = proposal as SmartProposal;
 
   const sign = async (i: number): Promise<Approval> => {
@@ -115,13 +142,13 @@ async function smartScenario(
   };
 
   await refusal(
-    `${label}: one signature is refused with a plain reason`,
+    claims.one,
     async () => prepareExecution(server, p, [await sign(0)], { payer: funder.publicKey() }),
     THRESHOLD_REFUSED,
     { retry: "read-only" },
   );
 
-  await step(`${label}: two of three signers approve, enforcing simulation, submit`, async () => {
+  await step(claims.two, async () => {
     const approvals = [await sign(0), await sign(2)];
     const ready = await prepareExecution(server, p, approvals, { payer: funder.publicKey() });
     const out = await submitExecution(server, ready, funder);
@@ -130,7 +157,7 @@ async function smartScenario(
   });
 
   await refusal(
-    `${label}: the same approvals cannot be replayed`,
+    claims.replay,
     async () => {
       const ready = await prepareExecution(server, p, [await sign(0), await sign(2)], {
         payer: funder.publicKey(),
@@ -191,46 +218,50 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
     );
     return `sequence ${proposal.sequence}, hash ${proposal.txHash.slice(0, 16)}, valid until ${new Date(proposal.maxTime * 1000).toISOString()}`;
   });
-  if (!proposal) return;
+  const claims = classicClaims(label);
+  if (!proposal)
+    return skipAll(Object.values(claims), "the proposal could not be made (see the setup line)");
   const p = proposal;
   const sigs = [
     signClassic(roundTrip(p), members[0] as Keypair),
     signClassic(roundTrip(p), members[2] as Keypair),
   ];
-  await step(
-    `${label}: signatures verify; one is not enough, two reach the threshold`,
-    async () => {
-      const info = await loadClassicAccount(horizon, master.publicKey());
-      const verify = (key: string, sig: Uint8Array) =>
-        verifyClassicSignature(p, { publicKey: key, signature: Buffer.from(sig).toString("hex") });
-      const one = checkClassicThreshold(
-        mergeClassicSignatures(p, [sigs[0] as (typeof sigs)[number]]),
-        info,
-        verify,
+  await step(claims.verify, async () => {
+    const info = await loadClassicAccount(horizon, master.publicKey());
+    const verify = (key: string, sig: Uint8Array) =>
+      verifyClassicSignature(p, { publicKey: key, signature: Buffer.from(sig).toString("hex") });
+    const one = checkClassicThreshold(
+      mergeClassicSignatures(p, [sigs[0] as (typeof sigs)[number]]),
+      info,
+      verify,
+    );
+    const two = checkClassicThreshold(mergeClassicSignatures(p, sigs), info, verify);
+    if (one.met || !two.met)
+      throw new Error(
+        `threshold check wrong: one ${one.collected}/${one.required}, two ${two.collected}/${two.required}`,
       );
-      const two = checkClassicThreshold(mergeClassicSignatures(p, sigs), info, verify);
-      if (one.met || !two.met)
-        throw new Error(
-          `threshold check wrong: one ${one.collected}/${one.required}, two ${two.collected}/${two.required}`,
-        );
-      return `1 of ${one.required} refused, ${two.collected} of ${two.required} met`;
-    },
-  );
+    return `1 of ${one.required} refused, ${two.collected} of ${two.required} met`;
+  });
   await refusal(
-    `${label}: the network refuses a single signature`,
+    claims.refused,
     async () => {
       await submitClassic(horizon, mergeClassicSignatures(p, [sigs[0] as (typeof sigs)[number]]));
     },
     /tx_bad_auth/,
   );
-  await step(
-    `${label}: submit with two signatures through a fee-bump paid by a separate account`,
-    async () => {
-      const inner = mergeClassicSignatures(p, sigs);
-      const res = await submitClassic(horizon, feeBump(inner, funder, "2000", network.passphrase));
-      return `${explorer(res.hash)} ledger ${res.ledger}`;
-    },
-  );
+  await step(claims.fee, async () => {
+    const inner = mergeClassicSignatures(p, sigs);
+    const res = await submitClassic(horizon, feeBump(inner, funder, "2000", network.passphrase));
+    const onChain = (await horizon.transactions().transaction(res.hash).call()) as unknown as {
+      fee_account: string;
+      fee_bump_transaction?: { hash: string };
+    };
+    if (!onChain.fee_bump_transaction)
+      throw new Error("the transaction on the chain is not a fee-bump");
+    if (onChain.fee_account !== funder.publicKey())
+      throw new Error(`the fee was paid by ${onChain.fee_account}, not the separate account`);
+    return `${explorer(res.hash)} ledger ${res.ledger}`;
+  });
 }
 
 const funder = await funded("standard");

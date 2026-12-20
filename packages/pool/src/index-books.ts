@@ -1,13 +1,11 @@
 import { syncBook } from "@motion-carried/indexer";
 import type { PoolContext } from "./context.js";
+import { FIXED } from "./limits.js";
 
 export interface IndexResult {
   readonly synced: number;
   readonly failed: number;
 }
-
-/** The longest one treasury's sync may take before the pass stops waiting for it, in seconds. */
-const BOOK_TIMEOUT = 90;
 
 /**
  * One pass of the indexer: the treasuries that have gone longest without a read are brought up to
@@ -32,13 +30,15 @@ export function makeIndexer(ctx: PoolContext): () => Promise<IndexResult> {
       const work = syncBook(books.env, ctx.store, b).finally(() => inFlight.delete(key));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<"late">((r) => {
-        timer = setTimeout(() => r("late"), BOOK_TIMEOUT * 1000);
+        timer = setTimeout(() => r("late"), FIXED.bookTimeoutSeconds * 1000);
         timer.unref();
       });
       try {
         const next = await Promise.race([work, limit]);
         if (next === "late") {
-          console.error(`books ${b.registration.treasury}: still reading after ${BOOK_TIMEOUT} s`);
+          console.error(
+            `books ${b.registration.treasury}: still reading after ${FIXED.bookTimeoutSeconds} s`,
+          );
           return false;
         }
         if (next.lastError !== undefined && next.lastError !== b.lastError) {

@@ -17,7 +17,8 @@ export const describeEvent = (e: PoolEvent): string => plain(describeRaw(e));
 
 function describeRaw(e: PoolEvent): string {
   const p = `Proposal ${e.short}`;
-  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} payments` : "";
+  const word = e.purpose === "payout" ? "payments" : "steps";
+  const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} ${word}` : "";
   switch (e.type) {
     case "proposal.created":
       return `${p} created`;
@@ -32,7 +33,7 @@ function describeRaw(e: PoolEvent): string {
     case "proposal.executed":
       return `${p} executed`;
     case "chunk.consumed":
-      return `${p}: a payment was used on chain, transaction unknown`;
+      return `${p}: ${word === "payments" ? "a payment" : "a step"} was used on chain, transaction unknown`;
     case "proposal.stopped":
       return `${p} stopped after ${parts} (${e.reason ?? "unknown reason"})`;
     case "proposal.expired":
@@ -41,6 +42,8 @@ function describeRaw(e: PoolEvent): string {
       return `${p} can no longer run (${e.reason ?? "unknown reason"})`;
     case "proposal.cancelled":
       return `${p} cancelled`;
+    case "webhook.changed":
+      return `A webhook was ${e.webhook?.action ?? "changed"} (${e.webhook?.active ?? 0} active)`;
   }
 }
 

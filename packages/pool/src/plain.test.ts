@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { hasControls, type PoolEvent } from "@motion-carried/core";
 import { atomFeed } from "./atom.js";
 import { headline, sentence } from "./messages.js";
-import { call, setup } from "./testkit.js";
+import { call, setup } from "./test-support/testkit.js";
 
 test("a label with control characters or direction overrides is refused at create, with a plain message", async () => {
   const { world, pool } = setup();

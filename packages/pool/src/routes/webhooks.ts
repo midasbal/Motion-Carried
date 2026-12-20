@@ -4,7 +4,6 @@ import {
   EVENT_TYPES,
   type EventType,
   isPasskeyProof,
-  type PoolError,
   type ProposalKind,
   toHex,
   treasurySigner,
@@ -18,7 +17,8 @@ import {
 import { StrKey } from "@stellar/stellar-sdk";
 import { chainCall, limited, type PoolContext } from "../context.js";
 import { newFingerprintTag } from "../hostkey.js";
-import { fail, isRecord, readBody, reply } from "../respond.js";
+import { FIXED } from "../limits.js";
+import { fail, readBody, reply } from "../respond.js";
 import {
   fingerprintOf,
   parseWebhookUrl,
@@ -30,9 +30,6 @@ import {
 import { WebhookCapReached, type WebhookRow } from "../store.js";
 import { actionProof } from "./actions.js";
 
-/** Active hooks one receiver may have across all treasuries, so the pool cannot be aimed at one host from many treasuries. */
-export const WEBHOOKS_PER_HOST = 5;
-
 export const infoOf = (w: WebhookRow): WebhookInfo => ({
   id: w.id,
   fingerprint: w.fingerprint,
@@ -42,6 +39,7 @@ export const infoOf = (w: WebhookRow): WebhookInfo => ({
   status: w.status,
   ...(w.reason === undefined ? {} : { reason: w.reason }),
   createdAt: w.createdAt,
+  ...(w.rotatedAt === undefined ? {} : { rotatedAt: w.rotatedAt }),
   ...(w.lastAt === undefined
     ? {}
     : { last: { at: w.lastAt, ok: w.lastOk === true, result: w.lastResult ?? "" } }),
@@ -86,7 +84,7 @@ async function requireSigner(
     target: digest,
     at,
   });
-  const check = await checkMessageProof(message, proof);
+  const check = await checkMessageProof(message, proof, { origins: ctx.allowedOrigins });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   const state = await chainCall(() => ctx.chain.state(t.kind, t.address));
   const signer = treasurySigner(state, proof, {
@@ -198,7 +196,8 @@ export async function register(ctx: PoolContext, req: Request, address: string):
         secret,
       },
       ctx.now(),
-      { perTreasury: ctx.lim.webhooksPerTreasury, perHost: WEBHOOKS_PER_HOST },
+      { perTreasury: ctx.lim.webhooksPerTreasury, perHost: FIXED.webhooksPerHost },
+      signer,
     );
   } catch (e) {
     if (e instanceof WebhookCapReached) {
@@ -231,7 +230,7 @@ export async function remove(
   const signer = await requireSigner(ctx, "remove", t, hook.id, at, raw.proof);
   limited(ctx.limiters.webhookChanges.hit(t.address), "webhook changes for this treasury");
   await spendProof(ctx, "remove", t, hook.id, at, signer);
-  await ctx.store.removeWebhook(id);
+  await ctx.store.removeWebhook(id, { by: signer, at: ctx.now() });
   return reply(200, { removed: id });
 }
 
@@ -241,6 +240,3 @@ export async function listHooks(ctx: PoolContext, address: string): Promise<Resp
   const out: WebhookList = { items: rows.map(infoOf) };
   return reply(200, out);
 }
-
-export type { PoolError };
-export { isRecord };
