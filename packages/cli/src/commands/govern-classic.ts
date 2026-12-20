@@ -12,11 +12,11 @@ import {
   type GovernSlotPlan,
   type ImpactReport,
   loadClassicAccount,
-  type Proposal,
   parseKeyWeight,
   plain,
   planClassicGovern,
   planGovernSlot,
+  readBaseReserve,
   readClassicSpendable,
   signerReserveFinding,
   signProposer,
@@ -24,7 +24,7 @@ import {
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import type { Ctx } from "../context.js";
+import { readOpenProposals } from "../open-proposals.js";
 import { openSlots } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -93,17 +93,6 @@ function previewLines(
   ];
 }
 
-/** Every open classic proposal of the treasury, verified by the client, for the impact preview. */
-async function openClassicProposals(ctx: Ctx, treasury: string): Promise<Proposal[]> {
-  const out: Proposal[] = [];
-  const list = await ctx.client(false).list(treasury, { status: "open", limit: 50 });
-  for (const item of list.items) {
-    const p = (await ctx.client(false).fetch(item.id)).proposal;
-    if (p.kind === "classic") out.push(p);
-  }
-  return out;
-}
-
 const weightList = (o: unknown): string[] => (Array.isArray(o) ? (o as string[]) : []);
 
 function parseWeights(texts: string[]): { key: string; weight: number }[] {
@@ -122,7 +111,7 @@ export const governClassic: Command = {
   usage:
     "carried govern classic ADDRESS [--add-signer G...:WEIGHT] [--remove-signer G...] [--set-weight G...:WEIGHT] [--low N] [--medium N] [--high N] [--master-weight N] --key NAME",
   description:
-    "Builds ONE setOptions transaction (every change or none) as a proposal on the account's next free sequence number and posts it to the pool; the signers then approve and execute it like any other proposal. A change of signers or thresholds needs the account's HIGH threshold, from the signers it has now. Before anything is created it shows the signers and thresholds now and after, who must approve, the lockout check (a change that leaves payments or the signer list out of reach is refused outright; one that leaves the account one key from loss is critical), the sequence number it takes and which open proposals it kills (a governance transaction uses a sequence number, and a proposal on that number or below can never be submitted), and what it does to each open proposal's approvals: a removed signer's approval stops counting. A new signer's approvals on a proposal cannot be predicted. Governance: --yes is refused and the proposal's short id must be typed on a terminal; a script names the change instead with --expect CHANGEID (the id the preview prints, which --dry-run --json also returns; it is a hash of the whole transaction the change becomes: account, sequence number, fee, how long it stays valid and every operation, so it moves when the fee does and confirms no other change); for a critical finding --expect is refused too. --dry-run shows all of this and creates nothing (no key needed). --after-open builds the change after the open proposals (it waits for them: nothing is killed, but it cannot run if one is abandoned: see carried slots).",
+    "Builds ONE setOptions transaction (every change or none) as a proposal on the account's next free sequence number and posts it to the pool; the signers then approve and execute it like any other proposal. A change of signers or thresholds needs the account's HIGH threshold, from the signers it has now. Before anything is created it shows the signers and thresholds now and after, who must approve, the lockout check (a change that leaves payments or the signer list out of reach is refused outright; one that leaves the account one key from loss is critical), the sequence number it takes and which open proposals it kills (a governance transaction uses a sequence number, and a proposal on that number or below can never be submitted; a cancelled proposal whose signed copy is still valid is counted, and named as such). It reads every open proposal from the pool, not the first page, and says so when the pool's list was cut; if the pool cannot be read at all the change is refused, because the open proposals decide the sequence number, and what it does to each open proposal's approvals: a removed signer's approval stops counting. A new signer's approvals on a proposal cannot be predicted. Governance: --yes is refused and the proposal's short id must be typed on a terminal; a script names the change instead with --expect CHANGEID (the id the preview prints, which --dry-run --json also returns; it is a hash of the whole transaction the change becomes: account, sequence number, fee, how long it stays valid and every operation, so it moves when the fee does and confirms no other change); for a critical finding --expect is refused too. --dry-run shows all of this and creates nothing (no key needed). --after-open builds the change after the open proposals (it waits for them: nothing is killed, but it cannot run if one is abandoned: see carried slots).",
   positionals: [{ name: "address", help: "the classic treasury (a G address)" }],
   options: {
     "add-signer": {
@@ -172,11 +161,6 @@ export const governClassic: Command = {
   ],
   async run(args, ctx) {
     const o = args.options;
-    if (ctx.offline) {
-      throw new UsageError(
-        "carried govern classic cannot run with --offline: its checks read the account, the open proposals and the pool, and a change posted without them would skip every one.",
-      );
-    }
     const address = args.positionals[0];
     if (!address || !StrKey.isValidEd25519PublicKey(address)) {
       throw new UsageError(
@@ -247,19 +231,35 @@ export const governClassic: Command = {
       throw e;
     }
     const now = ctx.now();
-    const open = await openSlots(ctx, address, { withClosed: true });
+    let open: Awaited<ReturnType<typeof openSlots>>;
+    let proposals: Awaited<ReturnType<typeof readOpenProposals>>;
+    try {
+      open = await openSlots(ctx, address, { withClosed: true });
+      proposals = await readOpenProposals(ctx, address, "classic");
+    } catch (e) {
+      throw new UsageError(
+        `The pool could not be read (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}). A change of signers takes a sequence number that open proposals may hold, so it is not previewed or posted without the list. Nothing was created.`,
+      );
+    }
     const slot = planGovernSlot(open.chunks, open.accountSequence, now, o["after-open"] === true);
-    const proposals = await openClassicProposals(ctx, address);
-    const impact = classicGovernImpact(proposals, { now, account: acct }, plan, slot);
+    const impact = classicGovernImpact(
+      proposals.proposals,
+      { now, account: acct },
+      plan,
+      slot,
+      proposals.cut || open.truncated,
+    );
 
     const baseFee = await proposalFee(ctx, o.fee as string | undefined, plan.operations.length);
     const findings: GovernFinding[] = [...plan.findings];
     if (plan.addedSigners > 0) {
       try {
+        const baseReserve = await readBaseReserve(ctx.horizon());
         const f = signerReserveFinding(
-          await readClassicSpendable(ctx.horizon(), address),
+          await readClassicSpendable(ctx.horizon(), address, baseReserve),
           plan.addedSigners,
           BigInt(baseFee) * BigInt(plan.operations.length),
+          baseReserve,
         );
         if (f) findings.push(f);
       } catch {
@@ -267,7 +267,7 @@ export const governClassic: Command = {
           code: "classic-reserve-unread",
           severity: "info",
           message:
-            "The account's balance could not be read, so the reserve for added signers (0.5 XLM each) was not checked.",
+            "The account's balance could not be read, so the reserve for added signers was not checked.",
         });
       }
     }

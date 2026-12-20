@@ -27,7 +27,7 @@ export interface ConfirmOptions {
 export const CONFIRM_OPTIONS = {
   yes: {
     type: "boolean",
-    help: "answer the y/N question without asking; refused when the decode has any warning, for governance and execute, and it does not answer the typed checks",
+    help: "answer the y/N question without asking; refused when the decode has any warning, for governance and for execute. The typed last-8 check of a first-time payee is skipped, not answered: each such payee is printed as a NOTE instead",
   },
   expect: {
     type: "string",

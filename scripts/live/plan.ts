@@ -71,7 +71,7 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // The treasuries are created by keys made with `carried key new --fund`, which take one faucet
   // call of their own, counted apart, so their rent extension is paid from that and not from the plan.
   govern: need(1),
-  xrayfix: need(2),
+  checkfix: need(2),
   // One small account: it pays the fresh treasury's creation and the 5 XLM it sends to it, the
   // extension of its entries (about 2 XLM for 60 days), a classic account (2) and a restore when
   // one is archived: well under 50 XLM.

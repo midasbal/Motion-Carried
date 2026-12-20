@@ -5,14 +5,14 @@ import {
   type ClassicCreateInput,
   type ClassicCreatePlan,
   ClassicCreateRefused,
+  checkClassicAccount,
   chooseMarketFee,
   classicCreateToken,
   containsSecretSeed,
   planClassicCreate,
   readBaseReserve,
   readClassicCreateCurrent,
-  renderXray,
-  xrayClassicAccount,
+  renderCheck,
 } from "@motion-carried/core";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
@@ -20,9 +20,9 @@ import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
 import { describeKey, keysDirectory } from "../keystore.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
+import { treasuryAdd } from "./check.js";
 import type { Command } from "./command.js";
 import { emit, POOL_PRIVACY_NOTE } from "./shared.js";
-import { treasuryAdd } from "./xray.js";
 
 const MAX_FILE_BYTES = 64 * 1024;
 
@@ -40,6 +40,25 @@ const FILE_FIELDS = new Set([
   "medium",
   "high",
   "name",
+]);
+
+/** Fields of the file of the other create command, named in the refusal when one is found here. */
+const SMART_FILE_FIELDS = new Set([
+  "signer",
+  "signer-classic",
+  "member-key",
+  "governance-threshold",
+  "payout-threshold",
+  "token",
+  "tokens",
+  "token-label",
+  "limit",
+  "no-limit",
+  "period",
+  "batch",
+  "batch-contract",
+  "days",
+  "no-extend",
 ]);
 
 export interface ParsedClassicSigner {
@@ -117,7 +136,7 @@ export function readTreasuryFile(path: string): Record<string, unknown> {
   for (const k of Object.keys(j)) {
     if (!FILE_FIELDS.has(k)) {
       throw new UsageError(
-        `${path}: "${k}" is not a field of a treasury file. The fields are ${[...FILE_FIELDS].join(", ")}.`,
+        `${path}: "${k}" is not a field of a treasury file. The fields are ${[...FILE_FIELDS].join(", ")}.${SMART_FILE_FIELDS.has(k) ? ` "${k}" belongs to the file of carried treasury create smart, which spells its fields like its flags.` : ""}`,
       );
     }
   }
@@ -158,6 +177,11 @@ export function resolveCreateClassic(
     }
     signers = ((list as unknown[] | undefined) ?? []).map((s) => {
       if (typeof s === "string") return parseClassicSigner(s, keysDir);
+      if (typeof s !== "object" || s === null || Array.isArray(s)) {
+        throw new UsageError(
+          'Each signer in the file is a text such as "ana:1" or an object with "key" (or "name") and "weight".',
+        );
+      }
       const o = s as FileSigner;
       const who = typeof o.key === "string" ? o.key : typeof o.name === "string" ? o.name : "";
       if (who === "") throw new UsageError('Each signer in the file needs a "key" or a "name".');
@@ -250,7 +274,7 @@ export const treasuryCreateClassic: Command = {
   usage:
     "carried treasury create classic --key NAME --signer NAME:WEIGHT|G...:WEIGHT ... [--medium N] [--high N] [--low N] [--master-weight N]",
   description:
-    "The account is the one the key NAME holds: it must already exist, hold some XLM and have that one key as its only signer. The command adds the signers you name and sets the account's own weight and the three thresholds, in ONE transaction signed now by that key, and shows the plan first. It refuses, before anything is sent, a plan whose thresholds the signers cannot reach (nobody could then sign a payment or change the signers), weights outside 1 to 255, a repeated signer, an account that is already a multisig, and an account that cannot pay the reserve (each signer holds 0.5 XLM). Defaults: the account's own key keeps weight 0 (it stops signing; --master-weight keeps it as a signer), medium and high are a strict majority of the total weight, and low is the same as medium, because a low-threshold signer can use up the account's next sequence number and so cancel any prepared transaction (give --low 1 to allow that on purpose). The plan names what losing one key would do; a plan where losing one key makes the signers impossible to change carries a CRITICAL finding, and then --yes and --expect are refused and the confirmation code is typed on a terminal. The plan prints a confirmation code, a hash of the whole transaction (account, sequence number, fee, how long it stays valid and every operation): a person types it, a script names it with --expect, and a code shown for one plan confirms no other. --dry-run prints it too; pin the fee with --fee so it does not move between the dry run and the real one. Signers are written NAME:WEIGHT (a key in the keystore) or G...:WEIGHT (someone else's public key); the weight is 1 when left out. --file treasury.json holds the same fields (key, signers, masterWeight, low, medium, high, name); flags win. --dry-run prints the plan and stops. Afterwards it prints the account's X-ray and remembers the treasury on this machine. Nothing moves except the fee and the signer reserve; the account's balances, history and settings stay as they are. Testnet only: mainnet is refused at the signing call.",
+    "The account is the one the key NAME holds: it must already exist, hold some XLM and have that one key as its only signer. The command adds the signers you name and sets the account's own weight and the three thresholds, in ONE transaction signed now by that key, and shows the plan first. It refuses, before anything is sent, a plan whose thresholds the signers cannot reach (nobody could then sign a payment or change the signers), weights outside 1 to 255, a repeated signer, an account that is already a multisig, and an account that cannot pay the reserve (each signer holds 0.5 XLM). Defaults: the account's own key keeps weight 0 (it stops signing; --master-weight keeps it as a signer), medium and high are a strict majority of the total weight, and low is the same as medium, because a low-threshold signer can use up the account's next sequence number and so cancel any prepared transaction (give --low 1 to allow that on purpose). The plan names what losing one key would do; a plan where losing one key makes the signers impossible to change carries a CRITICAL finding, and then --yes and --expect are refused and the confirmation code is typed on a terminal. The plan prints a confirmation code, a hash of the whole transaction (account, sequence number, fee, how long it stays valid and every operation): a person types it, a script names it with --expect, and a code shown for one plan confirms no other. --dry-run prints it too; pin the fee with --fee so it does not move between the dry run and the real one. Signers are written NAME:WEIGHT (a key in the keystore) or G...:WEIGHT (someone else's public key); the weight is 1 when left out. --file treasury.json holds the same fields (key, signers, masterWeight, low, medium, high, name); flags win. --dry-run prints the plan and stops. Afterwards it prints the account's check and remembers the treasury on this machine. Nothing moves except the fee and the signer reserve; the account's balances, history and settings stay as they are. Testnet only: mainnet is refused at the signing call.",
   positionals: [],
   options: {
     signer: {
@@ -310,11 +334,6 @@ export const treasuryCreateClassic: Command = {
   ],
   async run(args, ctx) {
     const o = args.options;
-    if (ctx.offline) {
-      throw new UsageError(
-        "carried treasury create cannot run with --offline: the plan reads the account from the chain.",
-      );
-    }
     const dryRun = o["dry-run"] === true;
     const keysDir = keysDirectory(o["keys-dir"] as string | undefined);
     const spec = resolveCreateClassic(o, keysDir);
@@ -456,7 +475,7 @@ export const treasuryCreateClassic: Command = {
       throw submitError(e);
     }
 
-    const after = await xrayClassicAccount(ctx.horizon(), account);
+    const after = await checkClassicAccount(ctx.horizon(), account);
     const t = after.categories.map((c) => c.threshold);
     const matches =
       t[0] === plan.thresholds.low &&
@@ -490,7 +509,7 @@ export const treasuryCreateClassic: Command = {
       ctx.network.name === "testnet" ? `https://stellar.expert/explorer/testnet/tx/${hash}` : hash;
     emit(
       ctx,
-      `${matches ? "Done" : "The transaction succeeded but the account does not read back as planned: check the X-ray below"}. ${account} is now a multisig account (transaction ${hash}).\n${link}\n\n${renderXray(after)}\n${saved ? `\nRemembered on this machine${spec.name ? ` as ${spec.name}` : ""}.` : ""}\nNext: fund it and make payouts with carried propose classic --treasury ${account} ...; change signers with carried govern classic.`,
+      `${matches ? "Done" : "The transaction succeeded but the account does not read back as planned: check the check below"}. ${account} is now a multisig account (transaction ${hash}).\n${link}\n\n${renderCheck(after)}\n${saved ? `\nRemembered on this machine${spec.name ? ` as ${spec.name}` : ""}.` : ""}\nNext: fund it and make payouts with carried propose classic --treasury ${account} ...; change signers with carried govern classic.`,
       {
         account,
         network: ctx.network.name,
@@ -500,7 +519,7 @@ export const treasuryCreateClassic: Command = {
         thresholds: plan.thresholds,
         matchesPlan: matches,
         findings: plan.findings,
-        xray: after,
+        check: after,
         saved,
       },
     );

@@ -249,3 +249,30 @@ test("the lockout check counts only signers that can sign a transaction", () => 
   );
   assert.match(d.requirement.text, /out of 1 available/);
 });
+
+test("switching off the only key of an account with zero thresholds is a lockout", () => {
+  const info = {
+    id: treasury.publicKey(),
+    sequence: "10",
+    signers: [{ key: treasury.publicKey(), weight: 1, type: "ed25519_public_key" }],
+    thresholds: { low: 0, medium: 0, high: 0 },
+  };
+  const d = describeClassic(propose([Operation.setOptions({ masterWeight: 0 })]), {
+    account: info,
+  });
+  assert.equal(
+    d.warnings.find((w) => w.code === "classic-locks-payments")?.severity,
+    "critical",
+    "a threshold of 0 still needs one signature of weight above 0",
+  );
+});
+
+test("a change that locks both payments and the signer list says both", () => {
+  const d = describeClassic(propose([setClassicThresholds({ medium: 9, high: 9 })]), {
+    account: account(keys, 2, 2),
+  });
+  assert.deepEqual(
+    d.warnings.filter((w) => w.code.startsWith("classic-locks")).map((w) => w.code),
+    ["classic-locks-payments", "classic-locks-governance"],
+  );
+});

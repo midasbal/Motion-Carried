@@ -8,6 +8,7 @@ import {
   CreateRefused,
   createSetupParams,
   DEFAULT_HORIZON_DAYS,
+  DeploymentUnknown,
   delegatedSigner,
   deployContract,
   ed25519Signer,
@@ -27,6 +28,7 @@ import {
   RentRefused,
   type RuleView,
   readArchivalSettings,
+  readBaseReserve,
   readContractDecimals,
   registerOnCreation,
   renderCreatePlan,
@@ -58,7 +60,7 @@ import { describeKey, keysDirectory, openKey, validName } from "../keystore.js";
 import { payeesDirectory } from "../payees.js";
 import { askPassphrase, KEY_OPTIONS, type KeyOptions, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
-import { rememberTreasury } from "../treasuries.js";
+import { tryRememberTreasury } from "../treasuries.js";
 import type { Command } from "./command.js";
 import { emit, POOL_PRIVACY_NOTE, parseAmount } from "./shared.js";
 
@@ -209,6 +211,27 @@ async function resolveInput(
 const stepLine = (network: string, s: SetupStep): string =>
   `${s.step}${s.txHash ? `\n      ${explorerTx(network, s.txHash)}` : ""}${s.detail ? `\n      ${s.detail}` : ""}`;
 
+/**
+ * What a person does when a deployment's result never showed up: where the contract would be and
+ * how to go on. For the treasury, running the same command again finds that address first.
+ */
+export function unknownDeploymentText(e: DeploymentUnknown, what: "treasury" | "batch"): string {
+  const lines = [
+    `DEPLOYMENT NOT CONFIRMED. The network took the deployment (transaction ${e.hash}) but its result did not show up in time. If it landed, the ${what === "treasury" ? "treasury" : "batch contract"} is at ${e.contract}.`,
+  ];
+  if (what === "treasury") {
+    lines.push(
+      "  To go on, run the same command again. It looks at that address first: a treasury that is there, with only its setup rule 0, is carried on from where it stands (no second treasury is made); if the transaction never landed, it deploys again.",
+      `  To look first: carried check ${e.contract}`,
+    );
+  } else {
+    lines.push(
+      `  Nothing else was done. Run the command again to deploy a new batch contract, or pass --batch-contract ${e.contract} once it shows on the network.`,
+    );
+  }
+  return lines.join("\n");
+}
+
 /** What a person does when the setup stopped after the account existed. Names the account and the exact commands. */
 export function recoveryText(
   plan: CreatePlan,
@@ -222,19 +245,19 @@ export function recoveryText(
   ];
   if (failure.bootstrapRemoved) {
     lines.push(
-      `  Rule 0 (the bootstrap rule) was removed. Read the account with: carried xray ${a}`,
+      `  Rule 0 (the bootstrap rule) was removed. Read the account with: carried check ${a}`,
     );
   } else if (plan.mode === "full") {
     lines.push(
       "  Rule 0 (the bootstrap rule) is still in place. It is held by the same signers and threshold as governance, so it is no weaker than the finished treasury, and the account holds nothing.",
-      `  To see what is there: carried xray ${a}`,
+      `  To see what is there: carried check ${a}`,
       `  To finish: if the rules are the ones in the plan, the governance signers remove rule 0 with: carried govern remove-rule ${a} --rule 0 --key NAME`,
-      "  Do not fund the treasury until rule 0 is gone and carried xray shows no Default rule.",
+      "  Do not fund the treasury until rule 0 is gone and carried check shows no Default rule.",
     );
   } else {
     lines.push(
       "  Rule 0 (the bootstrap rule) is still in place and held by the creator's key alone. THE TREASURY IS NOT SAFE TO FUND.",
-      `  To see what is there: carried xray ${a}`,
+      `  To see what is there: carried check ${a}`,
       `  The team's governance signers remove rule 0 with: carried govern remove-rule ${a} --rule 0 --key NAME`,
     );
   }
@@ -327,6 +350,7 @@ async function extendCreated(
       ...(deployedBatch ? { deployedBatch } : {}),
       onSent: (sent, i) =>
         progress({
+          id: "extend",
           step: `extended the rent of the treasury's own entries (transaction ${i + 1})`,
           txHash: sent.outcome.hash,
         }),
@@ -386,9 +410,9 @@ export const treasuryCreateSmart: Command = {
   usage:
     "carried treasury create smart --signer NAME ... --limit AMOUNT --key NAME [--name TEXT] [--file treasury.json]",
   description:
-    "Plans a smart treasury and shows the whole plan before anything is sent: every signer (the name and the whole address), every rule (who must approve, the spending limit in token units), the linter's findings, what each step costs (the deployments from a simulation, the later calls estimated from fees measured on testnet), and whether this machine can finish the setup. You confirm by typing the plan's code (a hash of the plan text; --yes is refused; --expect CODE is the unattended way, refused when a finding is critical). The setup then deploys the account, adds the governance, payout (and batch) rules, reads them back and compares them with the plan, proves the governance rule with a real call, and removes the bootstrap rule 0, so no Default rule is left, then extends the treasury's own entries (the account, its stored data and a batch contract it deployed) to --days from now (default 90; --no-extend skips it), because a new account's instance lives only 7 days; the shared policy, verifier and token contracts are shown with their days left and not paid for, and a failed extension leaves the treasury complete and prints the command that finishes it. The creation is registered with the pool so the books open at zero from the creation transaction (--no-register skips it; if the registration fails the treasury is kept and the output says how to register later). " +
+    "Plans a smart treasury and shows the whole plan before anything is sent: every signer (the name and the whole address), every rule (who must approve, the spending limit in token units), the linter's findings, what each step costs (the deployments from a simulation, the later calls estimated from fees measured on testnet), and whether this machine can finish the setup. You confirm by typing the plan's code (a hash of the plan text; --yes is refused; --expect CODE is the unattended way, refused when a finding is critical). The setup then deploys the account, adds the governance, payout (and batch) rules, reads them back and compares them with the plan, proves the governance rule with a real call, and removes the bootstrap rule 0, so no Default rule is left, then extends the treasury's own entries (the account, its stored data and a batch contract it deployed) to --days from now (default 90; --no-extend skips it), because a new account's instance lives only 7 days; the shared policy, verifier and token contracts are shown with their days left and not paid for, and a failed extension leaves the treasury complete and prints the command that finishes it. If the deployment is not confirmed in time, the command prints the contract address it was deploying to and how to continue: the same command run again (same plan, same name) continues on that account if it holds only the setup rule, and never creates a second treasury; a different name or plan makes another. The creation is registered with the pool so the books open at zero from the creation transaction (--no-register skips it; if the registration fails the treasury is kept and the output says how to register later). " +
     "FULL mode: the keystore keys on this machine meet the governance threshold (for a delegated or classic signer, name its keys with --member-key), so every step runs here. HANDOVER mode: they do not, so rule 0 is held by the creator's key alone, the team's rules are added, and the command STOPS with the treasury NOT safe to fund; the team's governance signers finish it with carried govern remove-rule. A classic multisig account becomes one signer with --signer-classic G...: its own keys, weights and medium threshold decide, and nothing moves. " +
-    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, days, no-extend, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused.",
+    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, days, no-extend, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). A token flag given with a file that lists several tokens is refused. The file of carried treasury create classic spells its fields differently (signers, masterWeight). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused.",
   positionals: [],
   options: {
     ...CREATE_OPTIONS,
@@ -477,7 +501,10 @@ export const treasuryCreateSmart: Command = {
       }
     }
     const cost: CostEstimate = estimateCreateCost(plan, simulated);
-    const spendable = spendableStroops(payer as unknown as Parameters<typeof spendableStroops>[0]);
+    const spendable = spendableStroops(
+      payer as unknown as Parameters<typeof spendableStroops>[0],
+      await readBaseReserve(ctx.horizon()),
+    );
     ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, cost, spendable)}\n\n`);
     const short = fundsProblem(cost, spendable);
     if (short) throw new UsageError(short);
@@ -523,26 +550,43 @@ export const treasuryCreateSmart: Command = {
     let batchContract: string | undefined;
     let batchTx: string | undefined;
     if (input.batch?.kind === "deploy") {
-      const dep = await deployContract(ctx.rpc(), ctx.network, payerKey, batchHash);
+      let dep: Awaited<ReturnType<typeof deployContract>>;
+      try {
+        dep = await deployContract(ctx.rpc(), ctx.network, payerKey, batchHash);
+      } catch (e) {
+        if (e instanceof DeploymentUnknown) ctx.io.err(`\n${unknownDeploymentText(e, "batch")}\n`);
+        throw e;
+      }
       batchContract = dep.contract;
       batchTx = dep.outcome.hash;
-      progress({ step: "deployed the batch contract", txHash: batchTx, detail: batchContract });
+      progress({
+        id: "deploy-batch",
+        step: "deployed the batch contract",
+        txHash: batchTx,
+        detail: batchContract,
+      });
     }
 
     const dir = payeesDirectory(o["payees-dir"] as string | undefined);
     let creationTx: string | undefined;
     const noteStep = (s: SetupStep): void => {
-      if (s.step.startsWith("deploy account") && s.detail) {
-        creationTx = s.txHash;
-        // Remembered the moment it exists, so a stopped setup is never lost.
-        rememberTreasury(dir, {
+      progress(s);
+      if ((s.id === "deploy" || s.id === "resume") && s.detail) {
+        if (s.id === "deploy") creationTx = s.txHash;
+        // Remembered the moment it exists, so a stopped setup is never lost; the address is already
+        // on the screen, so a list that cannot be written never hides it.
+        const why = tryRememberTreasury(dir, {
           network,
           address: s.detail,
           ...(input.name ? { name: input.name } : {}),
           added: ctx.now(),
         });
+        if (why) {
+          ctx.io.err(
+            `  NOT SAVED: the list of treasuries on this machine could not be written (${why}). The treasury exists at ${s.detail}; add it later with: carried treasury add ${s.detail}\n`,
+          );
+        }
       }
-      progress(s);
     };
     let result: SetupResult;
     try {
@@ -561,7 +605,7 @@ export const treasuryCreateSmart: Command = {
       );
     } catch (e) {
       if (e instanceof SetupFailed) {
-        const registered = e.steps.some((s) => s.step.startsWith("registered the treasury"));
+        const registered = e.steps.some((s) => s.id === "register");
         ctx.io.err(
           `\n${recoveryText(plan, e, {
             ...(creationTx ? { creationTx } : {}),
@@ -570,11 +614,14 @@ export const treasuryCreateSmart: Command = {
           })}\n`,
         );
       }
+      if (e instanceof DeploymentUnknown) {
+        ctx.io.err(`\n${unknownDeploymentText(e, "treasury")}\n`);
+      }
       throw e;
     }
 
     const rent = await extendCreated(ctx, plan, payerKey, result.account, batchContract, progress);
-    const registered = result.steps.some((s) => s.step.startsWith("registered the treasury"));
+    const registered = result.steps.some((s) => s.id === "register");
     const first = plan.input.tokens[0];
     const payoutRule = result.rules.find((r) => r.name === `payout ${first?.label}`);
     const signerName =
@@ -619,10 +666,17 @@ export const treasuryCreateSmart: Command = {
       "Steps:",
       ...[
         ...(batchTx
-          ? [{ step: "deployed the batch contract", txHash: batchTx, detail: batchContract }]
+          ? [
+              {
+                id: "deploy-batch" as const,
+                step: "deployed the batch contract",
+                txHash: batchTx,
+                detail: batchContract,
+              },
+            ]
           : []),
         ...result.steps,
-      ].map((s) => `  ${stepLine(network, s as SetupStep)}`),
+      ].map((s) => `  ${stepLine(network, s)}`),
       "",
       ...rentLines(rent, result.account, plan.input.extendDays),
       "",

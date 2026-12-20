@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { buildCreatePlan, SetupFailed, TESTNET_CONTRACTS } from "@motion-carried/core";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { parseArgs } from "./args.js";
-import { recoveryText, treasuryCreateSmart } from "./commands/create.js";
+import { recoveryText, treasuryCreateSmart, unknownDeploymentText } from "./commands/create.js";
 import { makeContext } from "./context.js";
 import {
   CREATE_EXAMPLE,
@@ -149,12 +149,33 @@ test("a file with a list of tokens, unknown fields, bad types or a secret key is
     );
   refuses("{ not json", /not valid JSON/);
   refuses("[1]", /one JSON object/);
-  refuses(JSON.stringify({ signers: ["a"] }), /unknown field "signers"/);
+  refuses(JSON.stringify({ signers: ["a"] }), /unknown field "signers".*create classic.*"signer"/);
   refuses(JSON.stringify({ tokens: [{ limit: "1", color: "red" }] }), /unknown field "color"/);
   refuses(JSON.stringify({ signer: 3 }), /must be a text or a list/);
   refuses(JSON.stringify({ "governance-threshold": "2" }), /must be a number/);
   refuses(JSON.stringify({ tokens: [{ limit: "1" }], limit: "2" }), /either "tokens"/);
   refuses(JSON.stringify({ key: Keypair.random().secret() }), /secret key/);
+});
+
+test("a token flag does not silently replace a list of tokens in the file, and a huge file is refused", async () => {
+  await workspace(async (dir) => {
+    const file = join(dir, "t.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        signer: "alice",
+        tokens: [
+          { token: TESTNET_CONTRACTS.nativeAsset, label: "XLM", limit: "10" },
+          { token: StrKey.encodeContract(Buffer.alloc(32, 7)), label: "USDC", limit: "5" },
+        ],
+      }),
+    );
+    assert.throws(() => parse(["--file", file, "--limit", "9"]), /lists 2 tokens and a token flag/);
+    assert.equal(parse(["--file", file]).tokens.length, 2);
+    const big = join(dir, "big.json");
+    writeFileSync(big, `{"name": "${"x".repeat(70 * 1024)}"}`);
+    assert.throws(() => parse(["--file", big]), /too large/);
+  });
 });
 
 test("what is missing: signers, the paying key, and a limit unless --no-limit", () => {
@@ -312,7 +333,7 @@ test("recovery text names the account, rule 0, and the exact commands", () => {
   const full = buildCreatePlanOf(input);
   const failed = new SetupFailed(
     account,
-    [{ step: "deploy account with bootstrap rule 0" }],
+    [{ id: "deploy", step: "deploy account with bootstrap rule 0" }],
     false,
     new Error("boom"),
   );
@@ -403,4 +424,18 @@ test("a horizon past what the network allows is refused with the maximum named, 
     );
     await assert.rejects(treasuryCreateSmart.run(args, ctx), /179 days.*Nothing was created\./s);
   });
+});
+
+test("a deployment that was not confirmed names the hash and the address, and how to go on without a second treasury", async () => {
+  const { DeploymentUnknown, TransactionUnknown } = await import("@motion-carried/core");
+  const contract = StrKey.encodeContract(Buffer.alloc(32, 7));
+  const unknown = new DeploymentUnknown(new TransactionUnknown("feedface", 80, 120), contract);
+  const treasury = unknownDeploymentText(unknown, "treasury");
+  assert.match(treasury, /feedface/);
+  assert.ok(treasury.includes(`the treasury is at ${contract}`));
+  assert.match(treasury, /run the same command again/);
+  assert.match(treasury, /no second treasury is made/);
+  assert.ok(treasury.includes(`carried check ${contract}`));
+  const batch = unknownDeploymentText(unknown, "batch");
+  assert.ok(batch.includes(`--batch-contract ${contract}`));
 });

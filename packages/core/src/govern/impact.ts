@@ -82,6 +82,10 @@ function judge(
   return { effect: "unaffected", detail: "no change" };
 }
 
+/** The one sentence for a list of open proposals that was read only in part. */
+export const IMPACT_CUT =
+  "The treasury has more open proposals than this reads, so the ones past the first are not judged here.";
+
 /**
  * Judge every proposal against the treasury now and after the change. Pass the treasury as it
  * would be (smart: the rules after the change, through `projectRules`; classic: the account with

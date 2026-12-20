@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
+import { checkAccount } from "./check.js";
+import { draftCheckFixes, fixAsGovernArgs, renderCheckFixes } from "./check-fix.js";
 import type { ClassicAccountInfo } from "./threshold.js";
-import { xrayAccount } from "./xray.js";
-import { draftXrayFixes, fixAsGovernArgs, renderXrayFixes } from "./xrayfix.js";
 
 const G = (): string => Keypair.random().publicKey();
 const ED = "ed25519_public_key";
@@ -29,7 +29,7 @@ function account(
 }
 
 const draft = (info: ClassicAccountInfo, exists?: Record<string, boolean>) =>
-  draftXrayFixes(info, xrayAccount(info, exists));
+  draftCheckFixes(info, checkAccount(info, exists));
 
 /** The weak shape the live run uses: the account's own key at 1 next to three keys, one key can pay. */
 function weak() {
@@ -52,7 +52,7 @@ test("the master key's weight is switched off, and the account left behind has n
   assert.equal(fix.change.thresholds, undefined);
   assert.deepEqual(fixAsGovernArgs(fix.change), { "master-weight": 0 });
   assert.ok(fix.plan);
-  const after = xrayAccount(fix.plan.after);
+  const after = checkAccount(fix.plan.after);
   assert.ok(!after.findings.some((x) => x.code === "master-key-active"));
 });
 
@@ -66,7 +66,7 @@ test("thresholds that let one key decide alone are raised to a strict majority o
   assert.deepEqual(fix.change.thresholds, { medium: 3, high: 3 });
   assert.match(fix.why, /strict majority of the total weight 4, which is 3/);
   assert.ok(fix.plan);
-  const after = xrayAccount(fix.plan.after);
+  const after = checkAccount(fix.plan.after);
   assert.ok(!after.findings.some((x) => x.code === "single-key-controls"));
 });
 
@@ -77,7 +77,7 @@ test("a low threshold that one signer reaches is raised, and the revocation then
   assert.equal(fix.status, "ready");
   assert.equal(fix.change.thresholds?.low, 3);
   assert.ok(fix.plan);
-  const after = xrayAccount(fix.plan.after);
+  const after = checkAccount(fix.plan.after);
   assert.ok(
     !after.findings.some((x) => x.code === "one-key-can-invalidate" && x.severity === "warning"),
   );
@@ -96,7 +96,7 @@ test("several fixes combine into one transaction, with thresholds worked out on 
   assert.equal(f.all.plan.operations.length, 1);
   assert.deepEqual(f.all.plan.after.thresholds, { low: 2, medium: 2, high: 2 });
   // what is left is the note that two signers reach the low threshold, not one
-  const after = xrayAccount(f.all.plan.after);
+  const after = checkAccount(f.all.plan.after);
   assert.deepEqual(
     after.findings.map((x) => `${x.severity} ${x.code}`),
     ["info one-key-can-invalidate"],
@@ -113,7 +113,7 @@ test("a fix that would lock the account is refused, with the planner's reason, a
   assert.equal(fix.status, "refused");
   assert.ok(typeof fix.number === "number");
   assert.match(fix.reasons.join(" "), /nobody could ever sign a payment/);
-  assert.match(renderXrayFixes(f), /Refused: After this change/);
+  assert.match(renderCheckFixes(f), /Refused: After this change/);
 });
 
 test("a fix that leaves one key from loss is not offered: it needs a person to add a signer first", () => {
@@ -173,24 +173,42 @@ test("thresholds out of order are put in order", () => {
   assert.deepEqual(fix.change.thresholds, { medium: 2 });
 });
 
-test("a dead signer is detected from the lookup and offered as an optional removal, never in `all`", () => {
+test("a signer whose own account is missing is a note with the command, not a fix", () => {
   const dead = G();
   const four = [{ key: dead, weight: 1 }, { weight: 1 }, { weight: 1 }, { weight: 1 }] as const;
   const info = account(G(), [...four], [2, 2, 2]);
   const f = draft(info, { [dead]: false });
-  const fix = f.fixes.find((x) => x.kind === "dead");
-  assert.ok(fix);
-  assert.equal(fix.combinable, false);
-  assert.deepEqual(fix.change.removeSigners, [dead]);
-  assert.match(fix.why, /nobody holds that key/);
+  assert.equal(f.fixes.length, 0, "the finding is only a note, so nothing is offered as a repair");
   assert.ok(f.all === undefined);
-  // without the lookup the finding does not exist and no removal is offered
-  assert.ok(!draft(info).fixes.some((x) => x.kind === "dead"));
-  // with only three signers, removing one leaves two that must both sign: a person adds a signer first
-  const three = account(G(), [{ key: dead, weight: 1 }, { weight: 1 }, { weight: 1 }], [2, 2, 2]);
-  const small = draft(three, { [dead]: false });
-  assert.ok(!small.fixes.some((x) => x.kind === "dead"));
-  assert.ok(small.needsPerson.some((x) => /add a signer first/.test(x.next)));
+  const note = f.needsPerson.find((x) => x.code === "signer-without-account");
+  assert.ok(note);
+  assert.match(note.what, /usual for a key kept only for signing/);
+  assert.match(note.next, new RegExp(`carried govern classic ${info.id} --remove-signer ${dead}`));
+  assert.match(note.next, /nobody holds that key/);
+  // without the lookup the finding does not exist
+  assert.ok(!draft(info).needsPerson.some((x) => x.code === "signer-without-account"));
+});
+
+test("a fix lists what the account it leaves still shows, read from a check of that account", () => {
+  // The account's own key at 1 next to keys of weight 5, 3 and 3 under thresholds of 5: switching
+  // the own key off removes its warning, but the key of weight 5 still decides alone.
+  const id = G();
+  const info = account(
+    id,
+    [{ key: id, weight: 1 }, { weight: 5 }, { weight: 3 }, { weight: 3 }],
+    [5, 5, 5],
+  );
+  const f = draft(info);
+  const master = f.fixes.find((x) => x.kind === "master");
+  assert.ok(master);
+  assert.deepEqual(master.clears, ["master-key-active"]);
+  assert.ok(master.remains.includes("single-key-controls"));
+  assert.match(
+    renderCheckFixes(f),
+    /Clears: master-key-active\n\s+Still shown afterwards: .*single-key-controls/,
+  );
+  const alone = f.fixes.find((x) => x.kind === "alone");
+  assert.ok(alone?.clears.includes("single-key-controls"));
 });
 
 test("hash and pre-authorized signers are named as needing a person", () => {

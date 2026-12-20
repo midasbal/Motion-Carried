@@ -88,7 +88,7 @@ export function createRpc(network: NetworkConfig): rpc.Server {
  * print the wrong chain's data under the right name.
  */
 export async function assertServesNetwork(
-  server: rpc.Server,
+  server: { getNetwork(): Promise<{ passphrase: string }> },
   network: NetworkConfig,
 ): Promise<void> {
   const served = (await server.getNetwork()).passphrase;
@@ -136,6 +136,10 @@ export function isTransient(e: unknown): boolean {
   if (typeof code === "string" && TRANSIENT_CODES.has(code)) return true;
   if (typeof response?.status === "number" && TRANSIENT_STATUS.has(response.status)) return true;
   if (typeof message === "string" && TRANSIENT_TEXT.test(message)) return true;
+  // A node that answers with an empty body makes the SDK's JSON-RPC client throw a TypeError from
+  // its own code ("Cannot convert undefined or null to object"): no answer, not a bug of ours.
+  if (e instanceof TypeError && /stellar-sdk[\\/].*rpc[\\/]jsonrpc/.test(String(e.stack)))
+    return true;
   return cause !== undefined && cause !== e && isTransient(cause);
 }
 

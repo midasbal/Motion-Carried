@@ -1,6 +1,7 @@
-import { fundFromFriendbot } from "@motion-carried/core";
+import { assertSigningAllowed, fundFromFriendbot } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
+import type { Ctx } from "../context.js";
 import {
   describeKey,
   keysDirectory,
@@ -24,12 +25,33 @@ const store = {
   "passphrase-stdin": KEY_OPTIONS["passphrase-stdin"],
 } as const;
 
+/** True when the account already exists on the network; a failed read counts as "not known to", so the faucet is asked. */
+async function accountExists(ctx: Ctx, address: string): Promise<boolean> {
+  try {
+    await ctx.horizon().loadAccount(address);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ask the faucet for a key already in the keystore. A failure says the key is safe and what to type next. */
+async function fundKey(ctx: Ctx, name: string, publicKey: string): Promise<void> {
+  try {
+    await fundFromFriendbot(ctx.network, publicKey);
+  } catch (e) {
+    throw new Error(
+      `Key "${name}" is saved (${publicKey}) but is not funded: ${e instanceof Error ? e.message : String(e)} Run the same command again to fund it: carried key new ${name} --fund`,
+    );
+  }
+}
+
 export const keyNew: Command = {
   name: "key new",
   summary: "Make a new key, sealed with a passphrase, in the local keystore",
   usage: "carried key new <name> [--fund]",
   description:
-    "Generates an Ed25519 key, encrypts it with your passphrase (scrypt and AES-256-GCM) and stores it as one file of mode 600 in a directory of mode 700. The secret is never printed. --fund asks the test network's faucet to create the account.",
+    "Generates an Ed25519 key, encrypts it with your passphrase (scrypt and AES-256-GCM) and stores it as one file of mode 600 in a directory of mode 700. The secret is never printed. --fund asks the test network's faucet to create the account; if the faucet fails the key is kept, and the same command with --fund funds the key that exists (no passphrase asked) instead of making a new one.",
   positionals: [{ name: "name", help: "a short name: a-z, 0-9, - and _" }],
   options: {
     fund: { type: "boolean", help: "fund the new account from the testnet faucet" },
@@ -38,12 +60,38 @@ export const keyNew: Command = {
   examples: ["carried key new alice --fund"],
   async run(args, ctx) {
     const name = nameArg(args.positionals[0]);
-    const kp = Keypair.random();
-    const { publicKey } = await createStoredKey(name, kp, args.options, ctx.io, ctx.now());
-    if (args.options.fund) await fundFromFriendbot(ctx.network, publicKey);
+    const fund = args.options.fund === true;
+    // Before a key is written: a network without a faucet must not leave a key behind it cannot fund.
+    if (fund) assertSigningAllowed(ctx.network);
+    const kept = fund ? scanKeys(dirOf(args.options)).keys.find((k) => k.name === name) : undefined;
+    if (kept) {
+      if (await accountExists(ctx, kept.publicKey)) {
+        emit(ctx, `Key "${name}" (${kept.publicKey}) is already funded on the test network.`, {
+          name,
+          publicKey: kept.publicKey,
+          funded: true,
+        });
+        return 0;
+      }
+      await fundKey(ctx, name, kept.publicKey);
+      emit(ctx, `Funded the existing key "${name}": ${kept.publicKey} (test network).`, {
+        name,
+        publicKey: kept.publicKey,
+        funded: true,
+      });
+      return 0;
+    }
+    const { publicKey } = await createStoredKey(
+      name,
+      Keypair.random(),
+      args.options,
+      ctx.io,
+      ctx.now(),
+    );
+    if (fund) await fundKey(ctx, name, publicKey);
     emit(
       ctx,
-      `Created key "${name}": ${publicKey}${args.options.fund ? " (funded on the test network)" : ""}\nIt is stored in ${dirOf(args.options)}. Back that directory up; without the passphrase the key cannot be recovered.`,
+      `Created key "${name}": ${publicKey}${fund ? " (funded on the test network)" : ""}\nIt is stored in ${dirOf(args.options)}. Back that directory up; without the passphrase the key cannot be recovered.`,
       { name, publicKey },
     );
     return 0;

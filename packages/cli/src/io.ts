@@ -1,4 +1,5 @@
 import { closeSync, openSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { ReadStream } from "node:tty";
 import { plain } from "@motion-carried/core";
 import { UsageError } from "./args.js";
@@ -117,29 +118,42 @@ export function plainIo(io: Io, json: boolean): Io {
  * prompts for a key and a passphrase use the terminal without echo instead).
  */
 export function processIo(stdin: AsyncIterable<Buffer> & { isTTY?: boolean } = process.stdin): Io {
-  let buffered: string[] | undefined;
+  let chunks: AsyncIterator<Buffer> | undefined;
+  const decoder = new StringDecoder("utf8");
+  const lines: string[] = [];
+  // The start of a line whose end has not arrived yet.
+  let partial = "";
+  let ended = false;
   return {
     out: (t) => void process.stdout.write(t),
     err: (t) => void process.stderr.write(t),
     terminal: openTerminal(),
     async stdinLine() {
-      if (!buffered) {
-        if (stdin.isTTY) {
-          throw new UsageError(
-            "Standard input is a terminal, and what you type there would show on the screen. --key-stdin and --passphrase-stdin read a piped line (for example from a file or a pipe). To type a secret, leave them out: the key and passphrase prompts do not echo.",
-          );
-        }
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const c of stdin) {
-          size += c.length;
-          if (size > MAX_STDIN)
-            throw new Error("Standard input is larger than any key or passphrase");
-          chunks.push(c);
-        }
-        buffered = Buffer.concat(chunks).toString("utf8").split(/\r?\n/);
+      if (stdin.isTTY) {
+        throw new UsageError(
+          "Standard input is a terminal, and what you type there would show on the screen. --key-stdin and --passphrase-stdin read a piped line (for example from a file or a pipe). To type a secret, leave them out: the key and passphrase prompts do not echo.",
+        );
       }
-      const next = buffered.shift();
+      chunks ??= stdin[Symbol.asyncIterator]();
+      // A line is handed over as soon as it is complete: a parent that keeps the pipe open after
+      // writing the passphrase must not be waited on until the pipe closes.
+      while (lines.length === 0 && !ended) {
+        const next = await chunks.next();
+        if (next.done) {
+          ended = true;
+          partial += decoder.end();
+          if (partial !== "") lines.push(partial);
+          partial = "";
+          break;
+        }
+        const parts = (partial + decoder.write(next.value)).split(/\r?\n/);
+        partial = parts.pop() ?? "";
+        lines.push(...parts);
+        if (partial.length > MAX_STDIN || lines.some((l) => l.length > MAX_STDIN)) {
+          throw new Error("A line of standard input is longer than any key or passphrase");
+        }
+      }
+      const next = lines.shift();
       if (next === undefined || next === "") throw new Error("Standard input has no more lines");
       return next;
     },

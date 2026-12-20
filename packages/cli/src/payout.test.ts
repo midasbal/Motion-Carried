@@ -12,7 +12,6 @@ import {
 } from "@motion-carried/core";
 import type { Horizon } from "@stellar/stellar-sdk";
 import { Keypair } from "@stellar/stellar-sdk";
-import { propose } from "./commands/propose.js";
 import { makeContext } from "./context.js";
 import type { Io } from "./io.js";
 import { loadBook, saveBook, withPayee } from "./payees.js";
@@ -159,14 +158,4 @@ test("a file and --payee entries share one numbering", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("carried propose is refused with --offline, with what to do instead", async () => {
-  const out = quiet();
-  const ctx = makeContext({ offline: true }, out.io, {});
-  await assert.rejects(
-    () => propose.run({ positionals: ["classic"], options: {} } as never, ctx),
-    (e: Error) =>
-      /cannot run with --offline/.test(e.message) && /carried preflight/.test(e.message),
-  );
 });

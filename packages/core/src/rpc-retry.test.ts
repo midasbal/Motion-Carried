@@ -185,3 +185,15 @@ test("an RPC that serves another network than the one asked for is refused befor
     /serves .*not .*testnet/is,
   );
 });
+
+test("the SDK's own TypeError for an empty node reply is a no-answer, and a TypeError of ours is not", () => {
+  const fromSdk = new TypeError("Cannot convert undefined or null to object");
+  fromSdk.stack = `TypeError: Cannot convert undefined or null to object
+    at hasOwnProperty (<anonymous>)
+    at postObject (file:///repo/node_modules/@stellar/stellar-sdk/lib/esm/rpc/jsonrpc.js:12:7)`;
+  assert.equal(isTransient(fromSdk), true);
+  const ours = new TypeError("Cannot convert undefined or null to object");
+  ours.stack =
+    "TypeError: Cannot convert undefined or null to object\n    at planSomething (file:///repo/packages/core/dist/x.js:1:1)";
+  assert.equal(isTransient(ours), false);
+});

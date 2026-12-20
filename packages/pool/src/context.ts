@@ -223,7 +223,7 @@ export async function chainCall<T>(fn: () => Promise<T>): Promise<T> {
     }
     console.error(
       "pool: a network read failed:",
-      e instanceof Error ? `${e.name}: ${e.message}` : String(e),
+      e instanceof Error ? `${e.name}: ${e.message}\n${e.stack ?? ""}` : String(e),
     );
     throw new PoolError(
       "internal",

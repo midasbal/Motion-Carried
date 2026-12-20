@@ -32,6 +32,7 @@ import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { keysDirectory, listKeys } from "../keystore.js";
+import { readOpenProposals } from "../open-proposals.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
 import type { Command } from "./command.js";
@@ -40,7 +41,7 @@ import { emit, parseAmount, showAndConfirm } from "./shared.js";
 // ---------------------------------------------------------------- shared pieces
 
 const RULE_HELP =
-  "a rule, by its name or its number (carried xray TREASURY lists them); repeat for several";
+  "a rule, by its name or its number (carried check TREASURY lists them); repeat for several";
 
 const COMMON = {
   label: { type: "string", value: "TEXT", help: "a label shown to signers" },
@@ -67,11 +68,6 @@ function treasuryOf(ctx: Ctx, text: string | undefined): string {
   if (ctx.network.name !== "testnet") {
     throw new UsageError(
       "A smart treasury is changed on the test network only: the product has no registry on mainnet.",
-    );
-  }
-  if (ctx.offline) {
-    throw new UsageError(
-      "carried govern cannot run with --offline: the plan reads the treasury's rules and the open proposals, and a change planned without them could lock the treasury.",
     );
   }
   return text;
@@ -184,19 +180,14 @@ function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
 interface Open {
   readonly proposals?: Proposal[];
   readonly unavailable?: string;
+  readonly cut?: boolean;
 }
 
 /** Every open proposal of the treasury, read and verified from the pool; says why when it cannot. */
 async function openProposals(ctx: Ctx, treasury: string): Promise<Open> {
   try {
-    const client = ctx.client(false);
-    const list = await client.list(treasury, { status: "open", limit: 100 });
-    const out: Proposal[] = [];
-    for (const item of list.items) {
-      const view = await client.get(item.id);
-      if (!view.unchanged) out.push(view.view.proposal);
-    }
-    return { proposals: out };
+    const open = await readOpenProposals(ctx, treasury);
+    return { proposals: open.proposals, cut: open.cut };
   } catch (e) {
     return { unavailable: (e instanceof Error ? e.message : String(e)).split("\n")[0] as string };
   }
@@ -275,6 +266,7 @@ async function runGovern(
         ops,
         ...(open.proposals ? { proposals: open.proposals } : {}),
         ...(open.unavailable ? { proposalsUnavailable: open.unavailable } : {}),
+        ...(open.cut ? { proposalsCut: true } : {}),
         batchContracts: lintCtx.batchContracts ?? [],
         units: NATIVE_UNITS,
         ...(o.via !== undefined ? { via: o.via as number } : {}),

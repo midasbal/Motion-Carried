@@ -2,15 +2,15 @@ import type { Horizon } from "@stellar/stellar-sdk";
 import type { ClassicAccountInfo, ClassicSignerInfo } from "./threshold.js";
 
 /**
- * An X-ray of a classic account: who can sign, with what weight, what each threshold takes, and a
+ * A check of a classic account: who can sign, with what weight, what each threshold takes, and a
  * short list of findings. Every finding is arithmetic on the weights and thresholds of the record
  * (plus whether each signer's own account exists); none of it is a judgment about intent. A finding
  * says exactly which numbers it is made of, so it can be checked by hand.
  */
-export type XraySeverity = "critical" | "warning" | "info";
+export type CheckSeverity = "critical" | "warning" | "info";
 
-export interface XrayFinding {
-  readonly severity: XraySeverity;
+export interface CheckFinding {
+  readonly severity: CheckSeverity;
   readonly code:
     | "single-key-controls"
     | "master-key-active"
@@ -91,7 +91,35 @@ export async function loadClassicDetails(
   return classicDetailsFrom((await horizon.loadAccount(id)) as unknown as HorizonAccountLike);
 }
 
-export interface XraySigner {
+/**
+ * Whether each ordinary signer's own account exists, looked up a few at a time. A key needs no
+ * account to sign, so a missing one is a finding to read, not a failure; any other error is not
+ * an answer and leaves that signer out.
+ */
+export async function signerAccountsExist(
+  horizon: Horizon.Server,
+  info: ClassicAccountInfo,
+): Promise<Record<string, boolean>> {
+  const keys = info.signers.filter((s) => s.type === "ed25519_public_key" && s.key !== info.id);
+  const exists: Record<string, boolean> = {};
+  for (let i = 0; i < keys.length; i += 8) {
+    await Promise.all(
+      keys.slice(i, i + 8).map(async (s) => {
+        try {
+          await horizon.loadAccount(s.key);
+          exists[s.key] = true;
+        } catch (e) {
+          if ((e as { response?: { status?: number } }).response?.status === 404) {
+            exists[s.key] = false;
+          }
+        }
+      }),
+    );
+  }
+  return exists;
+}
+
+export interface CheckSigner {
   readonly key: string;
   readonly weight: number;
   readonly type: string;
@@ -103,23 +131,23 @@ export interface XraySigner {
 
 export type Category = "low" | "medium" | "high";
 
-export interface XrayCategory {
+export interface CheckCategory {
   readonly category: Category;
   readonly threshold: number;
   /** What this category covers, in words. */
   readonly covers: string;
   /** The fewest signers whose weights reach the threshold, heaviest first; empty when it cannot be reached. */
-  readonly smallest: readonly XraySigner[];
+  readonly smallest: readonly CheckSigner[];
   /** Signers that reach the threshold alone. */
-  readonly alone: readonly XraySigner[];
+  readonly alone: readonly CheckSigner[];
 }
 
-export interface XrayReport {
+export interface CheckReport {
   readonly account: string;
-  readonly signers: readonly XraySigner[];
+  readonly signers: readonly CheckSigner[];
   readonly totalWeight: number;
-  readonly categories: readonly XrayCategory[];
-  readonly findings: readonly XrayFinding[];
+  readonly categories: readonly CheckCategory[];
+  readonly findings: readonly CheckFinding[];
   /** Flags, home domain and sponsors, when they were read. */
   readonly details?: ClassicAccountDetails;
   /** Plain sentences, in reading order. */
@@ -135,10 +163,10 @@ const COVERS: Record<Category, string> = {
 const short = (a: string): string => (a.length > 16 ? `${a.slice(0, 6)}...${a.slice(-6)}` : a);
 
 /** The fewest signers (heaviest first) whose weights add up to at least `need`; empty when no group can. */
-export function smallestGroup(signers: readonly XraySigner[], need: number): XraySigner[] {
+export function smallestGroup(signers: readonly CheckSigner[], need: number): CheckSigner[] {
   if (need <= 0) return [];
   const sorted = [...signers].filter((s) => s.weight > 0).sort((a, b) => b.weight - a.weight);
-  const out: XraySigner[] = [];
+  const out: CheckSigner[] = [];
   let sum = 0;
   for (const s of sorted) {
     out.push(s);
@@ -152,7 +180,7 @@ const list = (xs: readonly string[]): string =>
   xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 
 /** A signer named by what it is: a key, the account's own key, a hash signer or a pre-authorized transaction. */
-const who = (s: XraySigner): string => {
+const who = (s: CheckSigner): string => {
   if (s.type === "sha256_hash") return `a hash signer ${short(s.key)} (weight ${s.weight})`;
   if (s.type === "preauth_tx") {
     return `a pre-authorized transaction signer ${short(s.key)} (weight ${s.weight})`;
@@ -160,18 +188,18 @@ const who = (s: XraySigner): string => {
   return `${s.master ? "the account's own key" : short(s.key)} (weight ${s.weight})`;
 };
 
-const isKey = (s: XraySigner): boolean => s.type === "ed25519_public_key";
+const isKey = (s: CheckSigner): boolean => s.type === "ed25519_public_key";
 
 /**
  * Examine a classic account. `exists` maps each ordinary signer key to whether an account with that
  * address is on the ledger; leave it out to skip that rule.
  */
-export function xrayAccount(
+export function checkAccount(
   info: ClassicAccountInfo,
   exists?: Readonly<Record<string, boolean>>,
   details?: ClassicAccountDetails,
-): XrayReport {
-  const signers: XraySigner[] = info.signers.map((s: ClassicSignerInfo) => ({
+): CheckReport {
+  const signers: CheckSigner[] = info.signers.map((s: ClassicSignerInfo) => ({
     key: s.key,
     weight: s.weight,
     type: s.type,
@@ -182,7 +210,7 @@ export function xrayAccount(
   }));
   const active = signers.filter((s) => s.weight > 0);
   const total = active.reduce((n, s) => n + s.weight, 0);
-  const findings: XrayFinding[] = [];
+  const findings: CheckFinding[] = [];
   const summary: string[] = [];
   const thresholds: Record<Category, number> = {
     low: info.thresholds.low,
@@ -190,7 +218,7 @@ export function xrayAccount(
     high: info.thresholds.high,
   };
 
-  const categories: XrayCategory[] = (["low", "medium", "high"] as const).map((category) => {
+  const categories: CheckCategory[] = (["low", "medium", "high"] as const).map((category) => {
     const threshold = thresholds[category];
     return {
       category,
@@ -229,7 +257,7 @@ export function xrayAccount(
     });
   }
   if (active.length === 1) {
-    const only = active[0] as XraySigner;
+    const only = active[0] as CheckSigner;
     findings.push({
       severity: "info",
       code: "single-key-account",
@@ -329,7 +357,7 @@ export function xrayAccount(
   }
 
   // Rule: how few signers can reach the low threshold (a bump-sequence needs only that).
-  const low = categories[0] as XrayCategory;
+  const low = categories[0] as CheckCategory;
   if (active.length > 0 && low.threshold > 0 && low.smallest.length > 0) {
     findings.push({
       severity: low.smallest.length === 1 ? "warning" : "info",
@@ -347,7 +375,7 @@ export function xrayAccount(
 
   if (details) findings.push(...detailFindings(details, signers));
 
-  const order: Record<XraySeverity, number> = { critical: 0, warning: 1, info: 2 };
+  const order: Record<CheckSeverity, number> = { critical: 0, warning: 1, info: 2 };
   findings.sort((a, b) => order[a.severity] - order[b.severity]);
   return {
     account: info.id,
@@ -361,8 +389,8 @@ export function xrayAccount(
 }
 
 /** Findings from the flags, home domain and sponsors: what each one allows, in plain words. */
-function detailFindings(d: ClassicAccountDetails, signers: readonly XraySigner[]): XrayFinding[] {
-  const out: XrayFinding[] = [];
+function detailFindings(d: ClassicAccountDetails, signers: readonly CheckSigner[]): CheckFinding[] {
+  const out: CheckFinding[] = [];
   const f = d.flags;
   if (f.authClawbackEnabled) {
     out.push({
@@ -426,7 +454,7 @@ function detailFindings(d: ClassicAccountDetails, signers: readonly XraySigner[]
   return out;
 }
 
-export function renderXray(r: XrayReport): string {
+export function renderCheck(r: CheckReport): string {
   const out: string[] = [`Account ${r.account}`, "", "Signers:"];
   for (const s of r.signers) {
     out.push(

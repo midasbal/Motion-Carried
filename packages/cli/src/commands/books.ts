@@ -13,20 +13,12 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
-import {
-  BOOKS_OPTIONS,
-  booksEnv,
-  bundlesOf,
-  checkpointFromChain,
-  loadBooks,
-  refuseOffline,
-  treasuryAddress,
-} from "../books.js";
+import { BOOKS_OPTIONS, booksEnv, bundlesOf, checkpointFromChain, loadBooks } from "../books.js";
 import { writeOutput } from "../files.js";
 import { renderStatement } from "../render-books.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
-import { emit } from "./shared.js";
+import { emit, treasuryAddress } from "./shared.js";
 
 const LINES = {
   lines: { type: "number", value: "N", help: "movements shown per asset (default 15)" },
@@ -190,7 +182,6 @@ export const auditVerify: Command = {
   },
   examples: ["carried audit verify audit.json"],
   async run(args, ctx) {
-    refuseOffline(ctx, "carried audit verify");
     const file = args.positionals[0];
     if (!file) throw new UsageError("Give the audit pack file.");
     let text: string;
@@ -212,7 +203,7 @@ export const auditVerify: Command = {
         `This pack is for ${pack.statement.network}; add --network ${pack.statement.network}.`,
       );
     }
-    const env = booksEnv(ctx, args.options);
+    const env = await booksEnv(ctx, args.options);
     const result = await verifyAuditPack(pack, {
       horizon: env.horizon,
       ...(env.rpc ? { rpc: env.rpc } : {}),
@@ -274,7 +265,6 @@ export const treasuryRegister: Command = {
     "carried treasury register CABC... --from-ledger 123456 --key alice",
   ],
   async run(args, ctx) {
-    refuseOffline(ctx, "carried treasury register");
     const address = treasuryAddress(args.positionals[0]);
     const from = args.options["from-ledger"] as number | undefined;
     const creationTx = args.options["creation-tx"] as string | undefined;

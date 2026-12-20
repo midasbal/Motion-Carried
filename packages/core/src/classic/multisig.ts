@@ -7,18 +7,20 @@ import { Account, Operation, StrKey, TransactionBuilder, type xdr } from "@stell
 import type { GovernFinding } from "../govern/types.js";
 import { classicPlanToken } from "../plan-token.js";
 import { loadClassicAccount } from "./account.js";
+import { MAX_CLASSIC_SIGNERS, MAX_CLASSIC_WEIGHT, reachable } from "./authority.js";
+import {
+  type CheckReport,
+  type CheckSigner,
+  checkAccount,
+  loadClassicDetails,
+  signerAccountsExist,
+} from "./check.js";
 import { describeClassic } from "./decode.js";
 import { buildClassicProposal } from "./proposal.js";
 import { DEFAULT_BASE_RESERVE_STROOPS } from "./reserve.js";
+import { reserveOf, STROOPS_PER_XLM, spendableAboveReserve, stroopsOf } from "./spendable.js";
 import type { ClassicAccountInfo } from "./threshold.js";
-import { loadClassicDetails, type XrayReport, type XraySigner, xrayAccount } from "./xray.js";
 
-/** The protocol's limit on signers of one account, the account's own key included. */
-export const MAX_ACCOUNT_SIGNERS = 20;
-/** A weight or a threshold is one byte. */
-export const MAX_WEIGHT = 255;
-/** Stroops in one XLM, and the reserve one signer or entry adds when the base reserve is 0.5 XLM. */
-const STROOPS = 10_000_000n;
 /** The creating transaction is signed and sent at once, so it stays valid only briefly. */
 const CREATE_LIFETIME_SECONDS = 120;
 
@@ -77,7 +79,7 @@ export interface ClassicCreateCategory {
   readonly category: "low" | "medium" | "high";
   readonly threshold: number;
   /** The fewest signers that reach it, heaviest first. */
-  readonly smallest: readonly XraySigner[];
+  readonly smallest: readonly CheckSigner[];
   /** Signers whose loss alone puts this threshold out of reach. */
   readonly lossBreaks: readonly string[];
 }
@@ -102,13 +104,13 @@ export interface ClassicCreatePlan {
 }
 
 const stroopsText = (n: bigint): string => {
-  const whole = n / STROOPS;
-  const frac = (n % STROOPS).toString().padStart(7, "0").replace(/0+$/, "");
+  const whole = n / STROOPS_PER_XLM;
+  const frac = (n % STROOPS_PER_XLM).toString().padStart(7, "0").replace(/0+$/, "");
   return frac ? `${whole}.${frac}` : `${whole}`;
 };
 
 const isByte = (n: unknown, min: number): n is number =>
-  typeof n === "number" && Number.isInteger(n) && n >= min && n <= MAX_WEIGHT;
+  typeof n === "number" && Number.isInteger(n) && n >= min && n <= MAX_CLASSIC_WEIGHT;
 
 /** The strict majority of a total weight: more than half. */
 export const strictMajority = (total: number): number => Math.floor(total / 2) + 1;
@@ -152,7 +154,7 @@ export function planClassicCreate(
   const masterWeight = input.masterWeight ?? 0;
   if (!isByte(masterWeight, 0)) {
     throw new ClassicCreateRefused(
-      `The master weight must be a whole number from 0 to ${MAX_WEIGHT}, not ${String(masterWeight)}.`,
+      `The master weight must be a whole number from 0 to ${MAX_CLASSIC_WEIGHT}, not ${String(masterWeight)}.`,
     );
   }
   const seen = new Set<string>();
@@ -171,7 +173,7 @@ export function planClassicCreate(
     seen.add(s.key);
     if (!isByte(s.weight, 1)) {
       throw new ClassicCreateRefused(
-        `The weight of ${s.key} must be a whole number from 1 to ${MAX_WEIGHT}, not ${String(s.weight)}. A signer with no weight can sign nothing.`,
+        `The weight of ${s.key} must be a whole number from 1 to ${MAX_CLASSIC_WEIGHT}, not ${String(s.weight)}. A signer with no weight can sign nothing.`,
       );
     }
   }
@@ -184,10 +186,9 @@ export function planClassicCreate(
       }.`,
     );
   }
-  const countAfter = input.signers.length + (masterWeight > 0 ? 1 : 0);
-  if (countAfter > MAX_ACCOUNT_SIGNERS) {
+  if (input.signers.length > MAX_CLASSIC_SIGNERS) {
     throw new ClassicCreateRefused(
-      `An account holds at most ${MAX_ACCOUNT_SIGNERS} signers, the account's own key included; this plan has ${countAfter}.`,
+      `An account holds at most ${MAX_CLASSIC_SIGNERS} signers besides its own key; this plan has ${input.signers.length}.`,
     );
   }
 
@@ -224,10 +225,10 @@ export function planClassicCreate(
   ] as const) {
     if (!isByte(v, 1)) {
       throw new ClassicCreateRefused(
-        `The ${name} threshold must be a whole number from 1 to ${MAX_WEIGHT}, not ${String(v)}. A threshold of 0 would let a signature of no weight count.`,
+        `The ${name} threshold must be a whole number from 1 to ${MAX_CLASSIC_WEIGHT}, not ${String(v)}. A threshold of 0 would let a signature of no weight count.`,
       );
     }
-    if (v > total) {
+    if (!reachable(total, v)) {
       throw new ClassicCreateRefused(
         `The ${name} threshold ${v} is above the total weight of every signer together (${total}), so it could never be reached${
           name === "high"
@@ -243,24 +244,23 @@ export function planClassicCreate(
 
   // Reserve: each new signer adds one entry of one base reserve; the fee is charged too.
   const base = opts.baseReserveStroops ?? DEFAULT_BASE_RESERVE_STROOPS;
-  const entriesAfter =
-    2n +
-    BigInt(current.subentries) +
-    BigInt(current.numSponsoring) -
-    BigInt(current.numSponsored) +
-    BigInt(input.signers.length);
-  const minAfter = entriesAfter * base;
+  const facts = {
+    balance: current.balanceStroops,
+    selling: current.sellingLiabilitiesStroops,
+    entries: current.subentries + current.numSponsoring - current.numSponsored,
+  };
+  const minAfter = reserveOf(facts, base, input.signers.length);
   const feePerOp = BigInt(opts.baseFee ?? "100");
   const fee = feePerOp * BigInt(input.signers.length + 1);
   const spendable = current.balanceStroops - current.sellingLiabilitiesStroops;
   const reserveNeeded = BigInt(input.signers.length) * base;
-  if (spendable < minAfter + fee) {
+  if (spendableAboveReserve(facts, base, input.signers.length) < fee) {
     throw new ClassicCreateRefused(
       `The account holds ${stroopsText(current.balanceStroops)} XLM; after the ${input.signers.length} new signer${input.signers.length === 1 ? "" : "s"} it must keep at least ${stroopsText(minAfter)} XLM as reserve plus ${stroopsText(fee)} XLM for the fee. Fund it with at least ${stroopsText(minAfter + fee - spendable)} XLM more.`,
     );
   }
 
-  // The account as it will be, run through the same X-ray a person gets afterwards.
+  // The account as it will be, run through the same check a person gets afterwards.
   const after: ClassicAccountInfo = {
     id: account,
     signers: [
@@ -275,7 +275,7 @@ export function planClassicCreate(
     ],
     thresholds,
   };
-  const xr = xrayAccount(after);
+  const xr = checkAccount(after);
   const categories: ClassicCreateCategory[] = xr.categories.map((c) => ({
     category: c.category,
     threshold: c.threshold,
@@ -362,7 +362,7 @@ export function planClassicCreate(
 }
 
 function createFindings(
-  xray: readonly { severity: string; code: string; message: string }[],
+  check: readonly { severity: string; code: string; message: string }[],
   categories: readonly ClassicCreateCategory[],
   masterWeight: number,
   added: number,
@@ -388,7 +388,7 @@ function createFindings(
       message: `Losing ${medium.lossBreaks.length === people ? "any one key" : `one of ${medium.lossBreaks.length} keys`} would put the medium threshold of ${medium.threshold} out of reach: no payment could be signed any more.`,
     });
   }
-  for (const f of xray) {
+  for (const f of check) {
     // The one-key-loss findings above say the same in the language of this plan.
     if (f.code === "single-key-account") continue;
     out.push({
@@ -406,9 +406,9 @@ function createFindings(
  * The operations in an order the network applies without ever leaving the account in a state its
  * own signature cannot finish: signers first (a signer needs only the key that signs the transaction,
  * which still has full weight), then one operation that sets the account's own weight and all three
- * thresholds together. The signature check of each operation happens against the account as it
- * is at that point, so the last operation is checked against the old thresholds, which the account's
- * own key meets.
+ * thresholds together. The network checks every operation against the account as it was when the
+ * transaction started (observed on testnet, see the governance planner), so all of them are checked
+ * against the old thresholds, which the account's own key meets; the order would work either way.
  */
 export function classicCreateSteps(
   signers: readonly ClassicCreateSigner[],
@@ -481,11 +481,6 @@ interface HorizonCreateRecord {
   readonly num_sponsored?: number;
 }
 
-const toStroops = (text: string | undefined): bigint => {
-  const [whole = "0", frac = ""] = (text ?? "0").split(".");
-  return BigInt(whole) * STROOPS + BigInt(frac.padEnd(7, "0").slice(0, 7));
-};
-
 /** Read an account from Horizon as the plan needs it. */
 export async function readClassicCreateCurrent(
   horizon: Horizon.Server,
@@ -505,38 +500,23 @@ export async function readClassicCreateCurrent(
         high: a.thresholds.high_threshold,
       },
     },
-    balanceStroops: toStroops(native?.balance),
+    balanceStroops: stroopsOf(native?.balance),
     subentries: r.subentry_count ?? 0,
     numSponsoring: r.num_sponsoring ?? 0,
     numSponsored: r.num_sponsored ?? 0,
-    sellingLiabilitiesStroops: toStroops(native?.selling_liabilities),
+    sellingLiabilitiesStroops: stroopsOf(native?.selling_liabilities),
   };
 }
 
 /**
- * The X-ray of an account as a person gets it after a change: every ordinary signer's own account is
+ * The check of an account as a person gets it after a change: every ordinary signer's own account is
  * looked up, a few at a time, so a mistyped signer shows up as "has no account on the ledger".
  */
-export async function xrayClassicAccount(
+export async function checkClassicAccount(
   horizon: Horizon.Server,
   address: string,
-): Promise<XrayReport> {
+): Promise<CheckReport> {
   const info = await loadClassicAccount(horizon, address);
-  const keys = info.signers.filter((s) => s.type === "ed25519_public_key" && s.key !== info.id);
-  const exists: Record<string, boolean> = {};
-  for (let i = 0; i < keys.length; i += 8) {
-    await Promise.all(
-      keys.slice(i, i + 8).map(async (s) => {
-        try {
-          await horizon.loadAccount(s.key);
-          exists[s.key] = true;
-        } catch (e) {
-          if ((e as { response?: { status?: number } }).response?.status === 404) {
-            exists[s.key] = false;
-          }
-        }
-      }),
-    );
-  }
-  return xrayAccount(info, exists, await loadClassicDetails(horizon, address));
+  const exists = await signerAccountsExist(horizon, info);
+  return checkAccount(info, exists, await loadClassicDetails(horizon, address));
 }

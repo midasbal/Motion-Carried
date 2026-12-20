@@ -321,7 +321,7 @@ export function nextChunkStanding(
 
 /** The standing after an approval, read from the chain now; a failed read is a "not known", never an error. */
 async function standingAfter(ctx: Ctx, q: Proposal): Promise<NextChunkStanding> {
-  return nextChunkStanding(q, ctx.offline ? undefined : await stateOf(ctx, q));
+  return nextChunkStanding(q, await stateOf(ctx, q));
 }
 
 const standingLine = (n: NextChunkStanding): string =>

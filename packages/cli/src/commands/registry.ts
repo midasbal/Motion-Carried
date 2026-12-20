@@ -10,6 +10,7 @@ import {
 } from "./books.js";
 import { cancel, withdraw } from "./cancel.js";
 import { treasuryCarryover } from "./carryover.js";
+import { check, treasuryAdd, treasuryList } from "./check.js";
 import type { Command } from "./command.js";
 import { treasuryCreateSmart } from "./create.js";
 import { treasuryCreateClassic } from "./create-classic.js";
@@ -34,12 +35,11 @@ import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
 import { watch } from "./watch.js";
 import { webhookAdd, webhookList, webhookRemove } from "./webhook.js";
-import { treasuryAdd, treasuryList, xray } from "./xray.js";
 
 export const COMMANDS: readonly Command[] = [
   verify,
   inspect,
-  xray,
+  check,
   health,
   extend,
   restore,

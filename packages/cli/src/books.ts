@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   type AuthorityEvent,
   annotateStatement,
+  assertServesNetwork,
   type BookStatus,
   classicStartsAtCreation,
   collectProvenance,
@@ -76,13 +77,6 @@ export const BOOKS_OPTIONS = {
 
 type Opts = Record<string, string | number | boolean | string[] | undefined>;
 
-export function treasuryAddress(v: string | undefined): string {
-  if (!v || !(StrKey.isValidContract(v) || StrKey.isValidEd25519PublicKey(v))) {
-    throw new UsageError("Give the treasury address (a C or G address).");
-  }
-  return v;
-}
-
 /** A stated checkpoint from a file: a ledger and the balances in base units; an asset not listed was zero. */
 function readCheckpoint(path: string): Opening {
   let raw: unknown;
@@ -136,13 +130,25 @@ const SECOND_RPC: Record<string, string> = {
   testnet: "https://soroban-rpc.testnet.stellar.gateway.fm",
 };
 
-export function booksEnv(ctx: Ctx, o: Opts): BooksEnv {
+/**
+ * What the books read through. An RPC named with --rpc is the person's own choice, so it is asked
+ * which network it serves first and refused when that is not the one in use: a testnet node
+ * answering a mainnet question would put the wrong chain's movements under the right name.
+ */
+export async function booksEnv(ctx: Ctx, o: Opts): Promise<BooksEnv> {
   const url = (o.rpc as string | undefined) ?? ctx.network.rpcUrl;
   const second = o.rpc ? undefined : SECOND_RPC[ctx.network.name];
+  const rpc = url ? jsonRpc(url) : undefined;
+  if (rpc && o.rpc) {
+    await assertServesNetwork(
+      { getNetwork: () => rpc.call<{ passphrase: string }>("getNetwork") },
+      ctx.network,
+    );
+  }
   return {
     network: ctx.network,
     horizon: jsonGet(ctx.network.horizonUrl),
-    ...(url ? { rpc: jsonRpc(url) } : {}),
+    ...(rpc ? { rpc } : {}),
     ...(second && second !== url ? { rpc2: jsonRpc(second) } : {}),
     now: ctx.now,
   };
@@ -176,15 +182,6 @@ interface Opened {
   readonly openingFromPool: boolean;
   /** The read stopped before the chain's latest ledger. */
   readonly stoppedAt?: { readonly through: number; readonly chain: number };
-}
-
-/** The books read the chain: a person who said --offline must not have it read for them. */
-export function refuseOffline(ctx: Ctx, what: string): void {
-  if (ctx.offline) {
-    throw new UsageError(
-      `${what} reads the chain, and --offline forbids that. Run it again without --offline.`,
-    );
-  }
 }
 
 /**
@@ -403,9 +400,8 @@ async function poisoningNotes(ctx: Ctx, treasury: string, st: Statement): Promis
  * are added last.
  */
 export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<LoadedBooks> {
-  refuseOffline(ctx, "carried books");
   const smart = StrKey.isValidContract(treasury);
-  const env = booksEnv(ctx, o);
+  const env = await booksEnv(ctx, o);
   if (smart && !env.rpc) {
     throw new UsageError("Reading a smart treasury needs a Soroban RPC: give --rpc URL.");
   }
@@ -555,8 +551,7 @@ export async function checkpointFromChain(
   o: Opts,
   tokens: readonly string[],
 ): Promise<Opening> {
-  refuseOffline(ctx, "carried books checkpoint");
-  const env = booksEnv(ctx, o);
+  const env = await booksEnv(ctx, o);
   if (!StrKey.isValidContract(treasury)) {
     const read = await readClassicBalances(env.horizon, treasury);
     const balances: Record<string, string> = {};

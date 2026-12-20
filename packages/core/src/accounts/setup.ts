@@ -1,10 +1,10 @@
 import { type Keypair, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
-import type { TxOutcome } from "../chain.js";
+import { ContractNotFound, fetchContractWasmHash, type TxOutcome } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import { u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { Approval } from "./approvals.js";
-import { deploySmartAccount, policiesMap, reliedOn } from "./deploy.js";
+import { contractIdFromSalt, deploySmartAccount, policiesMap, reliedOn } from "./deploy.js";
 import { prepareExecution, submitExecution } from "./execute.js";
 import { errorsOf, type Finding, lintRules } from "./linter.js";
 import { assertPinned, chainReader, type WasmHashReader } from "./pins.js";
@@ -32,7 +32,23 @@ import {
 /** Collects the approvals a proposal needs. The caller decides who signs; the library never holds keys. */
 export type Approver = (proposal: SmartProposal, purpose: string) => Promise<Approval[]>;
 
+/** What a step is, for the code that reacts to it; the words of `step` are only for people. */
+export type SetupStepId =
+  | "deploy-batch"
+  | "deploy"
+  | "resume"
+  | "register"
+  | "register-failed"
+  | "add-rule"
+  | "read-back"
+  | "handover"
+  | "prove"
+  | "remove-rule-0"
+  | "final-read-back"
+  | "extend";
+
 export interface SetupStep {
+  readonly id: SetupStepId;
   readonly step: string;
   readonly txHash?: string;
   readonly detail?: string;
@@ -44,7 +60,11 @@ export interface SetupResult {
   readonly rules: readonly RuleView[];
   readonly findings: readonly Finding[];
   readonly steps: readonly SetupStep[];
-  /** The latest ledger just before the account was deployed: where its books can begin. */
+  /**
+   * The latest ledger just before the account was deployed: where its books can begin. For an
+   * account an earlier run deployed (and this run continued on), it is the ledger this run began
+   * at, which is not where the books begin: that run's deployment was never seen.
+   */
   readonly startLedger: number;
   /** True once the bootstrap rule 0 is gone. False in a handover: the account is not safe to fund yet. */
   readonly bootstrapRemoved: boolean;
@@ -62,6 +82,21 @@ export class LockoutRefused extends Error {
   constructor(reason: string) {
     super(`Refused to remove the bootstrap rule: ${reason}`);
     this.name = "LockoutRefused";
+  }
+}
+
+/**
+ * Raised when a repeated setup finds the account its salt gives already made and past its first
+ * step (or not the account it expects): it is left as it is and named, never built on or doubled.
+ */
+export class EarlierAccountFound extends Error {
+  readonly account: string;
+  constructor(account: string, reason: string) {
+    super(
+      `The account ${account} (the address this plan and key give) already exists, and ${reason} Nothing was sent. Look at it with: carried check ${account}. To make another treasury, change something in the plan (for example its name).`,
+    );
+    this.name = "EarlierAccountFound";
+    this.account = account;
   }
 }
 
@@ -221,6 +256,16 @@ export interface SetupParams {
   readonly wasmHash?: string;
   /** Reads the code of the contracts the treasury relies on; the default asks the network. */
   readonly readWasmHashes?: WasmHashReader;
+  /**
+   * With the deployer, decides the account's address. When a run is repeated with the same salt
+   * after a deployment whose result was never seen, the account is looked up first: one that still
+   * holds only the setup rule 0 is continued on, so a repeat never makes a second treasury.
+   */
+  readonly salt?: Uint8Array;
+  /** Reads the account at an address, or says there is none; the default asks the network. */
+  readonly readAccount?: (
+    address: string,
+  ) => Promise<{ wasmHash: string; rules: readonly RuleView[] } | undefined>;
   readonly onStep?: (step: SetupStep) => void;
   /**
    * Called as soon as the account exists, with the ledger its books begin at, so the caller can
@@ -233,6 +278,70 @@ export interface SetupParams {
     /** The transaction that deployed the account: the proof of its creation. */
     creationTx: string;
   }) => Promise<void>;
+}
+
+/**
+ * What a repeated setup finds at the address its salt gives. Nothing there: undefined, deploy as
+ * usual. The account it would have made, holding only the setup rule 0 as intended: its address,
+ * to continue on. Anything else is refused, because the first run got further than a deployment.
+ */
+async function earlierAccount(
+  server: rpc.Server,
+  network: NetworkConfig,
+  params: SetupParams,
+  bootstrap: ReturnType<typeof bootstrapRule>,
+  directory: PolicyDirectory,
+): Promise<string | undefined> {
+  if (!params.salt) return undefined;
+  const address = contractIdFromSalt(network.passphrase, params.deployer.publicKey(), params.salt);
+  const found = await (
+    params.readAccount ??
+    ((a) => readAccountAt(server, network, directory, a, params.deployer.publicKey()))
+  )(address);
+  if (!found) return undefined;
+  const wasmHash = params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash;
+  if (found.wasmHash !== wasmHash) {
+    throw new EarlierAccountFound(address, "it does not run the account code this setup deploys.");
+  }
+  const only = found.rules.length === 1 ? found.rules[0] : undefined;
+  const problems =
+    only && only.id === 0 && only.scope.kind === "default"
+      ? ruleProblems(
+          only,
+          {
+            role: "governance",
+            name: only.name,
+            scope: only.scope,
+            signers: bootstrap.signers,
+            policies: [{ kind: "threshold", threshold: bootstrap.threshold }],
+          },
+          directory,
+        )
+      : ["it holds more than the setup rule 0"];
+  if (problems.length > 0) {
+    throw new EarlierAccountFound(
+      address,
+      `it is not as a fresh deployment of this plan leaves it (${problems.join("; ")}), so an earlier run got further than the deployment.`,
+    );
+  }
+  return address;
+}
+
+async function readAccountAt(
+  server: rpc.Server,
+  network: NetworkConfig,
+  directory: PolicyDirectory,
+  address: string,
+  source: string,
+): Promise<{ wasmHash: string; rules: RuleView[] } | undefined> {
+  let wasmHash: string;
+  try {
+    wasmHash = await fetchContractWasmHash(server, address);
+  } catch (e) {
+    if (e instanceof ContractNotFound) return undefined;
+    throw e;
+  }
+  return { wasmHash, rules: await readAccountRules(server, network, directory, address, source) };
 }
 
 /**
@@ -290,31 +399,50 @@ export async function setupSafeTreasury(
       : []),
   ];
   await assertPinned(read, trusted);
+  const resumed = await earlierAccount(server, network, params, bootstrap, directory);
+  let account: string;
   const startLedger = (await server.getLatestLedger()).sequence;
-  const deployed = await deploySmartAccount(server, network, params.deployer, {
-    wasmHash: params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash,
-    signers: bootstrap.signers,
-    policies: bootstrap.policies,
-    readWasmHashes: read,
-  });
-  const account = deployed.account;
-  note({
-    step: "deploy account with bootstrap rule 0",
-    txHash: deployed.outcome.hash,
-    detail: account,
-  });
-  if (params.onDeployed) {
-    try {
-      await params.onDeployed({ account, startLedger, creationTx: deployed.outcome.hash });
-      note({
-        step: "registered the treasury for books",
-        detail: `from its creation (transaction ${deployed.outcome.hash})`,
-      });
-    } catch (e) {
-      note({
-        step: "could not register the treasury for books (it can be registered later)",
-        detail: e instanceof Error ? e.message : String(e),
-      });
+  if (resumed) {
+    account = resumed;
+    note({
+      id: "resume",
+      step: "continued on the account an earlier run deployed (its deployment was not seen)",
+      detail: account,
+    });
+  } else {
+    const deployed = await deploySmartAccount(server, network, params.deployer, {
+      wasmHash: params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash,
+      signers: bootstrap.signers,
+      policies: bootstrap.policies,
+      readWasmHashes: read,
+      ...(params.salt ? { salt: params.salt } : {}),
+    });
+    account = deployed.account;
+    note({
+      id: "deploy",
+      step: "deploy account with bootstrap rule 0",
+      txHash: deployed.outcome.hash,
+      detail: account,
+    });
+    if (params.onDeployed) {
+      try {
+        await params.onDeployed({
+          account,
+          startLedger,
+          creationTx: deployed.outcome.hash,
+        });
+        note({
+          id: "register",
+          step: "registered the treasury for books",
+          detail: `from its creation (transaction ${deployed.outcome.hash})`,
+        });
+      } catch (e) {
+        note({
+          id: "register-failed",
+          step: "could not register the treasury for books (it can be registered later)",
+          detail: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
   }
 
@@ -362,7 +490,7 @@ export async function setupSafeTreasury(
         : -1;
       if (id < 0) throw new Error(`The account did not return an id for rule ${spec.name}`);
       ruleIds.set(spec.name, id);
-      note({ step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
+      note({ id: "add-rule", step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
     }
 
     const readRules = (): Promise<RuleView[]> =>
@@ -375,6 +503,7 @@ export async function setupSafeTreasury(
       );
     }
     note({
+      id: "read-back",
       step: "read back and compare every rule with the template",
       detail: `${afterAdd.length} rules match`,
     });
@@ -389,6 +518,7 @@ export async function setupSafeTreasury(
         ledger,
       });
       note({
+        id: "handover",
         step: "stopped for handover: rule 0 is still in place, the governance rule is not yet proven",
       });
       return {
@@ -408,7 +538,7 @@ export async function setupSafeTreasury(
       governanceId,
       "prove the governance rule",
     );
-    note({ step: "governance rule authorizes a real call", txHash: proof.hash });
+    note({ id: "prove", step: "governance rule authorizes a real call", txHash: proof.hash });
 
     const ledger = (await server.getLatestLedger()).sequence;
     assertSafeToRemoveBootstrap(
@@ -425,7 +555,11 @@ export async function setupSafeTreasury(
       "remove the bootstrap rule",
     );
     bootstrapRemoved = true;
-    note({ step: "remove bootstrap rule 0 under the governance rule", txHash: removed.hash });
+    note({
+      id: "remove-rule-0",
+      step: "remove bootstrap rule 0 under the governance rule",
+      txHash: removed.hash,
+    });
 
     const finalRules = await readRules();
     const findings = lintRules(finalRules, {
@@ -443,7 +577,10 @@ export async function setupSafeTreasury(
     const finalProblems = diffRules(finalRules, intended, directory);
     if (finalProblems.length > 0)
       throw new Error(`The final rules differ from the template: ${finalProblems.join("; ")}`);
-    note({ step: "final read back: no Default rule, template rules intact, linter clean" });
+    note({
+      id: "final-read-back",
+      step: "final read back: no Default rule, template rules intact, linter clean",
+    });
 
     return {
       account,

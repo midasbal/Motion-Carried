@@ -9,6 +9,7 @@ import {
   CreateRefused,
   createSetupParams,
   decideMode,
+  deploySalt,
   estimateCreateCost,
   fundsProblem,
   memberKeysToSign,
@@ -334,6 +335,8 @@ test("the paying account's spendable balance and the refusal before anything is 
   };
   // reserve (2 + 2) * 0.5 = 2 XLM, offers 1 XLM
   assert.equal(spendableStroops(account), 70_000_000n);
+  // the network's own base reserve decides: 1 XLM per entry leaves 10 - 4 - 1 = 5 XLM
+  assert.equal(spendableStroops(account, 10_000_000n), 50_000_000n);
   const plan = buildCreatePlan(input());
   const cost = estimateCreateCost(plan, { deploy: 1_000_000n });
   assert.match(fundsProblem(cost, 5_000_000n) ?? "", /Nothing was sent/);
@@ -404,4 +407,61 @@ test("the cost counts the extension from the entries the plan writes and the day
   );
   const batchInstalls = batch.rules.reduce((n, r) => n + r.policies.length, 0);
   assert.equal(ownEntryEstimate(batch), BigInt(1 + batch.rules.length + 3 + 2 * batchInstalls + 1));
+});
+
+test("two slots that are one key cannot make a threshold that names more than one approval", () => {
+  const sameKeyTwice = input({ signers: [edKey(1, "alice"), delegated(1)] });
+  assert.throws(
+    () => buildCreatePlan(sameKeyTwice),
+    (e) =>
+      e instanceof CreateRefused &&
+      /alice/.test(e.message) &&
+      /one person/.test(e.message) &&
+      new RegExp(gAddress(1)).test(e.message),
+  );
+  const classicKey = input({
+    signers: [classicSigner(), edKey(52, "mallory")],
+  });
+  assert.throws(
+    () => buildCreatePlan(classicKey),
+    (e) => e instanceof CreateRefused && /mallory/.test(e.message) && /one person/.test(e.message),
+  );
+});
+
+test("a team where one person holds two of four slots says so in the plan", () => {
+  const plan = buildCreatePlan(
+    input({
+      signers: [edKey(1, "alice"), delegated(1), edKey(2, "bob"), edKey(3, "carol")],
+      governanceThreshold: 4,
+      payoutThreshold: 4,
+    }),
+  );
+  const shared = plan.findings.find((f) => f.code === "signers-share-address");
+  assert.equal(shared?.severity, "warning");
+  assert.match(shared?.message ?? "", /alice/);
+  assert.match(shared?.message ?? "", /3 people/);
+  assert.match(
+    renderCreatePlan(plan, estimateCreateCost(plan, { deploy: 1n }), 10n ** 9n),
+    /one person/,
+  );
+});
+
+test("a classic member whose master key is off does not share the address of a plain key of the same account", () => {
+  const plan = buildCreatePlan(input({ signers: [classicSigner(), edKey(50, "admin"), edKey(2)] }));
+  assert.equal(
+    plan.findings.some((f) => f.code === "signers-share-address"),
+    false,
+  );
+});
+
+test("the same plan from the same key has the same address salt; any change in the plan is another treasury", () => {
+  const plan = buildCreatePlan(input());
+  assert.deepEqual(deploySalt(plan), deploySalt(buildCreatePlan(input())));
+  assert.notDeepEqual(deploySalt(plan), deploySalt(buildCreatePlan(input({ name: "other" }))));
+  assert.notDeepEqual(
+    deploySalt(plan),
+    deploySalt(buildCreatePlan(input({ deployer: { address: gAddress(8) } }))),
+  );
+  const params = createSetupParams(plan, { deployer: Keypair.random(), keys: new Map() });
+  assert.deepEqual(params.salt, deploySalt(plan));
 });

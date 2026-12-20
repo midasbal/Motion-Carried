@@ -296,6 +296,30 @@ test("the slot: the next number kills what sits on it, later ones stay valid; af
   assert.equal(after.baseSequence, 102n);
   assert.equal(after.kills.length, 0);
   assert.equal(after.runsFirst.length, 2);
+  // A cancelled proposal whose signed copy is still valid holds its number until the copy expires.
+  const cancelled = planGovernSlot(
+    [
+      chunk("d".repeat(64), 101, { closed: true }),
+      chunk("e".repeat(64), 102, { closed: true }),
+      chunk("f".repeat(64), 101, { closed: true, maxTime: NOW - 1 }),
+    ],
+    100n,
+    NOW,
+    false,
+  );
+  assert.deepEqual(
+    cancelled.kills.map((k) => k.proposal[0]),
+    ["d"],
+  );
+  assert.deepEqual(
+    cancelled.stays.map((k) => k.proposal[0]),
+    ["e"],
+  );
+  assert.match(
+    cancelled.lines.join("\n"),
+    /dddddddddddd chunk 1 \(cancelled, its signed copy is still valid\)/,
+  );
+  assert.doesNotMatch(cancelled.lines.join("\n"), /nothing is killed|must be made again/);
   // Nothing on the number: nothing killed.
   const free = planGovernSlot([chunk("b".repeat(64), 102)], 100n, NOW, false);
   assert.equal(free.kills.length, 0);
@@ -398,9 +422,17 @@ test("built after the open proposals, the change does not touch them", async () 
 });
 
 test("a reserve warning names what is missing when signers are added", () => {
-  assert.equal(signerReserveFinding(100_000_000n, 2, 100n), undefined);
-  assert.equal(signerReserveFinding(100_000_000n, 0, 100n), undefined);
-  const f = signerReserveFinding(1_000_000n, 2, 100n);
+  const half = 5_000_000n;
+  assert.equal(signerReserveFinding(100_000_000n, 2, 100n, half), undefined);
+  assert.equal(signerReserveFinding(100_000_000n, 0, 100n, half), undefined);
+  const f = signerReserveFinding(1_000_000n, 2, 100n, half);
   assert.equal(f?.code, "classic-reserve-short");
   assert.match(f?.message ?? "", /1\.0000100 XLM|1\.00001 XLM/);
+  assert.match(f?.message ?? "", /raises the account's reserve by 0\.5 XLM/);
+  // The network's own base reserve decides, not half a lumen.
+  const raised = signerReserveFinding(1_000_000n, 2, 100n, 10_000_000n);
+  assert.match(raised?.message ?? "", /by 1 XLM/);
+  assert.match(raised?.message ?? "", /needs 2\.00001 XLM/);
+  assert.equal(signerReserveFinding(15_000_000n, 2, 100n, half), undefined);
+  assert.ok(signerReserveFinding(15_000_000n, 2, 100n, 10_000_000n));
 });

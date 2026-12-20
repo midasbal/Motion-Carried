@@ -16,6 +16,7 @@ import {
   MAX_SIGNERS_PER_RULE,
   MAX_SPENDING_LIMIT,
 } from "../accounts/linter.js";
+import { addressesBehind, peopleBehind, peopleText } from "../accounts/one-person.js";
 import type { SmartCall } from "../accounts/proposal.js";
 import {
   approvalsRequired,
@@ -32,7 +33,7 @@ import type { Proposal } from "../proposals/model.js";
 import type { SmartState } from "../proposals/revalidate.js";
 import { address, i128, scMap, sym, u32, vec, voidVal } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
-import { impactOnProposals } from "./impact.js";
+import { IMPACT_CUT, impactOnProposals } from "./impact.js";
 import type { GovernFinding, ImpactReport } from "./types.js";
 
 /** One change a person asks for. The planner turns a set of these into ordered calls. */
@@ -66,6 +67,8 @@ export interface SmartGovernInput {
   readonly proposals?: readonly Proposal[];
   /** Why the open proposals could not be read, when `proposals` is absent. */
   readonly proposalsUnavailable?: string;
+  /** The treasury has more open proposals than were read: the rest are not judged, and the report says so. */
+  readonly proposalsCut?: boolean;
   /** The batch contracts the rules are scoped to, so the linter judges a batch rule rightly. */
   readonly batchContracts?: readonly string[];
   /** The rule that authorizes every call (default: the strictest governance rule that stays). */
@@ -345,34 +348,45 @@ function unsafeBecause(
   ledger: number,
   via: number,
   more: boolean,
-): string[] {
-  const out: string[] = [];
+): Unsafe[] {
+  const out: Unsafe[] = [];
   for (const r of start) {
     if (removed.has(r.id) || !usable(r, ledger)) continue;
     const now = ruleById(rules, r.id);
     if (!now) {
-      out.push(`${ruleLabel(r)} is gone`);
+      out.push({ ruleId: r.id, text: `${ruleLabel(r)} is gone` });
       continue;
     }
     const why = ruleUnusable(now, ledger);
-    if (why) out.push(`${ruleLabel(now)} could not authorize anything: ${why}`);
+    if (why)
+      out.push({ ruleId: r.id, text: `${ruleLabel(now)} could not authorize anything: ${why}` });
   }
   if (more) {
     const was = ruleById(start, via);
     const now = ruleById(rules, via);
     if (!now || !usable(now, ledger)) {
-      out.push(`the rule that authorizes the rest of the change (rule ${via}) stops working`);
+      out.push({
+        ruleId: via,
+        text: `the rule that authorizes the rest of the change (rule ${via}) stops working`,
+      });
     } else if (was) {
       const a = approvalsRequired(was);
       const b = approvalsRequired(now);
       if (a !== null && b !== null && b > a) {
-        out.push(
-          `the rule that authorizes the rest of the change (${ruleLabel(now)}) would need ${b} approvals instead of ${a}`,
-        );
+        out.push({
+          ruleId: via,
+          text: `the rule that authorizes the rest of the change (${ruleLabel(now)}) would need ${b} approvals instead of ${a}`,
+        });
       }
     }
   }
   return out;
+}
+
+/** A state that is not safe to stand in, and the rule it is about (so a hint can name the flag that fixes it). */
+interface Unsafe {
+  readonly ruleId: number;
+  readonly text: string;
 }
 
 // ---------------------------------------------------------------- ordering
@@ -419,7 +433,7 @@ const MAX_PERMUTED = 6;
 
 interface Walk {
   readonly steps: GovernStep[];
-  readonly problems: string[];
+  readonly problems: Unsafe[];
 }
 
 /** Run the changes in this order and collect what is unsafe in every state, and the steps. */
@@ -433,7 +447,7 @@ function walk(
 ): Walk {
   const removed = new Set(order.filter((o) => o.kind === "remove-rule").map((o) => o.ruleId));
   const steps: GovernStep[] = [];
-  const problems: string[] = [];
+  const problems: Unsafe[] = [];
   let rules: readonly RuleView[] = state.rules;
   order.forEach((op, i) => {
     const effects = effectsOf(op, rules, policies);
@@ -442,7 +456,7 @@ function walk(
     steps.push({ op, summary, effects, rulesAfter: rules });
     const last = i === order.length - 1;
     for (const p of unsafeBecause(rules, state.rules, removed, ledgerOf(state), via, !last)) {
-      problems.push(last ? p : `after "${summary}": ${p}`);
+      problems.push(last ? p : { ...p, text: `after "${summary}": ${p.text}` });
     }
   });
   return { steps, problems };
@@ -528,6 +542,40 @@ function oneKeyFromLoss(
   return out;
 }
 
+/**
+ * A signer added to a rule that is one person with a signer already there (the same key as an
+ * Ed25519 signer and as a delegated account) counts twice towards the rule's approvals. Critical
+ * when one person alone then meets a threshold that names more than one approval.
+ */
+function sharedSignerFindings(
+  ops: readonly GovernOp[],
+  after: readonly RuleView[],
+  label: (s: SignerRef) => string,
+): GovernFinding[] {
+  const out: GovernFinding[] = [];
+  for (const rule of after) {
+    const added = new Set(
+      ops.flatMap((o) =>
+        o.kind === "add-signer" && o.ruleId === rule.id ? o.signers.map(label) : [],
+      ),
+    );
+    const threshold = approvalsRequired(rule);
+    if (added.size === 0 || threshold === null) continue;
+    const check = peopleBehind(
+      rule.signers.map((s) => ({ label: label(s), addresses: addressesBehind(s) })),
+      threshold,
+    );
+    const mine = check.shared.some((s) => s.labels.some((l) => added.has(l)));
+    if (!mine || check.fewestPeople >= threshold) continue;
+    out.push({
+      code: "signers-share-address",
+      severity: check.alone ? "critical" : "warning",
+      message: `Rule ${ruleLabel(rule)}: ${peopleText(check, threshold)}`,
+    });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- the plan
 
 /**
@@ -575,7 +623,7 @@ export function planSmartGovernance(
   if (given.length <= MAX_PERMUTED) attempts.push(...permutations(given));
   let chosen: Walk | undefined;
   let order: GovernOp[] = heuristic;
-  let firstProblems: string[] = [];
+  let firstProblems: Unsafe[] = [];
   for (const attempt of attempts) {
     let w: Walk;
     try {
@@ -583,7 +631,7 @@ export function planSmartGovernance(
     } catch (e) {
       // An order that names a rule an earlier call removed is no order at all.
       if (e instanceof GovernRefused) {
-        if (attempt === heuristic) firstProblems = [...e.reasons];
+        if (attempt === heuristic) firstProblems = e.reasons.map((text) => ({ ruleId: -1, text }));
         continue;
       }
       throw e;
@@ -596,10 +644,10 @@ export function planSmartGovernance(
     }
   }
   if (!chosen) {
-    const final = [...new Set(firstProblems)];
+    const final = [...new Set(firstProblems.map((p) => p.text))];
     throw new GovernRefused([
       ...final,
-      ...hintsFor(final, state.rules),
+      ...hintsFor(new Set(firstProblems.map((p) => p.ruleId)), state.rules),
       given.length > MAX_PERMUTED
         ? "No safe order was found among the usual ones."
         : "No order of these changes leaves every state between them safe.",
@@ -650,6 +698,8 @@ export function planSmartGovernance(
       }
     }
   }
+  findings.push(...sharedSignerFindings(input.ops, afterRules, label));
+  findings.push(...authorizerLeavesFindings(order, via, label));
   if (order.some((o, i) => o !== given[i])) {
     findings.push({
       code: "order-changed",
@@ -687,6 +737,7 @@ export function planSmartGovernance(
     ? impactOnProposals(input.proposals, state, after, [
         IMPACT_JUDGES,
         ...spending.notes,
+        ...(input.proposalsCut ? [IMPACT_CUT] : []),
         IMPACT_NOT_JUDGED,
       ])
     : {
@@ -750,17 +801,37 @@ function limitsAfter(
   return { headroom, notes };
 }
 
-/** A hint for each rule left needing more approvals than it has signers: the flag that fixes it. */
-function hintsFor(problems: readonly string[], rules: readonly RuleView[]): string[] {
-  const out: string[] = [];
-  for (const r of rules) {
-    if (problems.some((p) => p.includes(`(rule ${r.id})`) || p.includes(`rule ${r.id} `))) {
-      out.push(
-        `If rule ${r.id} should keep working with fewer signers, lower what it needs in the same change: --threshold ${r.id}=N.`,
-      );
-    }
-  }
+/**
+ * The calls run in order and each is signed by the rule that authorizes the change, as it stands
+ * at that moment. A signer removed from that rule early stops counting for every call after it,
+ * which the safe-state checks do not see (they count approvals, not who gives them).
+ */
+function authorizerLeavesFindings(
+  order: readonly GovernOp[],
+  via: number,
+  label: (s: SignerRef) => string,
+): GovernFinding[] {
+  const out: GovernFinding[] = [];
+  order.slice(0, -1).forEach((op, i) => {
+    if (op.kind !== "remove-signer" || op.ruleId !== via) return;
+    const later = order.length - 1 - i;
+    out.push({
+      code: "authorizer-leaves",
+      severity: "info",
+      message: `Call ${i + 1} removes ${label(op.signer)} from rule ${via}, the rule that authorizes the calls after it. Their approval stops counting for ${later === 1 ? `call ${i + 2}` : `calls ${i + 2} to ${order.length}`}, which need the signers that remain, so approve with them.`,
+    });
+  });
   return out;
+}
+
+/** A hint for each rule left needing more approvals than it has signers: the flag that fixes it. */
+function hintsFor(ruleIds: ReadonlySet<number>, rules: readonly RuleView[]): string[] {
+  return rules
+    .filter((r) => ruleIds.has(r.id))
+    .map(
+      (r) =>
+        `If rule ${r.id} should keep working with fewer signers, lower what it needs in the same change: --threshold ${r.id}=N.`,
+    );
 }
 
 // ---------------------------------------------------------------- the calls

@@ -156,13 +156,17 @@ test("signer list problems: none, repeats, the account's own key, a bad address,
     () => planClassicCreate({ account, signers: [{ key: "GNOPE", weight: 1 }] }, current(account)),
     /not a G address/,
   );
+  // The limit is 20 signers besides the account's own key, which is not one of them.
   const many = Array.from({ length: 20 }, () => ({ key: G(), weight: 1 }));
-  refuses(
-    () => planClassicCreate({ account, signers: many, masterWeight: 1 }, current(account)),
-    /at most 20 signers/,
+  assert.equal(
+    planClassicCreate({ account, signers: many, masterWeight: 1 }, current(account)).signers.length,
+    21,
   );
-  // 20 without the master key is the limit and is allowed.
-  assert.equal(planClassicCreate({ account, signers: many }, current(account)).signers.length, 20);
+  refuses(
+    () =>
+      planClassicCreate({ account, signers: [...many, { key: G(), weight: 1 }] }, current(account)),
+    /at most 20 signers besides/,
+  );
 });
 
 test("no one could sign: master weight 0 and no signer", () => {
@@ -207,7 +211,7 @@ test("one key of the plan carries a critical finding: a single signer, a thresho
   );
 });
 
-test("a single key that meets a threshold alone is reported from the X-ray", () => {
+test("a single key that meets a threshold alone is reported from the check", () => {
   const account = G();
   const plan = planClassicCreate(
     {

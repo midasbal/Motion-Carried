@@ -1,9 +1,8 @@
 import { assertPlainText, describeRecipient } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { loadBook, payeesDirectory, saveBook, withoutPayee, withPayee } from "../payees.js";
 import type { Command } from "./command.js";
-import { emit } from "./shared.js";
+import { emit, treasuryAddress } from "./shared.js";
 
 const COMMON = {
   treasury: { type: "string", value: "ADDRESS", help: "the treasury these payees belong to" },
@@ -15,11 +14,8 @@ const COMMON = {
 } as const;
 
 const treasuryOf = (o: Record<string, unknown>): string => {
-  const t = o.treasury as string | undefined;
-  if (!t) throw new UsageError("--treasury is required.");
-  if (!StrKey.isValidEd25519PublicKey(t) && !StrKey.isValidContract(t))
-    throw new UsageError(`"${t}" is not a treasury address (a G or C address).`);
-  return t;
+  if (!o.treasury) throw new UsageError("--treasury is required.");
+  return treasuryAddress(o.treasury as string);
 };
 
 export const payeeAdd: Command = {

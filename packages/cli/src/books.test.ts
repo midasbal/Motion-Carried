@@ -11,7 +11,8 @@ import {
 } from "@motion-carried/core";
 import { loadFixture } from "@motion-carried/core/fixtures";
 import { UsageError } from "./args.js";
-import { loadBooks, parseCheckpoint, treasuryAddress } from "./books.js";
+import { booksEnv, loadBooks, parseCheckpoint } from "./books.js";
+import { treasuryAddress } from "./commands/shared.js";
 import type { Ctx } from "./context.js";
 import { overview } from "./help.js";
 import { renderStatement } from "./render-books.js";
@@ -189,6 +190,12 @@ const recorded = loadFixture<ChainRecording & { accounts: Record<string, { label
 ) as ChainRecording & { accounts: Record<string, { label: string }> };
 const accountB = Object.entries(recorded.accounts).find(([, v]) => v.label === "B")?.[0] ?? "";
 
+const TESTNET_LIKE = {
+  name: "testnet",
+  passphrase: "Test SDF Network ; September 2015",
+  horizonUrl: "http://127.0.0.1:1",
+};
+
 const readCtx = (url: string, over: Record<string, unknown> = {}): Ctx =>
   ({
     offline: false,
@@ -203,11 +210,44 @@ const readCtx = (url: string, over: Record<string, unknown> = {}): Ctx =>
     ...over,
   }) as unknown as Ctx;
 
-test("with --offline the books are not read at all, and the message says why", async () => {
-  await assert.rejects(
-    loadBooks(readCtx("http://127.0.0.1:1", { offline: true }), accountB, {}),
-    (e: unknown) => e instanceof UsageError && /--offline forbids/.test(e.message),
-  );
+/** A JSON-RPC endpoint that says which network it serves and counts what it was asked. */
+async function rpcServing(
+  passphrase: string,
+): Promise<{ url: string; asked: string[]; stop: () => void }> {
+  const asked: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => {
+      body += c;
+    });
+    req.on("end", () => {
+      asked.push((JSON.parse(body) as { method: string }).method);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { passphrase } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as { port: number };
+  return { url: `http://127.0.0.1:${port}`, asked, stop: () => server.close() };
+}
+
+test("an --rpc that serves another network than the one in use is refused before anything is read through it", async () => {
+  const testnet = await rpcServing("Test SDF Network ; September 2015");
+  try {
+    await assert.rejects(
+      booksEnv(readCtx("http://127.0.0.1:1"), { rpc: testnet.url }),
+      /serves "Test SDF Network ; September 2015", not the mainnet/,
+    );
+    assert.deepEqual(testnet.asked, ["getNetwork"]);
+    const env = await booksEnv(readCtx("http://127.0.0.1:1", { network: { ...TESTNET_LIKE } }), {
+      rpc: testnet.url,
+    });
+    assert.equal(env.rpc?.url, testnet.url);
+  } finally {
+    testnet.stop();
+  }
+  const none = await booksEnv(readCtx("http://127.0.0.1:1"), {});
+  assert.equal(none.rpc, undefined, "with no --rpc nothing is asked");
 });
 
 test("a mainnet account is read from the chain alone, proves, and says nothing about a pool nobody asked", async () => {

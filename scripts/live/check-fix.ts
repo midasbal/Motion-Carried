@@ -26,17 +26,17 @@ import {
 } from "./support.js";
 
 /**
- * `carried xray ADDRESS --fix`, end to end on the test network, through the real `carried` program:
+ * `carried check ADDRESS --fix`, end to end on the test network, through the real `carried` program:
  * an account made with a weak structure (its own key still counting next to three keys, so one key
- * can pay and one signer can use up the next sequence number) is X-rayed, the fixes are listed and
+ * can pay and one signer can use up the next sequence number) is checked, the fixes are listed and
  * previewed, then fixed through the product: proposed, approved by the signers and executed, and
- * the X-ray read again shows the finding gone and the thresholds on the chain are as planned.
+ * the check read again shows the finding gone and the thresholds on the chain are as planned.
  *
  * What is NOT done through `carried`: funding the two accounts (the faucet) and giving them their
  * weak signer sets, which the product has no command to make weak on purpose. Those use throwaway
  * funded keys held only in this process. Reads of the chain for assertions use the library.
  */
-const scratch = scratchDir("xrayfix");
+const scratch = scratchDir("checkfix");
 const keys = scratch.path("keys");
 const PASS = LIVE_PASSPHRASE;
 
@@ -89,7 +89,7 @@ async function fixThrough(
   which: string,
   approvers: readonly string[],
 ): Promise<{ dry: Json; id: string; txs: string[] }> {
-  const base = ["xray", account.publicKey(), "--fix", which, ...where];
+  const base = ["check", account.publicKey(), "--fix", which, "--fee", "100", ...where];
   const dry = await carriedOk([...base, "--dry-run"]);
   const a = as(approvers[0] as string);
   const posted = await carriedOk([...base, ...a.args, "--expect", dry.changeId as string], {
@@ -116,7 +116,7 @@ async function nothingOpen(account: string): Promise<void> {
 }
 
 async function codesOf(address: string): Promise<string[]> {
-  const r = await carriedOk(["xray", address]);
+  const r = await carriedOk(["check", address]);
   return (r.findings as { code: string }[]).map((f) => f.code);
 }
 
@@ -154,30 +154,29 @@ await setup(
 );
 const weakId = weak.publicKey();
 
-// ------------------------------------------------------------------ the X-ray and the list of fixes
+// ------------------------------------------------------------------ the check and the list of fixes
 
 await step(
-  "`carried xray` on the weak account shows its findings, and `--fix` lists the fixes with a number and the change in words, nothing posted",
+  "`carried check` on the weak account shows its findings, and `--fix` lists the fixes with a number and the change in words, nothing posted",
   async () => {
-    const x = await carriedOk(["xray", weakId]);
+    const x = await carriedOk(["check", weakId]);
     const codes = (x.findings as { code: string }[]).map((f) => f.code);
     for (const want of ["master-key-active", "single-key-controls", "one-key-can-invalidate"]) {
-      if (!codes.includes(want)) throw new Error(`the X-ray does not show ${want}: ${codes}`);
+      if (!codes.includes(want)) throw new Error(`the check does not show ${want}: ${codes}`);
     }
     if (x.fixable !== 3) throw new Error(`fixable ${x.fixable}`);
-    const list = await carriedOk(["xray", weakId, "--fix"]);
+    const list = await carriedOk(["check", weakId, "--fix"]);
     const kinds = (
       list.fixes as { kind: string; number: number; status: string; steps: string[] }[]
     ).map((f) => `${f.number}:${f.kind}:${f.status}`);
-    // The three signer keys have no account of their own on the ledger, so each also gets an optional
-    // removal (numbered after the others, never part of `all`).
-    const dead = kinds.filter((k) => k.includes(":dead:")).length;
-    if (
-      kinds.filter((k) => !k.includes(":dead:")).join(" ") !==
-      "1:master:ready 2:alone:ready 3:low:ready"
-    )
+    // The three signer keys have no account of their own on the ledger: each is a note with the
+    // command that removes it, never a numbered fix.
+    if (kinds.join(" ") !== "1:master:ready 2:alone:ready 3:low:ready")
       throw new Error(`the list is ${kinds}`);
-    if (dead !== 3) throw new Error(`${dead} optional removals of signers without an account`);
+    const notes = (list.needsPerson as { code: string }[]).filter(
+      (n) => n.code === "signer-without-account",
+    ).length;
+    if (notes !== 3) throw new Error(`${notes} notes about signers without an account`);
     if (list.all?.status !== "ready") throw new Error("no combined fix");
     const words = (list.fixes[0].steps as string[]).join(" ");
     if (!/own key weight from 1 to 0/.test(words)) throw new Error(`fix 1 says: ${words}`);
@@ -190,7 +189,7 @@ await step(
 await step(
   "`--fix 1 --dry-run` shows the whole govern preview (who must approve, the sequence number, the thresholds after) and posts nothing",
   async () => {
-    const dry = await carriedOk(["xray", weakId, "--fix", "1", "--dry-run", ...where]);
+    const dry = await carriedOk(["check", weakId, "--fix", "1", "--dry-run", ...where]);
     if (dry.dryRun !== true || !/^[0-9a-f]{12}$/.test(dry.changeId)) throw new Error("no preview");
     if (dry.critical !== false) throw new Error("the first fix is critical");
     const t = dry.after.thresholds;
@@ -204,7 +203,7 @@ await step(
 // ------------------------------------------------------------------ the real fixes
 
 await step(
-  "fix 1 through the product: proposed with the change id, approved by two signers, executed; the X-ray then shows the account's own key gone and the chain agrees",
+  "fix 1 through the product: proposed with the change id, approved by two signers, executed; the check then shows the account's own key gone and the chain agrees",
   async () => {
     const r = await fixThrough(weak, lock, "1", ["s1", "s2"]);
     await allOnChain(r.txs);
@@ -220,11 +219,8 @@ await step(
 await step(
   "`--fix all` combines the remaining fixes into one transaction: after it no single key decides alone and one signer cannot use up the sequence number; thresholds on chain 2/2/2",
   async () => {
-    const list = await carriedOk(["xray", weakId, "--fix"]);
-    const kinds = (list.fixes as { kind: string }[])
-      .map((f) => f.kind)
-      .filter((k) => k !== "dead")
-      .join(" ");
+    const list = await carriedOk(["check", weakId, "--fix"]);
+    const kinds = (list.fixes as { kind: string }[]).map((f) => f.kind).join(" ");
     if (kinds !== "alone low") throw new Error(`the fixes left are ${kinds}`);
     const r = await fixThrough(weak, lock, "all", ["s2", "s3"]);
     if (r.dry.operations.length !== 1) throw new Error("not one transaction");
@@ -232,7 +228,7 @@ await step(
     const after = await loadClassicAccount(horizon, weakId);
     const t = after.thresholds;
     if (t.low !== 2 || t.medium !== 2 || t.high !== 2) throw new Error(JSON.stringify(t));
-    const x = await carriedOk(["xray", weakId]);
+    const x = await carriedOk(["check", weakId]);
     const findings = x.findings as { code: string; severity: string }[];
     const left = findings.filter(
       (f) =>
@@ -251,10 +247,10 @@ await step(
   "a fix that would lock the account is listed as refused with the planner's reason, and choosing it creates nothing",
   async () => {
     const lockId = lock.publicKey();
-    const list = await carriedOk(["xray", lockId, "--fix"]);
+    const list = await carriedOk(["check", lockId, "--fix"]);
     const own = (list.fixes as { kind: string; status: string }[]).find((f) => f.kind === "master");
     if (own?.status !== "refused") throw new Error(`the master fix is ${own?.status}`);
-    const r = await carriedRefused(["xray", lockId, "--fix", "1", ...where, "--dry-run"]);
+    const r = await carriedRefused(["check", lockId, "--fix", "1", ...where, "--dry-run"]);
     if (
       !/Refused, nothing was created/.test(r.message) ||
       !/nobody could ever sign a payment/.test(r.message)
@@ -267,9 +263,9 @@ await step(
 );
 
 await refusal(
-  "`--fix` on mainnet is refused: mainnet is read only (the plain X-ray still works there)",
+  "`--fix` on mainnet is refused: mainnet is read only (the plain check still works there)",
   async () => {
-    const r = await carried(["xray", weakId, "--fix", "--network", "mainnet", "--json"]);
+    const r = await carried(["check", weakId, "--fix", "--network", "mainnet", "--json"]);
     if (r.code === 0) return;
     throw new Error((r.json.error as { message: string }).message);
   },
@@ -278,4 +274,4 @@ await refusal(
 
 stopPools();
 scratch.remove();
-finish("X-ray fixes");
+finish("check fixes");

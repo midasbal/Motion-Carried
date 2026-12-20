@@ -2,6 +2,7 @@ import { EVENTS_PAGE_MAX, type PoolEvent, plain } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
+import { explorerTx } from "./rent-shared.js";
 
 const approvalsText = (e: PoolEvent): string => {
   const a = e.approvals;
@@ -47,9 +48,6 @@ function describeRaw(e: PoolEvent): string {
   }
 }
 
-const explorerUrl = (network: string, tx: string): string =>
-  plain(`https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`);
-
 const iso = (seconds: number): string =>
   new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -89,7 +87,7 @@ export const watch: Command = {
     );
     const client = ctx.client(false);
     const show = (e: PoolEvent): void => {
-      const link = e.tx ? explorerUrl(ctx.network.name, e.tx) : undefined;
+      const link = e.tx ? plain(explorerTx(ctx.network.name, e.tx)) : undefined;
       const line = {
         id: e.id,
         seq: e.seq,

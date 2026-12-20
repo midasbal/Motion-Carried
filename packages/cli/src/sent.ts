@@ -1,9 +1,7 @@
 import {
-  chmodSync,
   closeSync,
   existsSync,
   fsyncSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -14,12 +12,14 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  networkByName,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseSentRecord,
   type SentRecord,
   sentRecordOf,
 } from "@motion-carried/core";
+import { ensurePrivateDirectory } from "./files.js";
 
 /**
  * The record of transactions this machine sent, kept so that after a crash or a timeout the next
@@ -36,8 +36,9 @@ export function sentDirectory(explicit?: string, env: NodeJS.ProcessEnv = proces
   return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "motion-carried", "sent");
 }
 
+/** The network enters a file name, so only the two known names are accepted: nothing can climb out of the directory. */
 const fileOf = (dir: string, r: Pick<SentRecord, "network" | "proposal" | "chunk">): string =>
-  join(dir, `${r.network}-${r.proposal}-${r.chunk}.json`);
+  join(dir, `${networkByName(r.network).name}-${r.proposal}-${r.chunk}.json`);
 
 /** Write a file that does not follow a link, with mode 600, and move it into place in one step. */
 function writeAtomic(path: string, text: string): void {
@@ -55,8 +56,7 @@ function writeAtomic(path: string, text: string): void {
 }
 
 export function saveSent(dir: string, r: SentRecord): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
+  ensurePrivateDirectory(dir);
   writeAtomic(fileOf(dir, r), `${JSON.stringify(r, null, 2)}\n`);
 }
 

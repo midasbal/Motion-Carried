@@ -1,4 +1,4 @@
-// Fixes for the findings of an X-ray: each one is a change of signers or thresholds, drafted as a
+// Fixes for the findings of a check: each one is a change of signers or thresholds, drafted as a
 // `ClassicGovernChange` and run through the same planner as `carried govern classic` (the lockout
 // check, the authorization, the critical findings). Nothing here is sent. A fix is offered only when
 // the account it would leave no longer shows the finding it is for; a fix the planner refuses is
@@ -9,25 +9,27 @@ import {
   ClassicGovernRefused,
   planClassicGovern,
 } from "../govern/classic.js";
+import { type CheckReport, checkAccount } from "./check.js";
 import { strictMajority } from "./multisig.js";
 import type { ClassicAccountInfo } from "./threshold.js";
-import { type XrayReport, xrayAccount } from "./xray.js";
 
 const ED = "ed25519_public_key";
 
-export type FixKind = "master" | "alone" | "low" | "unreachable" | "order" | "dead";
+export type FixKind = "master" | "alone" | "low" | "unreachable" | "order";
 
 /** `ready`: it can be proposed. `refused`: the planner refused it (the reasons say why). */
 export type FixStatus = "ready" | "refused";
 
-export interface XrayFix {
+export interface CheckFix {
   /** The number `--fix N` takes; absent on the combined fix, which is `--fix all`. */
   readonly number?: number;
   readonly kind: FixKind | "all";
   readonly status: FixStatus;
   readonly title: string;
-  /** The finding codes this fix removes. */
+  /** The finding codes the account no longer shows (or shows fewer times) after this fix: read from a check of the account it leaves. */
   readonly clears: readonly string[];
+  /** The finding codes the account still shows after it, among those it showed before. */
+  readonly remains: readonly string[];
   /** The change, one plain line per operation (empty when refused before a plan existed). */
   readonly steps: readonly string[];
   /** Why these numbers, in words. */
@@ -49,16 +51,14 @@ export interface NeedsPerson {
   readonly next: string;
 }
 
-export interface XrayFixes {
+export interface CheckFixes {
   readonly account: string;
   /** Numbered from 1, in the order shown. */
-  readonly fixes: readonly XrayFix[];
+  readonly fixes: readonly CheckFix[];
   /** All the combinable fixes as one transaction, when two or more apply. */
-  readonly all?: XrayFix;
+  readonly all?: CheckFix;
   readonly needsPerson: readonly NeedsPerson[];
 }
-
-const short = (a: string): string => (a.length > 16 ? `${a.slice(0, 6)}...${a.slice(-6)}` : a);
 
 interface Selection {
   readonly master: boolean;
@@ -66,7 +66,6 @@ interface Selection {
   readonly low: boolean;
   readonly unreachable: boolean;
   readonly order: boolean;
-  readonly dead: readonly string[];
 }
 
 const NONE: Selection = {
@@ -75,13 +74,12 @@ const NONE: Selection = {
   low: false,
   unreachable: false,
   order: false,
-  dead: [],
 };
 
 const ed = (s: { type: string }): boolean => s.type === ED;
 
 /** Keys of an ordinary kind, other than the account's own, that reach the medium or high threshold alone. */
-function aloneKeys(report: XrayReport): string[] {
+function aloneKeys(report: CheckReport): string[] {
   const active = report.signers.filter((s) => s.weight > 0);
   if (active.length < 2) return [];
   const out = new Set<string>();
@@ -94,9 +92,7 @@ function aloneKeys(report: XrayReport): string[] {
 
 /** Build the change a selection of fixes makes, against the account as it is now. */
 function buildChange(info: ClassicAccountInfo, sel: Selection): ClassicGovernChange {
-  const kept = info.signers.filter(
-    (s) => s.weight > 0 && !(sel.master && s.key === info.id) && !sel.dead.includes(s.key),
-  );
+  const kept = info.signers.filter((s) => s.weight > 0 && !(sel.master && s.key === info.id));
   const signing = kept.filter(ed);
   const total = signing.reduce((n, s) => n + s.weight, 0);
   const majority = total > 0 ? strictMajority(total) : 0;
@@ -124,7 +120,6 @@ function buildChange(info: ClassicAccountInfo, sel: Selection): ClassicGovernCha
   const thresholds: { low?: number; medium?: number; high?: number } = {};
   for (const c of cats) if (t[c] !== info.thresholds[c]) thresholds[c] = t[c];
   return {
-    ...(sel.dead.length > 0 ? { removeSigners: sel.dead } : {}),
     ...(sel.master ? { masterWeight: 0 } : {}),
     ...(Object.keys(thresholds).length > 0 ? { thresholds } : {}),
   };
@@ -136,12 +131,13 @@ interface Applicable {
   readonly low: boolean;
   readonly unreachable: boolean;
   readonly order: boolean;
-  readonly dead: readonly string[];
+  /** Signers whose own account is missing: a note, not a fix. */
+  readonly noAccount: readonly string[];
   readonly single: boolean;
   readonly hashOrPreauth: readonly string[];
 }
 
-function applicable(report: XrayReport): Applicable {
+function applicable(report: CheckReport): Applicable {
   const codes = new Set(report.findings.map((f) => f.code));
   const lowOne = report.findings.some(
     (f) => f.code === "one-key-can-invalidate" && f.severity === "warning",
@@ -152,7 +148,7 @@ function applicable(report: XrayReport): Applicable {
     low: lowOne,
     unreachable: codes.has("locked-category") || codes.has("signers-cannot-change"),
     order: codes.has("threshold-order"),
-    dead: report.signers
+    noAccount: report.signers
       .filter((s) => ed(s) && !s.master && s.weight > 0 && s.accountExists === false)
       .map((s) => s.key),
     single: codes.has("single-key-account"),
@@ -174,21 +170,21 @@ const TITLE: Record<FixKind, string> = {
   low: "Raise the low threshold so one signer cannot use up the next sequence number",
   unreachable: "Lower a threshold the signers can never reach",
   order: "Put the thresholds in order",
-  dead: "Remove a signer whose own account does not exist",
 };
 
-const CLEARS: Record<FixKind, readonly string[]> = {
-  master: ["master-key-active", "single-key-controls"],
-  alone: ["single-key-controls"],
-  low: ["one-key-can-invalidate"],
-  unreachable: ["locked-category", "signers-cannot-change"],
-  order: ["threshold-order"],
-  dead: ["signer-without-account"],
+/** The finding each kind of fix is for, to name it when the fix cannot be offered. What a fix clears is read from the account it leaves. */
+const TARGET: Record<FixKind | "all", string> = {
+  master: "master-key-active",
+  alone: "single-key-controls",
+  low: "one-key-can-invalidate",
+  unreachable: "locked-category",
+  order: "threshold-order",
+  all: "combined",
 };
 
 function whyOf(info: ClassicAccountInfo, sel: Selection, change: ClassicGovernChange): string {
   const kept = info.signers.filter(
-    (s) => s.weight > 0 && ed(s) && !(sel.master && s.key === info.id) && !sel.dead.includes(s.key),
+    (s) => s.weight > 0 && ed(s) && !(sel.master && s.key === info.id),
   );
   const total = kept.reduce((n, s) => n + s.weight, 0);
   const parts: string[] = [];
@@ -205,11 +201,6 @@ function whyOf(info: ClassicAccountInfo, sel: Selection, change: ClassicGovernCh
   if (sel.order) {
     parts.push("A heavier kind of operation never needs less weight than a lighter one.");
   }
-  if (sel.dead.length > 0) {
-    parts.push(
-      "Remove it only if nobody holds that key: a key with no account on the ledger still signs, so this is usual for a key kept only for signing, and removing a key somebody holds takes their vote away.",
-    );
-  }
   return parts.join(" ");
 }
 
@@ -219,7 +210,7 @@ function resolved(
   after: ClassicAccountInfo,
   sel: Selection,
 ): string | undefined {
-  const r = xrayAccount(after);
+  const r = checkAccount(after);
   if (sel.master && after.signers.some((s) => s.key === before.id && s.weight > 0)) {
     return "the account's own key still has weight";
   }
@@ -241,27 +232,55 @@ function resolved(
   if (sel.order && r.findings.some((f) => f.code === "threshold-order")) {
     return "the thresholds are still out of order";
   }
-  for (const k of sel.dead) {
-    if (after.signers.some((s) => s.key === k)) return `${short(k)} is still a signer`;
-  }
   return undefined;
 }
 
 type Draft =
-  | { readonly kind: "fix"; readonly fix: Omit<XrayFix, "number"> }
+  | { readonly kind: "fix"; readonly fix: Omit<CheckFix, "number"> }
   | { readonly kind: "person"; readonly person: NeedsPerson };
+
+/** How many times each finding code shows in a report. */
+function countCodes(r: CheckReport): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const f of r.findings) out.set(f.code, (out.get(f.code) ?? 0) + 1);
+  return out;
+}
+
+/**
+ * What a fix does to the findings, read from a check of the account it leaves (with the same
+ * signer lookups as the check it starts from): the codes that went away or became fewer, and the
+ * ones that are still there.
+ */
+function effectOn(
+  report: CheckReport,
+  after: ClassicAccountInfo,
+): { clears: string[]; remains: string[] } {
+  const looked = Object.fromEntries(
+    report.signers.flatMap((s) =>
+      s.accountExists === undefined ? [] : [[s.key, s.accountExists]],
+    ),
+  );
+  const now = countCodes(checkAccount(after, looked));
+  const clears: string[] = [];
+  const remains: string[] = [];
+  for (const [code, was] of countCodes(report)) {
+    if ((now.get(code) ?? 0) < was) clears.push(code);
+    if (now.has(code)) remains.push(code);
+  }
+  return { clears, remains };
+}
 
 function draft(
   info: ClassicAccountInfo,
+  report: CheckReport,
   sel: Selection,
   kind: FixKind | "all",
   title: string,
-  clears: readonly string[],
   combinable: boolean,
 ): Draft {
   const change = buildChange(info, sel);
   const why = whyOf(info, sel, change);
-  const base = { kind, title, clears, why, change, combinable } as const;
+  const base = { kind, title, why, change, combinable } as const;
   let plan: ClassicGovernPlan;
   try {
     plan = planClassicGovern(info, change);
@@ -269,7 +288,7 @@ function draft(
     if (e instanceof ClassicGovernRefused) {
       return {
         kind: "fix",
-        fix: { ...base, status: "refused", steps: [], reasons: e.reasons },
+        fix: { ...base, status: "refused", clears: [], remains: [], steps: [], reasons: e.reasons },
       };
     }
     throw e;
@@ -279,7 +298,7 @@ function draft(
     return {
       kind: "person",
       person: {
-        code: clears[0] ?? kind,
+        code: TARGET[kind],
         what: `${title}: the change does not remove the finding, because ${left}.`,
         next: "decide the weights with the signers, then change them with carried govern classic",
       },
@@ -290,22 +309,32 @@ function draft(
     return {
       kind: "person",
       person: {
-        code: clears[0] ?? kind,
+        code: TARGET[kind],
         what: `${title}: the change would leave the account one key from loss (${critical.map((f) => f.message).join(" ")})`,
         next: "add a signer first, with carried govern classic, then run the fix again",
       },
     };
   }
-  return { kind: "fix", fix: { ...base, status: "ready", steps: plan.steps, reasons: [], plan } };
+  return {
+    kind: "fix",
+    fix: {
+      ...base,
+      status: "ready",
+      ...effectOn(report, plan.after),
+      steps: plan.steps,
+      reasons: [],
+      plan,
+    },
+  };
 }
 
 /**
- * The fixes for an X-ray. `report` is the X-ray of `info` (made with the signers' accounts looked
+ * The fixes for a check. `report` is the check of `info` (made with the signers' accounts looked
  * up, so a dead signer shows). Pure: it reads nothing and sends nothing.
  */
-export function draftXrayFixes(info: ClassicAccountInfo, report: XrayReport): XrayFixes {
+export function draftCheckFixes(info: ClassicAccountInfo, report: CheckReport): CheckFixes {
   const a = applicable(report);
-  const fixes: XrayFix[] = [];
+  const fixes: CheckFix[] = [];
   const needsPerson: NeedsPerson[] = [];
   const take = (d: Draft): void => {
     if (d.kind === "fix") fixes.push({ ...d.fix, number: fixes.length + 1 });
@@ -320,20 +349,21 @@ export function draftXrayFixes(info: ClassicAccountInfo, report: XrayReport): Xr
     singles.push({ kind: "unreachable", sel: { ...NONE, unreachable: true }, combinable: true });
   }
   if (a.order) singles.push({ kind: "order", sel: { ...NONE, order: true }, combinable: true });
-  for (const key of a.dead) {
-    singles.push({ kind: "dead", sel: { ...NONE, dead: [key] }, combinable: false });
-  }
-  for (const s of singles) {
-    const title =
-      s.kind === "dead" ? `${TITLE.dead} (${short(s.sel.dead[0] ?? "")})` : TITLE[s.kind];
-    take(draft(info, s.sel, s.kind, title, CLEARS[s.kind], s.combinable));
+  for (const s of singles) take(draft(info, report, s.sel, s.kind, TITLE[s.kind], s.combinable));
+
+  for (const key of a.noAccount) {
+    needsPerson.push({
+      code: "signer-without-account",
+      what: `${key} has no account on the ledger. A key needs no account to sign, so this is usual for a key kept only for signing, and not a fault.`,
+      next: `remove it only if nobody holds that key (removing a key somebody holds takes their vote away): carried govern classic ${info.id} --remove-signer ${key}`,
+    });
   }
 
   if (a.single) {
     needsPerson.push({
       code: "single-key-account",
       what: "One key is the only signer, so nobody else takes part in any decision.",
-      next: "add a signer first: carried govern classic ADDRESS --add-signer G...:1, then run the X-ray again",
+      next: "add a signer first: carried govern classic ADDRESS --add-signer G...:1, then run the check again",
     });
   }
   for (const code of a.hashOrPreauth) {
@@ -348,7 +378,7 @@ export function draftXrayFixes(info: ClassicAccountInfo, report: XrayReport): Xr
   }
 
   const combo = singles.filter((s) => s.combinable);
-  let all: XrayFix | undefined;
+  let all: CheckFix | undefined;
   if (combo.length >= 2) {
     const sel: Selection = {
       master: combo.some((s) => s.kind === "master"),
@@ -356,14 +386,13 @@ export function draftXrayFixes(info: ClassicAccountInfo, report: XrayReport): Xr
       low: combo.some((s) => s.kind === "low"),
       unreachable: combo.some((s) => s.kind === "unreachable"),
       order: combo.some((s) => s.kind === "order"),
-      dead: [],
     };
     const d = draft(
       info,
+      report,
       sel,
       "all",
       "All of the fixes above that can be combined, in one transaction",
-      [...new Set(combo.flatMap((s) => CLEARS[s.kind]))],
       true,
     );
     if (d.kind === "fix") all = { ...d.fix };
@@ -397,15 +426,17 @@ export function fixAsGovernArgs(
   return o;
 }
 
-/** The list of fixes in plain words, for `carried xray ADDRESS --fix`. */
-export function renderXrayFixes(f: XrayFixes): string {
+/** The list of fixes in plain words, for `carried check ADDRESS --fix`. */
+export function renderCheckFixes(f: CheckFixes): string {
   const out: string[] = [];
-  const block = (fix: XrayFix, label: string): void => {
+  const block = (fix: CheckFix, label: string): void => {
     out.push(`${label}  ${fix.title}${fix.status === "refused" ? "  (REFUSED, see below)" : ""}`);
-    out.push(`     Clears: ${fix.clears.join(", ")}`);
     if (fix.status === "refused") {
       for (const r of fix.reasons) out.push(`     Refused: ${r}`);
     } else {
+      out.push(`     Clears: ${fix.clears.length > 0 ? fix.clears.join(", ") : "nothing"}`);
+      if (fix.remains.length > 0)
+        out.push(`     Still shown afterwards: ${fix.remains.join(", ")}`);
       for (const s of fix.steps) out.push(`     ${s}`);
       if (fix.why) out.push(`     Why: ${fix.why}`);
     }
@@ -421,7 +452,7 @@ export function renderXrayFixes(f: XrayFixes): string {
   }
   if (f.fixes.length > 0 || f.all) {
     out.push(
-      "Draft one with: carried xray ADDRESS --fix N --key NAME (add --dry-run to see the whole preview and post nothing).",
+      "Draft one with: carried check ADDRESS --fix N --key NAME (add --dry-run to see the whole preview and post nothing).",
     );
   }
   return out.join("\n");

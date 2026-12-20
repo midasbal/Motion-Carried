@@ -53,6 +53,42 @@ test("--key-stdin and --passphrase-stdin refuse to read a terminal, whose typing
   assert.equal(await piped.stdinLine(), "two");
 });
 
+test("a piped line is read as soon as it arrives, and a line longer than any secret is refused", async () => {
+  const held = processIo({
+    isTTY: false,
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from("pass");
+      yield Buffer.from("phrase1\nsecond\n");
+      await new Promise(() => {});
+    },
+  });
+  const within = <T>(p: Promise<T>): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<never>((_, no) =>
+        setTimeout(() => no(new Error("stdin was read to its end")), 500),
+      ),
+    ]);
+  assert.equal(await within(held.stdinLine()), "passphrase1");
+  assert.equal(await within(held.stdinLine()), "second");
+  const long = processIo({
+    isTTY: false,
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.alloc(9000, "a");
+      await new Promise(() => {});
+    },
+  });
+  await assert.rejects(within(long.stdinLine()), /longer than any key or passphrase/);
+  const ended = processIo({
+    isTTY: false,
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from("last line, no newline");
+    },
+  });
+  assert.equal(await ended.stdinLine(), "last line, no newline");
+  await assert.rejects(ended.stdinLine(), /no more lines/);
+});
+
 test("an output file is created exclusively, mode 600, and never through a link", () =>
   scratch((dir) => {
     const path = join(dir, "out", "x.csv");

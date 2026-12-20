@@ -7,11 +7,18 @@ import type { Effect } from "../accounts/decode-support.js";
 import { lintRules } from "../accounts/linter.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "../accounts/proposal.js";
 import type { PolicyView, RuleView } from "../accounts/rules.js";
-import { ed25519Signer, type SignerRef, signerId, signerScVal } from "../accounts/signers.js";
+import {
+  delegatedSigner,
+  ed25519Signer,
+  type SignerRef,
+  signerId,
+  signerScVal,
+} from "../accounts/signers.js";
 import { TESTNET } from "../network.js";
 import { openProposal } from "../proposals/lifecycle.js";
 import { addApprovalSession, newProposal, type Proposal } from "../proposals/model.js";
 import type { SmartState } from "../proposals/revalidate.js";
+import { revalidateProposal } from "../proposals/revalidate.js";
 import { inspectProposal } from "../proposals/view.js";
 import { address, i128, scStruct, sym, u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
@@ -715,4 +722,106 @@ test("the view reads each chunk against the rules the chunks before it leave: th
     rules,
   });
   assert.ok(alone.warnings.some((w) => w.code === "lockout" && w.severity === "critical"));
+});
+
+test("a signer that is the same key as one already on the rule is called one person", () => {
+  const sameKey = delegatedSigner(keyOf(1).publicKey());
+  const alone = plan(
+    [gov([1, 2], 2), pay([1, 2], 2)],
+    [{ kind: "add-signer", ruleId: 1, signers: [sameKey] }],
+  );
+  const f = alone.findings.find((x) => x.code === "signers-share-address");
+  assert.equal(f?.severity, "critical", "one person alone meets 2 approvals");
+  assert.match(f?.message ?? "", /one person/);
+  assert.equal(alone.critical, true);
+
+  const fewer = plan(
+    [gov([1, 2, 3], 3), pay([1, 2, 3], 2)],
+    [{ kind: "add-signer", ruleId: 1, signers: [sameKey] }],
+  );
+  assert.equal(fewer.findings.find((x) => x.code === "signers-share-address")?.severity, "warning");
+
+  const another = plan(
+    [gov([1, 2, 3], 3), pay([1, 2, 3], 2)],
+    [{ kind: "add-signer", ruleId: 1, signers: [delegatedSigner(keyOf(7).publicKey())] }],
+  );
+  assert.equal(codes(another).includes("signers-share-address"), false);
+});
+
+test("a threshold change drafted against a rule that has since changed is blocked for good, even when run unattended", () => {
+  const rules = [gov([1, 2, 3], 3), pay([1, 2, 3])];
+  const p = plan(rules, [{ kind: "set-threshold", ruleId: 1, threshold: 2 }]);
+  const { calls, ruleIds } = smartGovernCalls(p, new Map(rules.map((r) => [r.id, structOf(r)])));
+  const proposal = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: calls.map((c, i) => chunkOf(c, ruleIds[i] as number, 400 + i)),
+    }),
+    NOW,
+  );
+  const stale = (r: ReturnType<typeof revalidateProposal>) =>
+    r.chunks.flatMap((c) => c.findings).find((f) => f.code === "policy-rule-stale");
+  assert.equal(
+    stale(revalidateProposal(proposal, state(rules))),
+    undefined,
+    "as drafted: no finding",
+  );
+
+  // Another proposal took a signer off the rule: the struct inside the call still lists three.
+  const changed = revalidateProposal(proposal, state([gov([1, 2], 3), pay([1, 2, 3])]));
+  const finding = stale(changed);
+  assert.equal(finding?.severity, "block");
+  assert.equal(finding?.permanent, true);
+  assert.match(finding?.message ?? "", /lists 3 signers where the account has 2/);
+  assert.match(finding?.message ?? "", /must be made again/);
+  assert.equal(changed.ready, false);
+  assert.equal(changed.invalid, true);
+});
+
+test("a later chunk of a governance proposal is read against the rules when its turn comes, not against today's", () => {
+  const rules = [gov([1, 2, 3], 3), pay([1, 2, 3])];
+  const p = plan(rules, [
+    { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    { kind: "set-threshold", ruleId: 1, threshold: 2 },
+  ]);
+  const { calls, ruleIds } = smartGovernCalls(p, new Map(rules.map((r) => [r.id, structOf(r)])));
+  const proposal = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: calls.map((c, i) => chunkOf(c, ruleIds[i] as number, 420 + i)),
+    }),
+    NOW,
+  );
+  const r = revalidateProposal(proposal, state(rules));
+  assert.equal(
+    r.chunks.flatMap((c) => c.findings).some((f) => f.code === "policy-rule-stale"),
+    false,
+  );
+});
+
+test("a signer removed from the authorizing rule before the last call is said not to count for the calls after it", () => {
+  const rules = [gov([1, 2, 3], 2), pay([1, 2, 3])];
+  const p = plan(rules, [
+    { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    { kind: "set-expiry", ruleId: 2, ledger: LEDGER + 5000 },
+  ]);
+  const f = p.findings.find((x) => x.code === "authorizer-leaves");
+  assert.equal(f?.severity, "info");
+  assert.match(f?.message ?? "", /Call 1 removes .* from rule 1.*stops counting for call 2/);
+  assert.match(smartPlanText(p).join("\n"), /not checked who will be left/);
+  // Removing from a rule that does not authorize the change says nothing.
+  const other = plan(rules, [
+    { kind: "remove-signer", ruleId: 2, signer: person(3) },
+    { kind: "set-expiry", ruleId: 2, ledger: LEDGER + 5000 },
+  ]);
+  assert.equal(
+    other.findings.some((x) => x.code === "authorizer-leaves"),
+    false,
+  );
 });

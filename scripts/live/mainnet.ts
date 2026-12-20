@@ -19,9 +19,9 @@ import { finish, step } from "./support.js";
  * A long-standing public multisig: Eternal Society, 3 of 4 equal signers, the account's own key at
  * weight 0, a published home domain. Chosen because it is a real treasury whose signing structure
  * has been the same for months and which Horizon still shows in full for its signers and thresholds
- * (the X-ray reads the account as it is now and needs no history).
+ * (the check reads the account as it is now and needs no history).
  */
-export const XRAY_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
+export const CHECK_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
 
 /**
  * Real mainnet accounts created inside Horizon's window (it keeps about thirteen months), so each
@@ -48,7 +48,7 @@ export const BOOKS_ACCOUNTS = [
   "GDK6OIEU4UIVOT4PCG5ENCWWXJTORK2HFD552E4RV5FCJHXGFZJLQIVK",
 ] as const;
 
-/** The short form the X-ray prints for an address: the first six and the last six letters. */
+/** The short form the check prints for an address: the first six and the last six letters. */
 export const shortAddress = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
 
 const scratch = mkdtempSync(join(tmpdir(), "carried-mainnet-"));
@@ -68,18 +68,18 @@ function failure(r: { code: number; stdout: string; stderr: string; json: Json }
 }
 
 await step(
-  "carried xray on a real mainnet multisig reads its signers and thresholds and names who controls it, read only",
+  "carried check on a real mainnet multisig reads its signers and thresholds and names who controls it, read only",
   async () => {
-    const text = await onMainnet(["xray", XRAY_ACCOUNT]);
-    if (text.code !== 0) throw new Error(`carried xray exited ${text.code}: ${failure(text)}`);
-    const json = await onMainnet(["xray", XRAY_ACCOUNT, "--json"]);
+    const text = await onMainnet(["check", CHECK_ACCOUNT]);
+    if (text.code !== 0) throw new Error(`carried check exited ${text.code}: ${failure(text)}`);
+    const json = await onMainnet(["check", CHECK_ACCOUNT, "--json"]);
     if (json.code !== 0)
-      throw new Error(`carried xray --json exited ${json.code}: ${failure(json)}`);
+      throw new Error(`carried check --json exited ${json.code}: ${failure(json)}`);
     for (const line of text.stdout.trimEnd().split("\n")) console.log(`          | ${line}`);
 
     const report = json.json;
     if (report.network !== "mainnet") throw new Error(`the report says network ${report.network}`);
-    if (report.account !== XRAY_ACCOUNT) throw new Error("the report is about another account");
+    if (report.account !== CHECK_ACCOUNT) throw new Error("the report is about another account");
     const signers = (report.signers as { key: string; weight: number; master: boolean }[]).filter(
       (s) => s.weight > 0,
     );
@@ -104,7 +104,7 @@ await step(
     const top = findings
       .map((f) => f.severity)
       .sort((a, b) => rank.indexOf(a) - rank.indexOf(b))[0];
-    return `${shortAddress(XRAY_ACCOUNT)}: ${signers.length} signers that count, payments need ${medium.smallest.length} of them (threshold ${medium.threshold}), every controlling key listed, ${findings.length} findings (highest: ${top}); nothing signed, no key used`;
+    return `${shortAddress(CHECK_ACCOUNT)}: ${signers.length} signers that count, payments need ${medium.smallest.length} of them (threshold ${medium.threshold}), every controlling key listed, ${findings.length} findings (highest: ${top}); nothing signed, no key used`;
   },
   { retry: "read-only" },
 );

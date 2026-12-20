@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Horizon, xdr } from "@stellar/stellar-sdk";
-import { classicSpendable } from "../govern/classic.js";
 import { DEFAULT_BASE_RESERVE_STROOPS, readBaseReserve } from "./reserve.js";
 import { describeResultCodes, resultCodesOfXdr } from "./result.js";
+import { classicSpendable } from "./spendable.js";
 
 const wrap = (result: xdr.TransactionResultResult): string =>
   new xdr.TransactionResult({

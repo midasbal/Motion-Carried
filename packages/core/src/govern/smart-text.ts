@@ -156,7 +156,7 @@ export function smartPlanText(plan: SmartGovernPlan, opts: PlanTextOptions = {})
   if (plan.steps.length > 1) {
     out.push(
       "",
-      "The calls run one after another. Every state in between was checked: no rule that works now stops working, and the rule that authorizes the rest does not need more approvals than it does now.",
+      "The calls run one after another. Each state in between was checked for two things: that no rule that works now stops working, and that the rule that authorizes the rest does not need more approvals than it does now. It was not checked who will be left to give those approvals.",
     );
     let prev = plan.before;
     plan.steps.slice(0, -1).forEach((s, i) => {

@@ -9,6 +9,7 @@ import { shortWalletValue, show } from "../accounts/decode.js";
 import { digestFingerprint } from "../accounts/proposal.js";
 import { toHex } from "../bytes.js";
 import { approxTime, type DecodedValue, fullValue, recipient, recipientText } from "../format.js";
+import { lockoutOf, need, signingWeight } from "./authority.js";
 import { describeFee } from "./fee.js";
 import { type ClassicProposal, parseClassicProposal } from "./proposal.js";
 import {
@@ -173,26 +174,22 @@ function simulateOptions(ops: readonly Op[], account: ClassicAccountInfo): Sim {
   return sim;
 }
 
-/** Only a plain Ed25519 key can sign an ordinary approval; hash, pre-auth and payload signers cannot. */
-const canSign = (s: { type: string }): boolean => s.type === "ed25519_public_key";
-
-const signingWeight = (signers: readonly { type: string; weight: number }[]): number =>
-  signers.filter(canSign).reduce((n, s) => n + s.weight, 0);
-
+/** Both ways a change can lock the account are reported; the second does not hide behind the first. */
 function lockoutWarnings(sim: Sim): DecodedWarning[] {
-  const total = signingWeight(sim.signers);
+  const lock = lockoutOf(sim.signers, sim.thresholds);
   const out: DecodedWarning[] = [];
-  if (total < sim.thresholds.medium) {
+  if (lock.payments) {
     out.push({
       severity: "critical",
       code: "classic-locks-payments",
-      message: `After this change the signers that can sign add up to weight ${total} but payments need ${sim.thresholds.medium}. Nobody could ever sign a payment from this account again.`,
+      message: `After this change the signers that can sign add up to weight ${lock.total} but payments need ${need(sim.thresholds.medium)}. Nobody could ever sign a payment from this account again.`,
     });
-  } else if (total < sim.thresholds.high) {
+  }
+  if (lock.signers) {
     out.push({
       severity: "critical",
       code: "classic-locks-governance",
-      message: `After this change the signers that can sign add up to weight ${total} but changing signers needs ${sim.thresholds.high}. The signer list could never be changed again.`,
+      message: `After this change the signers that can sign add up to weight ${lock.total} but changing signers needs ${need(sim.thresholds.high)}. The signer list could never be changed again.`,
     });
   }
   return out;

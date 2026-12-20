@@ -57,10 +57,21 @@ export function currentSourceStamp(root: string = repositoryRoot): string | unde
   }
 }
 
+/** The longest the checker may take. A hung binary becomes a failed check, never a command that waits for ever. */
+const CHECKER_SECONDS = 30;
+
 /** Ask the checker: one request line in, one answer line out. */
-export function askChecker(bin: string, lines: readonly string[]): Promise<string[]> {
+export function askChecker(
+  bin: string,
+  lines: readonly string[],
+  seconds = CHECKER_SECONDS,
+): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bin, [], {
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: seconds * 1000,
+      killSignal: "SIGKILL",
+    });
     let out = "";
     let err = "";
     child.stdout.on("data", (d: Buffer) => {
@@ -70,7 +81,10 @@ export function askChecker(bin: string, lines: readonly string[]): Promise<strin
       err += d.toString();
     });
     child.once("error", reject);
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
+      if (signal !== null) {
+        return reject(new Error(`the digest checker did not answer within ${seconds} seconds`));
+      }
       if (code !== 0)
         return reject(new Error(`the digest checker exited with ${code}: ${err.trim()}`));
       const answers = out.split("\n").filter((l) => l !== "");

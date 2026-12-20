@@ -2,10 +2,9 @@ import {
   type ClassicState,
   inspectProposal,
   isSmartChunk,
-  PoolError,
-  PoolTampered,
   type Proposal,
   type ProposalView,
+  parseAmount as parseAmountText,
   type RevalidationState,
   readClassicState,
   readSmartState,
@@ -16,6 +15,7 @@ import {
   type TokenUnits,
   tokensNamed,
 } from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { type ConfirmOptions, confirmAction, governanceReasons, warningTexts } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
@@ -202,26 +202,21 @@ export async function showAndConfirm(
   return view;
 }
 
-/** Plain explanation for the errors a pool or the chain can answer with. */
-export function explain(e: unknown): string {
-  if (e instanceof PoolError) return `${e.message} (${e.code})`;
-  if (e instanceof PoolTampered) return e.message;
-  return e instanceof Error ? e.message : String(e);
+/** "10.5" with 7 places becomes 105000000n: the one amount reader (core's), its refusal turned into a usage error. */
+export function parseAmount(text: string, decimals: number): bigint {
+  try {
+    return parseAmountText(text, decimals);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
 }
 
-/** "10.5" with 7 places becomes 105000000n. Refuses anything that is not a plain positive decimal. */
-export function parseAmount(text: string, decimals: number): bigint {
-  const m = /^(\d+)(?:\.(\d+))?$/.exec(text);
-  if (!m)
-    throw new UsageError(`"${text}" is not an amount. Write a plain number such as 12 or 12.5.`);
-  const fraction = m[2] ?? "";
-  if (fraction.length > decimals)
-    throw new UsageError(`"${text}" has more than ${decimals} decimal places.`);
-  const units =
-    BigInt(m[1] as string) * 10n ** BigInt(decimals) +
-    BigInt(fraction.padEnd(decimals, "0") || "0");
-  if (units <= 0n) throw new UsageError("An amount must be more than zero.");
-  return units;
+/** The treasury a command is about: a G or a C address. */
+export function treasuryAddress(value: string | undefined): string {
+  if (!value || !(StrKey.isValidContract(value) || StrKey.isValidEd25519PublicKey(value))) {
+    throw new UsageError("Give the treasury address (a C or G address).");
+  }
+  return value;
 }
 
 export function emit(ctx: Ctx, human: string, data: Record<string, unknown>): void {

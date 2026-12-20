@@ -54,8 +54,6 @@ export const health: Command = {
     if (args.positionals.length > 1) {
       throw new UsageError(`Unexpected "${args.positionals[1]}". Give one treasury.`);
     }
-    if (ctx.offline)
-      throw new UsageError("carried health reads the chain and cannot run with --offline.");
     const o = args.options as Record<string, unknown>;
     const subject = resolveSubject(ctx, args.positionals[0], o);
     const days = daysOption(o, DEFAULT_HORIZON_DAYS);

@@ -5,19 +5,19 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   TESTNET_CONTRACTS as C,
+  checkAccount,
   ed25519Signer,
   lintRules,
   type PolicyView,
   type PoolClient,
   type RuleView,
   type SignerRef,
-  xrayAccount,
 } from "@motion-carried/core";
 import { type Horizon, Keypair, StrKey } from "@stellar/stellar-sdk";
 import { makeContext } from "../context.js";
 import type { Io } from "../io.js";
 import { classicStatus, smartStatus } from "../treasuries.js";
-import { treasuryList, xray } from "./xray.js";
+import { check, treasuryList } from "./check.js";
 
 const NOW = 1_800_000_000;
 const treasury = Keypair.random();
@@ -94,7 +94,7 @@ function run(
       horizon: () => horizonOf(s),
     },
   );
-  return { err, out, go: () => xray.run({ positionals, options } as never, ctx) };
+  return { err, out, go: () => check.run({ positionals, options } as never, ctx) };
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a parsed answer of the command under test
@@ -155,7 +155,7 @@ test("an unknown fix number is a usage error that names the choices", async () =
   await assert.rejects(r.go(), /There is no fix "9"\. Choose 1, 2, 3 or all/);
 });
 
-test("--fix on mainnet is refused (read only), while the plain X-ray still works there", async () => {
+test("--fix on mainnet is refused (read only), while the plain check still works there", async () => {
   const fix = run(WEAK, [treasury.publicKey()], { fix: true }, { network: "mainnet" });
   await assert.rejects(fix.go(), /--fix is not available on the mainnet/);
   const plain = run(WEAK, [treasury.publicKey()], {}, { network: "mainnet" });
@@ -163,13 +163,13 @@ test("--fix on mainnet is refused (read only), while the plain X-ray still works
   assert.equal(json(plain).fixable, 0);
 });
 
-test("the plain X-ray says how many findings can be fixed", async () => {
+test("the plain check says how many findings can be fixed", async () => {
   const r = run(WEAK, [treasury.publicKey()], {});
   await r.go();
   assert.equal(json(r).fixable, 3);
 });
 
-test("a dead signer found by the lookup is offered as an optional removal", async () => {
+test("a dead signer found by the lookup is a note with the command, not a numbered fix", async () => {
   const four: Shape = {
     master: 0,
     signers: [...keys.map((k) => [k, 1] as const), [Keypair.random(), 1]],
@@ -191,11 +191,11 @@ test("a dead signer found by the lookup is offered as an optional removal", asyn
     },
   );
   // the treasury itself is found; the one signer's own account is not
-  await xray.run({ positionals: [treasury.publicKey()], options: { fix: true } } as never, ctx);
+  await check.run({ positionals: [treasury.publicKey()], options: { fix: true } } as never, ctx);
   const j = JSON.parse(out.join(""));
-  const fix = j.fixes.find((f: { kind: string }) => f.kind === "dead");
-  assert.ok(fix);
-  assert.equal(fix.combinable, false);
+  assert.equal(j.fixes.length, 0);
+  const note = j.needsPerson.find((n: { code: string }) => n.code === "signer-without-account");
+  assert.match(note.next, new RegExp(`--remove-signer ${dead}`));
 });
 
 // ---------------------------------------------------------------- treasury list
@@ -241,8 +241,31 @@ test("treasury list marks a smart treasury whose setup rule 0 still stands as no
   assert.equal(finished.mark, undefined);
 });
 
+test("treasury list does not call a treasury safe while a Default rule 0 stands, at any strength", () => {
+  const ctx = { account: ACCOUNT, ledger: 5_000_000 };
+  const governance = rule(1, { kind: "call", contract: ACCOUNT }, [1], 1);
+  const status = smartStatus(
+    ACCOUNT,
+    lintRules([rule(0, { kind: "default" }, [9], 1), governance], ctx),
+  );
+  assert.equal(status.safeToFund, false);
+  assert.match(status.mark ?? "", /^NOT SAFE TO FUND: setup rule 0 still stands/);
+  assert.ok(status.findings.some((f) => f.code === "bootstrap-rule-standing"));
+});
+
+test("treasury list does not call a treasury safe while any error finding stands", () => {
+  const ctx = { account: ACCOUNT, ledger: 5_000_000 };
+  const ended = { ...rule(1, { kind: "call", contract: ACCOUNT }, [1, 2, 3], 2), validUntil: 10 };
+  const status = smartStatus(ACCOUNT, lintRules([ended], ctx));
+  assert.equal(status.safeToFund, false);
+  assert.match(
+    status.mark ?? "",
+    /^NOT SAFE TO FUND: No active rule can authorize calls to the account itself/,
+  );
+});
+
 test("treasury list marks a classic account with a critical finding, with that finding as the reason", () => {
-  const weak = xrayAccount({
+  const weak = checkAccount({
     id: "GACCOUNT",
     signers: [
       { key: "GA", weight: 3, type: "ed25519_public_key" },
@@ -254,7 +277,7 @@ test("treasury list marks a classic account with a critical finding, with that f
   const s = classicStatus(weak.findings);
   assert.equal(s.safeToFund, false);
   assert.match(s.mark ?? "", /^NOT SAFE TO FUND: .*meets the medium threshold of 2 alone/);
-  const sound = xrayAccount({
+  const sound = checkAccount({
     id: "GACCOUNT",
     signers: ["GA", "GB", "GC"].map((key) => ({ key, weight: 1, type: "ed25519_public_key" })),
     thresholds: { low: 2, medium: 2, high: 2 },

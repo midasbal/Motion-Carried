@@ -28,7 +28,7 @@ export const SETS: readonly SetSpec[] = [
   { name: "books", title: "books and audit packs", module: "./books.js" },
   { name: "artifacts", title: "contract artifacts", module: "./artifacts.js" },
   { name: "govern", title: "create and govern", module: "./govern.js" },
-  { name: "xrayfix", title: "X-ray fixes", module: "./xray-fix.js" },
+  { name: "checkfix", title: "check fixes", module: "./check-fix.js" },
   { name: "health", title: "health, extend and restore", module: "./health.js" },
   { name: "mainnet", title: "mainnet, read only", module: "./mainnet.js" },
   {

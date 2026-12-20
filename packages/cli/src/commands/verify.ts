@@ -20,7 +20,6 @@ const VERIFY_OPTIONS = {
     type: "boolean",
     help: "fail when the independent Rust check is not available or not run",
   },
-  offline: { type: "boolean", help: "do not read the chain: recompute from the proposal alone" },
   xdr: {
     type: "boolean",
     help: "also print the raw material to paste into Lab or a wallet: the transaction envelope (classic) or the authorization entry (smart), for every chunk",
@@ -118,7 +117,6 @@ export const inspect: Command = {
   positionals: [{ name: "proposal", help: "proposal id or file" }],
   options: {
     full: VERIFY_OPTIONS.full,
-    offline: VERIFY_OPTIONS.offline,
   },
   examples: ["carried inspect 3f9a...e1c0 --json"],
   async run(args, ctx) {

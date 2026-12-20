@@ -101,8 +101,6 @@ export const extend: Command = {
       throw new UsageError(`Unexpected "${args.positionals[1]}". Give one treasury.`);
     }
     assertSigningAllowed(ctx.network);
-    if (ctx.offline)
-      throw new UsageError("carried extend reads the chain and cannot run with --offline.");
     const subject = resolveSubject(ctx, args.positionals[0], o);
     if (subject.classic) {
       emit(ctx, "A classic account has no rent: nothing to extend or restore.", {

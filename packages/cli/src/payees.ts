@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { assertPlainText, type KnownPayee } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
-import { replaceAtomically } from "./files.js";
+import { ensurePrivateDirectory, replaceAtomically } from "./files.js";
 
 /**
  * The payee book: names for the addresses a treasury pays, kept on this machine only.
@@ -64,8 +64,7 @@ export function loadBook(dir: string, network: string, treasury: string): Book {
 }
 
 export function saveBook(dir: string, book: Book): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
+  ensurePrivateDirectory(dir);
   replaceAtomically(file(dir, book.network, book.treasury), `${JSON.stringify(book, null, 2)}\n`);
 }
 

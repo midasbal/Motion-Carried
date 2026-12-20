@@ -3,6 +3,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -78,6 +79,17 @@ function writeTemporary(path: string, data: string, mode: number): string {
   }
   chmodSync(tmp, mode);
   return tmp;
+}
+
+/**
+ * The directory a private file goes in. A directory made here gets mode 700; one that already
+ * exists belongs to the person who named it (it may be their home, or a shared folder) and its
+ * mode is not touched.
+ */
+export function ensurePrivateDirectory(dir: string): void {
+  if (existsSync(dir)) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
 }
 
 /** Replace a file this program keeps (a book, a list): the new content is complete or the old stays. */

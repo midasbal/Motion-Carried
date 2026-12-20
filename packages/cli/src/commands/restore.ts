@@ -97,8 +97,6 @@ export const restore: Command = {
       throw new UsageError(`Unexpected "${args.positionals[1]}". Give one treasury or contract.`);
     }
     assertSigningAllowed(ctx.network);
-    if (ctx.offline)
-      throw new UsageError("carried restore reads the chain and cannot run with --offline.");
     const keys = Array.isArray(o["ledger-key"]) ? (o["ledger-key"] as string[]) : [];
     if (keys.length > 0 && args.positionals.length > 0) {
       throw new UsageError("Give a treasury or contract, or --ledger-key, not both.");

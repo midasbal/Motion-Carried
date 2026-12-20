@@ -1,23 +1,24 @@
 // Changing the signers or thresholds of a classic multisig account, as one proposal: what the
 // change would leave behind, whether the signers who are there now can authorize it, which sequence
 // number it takes, and what it does to the proposals that are open. Everything here is arithmetic on the account as the chain reports it; nothing is sent.
-import { type Horizon, Operation, StrKey, type xdr } from "@stellar/stellar-sdk";
+import { Operation, StrKey, type xdr } from "@stellar/stellar-sdk";
+import {
+  canSign,
+  lockoutOf,
+  MAX_CLASSIC_SIGNERS,
+  MAX_CLASSIC_WEIGHT,
+  need,
+  reachable,
+  signingWeight,
+} from "../classic/authority.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
-import { readBaseReserve } from "../classic/reserve.js";
 import type { SlotChunk } from "../classic/slots.js";
-import type { ClassicAccountInfo, ClassicSignerInfo } from "../classic/threshold.js";
+import { STROOPS_PER_XLM } from "../classic/spendable.js";
+import type { ClassicAccountInfo } from "../classic/threshold.js";
 import type { Proposal } from "../proposals/model.js";
 import type { ClassicState } from "../proposals/revalidate.js";
-import { impactOnProposals } from "./impact.js";
+import { IMPACT_CUT, impactOnProposals } from "./impact.js";
 import type { GovernFinding, ImpactReport } from "./types.js";
-
-/** The most signers (other than the account's own key) an account can hold. */
-export const MAX_CLASSIC_SIGNERS = 20;
-/** Weights and thresholds are one byte. */
-export const MAX_CLASSIC_WEIGHT = 255;
-const STROOPS_PER_XLM = 10_000_000n;
-/** One signer is one more subentry: half a lumen of reserve. */
-const SIGNER_RESERVE = STROOPS_PER_XLM / 2n;
 
 export interface KeyWeight {
   readonly key: string;
@@ -75,15 +76,6 @@ const clone = (a: ClassicAccountInfo): State => ({
   signers: a.signers.map((s) => ({ ...s })),
   thresholds: { ...a.thresholds },
 });
-
-const canSign = (s: { type: string }): boolean => s.type === "ed25519_public_key";
-
-/** The weight the signers who can sign an ordinary approval add up to. */
-const signingWeight = (signers: readonly ClassicSignerInfo[]): number =>
-  signers.filter(canSign).reduce((n, s) => n + s.weight, 0);
-
-/** A threshold of 0 still needs one signature of weight above 0. */
-const need = (threshold: number): number => Math.max(threshold, 1);
 
 /** One setOptions operation, kept in a form the order search can reorder and apply. */
 type Atom =
@@ -150,22 +142,20 @@ export function classicAuthorization(account: ClassicAccountInfo): ClassicAuthor
   let sum = 0;
   let fewest = 0;
   for (const s of signers) {
-    if (sum >= need(required)) break;
+    if (reachable(sum, required)) break;
     sum += s.weight;
     fewest += 1;
   }
-  const possible = sum >= need(required);
+  const possible = reachable(sum, required);
   const equal = signers.length > 0 && signers.every((s) => s.weight === signers[0]?.weight);
   const who = signers.map((s) => `${s.key} (weight ${s.weight})`).join(", ");
   const text = !possible
-    ? `The signers there are now add up to weight ${signingWeightOf(signers)}, and a change of signers needs ${required}: nobody can approve any change of signers on this account.`
+    ? `The signers there are now add up to weight ${signingWeight(account.signers)}, and a change of signers needs ${required}: nobody can approve any change of signers on this account.`
     : equal
       ? `A change of signers needs weight ${required} (the account's high threshold): ${fewest} of the ${signers.length} signers must approve, each of weight ${signers[0]?.weight}: ${who}.`
       : `A change of signers needs weight ${required} (the account's high threshold): at least ${fewest} of the signers, whose weights add up to it: ${who}.`;
   return { required, signers, fewest, possible, text };
 }
-
-const signingWeightOf = (xs: readonly KeyWeight[]): number => xs.reduce((n, s) => n + s.weight, 0);
 
 export interface ClassicGovernPlan {
   readonly account: string;
@@ -285,20 +275,21 @@ function findingsOf(
 ): { refusals: string[]; findings: GovernFinding[] } {
   const refusals: string[] = [];
   const findings: GovernFinding[] = [];
-  const total = signingWeight(after.signers);
+  const lock = lockoutOf(after.signers, after.thresholds);
+  const { total } = lock;
   const { low, medium, high } = after.thresholds;
-  if (total < need(medium)) {
+  if (lock.payments) {
     refusals.push(
       `After this change the signers that can sign add up to weight ${total}, but payments need ${medium}: nobody could ever sign a payment from this account again. Refused.`,
     );
   }
-  if (total < need(high)) {
+  if (lock.signers) {
     refusals.push(
       `After this change the signers that can sign add up to weight ${total}, but changing signers needs ${high}: the signer list could never be changed again, and the account could never be repaired. Refused.`,
     );
   }
   if (refusals.length > 0) return { refusals, findings };
-  if (total < need(low)) {
+  if (lock.low) {
     findings.push({
       code: "classic-low-unreachable",
       severity: "warning",
@@ -455,15 +446,15 @@ export function describeClassicAccount(a: ClassicAccountInfo): string[] {
   ];
 }
 
-const live = (c: SlotChunk, now: number): boolean =>
-  !c.closed &&
-  c.state !== "executed" &&
-  c.state !== "consumed" &&
-  c.state !== "failed" &&
-  c.maxTime > now;
+/**
+ * A chunk whose signed transaction can still be submitted. A cancelled proposal's chunk counts: its
+ * signed copies stay valid until their time bound, and whoever holds one can still use its number.
+ */
+const submittable = (c: SlotChunk, now: number): boolean =>
+  c.state !== "executed" && c.state !== "consumed" && c.state !== "failed" && c.maxTime > now;
 
-const refOf = (c: { proposal: string; chunk: number }): string =>
-  `${c.proposal.slice(0, 12)} chunk ${c.chunk}`;
+const refOf = (c: SlotChunk): string =>
+  `${c.proposal.slice(0, 12)} chunk ${c.chunk}${c.closed ? " (cancelled, its signed copy is still valid)" : ""}`;
 
 export interface GovernSlotPlan {
   /** The sequence number the change's transaction uses. */
@@ -493,7 +484,7 @@ export function planGovernSlot(
   now: number,
   afterOpen: boolean,
 ): GovernSlotPlan {
-  const above = open.filter((c) => c.sequence > accountSequence && live(c, now));
+  const above = open.filter((c) => c.sequence > accountSequence && submittable(c, now));
   let top = accountSequence;
   for (const c of above) if (!c.closed && c.sequence > top) top = c.sequence;
   const sequence = afterOpen ? top + 1n : accountSequence + 1n;
@@ -508,7 +499,7 @@ export function planGovernSlot(
   );
   if (kills.length > 0) {
     lines.push(
-      `It shares sequence number ${sequence} with ${[...new Set(kills.map(refOf))].join(", ")}: only one transaction can use a number, so when the change runs ${kills.length === 1 ? "that chunk" : "those chunks"} can never be submitted${kills.some((k) => k.closed) ? " (a cancelled proposal's signed copy is dead too)" : ""}; its proposal must be made again. To keep ${kills.length === 1 ? "it" : "them"}, add --after-open: the change then runs after them.`,
+      `It shares sequence number ${sequence} with ${[...new Set(kills.map(refOf))].join(", ")}: only one transaction can use a number, so when the change runs ${kills.length === 1 ? "that chunk" : "those chunks"} can never be submitted${kills.some((k) => !k.closed) ? "; its proposal must be made again" : ""}. To keep ${kills.length === 1 ? "it" : "them"}, add --after-open: the change then runs after them.`,
     );
   } else if (!afterOpen) {
     lines.push("No open proposal uses that number, so nothing is killed.");
@@ -537,9 +528,12 @@ export function classicGovernImpact(
   now: ClassicState,
   plan: ClassicGovernPlan,
   slot: GovernSlotPlan,
+  /** The treasury has more open proposals than were read. */
+  cut = false,
 ): ImpactReport {
   const caveats = [
     "A removed signer's approvals stop counting when the change has run; they count again only if that key is added back (they bind to the key).",
+    ...(cut ? [IMPACT_CUT] : []),
   ];
   if (slot.afterOpen) {
     const report = impactOnProposals(proposals, now, now, caveats);
@@ -572,9 +566,11 @@ export function signerReserveFinding(
   availableStroops: bigint,
   added: number,
   feeStroops: bigint,
+  /** The network's base reserve, which each new signer adds one of. */
+  baseReserve: bigint,
 ): GovernFinding | undefined {
   if (added <= 0) return undefined;
-  const needed = SIGNER_RESERVE * BigInt(added) + feeStroops;
+  const needed = baseReserve * BigInt(added) + feeStroops;
   if (availableStroops >= needed) return undefined;
   const xlm = (n: bigint): string => {
     const whole = n / STROOPS_PER_XLM;
@@ -584,42 +580,6 @@ export function signerReserveFinding(
   return {
     code: "classic-reserve-short",
     severity: "warning",
-    message: `Each signer added raises the account's reserve by 0.5 XLM. The account holds ${xlm(availableStroops < 0n ? 0n : availableStroops)} XLM above its reserve and this needs ${xlm(needed)} XLM (with the fee): the transaction would fail for lack of reserve. Fund the account first.`,
+    message: `Each signer added raises the account's reserve by ${xlm(baseReserve)} XLM. The account holds ${xlm(availableStroops < 0n ? 0n : availableStroops)} XLM above its reserve and this needs ${xlm(needed)} XLM (with the fee): the transaction would fail for lack of reserve. Fund the account first.`,
   };
-}
-
-/** The part of a Horizon account record that decides what the account can still spend. */
-export interface SpendableRecord {
-  readonly balances?: readonly {
-    readonly asset_type: string;
-    readonly balance?: string;
-    readonly selling_liabilities?: string;
-  }[];
-  readonly subentry_count?: number;
-  readonly num_sponsoring?: number;
-  readonly num_sponsored?: number;
-}
-
-const stroopsOf = (t: string | undefined): bigint => {
-  const [whole = "0", frac = ""] = (t ?? "0").split(".");
-  return BigInt(whole) * STROOPS_PER_XLM + BigInt(frac.padEnd(7, "0").slice(0, 7));
-};
-
-/** Stroops an account holds above its reserve and its offers: what it can still spend. */
-export function classicSpendable(a: SpendableRecord, baseReserve: bigint): bigint {
-  const native = a.balances?.find((b) => b.asset_type === "native");
-  const entries =
-    2n +
-    BigInt(a.subentry_count ?? 0) +
-    BigInt(a.num_sponsoring ?? 0) -
-    BigInt(a.num_sponsored ?? 0);
-  return (
-    stroopsOf(native?.balance) - stroopsOf(native?.selling_liabilities) - entries * baseReserve
-  );
-}
-
-/** Read an account and say what it can still spend, with the base reserve the network sets now. */
-export async function readClassicSpendable(horizon: Horizon.Server, id: string): Promise<bigint> {
-  const a = (await horizon.loadAccount(id)) as unknown as SpendableRecord;
-  return classicSpendable(a, await readBaseReserve(horizon));
 }

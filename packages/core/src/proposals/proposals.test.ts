@@ -40,6 +40,7 @@ import {
   newProposal,
   type Proposal,
   parseProposal,
+  proposalId,
   serializeProposal,
   verifyApprovals,
   verifyProposal,
@@ -875,6 +876,17 @@ test("a classic transaction that already carries a signature is refused everywhe
       }),
     /already carries signatures/,
   );
+});
+
+test("a proposal names one of the two networks, and a smart chunk is for that network", async () => {
+  const p = await smartProposal(1);
+  const named = (network: string): Proposal => {
+    const moved = { ...p, network } as Proposal;
+    return { ...moved, id: proposalId(moved) };
+  };
+  verifyProposal(named("testnet"));
+  assert.throws(() => verifyProposal(named("../../../tmp/evil")), /Unknown network/);
+  assert.throws(() => verifyProposal(named("mainnet")), /another network/);
 });
 
 test("two chunks that are the same transaction, or an approval that does not verify, are refused", async () => {

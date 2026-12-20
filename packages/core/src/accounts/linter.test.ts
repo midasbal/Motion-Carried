@@ -381,7 +381,7 @@ test("a rule is found only when name, scope, signers and policies all match", ()
 
 test("a setup that stops after deployment names the account and keeps the cause", () => {
   const cause = new LockoutRefused("the governance rule has not yet authorized a real call");
-  const failed = new SetupFailed(ACCOUNT, [{ step: "deploy" }], false, cause);
+  const failed = new SetupFailed(ACCOUNT, [{ id: "deploy", step: "deploy" }], false, cause);
   assert.equal(failed.account, ACCOUNT);
   assert.equal(failed.cause, cause);
   assert.equal(failed.bootstrapRemoved, false);

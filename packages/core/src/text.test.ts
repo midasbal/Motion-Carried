@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
   containsSecretSeed,
+  firstControl,
   hasControls,
   looksLikeSecretSeed,
   plain,
@@ -73,4 +74,47 @@ test("a real seed is found in a long text, and base64 that only fits the pattern
   const lookalike = `S${"AAAAAAAAAAF".padEnd(55, "A")}`;
   assert.ok(looksLikeSecretSeed(lookalike), "the bare pattern flags it");
   assert.ok(!containsSecretSeed(`"txXdr":"${lookalike}"`), "the checksum does not");
+});
+
+const INVISIBLE = [
+  ["a zero width space", "\u200b"],
+  ["a zero width non-joiner", "\u200c"],
+  ["a word joiner", "\u2060"],
+  ["the soft hyphen", "\u00ad"],
+  ["the byte order mark", "\ufeff"],
+  ["a tag character", "\u{e0041}"],
+  ["the start of the tag block", "\u{e0000}"],
+  ["the braille blank", "\u2800"],
+  ["a Hangul filler", "\u3164"],
+  ["the half-width Hangul filler", "\uffa0"],
+  ["the combining grapheme joiner", "\u034f"],
+  ["a variation selector", "\ufe00"],
+  ["a variation selector of the supplement", "\u{e0100}"],
+  ["a joiner that joins nothing", "\u200d"],
+  ["an emoji selector after a letter", "\ufe0f"],
+] as const;
+
+test("characters that draw nothing are escaped, by plain and by the one check every input uses", () => {
+  for (const [what, ch] of INVISIBLE) {
+    const out = plain(`Ops${ch}pay`);
+    assert.match(out, /^Ops\\u\{[0-9a-f]+\}pay$/, what);
+    assert.ok(hasControls(`Ops${ch}pay`), what);
+    assert.equal(firstControl(`Ops${ch}pay`), ch.codePointAt(0), what);
+    assert.equal(
+      plain(plain(`Ops${ch}pay`)),
+      plain(`Ops${ch}pay`),
+      "escaping twice changes nothing",
+    );
+  }
+  assert.equal(firstControl("plain text"), undefined);
+});
+
+test("a joiner and an emoji selector are kept only where they make an emoji", () => {
+  for (const emoji of ["👨\u200d👩\u200d👧", "❤\ufe0f", "1\ufe0f\u20e3", "👍🏽"]) {
+    assert.equal(plain(emoji), emoji);
+    assert.ok(!hasControls(emoji));
+  }
+  assert.ok(hasControls("a\u200d👨"), "a joiner after a letter");
+  assert.ok(hasControls("👨\u200d"), "a joiner at the end");
+  assert.ok(hasControls("1\ufe0f"), "a selector after a digit that is no keycap");
 });

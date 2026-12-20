@@ -1,4 +1,5 @@
 import { approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
+import { setterRuleProblems } from "../accounts/decode-governance.js";
 import {
   checkPayoutFits,
   formatUnits,
@@ -177,6 +178,8 @@ function standingOf(
 function smartRuleFindings(
   s: SmartProposal,
   state: SmartState,
+  /** Every chunk before this one has run, so the rules now are the rules this chunk was made for. */
+  isNext: boolean,
 ): { findings: RevalidationFinding[]; usedRules: RuleView[]; held: boolean } {
   const findings: RevalidationFinding[] = [];
   const usedRules: RuleView[] = [];
@@ -202,6 +205,20 @@ function smartRuleFindings(
     );
   }
   const { contexts } = verifySmartProposal(s);
+  // A policy setter carries the rule it is for and the policy trusts it. Drafted before the rule
+  // changed, that struct is a rule the account no longer has, and nothing later brings it back; a
+  // chunk further down the list is read when its turn comes, after the chunks before it have run.
+  const stale = isNext && contexts[0] ? setterRuleProblems(contexts[0], state.rules) : [];
+  if (stale.length > 0) {
+    findings.push(
+      find(
+        "block",
+        "policy-rule-stale",
+        true,
+        `The rule inside this call is not the rule the treasury stores now: ${stale.join("; ")}. The policy would trust the old rule, so this call would be checked against something the treasury does not have. It must be made again.`,
+      ),
+    );
+  }
   for (const id of new Set(s.ruleIds)) {
     const rule = state.rules.find((r) => r.id === id);
     if (!rule) {
@@ -322,8 +339,13 @@ function smartChunk(
   p: Proposal,
   chunk: ChunkRecord,
   state: SmartState,
+  isNext: boolean,
 ): SmartChunkCheck & { held: boolean } {
-  const { findings, usedRules, held } = smartRuleFindings(chunk.signable as SmartProposal, state);
+  const { findings, usedRules, held } = smartRuleFindings(
+    chunk.signable as SmartProposal,
+    state,
+    isNext,
+  );
   const standings: ApprovalStanding[] = [];
   const usable: number[] = [];
   p.approvals.forEach((rec, record) => {
@@ -522,7 +544,7 @@ export function revalidateProposal(p: Proposal, state: RevalidationState): Reval
     let check: SmartChunkCheck;
     let waiting = false;
     if (p.kind === "smart" && isSmartState(state) && isSmartChunk(chunk.signable)) {
-      const c = smartChunk(p, chunk, state);
+      const c = smartChunk(p, chunk, state, executedBefore);
       check = c;
       if (c.held) held = true;
     } else if (p.kind === "classic" && !isSmartState(state) && isClassicChunk(chunk.signable)) {

@@ -118,11 +118,6 @@ export const propose: Command = {
   ],
   async run(args, ctx) {
     const o = args.options;
-    if (ctx.offline) {
-      throw new UsageError(
-        "carried propose cannot run with --offline: its checks (the funds, the destination accounts and trustlines, first-time payees, look-alike and dust-sender guards) read the chain and the pool, and a proposal posted without them would skip every one. Run it without --offline. To look at a list without posting, use carried preflight, which also reads the chain.",
-      );
-    }
     if (o.label !== undefined) {
       try {
         assertPlainText(o.label as string, "The label");

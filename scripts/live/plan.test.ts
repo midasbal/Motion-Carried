@@ -96,7 +96,7 @@ test("the ledger wait ends with a plain sentence when the network stops closing 
 
 test("a script run alone names its set as the demo does, so a claim has one id everywhere", async () => {
   const { setNameOfFile } = await import("./support.js");
-  assert.equal(setNameOfFile("xray-fix"), "xrayfix");
+  assert.equal(setNameOfFile("check-fix"), "checkfix");
   assert.equal(setNameOfFile("safe-treasury"), "safe");
   assert.equal(setNameOfFile("govern"), "govern");
 });

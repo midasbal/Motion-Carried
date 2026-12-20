@@ -8,22 +8,62 @@ import { StrKey } from "@stellar/stellar-sdk";
  */
 
 /**
- * True for a character that must never reach a terminal or a page from outside text: C0 controls
- * (including tab, newline, carriage return and ESC), DEL, C1 controls, the line and paragraph
- * separators, and the invisible direction marks and overrides that reorder text.
+ * Characters that must never reach a terminal or a page from outside text, or sit unseen in a
+ * label, a name or a memo: C0 and C1 controls (tab, newline, ESC, DEL), the line and paragraph
+ * separators, every format character (direction marks and overrides, zero width spaces, the
+ * soft hyphen, word joiners, the byte order mark, the tag block that can spell out hidden
+ * words), and the characters that draw nothing at all (the braille blank, the Hangul fillers,
+ * the combining grapheme joiner, the Khmer inherent vowels, variation selectors).
  */
-export function isControlCode(c: number): boolean {
-  return (
-    c < 0x20 ||
-    (c >= 0x7f && c <= 0x9f) ||
-    c === 0x061c ||
-    c === 0x200e ||
-    c === 0x200f ||
-    c === 0x2028 ||
-    c === 0x2029 ||
-    (c >= 0x202a && c <= 0x202e) ||
-    (c >= 0x2066 && c <= 0x2069)
-  );
+const HIDDEN_CATEGORY = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]$/u;
+
+/** Characters that draw nothing and belong to no category above, as inclusive code point ranges. */
+const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
+  [0x034f, 0x034f],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180d],
+  [0x2800, 0x2800],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
+  [0xffa0, 0xffa0],
+  [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef],
+];
+
+const isHiddenCode = (ch: string): boolean => {
+  const c = ch.codePointAt(0) ?? 0;
+  return HIDDEN_CATEGORY.test(ch) || HIDDEN_RANGES.some(([lo, hi]) => c >= lo && c <= hi);
+};
+
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+
+/**
+ * The joiner and the emoji presentation selector are hidden characters too, except where they
+ * make an emoji: a joiner between two pictographs (a family, a profession) and a presentation
+ * selector straight after one (a red heart, a keycap). Anywhere else they hide something.
+ */
+function inEmoji(chars: readonly string[], i: number): boolean {
+  const before = chars[i - 1] ?? "";
+  const after = chars[i + 1] ?? "";
+  if (chars[i] === "\u200d") {
+    return (PICTOGRAPH.test(before) || before === "\ufe0f") && PICTOGRAPH.test(after);
+  }
+  if (chars[i] === "\ufe0f")
+    return PICTOGRAPH.test(before) || (/^[0-9#*]$/.test(before) && after === "\u20e3");
+  return false;
+}
+
+function isHiddenAt(chars: readonly string[], i: number): boolean {
+  const ch = chars[i] as string;
+  return isHiddenCode(ch) && !inEmoji(chars, i);
+}
+
+/** The code point of the first character plain() would change, or undefined when there is none. */
+export function firstControl(s: string): number | undefined {
+  const chars = Array.from(s);
+  const at = chars.findIndex((_, i) => isHiddenAt(chars, i));
+  return at === -1 ? undefined : (chars[at] as string).codePointAt(0);
 }
 
 /**
@@ -36,20 +76,20 @@ export function replaceControls(
   fill: string | ((codePoint: number) => string),
   keep = "",
 ): string {
-  let out = "";
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    out +=
-      isControlCode(c) && !keep.includes(ch) ? (typeof fill === "string" ? fill : fill(c)) : ch;
-  }
-  return out;
+  const chars = Array.from(s);
+  return chars
+    .map((ch, i) =>
+      isHiddenAt(chars, i) && !keep.includes(ch)
+        ? typeof fill === "string"
+          ? fill
+          : fill(ch.codePointAt(0) ?? 0)
+        : ch,
+    )
+    .join("");
 }
 
 /** True when a text holds any character plain() would change. */
-export function hasControls(s: string): boolean {
-  for (const ch of s) if (isControlCode(ch.codePointAt(0) ?? 0)) return true;
-  return false;
-}
+export const hasControls = (s: string): boolean => firstControl(s) !== undefined;
 
 const hex = (c: number): string => c.toString(16).padStart(4, "0");
 

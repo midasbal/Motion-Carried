@@ -558,12 +558,12 @@ await step(
     const after = await rulesOf(H);
     if (after.some((r) => r.id === 0 || r.scope.kind === "default"))
       throw new Error("rule 0 is still on the treasury");
-    const xr = await carried(["xray", H, "--json"]);
+    const xr = await carried(["check", H, "--json"]);
     if (
       /default/i.test(JSON.stringify(xr.json.rules ?? [])) &&
       /"kind":"default"/.test(JSON.stringify(xr.json.rules))
     )
-      throw new Error("the X-ray still shows a Default rule");
+      throw new Error("the check still shows a Default rule");
     await allOnChain(res.txs);
     return `created in handover mode (not safe to fund, rule 0 on chain, the command printed); after three approvals rule 0 is gone ${links(res.txs)}`;
   },
@@ -585,7 +585,7 @@ await setup(
 
 const plainSigner = Keypair.random().publicKey();
 await step(
-  "`treasury create classic` shows the plan and changes nothing without the code; with it the funded single-key account becomes a 2 of 3 treasury, read back and X-rayed",
+  "`treasury create classic` shows the plan and changes nothing without the code; with it the funded single-key account becomes a 2 of 3 treasury, read back and checked",
   async () => {
     const args = [
       "treasury",
@@ -620,7 +620,7 @@ await step(
     if (!/^[0-9a-f]{8}$/.test(String(dry.token))) throw new Error("the plan shows no code");
     const made = await carriedOk([...args, "--expect", String(dry.token)], { stdin: [PASS] });
     if (!made.matchesPlan) throw new Error("the account does not read back as planned");
-    if (!made.xray) throw new Error("no X-ray was printed");
+    if (!made.check) throw new Error("no check was printed");
     const after = await loadClassicAccount(horizon, ops);
     const live = after.signers.filter((s) => s.weight > 0);
     if (live.length !== 3 || after.thresholds.medium !== 2 || after.thresholds.high !== 2)
@@ -650,7 +650,16 @@ await step(
     );
     const id = open.id as string;
     await carriedOk(["approve", id, ...where, ...as("c1").args, "--yes"], { stdin: [PASS] });
-    const change = ["govern", "classic", ops, "--add-signer", `${addr.c3}:1`, ...where];
+    const change = [
+      "govern",
+      "classic",
+      ops,
+      "--add-signer",
+      `${addr.c3}:1`,
+      "--fee",
+      "100",
+      ...where,
+    ];
     const dry = await carriedOk([...change, "--dry-run"]);
     const killed = impactOf(dry, id);
     if (killed?.effect !== "killed-by-sequence")
@@ -704,7 +713,7 @@ await step(
 await step(
   "a classic change that would make every key needed is critical: --expect and --yes are both refused and nothing is posted",
   async () => {
-    const change = ["govern", "classic", ops, "--high", "4", ...where];
+    const change = ["govern", "classic", ops, "--high", "4", "--fee", "100", ...where];
     const dry = await carriedOk([...change, "--dry-run"]);
     if (dry.critical !== true) throw new Error("the preview does not call it critical");
     const a = as("c1");

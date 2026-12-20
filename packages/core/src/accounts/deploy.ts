@@ -131,6 +131,12 @@ export interface DeployAccountParams {
   readonly policies: readonly PolicyInstall[];
   /** Reads the code of the contracts the treasury will rely on; the default asks the network. */
   readonly readWasmHashes?: WasmHashReader;
+  /**
+   * With the deployer, decides the account's address. The default is a fresh random salt; a caller
+   * that may run the same deployment twice passes the same salt both times, so the second run can
+   * find the account the first one made.
+   */
+  readonly salt?: Uint8Array;
 }
 
 /** The contracts a new account would trust: its policies and the verifiers of its signers. */
@@ -162,7 +168,7 @@ export async function deploySmartAccount(
     params.readWasmHashes ?? chainReader(server, { fresh: true }),
     reliedOn(params.signers, params.policies),
   );
-  const salt = randomBytes(32);
+  const salt = params.salt ?? randomBytes(32);
   const op = Operation.createCustomContract({
     address: new Address(funder.publicKey()),
     wasmHash: fromHex(params.wasmHash),

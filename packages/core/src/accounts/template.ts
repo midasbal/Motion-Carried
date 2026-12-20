@@ -288,19 +288,15 @@ export function bootstrapRule(
   override?: { readonly signers: readonly SignerRef[]; readonly threshold: number },
 ): {
   signers: readonly SignerRef[];
+  threshold: number;
   policies: PolicyInstall[];
 } {
   const defaults = defaultThresholds(params.signers.length);
   const policies = params.policies ?? TESTNET_POLICIES;
+  const threshold = override?.threshold ?? params.governanceThreshold ?? defaults.governance;
   return {
     signers: override?.signers ?? params.governanceSigners ?? params.signers,
-    policies: [
-      {
-        policy: policies.threshold,
-        params: thresholdParams(
-          override?.threshold ?? params.governanceThreshold ?? defaults.governance,
-        ),
-      },
-    ],
+    threshold,
+    policies: [{ policy: policies.threshold, params: thresholdParams(threshold) }],
   };
 }

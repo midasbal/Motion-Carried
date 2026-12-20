@@ -407,8 +407,9 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
   }
 
   // The setup rule (rule 0, a Default rule the constructor makes) must be gone before the treasury
-  // is funded. While it is still there and needs fewer approvals than governance, those fewer
-  // approvals can do everything governance can, with no spending limit.
+  // is funded, however many approvals it needs: a Default rule with no limit lets its signers move
+  // any amount and do anything governance can. With fewer approvals than governance it is also
+  // a way round governance itself.
   const bootstrap = rules.find((r) => r.id === 0 && r.scope.kind === "default");
   if (bootstrap && !expired(bootstrap, ctx.ledger)) {
     const bNeeds = approvalsRequired(bootstrap);
@@ -422,6 +423,13 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
         "error",
         [bootstrap.id],
         `CRITICAL: the setup rule ${ruleLabel(bootstrap)} is still in place and needs ${bNeeds} approval${bNeeds === 1 ? "" : "s"}, fewer than the governance rule (${Math.min(...gNeeds)}). Whoever holds ${bNeeds === 1 ? "that one key" : `those ${bNeeds} keys`} can do anything governance can, with no spending limit. Do not fund this treasury until rule 0 is removed.`,
+      );
+    } else {
+      add(
+        "bootstrap-rule-standing",
+        "error",
+        [bootstrap.id],
+        `CRITICAL: the setup rule ${ruleLabel(bootstrap)} is still in place. It is a Default rule with no spending limit, so its signers can move any amount and do anything governance can. Do not fund this treasury until rule 0 is removed.`,
       );
     }
   }

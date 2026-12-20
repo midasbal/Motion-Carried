@@ -582,7 +582,7 @@ async function classicLane(): Promise<void> {
     keys,
   ];
   await classic.step(
-    "`carried treasury create classic` shows its plan and changes nothing without the code; with it the funded single-key account becomes a 2 of 3 treasury, read back and X-rayed",
+    "`carried treasury create classic` shows its plan and changes nothing without the code; with it the funded single-key account becomes a 2 of 3 treasury, read back and checked",
     async () => {
       const plan = await carried([...classicArgs, "--json"], {
         stdin: [PASS],
@@ -600,7 +600,7 @@ async function classicLane(): Promise<void> {
       const made = (await ok("classic", [...classicArgs, "--expect", String(dry.token)], [PASS]))
         .json;
       if (!made.matchesPlan) throw new Error("the account does not read back as planned");
-      if (!made.xray) throw new Error("no X-ray was printed");
+      if (!made.check) throw new Error("no check was printed");
       const after = await loadClassicAccount(horizon, ops);
       const live = after.signers.filter((s) => s.weight > 0);
       if (live.length !== 3 || after.thresholds.medium !== 2)

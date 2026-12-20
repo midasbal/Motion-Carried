@@ -6,9 +6,10 @@ import { parseArgs, UsageError } from "./args.js";
 import { findCommand } from "./commands/registry.js";
 import { Declined } from "./confirm.js";
 import { GLOBAL_OPTIONS, type GlobalOptions, makeContext } from "./context.js";
-import { commandHelp, overview } from "./help.js";
+import { commandHelp, groupHelp, groupOf, overview } from "./help.js";
 import { type Io, plainIo, processIo } from "./io.js";
 import { KeystoreError } from "./keystore.js";
+import { refuseOffline } from "./offline.js";
 
 const version = (): string => {
   try {
@@ -21,7 +22,36 @@ const version = (): string => {
   }
 };
 
-/** Run one command line. Returns the exit status: 0 done, 1 failed or declined, 2 misuse. */
+/** Why the words are not a command, and for an option placed first, where options go. */
+function notACommand(words: readonly string[]): string {
+  const first = words[0] ?? "";
+  return first.startsWith("-")
+    ? `"${first}" is an option, and options go after the command (carried <command> ... ${first}). Run: carried help`
+    : `"${words.join(" ")}" is not a command. Run: carried help`;
+}
+
+/**
+ * A line that names no command. A group name alone ("carried key") lists what is in the group,
+ * as does asking for its help; anything else is misuse.
+ */
+function notFound(argv: readonly string[], io: Io): number {
+  const end = argv.findIndex((a) => a.startsWith("-"));
+  const words = end === -1 ? argv : argv.slice(0, end);
+  const group = groupOf(words);
+  if (!group) throw new UsageError(notACommand(argv));
+  if (argv.includes("--help") || argv.includes("-h")) {
+    io.out(groupHelp(group));
+    return 0;
+  }
+  const said = group.name === words.join(" ") ? "" : `"${words.join(" ")}" is not a command. `;
+  throw new UsageError(`${said}${groupHelp(group)}`.trimEnd());
+}
+
+/**
+ * Run one command line. Returns the exit status: 0 done, 1 failed or declined (also `execute
+ * --next` when nothing ran), 2 misuse, 3 the books or an audit pack could not be proved or
+ * checked against the chain, which is neither a pass nor a failure.
+ */
 export async function run(
   argv: readonly string[],
   rawIo: Io,
@@ -30,9 +60,21 @@ export async function run(
   // Everything printed passes the render-boundary filter, whatever command printed it.
   const io = plainIo(rawIo, argv.includes("--json"));
   try {
-    if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h") {
-      const target = argv[0] === "help" ? findCommand(argv.slice(1)) : undefined;
-      io.out(target ? commandHelp(target.command) : overview(version()));
+    if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
+      io.out(overview(version()));
+      return 0;
+    }
+    if (argv[0] === "help") {
+      const topic = argv.slice(1);
+      if (topic.length === 0) {
+        io.out(overview(version()));
+        return 0;
+      }
+      const target = findCommand(topic);
+      const group = groupOf(topic);
+      if (target && target.rest.length === 0) io.out(commandHelp(target.command));
+      else if (group && group.name === topic.join(" ")) io.out(groupHelp(group));
+      else throw new UsageError(notACommand(topic));
       return 0;
     }
     if (argv[0] === "--version" || argv[0] === "-v") {
@@ -40,13 +82,14 @@ export async function run(
       return 0;
     }
     const found = findCommand(argv);
-    if (!found) throw new UsageError(`"${argv[0]}" is not a command. Run: carried help`);
+    if (!found) return notFound(argv, io);
     const { command, rest } = found;
     const parsed = parseArgs(rest, { ...command.options, ...GLOBAL_OPTIONS });
     if (parsed.options.help) {
       io.out(commandHelp(command));
       return 0;
     }
+    refuseOffline(command, parsed);
     const globals: GlobalOptions = {
       ...(parsed.options.network !== undefined
         ? { network: parsed.options.network as string }

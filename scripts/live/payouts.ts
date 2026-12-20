@@ -447,18 +447,18 @@ await step(
   },
 );
 
-// ------------------------------------------------------------------ x-ray, wallet-signed intake, adoption, slots
+// ------------------------------------------------------------------ check, wallet-signed intake, adoption, slots
 
 await step(
-  "carried xray reads the treasury and a real mainnet account, read only, and says in plain words who controls them",
+  "carried check reads the treasury and a real mainnet account, read only, and says in plain words who controls them",
   async () => {
-    const mine = await carriedOk(["xray", classic]);
+    const mine = await carriedOk(["check", classic]);
     const codes = (mine.findings as { code: string }[]).map((f) => f.code);
     if (!codes.includes("one-key-can-invalidate")) throw new Error(`findings: ${codes}`);
     if (codes.includes("master-key-active") || codes.includes("single-key-controls"))
       throw new Error(`unexpected findings: ${codes}`);
     const mtl = "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V";
-    const real = await carriedOk(["xray", mtl, "--network", "mainnet"]);
+    const real = await carriedOk(["check", mtl, "--network", "mainnet"]);
     if (real.network !== "mainnet" || (real.signers as unknown[]).length < 10)
       throw new Error("the mainnet account was not read");
     return `the 2 of 3 treasury: ${codes.join(", ")}; mainnet ${mtl.slice(0, 8)}... has ${(real.signers as unknown[]).length} signers, total weight ${real.totalWeight}, nothing signed or sent`;

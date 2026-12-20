@@ -182,6 +182,10 @@ export function knownVerifierWasm(address: string): string | undefined {
   return c?.role === "verifier" ? c.wasmHash : undefined;
 }
 
+/** True when the verifier contract is the reviewed Ed25519 verifier, whose key data is an account's own public key. */
+export const isEd25519Verifier = (address: string): boolean =>
+  pinnedContract(address)?.name === "Ed25519 verifier";
+
 /** True when the hash is a reviewed build of the batch contract. Anything else fails closed. */
 export function isKnownBatchWasm(hash: string): boolean {
   return BATCH_WASM_HASHES.includes(normalize(hash));

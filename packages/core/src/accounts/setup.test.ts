@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import { Account, Keypair, type rpc, StrKey, type Transaction } from "@stellar/stellar-sdk";
+import { TESTNET } from "../network.js";
+import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
+import { contractIdFromSalt, DeploymentUnknown } from "./deploy.js";
+import { PINNED_TESTNET_CONTRACTS } from "./registry.js";
+import type { RuleView } from "./rules.js";
+import { EarlierAccountFound, SetupFailed, setupSafeTreasury } from "./setup.js";
+import { ed25519Signer } from "./signers.js";
+
+const pinned = Object.fromEntries(PINNED_TESTNET_CONTRACTS.map((c) => [c.address, c.wasmHash]));
+const alice = ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 5));
+const bob = ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 6));
+const template = {
+  signers: [alice, bob],
+  governanceThreshold: 2,
+  tokens: [{ contract: C.nativeAsset, label: "XLM", limit: 10n }],
+};
+const salt = Buffer.alloc(32, 9);
+
+/** Rule 0 as a fresh deployment of this template leaves it: the signers, a threshold of 2. */
+const freshRule = (over: Partial<RuleView> = {}): RuleView => ({
+  id: 0,
+  name: "Default",
+  scope: { kind: "default" },
+  validUntil: null,
+  signers: [alice, bob],
+  policies: [{ address: C.thresholdPolicy, kind: "threshold", threshold: 2, policyId: 0 }],
+  ...over,
+});
+
+/** A node that takes a deployment but never shows its result, and counts what it was sent. */
+function slowNode(deployer: Keypair) {
+  const sent: Transaction[] = [];
+  const server = {
+    getLatestLedger: async () => ({ sequence: 100 }),
+    getAccount: async () => new Account(deployer.publicKey(), "3"),
+    getFeeStats: async () => ({ sorobanInclusionFee: { p90: "100" } }),
+    prepareTransaction: async (tx: Transaction) => tx,
+    sendTransaction: async (tx: Transaction) => {
+      sent.push(tx);
+      return { status: "PENDING", hash: "feedface" };
+    },
+    getTransaction: async () => ({ status: "NOT_FOUND" }),
+  } as unknown as rpc.Server;
+  return { server, sent };
+}
+
+const params = (deployer: Keypair, over: Record<string, unknown> = {}) => ({
+  template,
+  deployer,
+  salt,
+  readWasmHashes: async () => pinned,
+  approve: async () => {
+    throw new Error("the first rule step was reached");
+  },
+  ...over,
+});
+
+test("a deployment whose result never showed up is continued on, not made twice, when the setup is run again", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const deployer = Keypair.random();
+  const address = contractIdFromSalt(TESTNET.passphrase, deployer.publicKey(), salt);
+  try {
+    const first = slowNode(deployer);
+    const running = setupSafeTreasury(
+      first.server,
+      TESTNET,
+      params(deployer, { readAccount: async () => undefined }),
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    for (let i = 0; i < 200; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      mock.timers.tick(1500);
+    }
+    const lost = await running;
+    assert.ok(lost instanceof DeploymentUnknown);
+    assert.equal(lost.contract, address, "the address is known before the deployment lands");
+    assert.equal(first.sent.length, 1);
+  } finally {
+    mock.timers.reset();
+  }
+
+  // The deployment landed after all. Run again with the same salt: nothing is sent to deploy.
+  const second = slowNode(deployer);
+  const steps: string[] = [];
+  const again = await setupSafeTreasury(
+    second.server,
+    TESTNET,
+    params(deployer, {
+      readAccount: async (a: string) =>
+        a === address ? { wasmHash: C.accountWasmHash, rules: [freshRule()] } : undefined,
+      onStep: (s: { id: string }) => steps.push(s.id),
+    }),
+  ).catch((e: unknown) => e);
+  assert.ok(
+    again instanceof SetupFailed,
+    "it went on to the rule steps, which this node cannot do",
+  );
+  assert.equal(again.account, address);
+  assert.equal(second.sent.length, 0, "no second deployment was sent");
+  assert.deepEqual(steps, ["resume"]);
+});
+
+test("when the first deployment never landed, the repeated setup deploys it again at the same address", async () => {
+  const deployer = Keypair.random();
+  const node = slowNode(deployer);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const running = setupSafeTreasury(
+      node.server,
+      TESTNET,
+      params(deployer, { readAccount: async () => undefined }),
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    for (let i = 0; i < 200; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      mock.timers.tick(1500);
+    }
+    const e = await running;
+    assert.ok(e instanceof DeploymentUnknown);
+    assert.equal(node.sent.length, 1, "nothing was there, so it deployed");
+    assert.equal(e.contract, contractIdFromSalt(TESTNET.passphrase, deployer.publicKey(), salt));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("an account that is past its first step, or is not the one expected, is left alone and named", async () => {
+  const deployer = Keypair.random();
+  const address = contractIdFromSalt(TESTNET.passphrase, deployer.publicKey(), salt);
+  const refuse = async (found: { wasmHash: string; rules: RuleView[] }, why: RegExp) => {
+    const node = slowNode(deployer);
+    await assert.rejects(
+      setupSafeTreasury(node.server, TESTNET, params(deployer, { readAccount: async () => found })),
+      (e: unknown) =>
+        e instanceof EarlierAccountFound && e.account === address && why.test(e.message),
+    );
+    assert.equal(node.sent.length, 0);
+  };
+  const extra: RuleView = { ...freshRule(), id: 1, scope: { kind: "call", contract: address } };
+  await refuse(
+    { wasmHash: C.accountWasmHash, rules: [freshRule(), extra] },
+    /more than the setup rule 0/,
+  );
+  await refuse(
+    { wasmHash: "ab".repeat(32), rules: [freshRule()] },
+    /does not run the account code/,
+  );
+  await refuse(
+    { wasmHash: C.accountWasmHash, rules: [freshRule({ signers: [alice] })] },
+    /different signer set/,
+  );
+  assert.ok(StrKey.isValidContract(address));
+});

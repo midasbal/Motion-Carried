@@ -1,5 +1,6 @@
 import { Asset, StrKey } from "@stellar/stellar-sdk";
 import { describeRecipient } from "../accounts/payout.js";
+import { firstControl } from "../text.js";
 
 /**
  * Payee lists: the strict reading of a CSV file or of command-line entries into payment lines.
@@ -138,28 +139,10 @@ export function formatAmount(units: bigint, decimals = 7): string {
   return frac ? `${whole}.${frac}` : whole;
 }
 
-/**
- * Control characters, characters that reorder how text is drawn, and characters that draw nothing
- * (zero width spaces and joiners, the soft hyphen, the byte order mark): each can disguise an
- * address, a memo or a label.
- */
-const isHidden = (c: number): boolean =>
-  c <= 0x1f ||
-  (c >= 0x7f && c <= 0x9f) ||
-  c === 0xad ||
-  (c >= 0x200b && c <= 0x200f) ||
-  (c >= 0x2028 && c <= 0x202e) ||
-  (c >= 0x2060 && c <= 0x2064) ||
-  (c >= 0x2066 && c <= 0x2069) ||
-  c === 0xfeff;
-
 /** A short description of the first hidden character in the text, or undefined when there is none. */
 export function hiddenCharacter(text: string): string | undefined {
-  for (const ch of text) {
-    const c = ch.codePointAt(0) ?? 0;
-    if (isHidden(c)) return `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
-  }
-  return undefined;
+  const c = firstControl(text);
+  return c === undefined ? undefined : `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
 /** Throws a plain error when text a person will read (a label, a name) holds a hidden or direction-changing character. */

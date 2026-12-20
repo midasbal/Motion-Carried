@@ -3,7 +3,7 @@ import { COMMANDS } from "./commands/registry.js";
 import { GLOBAL_OPTIONS } from "./context.js";
 
 const GROUPS: { title: string; names: string[] }[] = [
-  { title: "Check", names: ["verify", "inspect", "xray", "preflight", "slots", "watch"] },
+  { title: "Check", names: ["verify", "inspect", "check", "preflight", "slots", "watch"] },
   { title: "Rent: keep a treasury alive", names: ["health", "extend", "restore"] },
   {
     title: "Propose and approve",
@@ -71,6 +71,34 @@ export function overview(version: string): string {
     "Signing and submitting work on the test network only; mainnet is read-only.",
   );
   return `${l.join("\n")}\n`;
+}
+
+/**
+ * The longest start of the words that names a group of commands ("key", "treasury create"), with
+ * the commands in it. A name that is itself a command is not a group here.
+ */
+export function groupOf(
+  words: readonly string[],
+): { name: string; members: readonly Command[] } | undefined {
+  for (let n = Math.min(words.length, 2); n > 0; n--) {
+    const name = words.slice(0, n).join(" ");
+    const members = COMMANDS.filter((c) => c.name.startsWith(`${name} `));
+    if (members.length > 0) return { name, members };
+  }
+  return undefined;
+}
+
+/** The commands of a group, one line each, and how to read more. */
+export function groupHelp(group: { name: string; members: readonly Command[] }): string {
+  const width = Math.max(...group.members.map((c) => c.name.length)) + 2;
+  return [
+    `carried ${group.name} has these commands:`,
+    "",
+    ...group.members.map((c) => `  ${c.name.padEnd(width)}${c.summary}`),
+    "",
+    `Run carried help <command> for one of them, for example: carried help ${group.members[0]?.name ?? group.name}`,
+    "",
+  ].join("\n");
 }
 
 export function commandHelp(c: Command): string {

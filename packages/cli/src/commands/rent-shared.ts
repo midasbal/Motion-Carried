@@ -42,7 +42,7 @@ export const RENT_OPTIONS = {
   "payees-dir": {
     type: "string",
     value: "DIR",
-    help: "where local data is kept (its parent holds the treasury list, for treasury names)",
+    help: "where local data is kept: the payee books and the treasury list (for treasury names)",
   },
 } as const;
 

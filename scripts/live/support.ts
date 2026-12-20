@@ -61,7 +61,7 @@ const SET_OF_FILE: Readonly<Record<string, string>> = {
   "safe-treasury": "safe",
   "mixed-signers": "mixed",
   "wallet-signing": "wallet",
-  "xray-fix": "xrayfix",
+  "check-fix": "checkfix",
 };
 export const setNameOfFile = (file: string): string => SET_OF_FILE[file] ?? file;
 

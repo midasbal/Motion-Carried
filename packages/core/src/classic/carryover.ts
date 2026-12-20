@@ -2,8 +2,9 @@
 // own keys and thresholds mean there, and what a person should know cannot carry over. Nothing moves.
 import type { Horizon } from "@stellar/stellar-sdk";
 import type { GovernFinding } from "../govern/types.js";
+import { reachable, signingWeight } from "./authority.js";
+import { type ClassicAccountDetails, checkAccount, classicDetailsFrom } from "./check.js";
 import type { ClassicAccountInfo } from "./threshold.js";
-import { type ClassicAccountDetails, classicDetailsFrom, xrayAccount } from "./xray.js";
 
 export interface ClassicMemberPlan {
   readonly address: string;
@@ -27,6 +28,8 @@ export interface CarryOverReport {
   readonly cannotCarry: readonly {
     readonly item: string;
     readonly count: number;
+    /** True when the count stopped at a page limit, so there may be more. */
+    readonly capped: boolean;
     readonly detail: string;
   }[];
   readonly lines: readonly string[];
@@ -119,10 +122,6 @@ export async function readClassicMemberFacts(
 
 const ED = "ed25519_public_key";
 
-/** Sum of the weights of the signers that can sign an ordinary approval: plain keys only. */
-const signingWeight = (info: ClassicAccountInfo): number =>
-  info.signers.filter((s) => s.type === ED).reduce((n, s) => n + s.weight, 0);
-
 /**
  * What a classic multisig account is as one Delegated signer of a smart treasury, from its own
  * record. The host applies the account's MEDIUM threshold to the signatures given for it (observed
@@ -133,14 +132,14 @@ export function memberPlanFrom(info: ClassicAccountInfo): ClassicMemberPlan {
   const address = info.id;
   const keys = info.signers.filter((s) => s.type === ED && s.weight > 0);
   const notKeys = info.signers.filter((s) => s.type !== ED && s.weight > 0);
-  const total = signingWeight(info);
+  const total = signingWeight(info.signers);
   const applied = info.thresholds.medium;
-  const reachable = total >= applied && total > 0;
+  const meetsThreshold = reachable(total, applied);
   const master = info.signers.find((s) => s.key === address);
   const masterWeight = master?.weight ?? 0;
   const findings: GovernFinding[] = [];
 
-  if (!reachable) {
+  if (!meetsThreshold) {
     findings.push({
       code: "classic-member-unreachable",
       severity: "critical",
@@ -202,7 +201,7 @@ export function memberPlanFrom(info: ClassicAccountInfo): ClassicMemberPlan {
           `  weight ${String(s.weight).padStart(3)}  ${s.key}${s.type === ED ? "" : ` (${s.type}, cannot approve)`}${s.key === address ? "  (the account's own key)" : ""}`,
       ),
     `  thresholds low ${info.thresholds.low}, medium ${info.thresholds.medium}, high ${info.thresholds.high}; the medium threshold (${applied}) applies to this member's approvals.`,
-    reachable
+    meetsThreshold
       ? `  Its keys weigh ${total} together, so ${applied === 0 ? "its threshold needs no weight" : `${smallestCount(keys, applied)} of its keys are needed for one approval`}.`
       : `  Its keys weigh ${total} together: the threshold is out of reach.`,
     `  Whoever changes this account's own signers or thresholds changes this member's power at once, with no approval from the smart treasury.`,
@@ -216,7 +215,7 @@ export function memberPlanFrom(info: ClassicAccountInfo): ClassicMemberPlan {
     masterWeight,
     thresholds: { ...info.thresholds },
     appliedThreshold: applied,
-    reachable,
+    reachable: meetsThreshold,
     lines,
     findings,
   };
@@ -246,14 +245,14 @@ const atLeast = (c: CountedRead): string => (c.capped ? `${c.count} or more` : `
 
 /**
  * The dry-run report: what stays where it is and what a smart treasury does not inherit when this
- * account becomes one of its members. Built on the account as the X-ray reads it. Nothing moves: no
+ * account becomes one of its members. Built on the account as the check reads it. Nothing moves: no
  * balance, no history, no setting.
  */
 export function carryOverFrom(facts: ClassicMemberFacts): CarryOverReport {
   const { info, record } = facts;
   const address = info.id;
   const details: ClassicAccountDetails = classicDetailsFrom(record);
-  const xr = xrayAccount(info, undefined, details);
+  const xr = checkAccount(info, undefined, details);
   const dataEntries = Object.keys(record.data_attr ?? {}).length;
   const balances = record.balances ?? [];
   const trustlines = balances.filter((b) => b.asset_type !== "native");
@@ -274,40 +273,47 @@ export function carryOverFrom(facts: ClassicMemberFacts): CarryOverReport {
     "Its XLM and every asset it holds. Nothing is sent anywhere.",
   ];
 
-  const cannotCarry: { item: string; count: number; detail: string }[] = [
+  const cannotCarry: { item: string; count: number; capped: boolean; detail: string }[] = [
     {
       item: "transaction history",
       count: facts.transactions.count,
+      capped: facts.transactions.capped,
       detail: `${atLeast(facts.transactions)} transaction${facts.transactions.count === 1 ? "" : "s"} in this account's history. The smart treasury is a new account with its own history: its books start at its creation and never include this account's past.`,
     },
     {
       item: "open offers",
       count: facts.offers.count,
+      capped: facts.offers.capped,
       detail: `${atLeast(facts.offers)} open ${plural(facts.offers.count, "offer")} on the exchange. They stay on this account; the smart treasury has no offers.`,
     },
     {
       item: "trustlines",
       count: trustlines.length,
+      capped: false,
       detail: `${trustlines.length} ${plural(trustlines.length, "trustline")}. A smart treasury holds an issued asset through that asset's contract, with its own balance, so a trustline here gives it nothing and its balance is not moved.`,
     },
     {
       item: "data entries",
       count: dataEntries,
+      capped: false,
       detail: `${dataEntries} data ${plural(dataEntries, "entry", "entries")}. They stay on this account (anything that reads them must keep reading this account).`,
     },
     {
       item: "sponsorships",
       count: sponsoring + sponsored + (record.sponsor_id ? 1 : 0),
+      capped: false,
       detail: `${sponsoring} ${plural(sponsoring, "reserve")} this account sponsors for others, ${sponsored} ${plural(sponsored, "reserve")} sponsored for it${record.sponsor_id ? `, and the account itself is sponsored by ${record.sponsor_id}` : ""}. Sponsorships belong to this account and stay with it.`,
     },
     {
       item: "claimable balances",
       count: facts.claimable.count,
-      detail: `${atLeast(facts.claimable)} claimable ${plural(facts.claimable.count, "balance")} this account can claim. Only this account can claim them, so they stay claimable by it.`,
+      capped: facts.claimable.capped,
+      detail: `${atLeast(facts.claimable)} claimable ${plural(facts.claimable.count, "balance")} this account can claim. The claim belongs to this account and stays with it; a balance with other claimants can be claimed by them too.`,
     },
     {
       item: "account flags",
       count: flagNames.length,
+      capped: false,
       detail:
         flagNames.length === 0
           ? "No authorization or clawback flags are set."
@@ -316,6 +322,7 @@ export function carryOverFrom(facts: ClassicMemberFacts): CarryOverReport {
     {
       item: "home domain",
       count: details.homeDomain === "" ? 0 : 1,
+      capped: false,
       detail:
         details.homeDomain === ""
           ? "No home domain is set."
@@ -324,12 +331,14 @@ export function carryOverFrom(facts: ClassicMemberFacts): CarryOverReport {
     {
       item: "sequence-number proposals",
       count: 0,
+      capped: false,
       detail:
         "Classic proposals use this account's sequence numbers and live in the pool, not on the chain, so they are not counted here. They do not carry over: a smart treasury's proposals are separate, and a classic proposal stays a proposal of this account.",
     },
     {
       item: "balances",
       count: held.length,
+      capped: false,
       detail: `${held.length} ${plural(held.length, "balance")} held (XLM and assets). Nothing is moved: the smart treasury starts empty and is funded by an ordinary transfer when its signers decide to.`,
     },
   ];

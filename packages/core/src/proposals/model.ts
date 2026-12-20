@@ -288,17 +288,20 @@ export function verifyProposal(p: Proposal): void {
   }
   if (!PROPOSAL_STATUSES.includes(p.status)) throw new Error(`Unknown status ${String(p.status)}`);
   if (p.chunks.length === 0) throw new Error("A proposal needs at least one chunk");
+  // The name later becomes part of a file name and a message: only the two known names pass.
+  const network = networkByName(p.network);
   p.chunks.forEach((c, i) => {
     if (c.index !== i) throw new Error("Chunks are out of order");
     if (p.kind === "smart") {
       if (!isSmartChunk(c.signable))
         throw new Error("A smart proposal holds smart authorizations only");
       verifySmartProposal(c.signable);
+      if (c.signable.network !== network.name) throw new Error("A chunk is for another network");
       if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
     } else {
       if (!isClassicChunk(c.signable))
         throw new Error("A classic proposal holds transactions only");
-      parseClassicProposal(c.signable, networkByName(p.network).passphrase);
+      parseClassicProposal(c.signable, network.passphrase);
       if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
       refuseLongLife(c.signable, p.createdAt);
     }

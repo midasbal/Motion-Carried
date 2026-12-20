@@ -40,8 +40,6 @@ export const adopt: Command = {
     const treasury = args.options.treasury as string | undefined;
     if (!what) throw new UsageError("Give the transaction: a file, or its base64 text.");
     if (!treasury) throw new UsageError("--treasury is required.");
-    if (ctx.offline)
-      throw new UsageError("Adopting reads the chain; it cannot run with --offline.");
     const text = existsSync(what) ? readFileSync(what, "utf8") : what;
     const account = await loadClassicAccount(ctx.horizon(), treasury);
     let taken: ReturnType<typeof adoptClassicXdr>;

@@ -10,6 +10,7 @@ import {
   totalsOf,
 } from "./compose.js";
 import {
+  assertPlainText,
   formatAmount,
   parseAmount,
   parseAsset,
@@ -248,6 +249,19 @@ test("strict CSV: text after a closing quote, hidden characters, trimmed memos a
   const big = parsePayeeCsv(`${to},1\n`.repeat(10_001), classic);
   assert.equal(big.lines.length, 0);
   assert.match(big.errors[0]?.message ?? "", /At most 10000 lines/);
+});
+
+test("the input check refuses the characters the display filter escapes, the tag block and the fillers included", () => {
+  const to = G();
+  for (const ch of ["\u{e0041}", "\u2800", "\u3164", "\u1160", "\u034f", "\ufe00", "\u200b"]) {
+    assert.throws(
+      () => assertPlainText(`Ana${ch}`, "The name"),
+      /hidden or control/,
+      JSON.stringify(ch),
+    );
+    assert.ok(parsePayeeCsv(`${to},1,XLM,pay${ch}`, classic).errors.length > 0, JSON.stringify(ch));
+  }
+  assertPlainText("Ana, design 👨\u200d👩\u200d👧", "The name");
 });
 
 test("command-line entries continue the numbering of a file, so no two lines share a number", () => {

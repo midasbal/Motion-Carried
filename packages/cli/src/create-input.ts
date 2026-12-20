@@ -1,6 +1,6 @@
 // How `carried treasury create smart` takes its inputs: flags, or a small JSON file with the same
 // fields (flags win), merged into one description before anything is read from the chain.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { containsSecretSeed, PERIOD_DAY_LEDGERS, PERIOD_WEEK_LEDGERS } from "@motion-carried/core";
 import { type Options, type Parsed, UsageError } from "./args.js";
 
@@ -143,6 +143,19 @@ const FILE_KEYS = new Set([
   "no-extend",
   "tokens",
 ]);
+/** The fields only the classic create command's file knows, named in the refusal when one is found here. */
+const CLASSIC_FILE_FIELDS = new Set([
+  "signers",
+  "masterWeight",
+  "low",
+  "medium",
+  "high",
+  "account",
+]);
+
+/** Large enough for any treasury a person writes by hand; the classic reader has the same cap. */
+const MAX_FILE_BYTES = 64 * 1024;
+
 const TOKEN_KEYS = new Set(["token", "label", "limit", "no-limit", "period", "threshold"]);
 
 const list = (v: unknown, what: string): string[] => {
@@ -191,7 +204,7 @@ export function parseCreateFile(content: string): Partial<RawCreate> {
   for (const k of Object.keys(o)) {
     if (!FILE_KEYS.has(k)) {
       throw new UsageError(
-        `The treasury file has an unknown field "${k}". The fields are: ${[...FILE_KEYS].join(", ")}.`,
+        `The treasury file has an unknown field "${k}". The fields are: ${[...FILE_KEYS].join(", ")}.${CLASSIC_FILE_FIELDS.has(k) ? ` "${k}" belongs to the file of carried treasury create classic; this file spells its fields like the flags of this command ("signer", not "signers").` : ""}`,
       );
     }
   }
@@ -283,8 +296,12 @@ export function rawCreateOf(args: Parsed): RawCreate {
   if (path) {
     let content: string;
     try {
+      if (statSync(path).size > MAX_FILE_BYTES) {
+        throw new UsageError(`The treasury file ${path} is too large for a treasury file.`);
+      }
       content = readFileSync(path, "utf8");
-    } catch {
+    } catch (e) {
+      if (e instanceof UsageError) throw e;
       throw new UsageError(`The treasury file ${path} could not be read.`);
     }
     file = parseCreateFile(content);
@@ -304,11 +321,14 @@ export function rawCreateOf(args: Parsed): RawCreate {
         }
       : undefined;
   const fileTokens = file.tokens ?? [];
+  if (flagToken && fileTokens.length > 1) {
+    throw new UsageError(
+      `The file lists ${fileTokens.length} tokens and a token flag (--token, --token-label, --limit, --no-limit or --period) was given as well. A flag cannot tell which of them it means: put the change in the file, or drop the flag.`,
+    );
+  }
+  // A flag token completes the file's single token when the file has exactly one.
   const tokens: readonly RawToken[] = flagToken
-    ? [
-        // A flag token completes the file's single token when the file has exactly one; it replaces a list.
-        fileTokens.length === 1 ? { ...(fileTokens[0] as RawToken), ...flagToken } : flagToken,
-      ]
+    ? [fileTokens.length === 1 ? { ...(fileTokens[0] as RawToken), ...flagToken } : flagToken]
     : fileTokens;
   const key = (o.key as string | undefined) ?? file.key;
   const name = (o.name as string | undefined) ?? file.name;

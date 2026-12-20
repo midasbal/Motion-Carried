@@ -346,10 +346,73 @@ test("built after the open proposals it takes the number above them and kills no
   assert.match(t.err.join(""), /runs before the change/);
 });
 
-test("offline is refused: the checks read the chain and the pool", async () => {
-  const ctx = makeContext({ offline: true }, quiet().io, {}, {});
+/** A pool whose plain list is cut at one page of 50, as the real one is, and whose `listAll` follows every page. */
+function pagedPool(
+  open: readonly Proposal[],
+  more: { invalidated?: readonly Proposal[]; truncated?: boolean } = {},
+): PoolClient {
+  const base = poolOf([...open, ...(more.invalidated ?? [])]) as unknown as Record<string, unknown>;
+  const ids = (xs: readonly Proposal[]): { id: string }[] => xs.map((p) => ({ id: p.id }));
+  return {
+    ...base,
+    list: async (_t: string, o: { status?: unknown }) => ({
+      items: o.status === "open" ? ids(open).slice(0, 50) : ids(more.invalidated ?? []),
+    }),
+    listAll: async (_t: string, o: { status?: unknown }) => ({
+      items: o.status === "open" ? ids(open) : ids(more.invalidated ?? []),
+      truncated: o.status === "open" && more.truncated === true,
+    }),
+  } as unknown as PoolClient;
+}
+
+test("the preview judges every open proposal, not the first fifty, and says when the list was cut", async () => {
+  const many: Proposal[] = [];
+  for (let i = 0; i < 55; i++) many.push(await payoutOn(String(110 + i), []));
+  const run = async (pool: PoolClient): Promise<{ text: string; impact: unknown[] }> => {
+    const t = quiet();
+    await governClassic.run(
+      argsOf([treasury.publicKey()], { "add-signer": [`${stranger}:1`], "dry-run": true }),
+      ctxFor(t, horizonOf(members), pool, true),
+    );
+    return {
+      text: t.err.join(""),
+      impact: (JSON.parse(t.out.join("")) as { impact: unknown[] }).impact,
+    };
+  };
+  const all = await run(pagedPool(many));
+  assert.equal(all.impact.length, 55);
+  assert.doesNotMatch(all.text, /more open proposals than this reads/);
+  const cut = await run(pagedPool(many, { truncated: true }));
+  assert.match(cut.text, /more open proposals than this reads/);
+});
+
+test("a cancelled proposal whose signed copy is still valid is named when the change takes its number", async () => {
+  const cancelled = await payoutOn("100", []);
+  const t = quiet();
+  await governClassic.run(
+    argsOf([treasury.publicKey()], { "add-signer": [`${stranger}:1`], "dry-run": true }),
+    ctxFor(t, horizonOf(members), pagedPool([], { invalidated: [cancelled] }), true),
+  );
+  const text = t.err.join("");
+  assert.match(
+    text,
+    /shares sequence number 101 with .* \(cancelled, its signed copy is still valid\)/,
+  );
+  assert.doesNotMatch(text, /nothing is killed/);
+});
+
+test("a pool that cannot be read stops the change before anything is created, and says why", async () => {
+  const down = {
+    ...(poolOf([]) as unknown as Record<string, unknown>),
+    listAll: async () => {
+      throw new Error("fetch failed");
+    },
+  } as unknown as PoolClient;
   await assert.rejects(
-    governClassic.run(argsOf([treasury.publicKey()], { high: 2 }), ctx),
-    /cannot run with --offline/,
+    governClassic.run(
+      argsOf([treasury.publicKey()], { "add-signer": [`${stranger}:1`], "dry-run": true }),
+      ctxFor(quiet(), horizonOf(members), down),
+    ),
+    /The pool could not be read \(fetch failed\)[\s\S]*Nothing was created/,
   );
 });

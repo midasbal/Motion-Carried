@@ -121,6 +121,16 @@ test("the carry-over report covers every item with counts from the account recor
     /2 reserves this account sponsors for others, 1 reserve sponsored/,
   );
   assert.equal(by["claimable balances"]?.count, 1);
+  assert.doesNotMatch(by["claimable balances"]?.detail ?? "", /Only this account/);
+  assert.match(
+    by["claimable balances"]?.detail ?? "",
+    /other claimants can be claimed by them too/,
+  );
+  // a count that stopped at the page limit says so in the data, not only in the words
+  assert.deepEqual(
+    r.cannotCarry.filter((c) => c.capped).map((c) => c.item),
+    ["transaction history"],
+  );
   assert.equal(by["account flags"]?.count, 2);
   assert.match(by["account flags"]?.detail ?? "", /authorization required, clawback enabled/);
   assert.equal(by["home domain"]?.count, 1);

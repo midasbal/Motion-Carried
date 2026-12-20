@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,4 +36,18 @@ test("the look-alike window is two whole numbers", () => {
   assert.equal(lookalikeWindow(undefined), undefined);
   for (const bad of ["5", "0,4", "a,b", "30,30"])
     assert.throws(() => lookalikeWindow(bad), UsageError);
+});
+
+test("a directory that already exists keeps its mode, and one made for the book is private", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "carried-book-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const treasury = Keypair.random().publicKey();
+  const shared = join(root, "shared");
+  mkdirSync(shared);
+  chmodSync(shared, 0o755);
+  saveBook(shared, loadBook(shared, "testnet", treasury));
+  assert.equal(statSync(shared).mode & 0o777, 0o755, "a folder the person named is not closed");
+  const fresh = join(root, "a", "b");
+  saveBook(fresh, loadBook(fresh, "testnet", treasury));
+  assert.equal(statSync(fresh).mode & 0o777, 0o700);
 });

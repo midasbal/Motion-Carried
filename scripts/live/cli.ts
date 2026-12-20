@@ -466,13 +466,21 @@ await step(
 );
 receiver.close();
 
-await step("`carried watch --once` prints the treasury's events from the Atom feed", async () => {
-  const r = await carried(["watch", smart, ...where, "--once", "--count", "50"]);
-  if (r.code !== 0) throw new Error(r.stderr);
-  for (const need of ["proposal.created", "approval.added", "proposal.ready", "proposal.executed"])
-    if (!r.stdout.includes(need)) throw new Error(`no ${need} in the output`);
-  return `${r.stdout.trim().split("\n").length} events printed`;
-});
+await step(
+  "`carried watch --once` prints the treasury's events from the pool's events route",
+  async () => {
+    const r = await carried(["watch", smart, ...where, "--once", "--count", "50"]);
+    if (r.code !== 0) throw new Error(r.stderr);
+    for (const need of [
+      "proposal.created",
+      "approval.added",
+      "proposal.ready",
+      "proposal.executed",
+    ])
+      if (!r.stdout.includes(need)) throw new Error(`no ${need} in the output`);
+    return `${r.stdout.trim().split("\n").length} events printed`;
+  },
+);
 
 // ------------------------------------------------------------------ what the signer sees
 
@@ -533,11 +541,10 @@ await step(
       groups: [
         [
           Operation.payment({
-            destination: payeeA.publicKey(),
+            // A payment to the treasury itself: the decode names it as a warning.
+            destination: classic,
             asset: Asset.native(),
             amount: "1",
-            // An operation on behalf of another account: the decode names it as a warning.
-            source: Keypair.random().publicKey(),
           }),
         ],
       ],
@@ -596,6 +603,28 @@ await step(
       );
     if (existsSync(out)) throw new Error("a signature was written after a failed check");
     return `the checker's answer was corrupted: exit ${bad.code}, "independent check disagrees", no signature written`;
+  },
+);
+
+await step(
+  "--offline is accepted where nothing needs the network and refused in one sentence where something does, and a group name alone lists its commands",
+  async () => {
+    const payees = ["--payees-dir", scratch.path("offline-payees")];
+    const list = await carried(["treasury", "list", "--offline", ...payees]);
+    if (list.code !== 0 || /Unknown option/.test(list.stderr))
+      throw new Error(`treasury list --offline failed (exit ${list.code}): ${list.stderr}`);
+    const refused = await carried(["propose", "classic", "--offline"]);
+    if (
+      refused.code !== 2 ||
+      !/propose needs the network, and --offline forbids that/.test(refused.stderr)
+    )
+      throw new Error(
+        `propose --offline was not refused (exit ${refused.code}): ${refused.stderr}`,
+      );
+    const group = await carried(["key"]);
+    if (group.code !== 2 || !/key new/.test(group.stderr) || !/key remove/.test(group.stderr))
+      throw new Error(`a group name alone did not list its commands (exit ${group.code})`);
+    return "treasury list --offline: exit 0; propose --offline: exit 2 with one sentence; `carried key`: the five key commands";
   },
 );
 

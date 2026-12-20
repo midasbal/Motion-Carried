@@ -50,8 +50,6 @@ export const preflight: Command = {
       );
     const treasury = o.treasury as string | undefined;
     if (!treasury) throw new UsageError("--treasury is required.");
-    if (ctx.offline)
-      throw new UsageError("A preflight reads the chain; it cannot run with --offline.");
     const lines = readPayees(o, kind);
     // The fee a proposal made now would carry (the network's recent median), counted against the treasury's balance.
     const treasuryFee =

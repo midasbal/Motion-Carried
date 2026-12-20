@@ -604,6 +604,42 @@ function ruleDifferences(arg: ArgRule, live: RuleView): string[] {
   return out;
 }
 
+/**
+ * Why the rule a policy setter call carries differs from the rule the account stores now (the
+ * policy trusts the struct it is handed, so a struct drafted before the rule changed is checked
+ * against a rule that no longer exists). Empty when it matches, and when the call is not one of the
+ * setters this product reads, whether made directly or through the treasury's `execute`.
+ */
+export function setterRuleProblems(
+  call: {
+    readonly contract: string;
+    readonly function: string;
+    readonly args: readonly xdr.ScVal[];
+  },
+  rules: readonly RuleView[],
+): string[] {
+  let setter: { fn: string; args: readonly xdr.ScVal[] } | undefined;
+  if (call.function === "execute") {
+    const [target, fn, inner] = [call.args[0], call.args[1], vecItems(call.args[2])];
+    if (
+      target &&
+      fn?.type === "scvSymbol" &&
+      inner &&
+      isPolicySetter(addr(target), fn.value.toString(), inner)
+    ) {
+      setter = { fn: fn.value.toString(), args: inner };
+    }
+  } else if (isPolicySetter(call.contract, call.function, call.args)) {
+    setter = { fn: call.function, args: call.args };
+  }
+  const given = setter ? setterArgs(setter.fn, setter.args)?.context_rule : undefined;
+  if (!setter || !given) return [];
+  const arg = readArgRule(given);
+  if (arg.id === undefined) return ["the call carries no readable rule"];
+  const live = rules.find((r) => r.id === arg.id);
+  return live ? ruleDifferences(arg, live) : [`the account no longer has rule ${arg.id}`];
+}
+
 /** True when the call is a setter of a policy contract this product knows, with the arguments that setter takes. */
 export const isPolicySetter = (contract: string, fn: string, args: readonly xdr.ScVal[]): boolean =>
   KNOWN_POLICIES[contract] !== undefined && setterArgs(fn, args) !== undefined;

@@ -42,6 +42,10 @@ export const GLOBAL_OPTIONS = {
     help: "a site passkey approvals are also accepted from, for a self-hosted web app (repeatable; also MOTION_CARRIED_PASSKEY_ORIGINS, comma separated). The product's own sites are always accepted",
   },
   json: { type: "boolean", help: "print one JSON object instead of text, for scripts" },
+  offline: {
+    type: "boolean",
+    help: "do not touch the network: commands that read a chain or a pool refuse, verify, inspect, sign, key, payee and treasury list work",
+  },
   help: { type: "boolean", short: "h", help: "show help for this command" },
 } as const;
 

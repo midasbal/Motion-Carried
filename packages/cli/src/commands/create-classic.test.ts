@@ -44,7 +44,8 @@ test("a signer is NAME:WEIGHT or G:WEIGHT, the weight defaults to 1, anything el
     assert.throws(() => parseClassicSigner(`delegated:${k}:1`, dir), /plain keys/);
     assert.throws(() => parseClassicSigner(`ana:x`, dir), /not a signer/);
     // A mistyped address is not mistaken for a key name.
-    assert.throws(() => parseClassicSigner(`${k.slice(0, -1)}A:1`, dir), /not a valid G address/);
+    const mistyped = `${k.slice(0, -1)}${k.endsWith("A") ? "B" : "A"}`;
+    assert.throws(() => parseClassicSigner(`${mistyped}:1`, dir), /not a valid G address/);
   } finally {
     rmSync(join(dir, ".."), { recursive: true, force: true });
   }
@@ -88,7 +89,16 @@ test("flags win over the treasury file, which refuses unknown fields and secrets
     assert.equal(merged.key, "other");
     const bad = join(d, "bad.json");
     writeFileSync(bad, JSON.stringify({ signer: [a] }));
-    assert.throws(() => resolveCreateClassic({ file: bad }, dir), /"signer" is not a field/);
+    assert.throws(
+      () => resolveCreateClassic({ file: bad }, dir),
+      /"signer" is not a field.*belongs to the file of carried treasury create smart/,
+    );
+    const hole = join(d, "hole.json");
+    writeFileSync(hole, JSON.stringify({ signers: [`${a}:1`, null] }));
+    assert.throws(
+      () => resolveCreateClassic({ file: hole }, dir),
+      (e) => e instanceof UsageError && /Each signer in the file is a text/.test(e.message),
+    );
     const seed = join(d, "seed.json");
     writeFileSync(seed, JSON.stringify({ key: Keypair.random().secret() }));
     assert.throws(() => resolveCreateClassic({ file: seed }, dir), /secret key/);
@@ -200,7 +210,7 @@ async function runCreate(
   return treasuryCreateClassic.run(parsed, ctx);
 }
 
-test("create classic: plan, typed confirmation, one signed transaction, then the X-ray", async () => {
+test("create classic: plan, typed confirmation, one signed transaction, then the check", async () => {
   const kp = Keypair.random();
   const s = standIn(kp.publicKey());
   s.setKey(kp.secret());
@@ -235,7 +245,7 @@ test("create classic: plan, typed confirmation, one signed transaction, then the
     assert.match(out, /Remembered on this machine as team/);
     assert.ok(out.includes("f".repeat(64)));
     // The treasury list on this machine now holds it, with its name.
-    const list = readFileSync(join(dir, "treasuries.json"), "utf8");
+    const list = readFileSync(join(dir, "payees", "treasuries.json"), "utf8");
     assert.match(list, /"name": "team"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

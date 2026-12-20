@@ -3,14 +3,19 @@
 // and what each step leaves behind. Pure: it reads nothing and sends nothing. The command line
 // shows this plan, asks for a typed confirmation of it, and only then runs it.
 import type { Keypair } from "@stellar/stellar-sdk";
+import { utf8 } from "../bytes.js";
 import type { ClassicMemberPlan } from "../classic/carryover.js";
+import { DEFAULT_BASE_RESERVE_STROOPS } from "../classic/reserve.js";
+import { classicSpendable, type SpendableRecord } from "../classic/spendable.js";
 import { approxTime } from "../format.js";
 import type { GovernFinding } from "../govern/types.js";
 import { planToken } from "../plan-token.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { signDelegated, signDelegatedAsClassic, signEd25519 } from "./approvals.js";
+import { sha256 } from "./digest.js";
 import { formatUnits } from "./headroom.js";
 import { MAX_RULE_NAME_BYTES } from "./linter.js";
+import { addressesBehind, peopleBehind, peopleText } from "./one-person.js";
 import type { SmartProposal } from "./proposal.js";
 import type { Approver, SetupParams, SetupResult } from "./setup.js";
 import { ed25519Signer, type SignerRef, signerId } from "./signers.js";
@@ -176,6 +181,39 @@ export function decideMode(
   };
 }
 
+/** The G addresses that can approve for a signer: a classic member's keys, or the key or account itself. */
+function slotAddresses(s: PlanSigner): string[] {
+  if (!s.classic) return addressesBehind(s.ref);
+  const keys = s.classic.signers.filter((k) => k.weight > 0).map((k) => k.key);
+  return s.classic.masterWeight > 0 ? [...keys, s.classic.address] : keys;
+}
+
+/**
+ * Slots that one person holds. Where one person could meet a threshold that names several approvals
+ * the plan is refused; where they only make a threshold easier than it reads, it is a warning.
+ */
+function sharedSlotProblems(
+  input: CreateInput,
+  thresholds: readonly number[],
+): { refusals: string[]; findings: GovernFinding[] } {
+  const slots = input.signers.map((s) => ({ label: s.label, addresses: slotAddresses(s) }));
+  const refusals: string[] = [];
+  const findings: GovernFinding[] = [];
+  for (const t of [...new Set(thresholds)].sort((a, b) => b - a)) {
+    const check = peopleBehind(slots, t);
+    if (check.shared.length === 0 || check.fewestPeople >= t) continue;
+    if (check.alone) refusals.push(peopleText(check, t));
+    else {
+      findings.push({
+        code: "signers-share-address",
+        severity: "warning",
+        message: peopleText(check, t),
+      });
+    }
+  }
+  return { refusals, findings };
+}
+
 // ------------------------------------------------------------------------------------ the plan
 
 const periodText = (ledgers: number): string => {
@@ -283,6 +321,12 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
   };
   const lint = checkTemplate(template);
   const rules = templateRules(template, THIS_ACCOUNT);
+  const people = sharedSlotProblems(input, [
+    governanceThreshold,
+    payoutThreshold,
+    ...input.tokens.flatMap((t) => (t.threshold === undefined ? [] : [t.threshold])),
+  ]);
+  if (people.refusals.length > 0) throw new CreateRefused(people.refusals);
   const decision = decideMode(
     input.signers,
     governanceThreshold,
@@ -297,6 +341,7 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
   for (const s of input.signers) {
     if (s.classic) findings.push(...s.classic.findings);
   }
+  findings.push(...people.findings);
   if (decision.mode === "handover") {
     findings.push({
       code: "handover",
@@ -564,25 +609,16 @@ export function estimateCreateCost(
   return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n) };
 }
 
-/** What the account can spend: its balance minus the reserve it must keep and what its offers promised. */
-export function spendableStroops(account: {
-  readonly balances: readonly {
-    readonly asset_type: string;
-    readonly balance: string;
-    readonly selling_liabilities?: string;
-  }[];
-  readonly subentry_count: number;
-  readonly num_sponsoring?: number;
-  readonly num_sponsored?: number;
-}): bigint {
-  const native = account.balances.find((b) => b.asset_type === "native");
-  if (!native) return 0n;
-  const stroops = (text: string): bigint => BigInt(text.replace(".", ""));
-  const reserve =
-    BigInt(
-      2 + account.subentry_count + (account.num_sponsoring ?? 0) - (account.num_sponsored ?? 0),
-    ) * 5_000_000n;
-  return stroops(native.balance) - reserve - stroops(native.selling_liabilities ?? "0.0000000");
+/**
+ * What the account can spend: its balance minus the reserve it must keep (the network's base
+ * reserve, read by the caller, per entry) and what its offers promised. Never below zero.
+ */
+export function spendableStroops(
+  account: SpendableRecord,
+  baseReserve: bigint = DEFAULT_BASE_RESERVE_STROOPS,
+): bigint {
+  const spendable = classicSpendable(account, baseReserve);
+  return spendable < 0n ? 0n : spendable;
 }
 
 /** A sentence when the paying account cannot cover the plan, else undefined. */
@@ -676,6 +712,15 @@ export function createApprover(plan: CreatePlan, keys: ReadonlyMap<string, Keypa
 }
 
 /**
+ * The salt that decides this treasury's address: a hash of the whole plan text (with the paying
+ * account in it). Running the same plan from the same key again, after a deployment whose result
+ * was never seen, so finds the account the first run made instead of making a second one; changing
+ * anything in the plan (the name included) is a new treasury.
+ */
+export const deploySalt = (plan: Omit<CreatePlan, "token">): Uint8Array =>
+  sha256(utf8(`motion-carried treasury\n${planBody(plan)}`));
+
+/**
  * The parameters `setupSafeTreasury` takes for this plan. Full mode: rule 0 is held by the
  * governance signers and the setup runs to the end. Handover: rule 0 is held by the deployer's
  * key alone (threshold 1), the team's rules are added, and the setup stops there.
@@ -703,6 +748,7 @@ export function createSetupParams(
   const shared = {
     template,
     deployer: run.deployer,
+    salt: deploySalt(plan),
     ...(run.onStep ? { onStep: run.onStep } : {}),
     ...(run.onDeployed ? { onDeployed: run.onDeployed } : {}),
   };
@@ -733,7 +779,7 @@ export function handoverInstructions(
     "  The team's governance signers finish it with one governance proposal under their own rule:",
     `    carried govern remove-rule ${account} --rule 0 --key NAME`,
     `  (the governance rule is rule ${result.governanceRuleId}; if it cannot authorize the removal, the removal fails and rule 0 stays: nothing locks.)`,
-    `  After it runs, check the result with: carried xray ${account}`,
+    `  After it runs, check the result with: carried check ${account}`,
     "  Until then carried treasury list marks this treasury NOT SAFE TO FUND.",
   ];
 }

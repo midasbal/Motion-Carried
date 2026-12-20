@@ -310,3 +310,14 @@ test("a failed independent check never reaches a signature, and a required one t
   refuseOnIndependent(absent, false);
   assert.throws(() => refuseOnIndependent(absent, true), /--require-independent/);
 });
+
+test("a checker that never answers becomes a failed check within the time given", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "carried-checker-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hung = join(dir, "hung-checker");
+  writeFileSync(hung, "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(hung, 0o700);
+  const started = Date.now();
+  await assert.rejects(askChecker(hung, ["version"], 0.3), /did not answer within 0.3 seconds/);
+  assert.ok(Date.now() - started < 5000);
+});

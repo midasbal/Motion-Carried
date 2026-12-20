@@ -8,19 +8,11 @@ import {
   webhookMessage,
   webhookUrlDigest,
 } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
-import { emit } from "./shared.js";
-
-const treasuryArg = (v: string | undefined): string => {
-  if (!v || !(StrKey.isValidContract(v) || StrKey.isValidEd25519PublicKey(v))) {
-    throw new UsageError("Give the treasury address (a C or G address).");
-  }
-  return v;
-};
+import { emit, treasuryAddress } from "./shared.js";
 
 export const webhookAdd: Command = {
   name: "webhook add",
@@ -50,7 +42,7 @@ export const webhookAdd: Command = {
   },
   examples: ["carried webhook add CABC... --format discord --key alice"],
   async run(args, ctx) {
-    const treasury = treasuryArg(args.positionals[0]);
+    const treasury = treasuryAddress(args.positionals[0]);
     const format = args.options.format as string | undefined;
     if (!format || !(WEBHOOK_FORMATS as readonly string[]).includes(format)) {
       throw new UsageError(`--format is one of ${WEBHOOK_FORMATS.join(", ")}.`);
@@ -129,7 +121,7 @@ export const webhookList: Command = {
   options: {},
   examples: ["carried webhook list CABC..."],
   async run(args, ctx) {
-    const treasury = treasuryArg(args.positionals[0]);
+    const treasury = treasuryAddress(args.positionals[0]);
     const { items } = await ctx.client(false).listWebhooks(treasury);
     const lines = items.map(
       (w) =>
@@ -153,7 +145,7 @@ export const webhookRemove: Command = {
   options: { ...KEY_OPTIONS, ...CONFIRM_OPTIONS },
   examples: ["carried webhook remove CABC... 3fa9...  --key alice"],
   async run(args, ctx) {
-    const treasury = treasuryArg(args.positionals[0]);
+    const treasury = treasuryAddress(args.positionals[0]);
     const id = args.positionals[1];
     if (!id || !/^[0-9a-f]{32}$/.test(id))
       throw new UsageError("Give the webhook id (32 hex characters) from carried webhook list.");

@@ -20,7 +20,12 @@ export async function loadProposal(
       `"${what}" is neither a file that exists nor a proposal id (64 hex characters).`,
     );
   }
-  const view = await ctx.client(!ctx.offline).fetch(what);
+  if (ctx.offline) {
+    throw new UsageError(
+      "A proposal id is read from a pool, and --offline forbids the network: give a proposal file (carried export) instead.",
+    );
+  }
+  const view = await ctx.client(true).fetch(what);
   for (const u of view.unverified ?? []) ctx.io.err(`NOTE  chunk ${u.chunk + 1}: ${u.reason}\n`);
   const numbered =
     view.number === undefined
