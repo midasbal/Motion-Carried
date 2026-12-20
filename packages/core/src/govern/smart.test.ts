@@ -495,6 +495,7 @@ async function openPayout(
   approvedBy: number[],
   label: string,
   ruleId = 2,
+  amount = 5,
 ): Promise<Proposal> {
   const kp = new Map(who.map((n) => [n, keyOf(n)]));
   let p = openProposal(
@@ -503,7 +504,7 @@ async function openPayout(
       network: "testnet",
       creator: PAYEE,
       createdAt: NOW,
-      chunks: [chunkOf(payoutCall(5), ruleId, 200 + who.length * 7 + label.length)],
+      chunks: [chunkOf(payoutCall(amount), ruleId, 200 + who.length * 7 + label.length)],
       label,
     }),
     NOW,
@@ -566,6 +567,59 @@ test("a proposal on a rule that has ended is held, and renewing the rule release
     proposals: [open],
   });
   assert.equal(live.impact.items[0]?.effect, "unaffected");
+});
+
+const XLM = { symbol: "XLM", decimals: 7 };
+/** A payout rule with a spending limit of `limit` XLM, and the room the policy reports for it. */
+const limitedState = (limit: bigint, spent: bigint): SmartState =>
+  state([gov(), { ...pay(), policies: [thr(2), lim(limit * 10_000_000n)] }], {
+    units: { [TOKEN]: XLM },
+    headroom: {
+      2: {
+        limit: limit * 10_000_000n,
+        periodLedgers: 17_280,
+        spent: spent * 10_000_000n,
+        remaining: (limit - spent) * 10_000_000n,
+        ledger: LEDGER,
+        releases: [],
+        source: "policy-history",
+      },
+    },
+  });
+
+test("a changed spending limit is applied before the open payouts are judged against it", async () => {
+  const open = await openPayout([1, 2, 3], [1, 2], "80 XLM payout", 2, 80);
+  const change = (now: SmartState, limit: bigint) =>
+    planSmartGovernance(
+      {
+        account: ACCOUNT,
+        state: now,
+        ops: [{ kind: "set-limit", ruleId: 2, limit: limit * 10_000_000n }],
+        proposals: [open],
+      },
+      label,
+    );
+  // 80 fits a limit of 100 and no longer fits one of 50.
+  const lowered = change(limitedState(100n, 0n), 50n);
+  assert.equal(lowered.impact.items[0]?.effect, "held", lowered.impact.items[0]?.detail);
+  assert.match(lowered.impact.items[0]?.detail ?? "", /whole limit of 50 XLM/);
+  const raised = change(limitedState(100n, 0n), 200n);
+  assert.equal(raised.impact.items[0]?.effect, "unaffected");
+  // Spending already counted in the period stays counted: 60 spent of 100 holds 80 now, a limit of 200 frees it.
+  const freed = change(limitedState(100n, 60n), 200n);
+  assert.equal(freed.impact.items[0]?.effect, "released", freed.impact.items[0]?.detail);
+  // The preview says which limit it applied.
+  const text = impactLines(lowered).join("\n");
+  assert.match(
+    text,
+    /rule 2 .*as it would be after this change: 50 XLM per 17280 ledgers \(now 100 XLM\)/,
+  );
+  // Without the room the policy reports, the open payouts are not judged against the new limit, and it says so.
+  const blind = change(state([gov(), pay()]), 50n);
+  assert.match(
+    impactLines(blind).join("\n"),
+    /not read, so open payouts are not judged against the new limit/,
+  );
 });
 
 test("proposals that are not read are said not to be checked, never reported as unaffected", () => {

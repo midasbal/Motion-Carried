@@ -158,7 +158,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     if (built.expiry.value <= t + 60 || built.expiry.value > t + FIXED.maxClassicLifetimeSeconds) {
       return fail(
         "invalid_proposal",
-        "A classic proposal must expire between a minute and 60 days from now.",
+        `A classic proposal must expire between a minute and ${FIXED.maxClassicLifetimeSeconds / 86400} days from now.`,
       );
     }
   }

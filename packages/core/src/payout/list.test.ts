@@ -225,7 +225,7 @@ test("a smart payout moves one token: a mixed list is refused with the way out, 
   assert.equal(smartPayoutOf(custom.lines, "Test SDF Network ; September 2015", 2).token, token);
 });
 
-test("X15: strict CSV: text after a closing quote, hidden characters, trimmed memos and the size cap", () => {
+test("strict CSV: text after a closing quote, hidden characters, trimmed memos and the size cap", () => {
   assert.throws(() => splitCsvLine('"abc"def,1'), /after a closing quote/);
   assert.deepEqual(splitCsvLine('"a,b",1'), ["a,b", "1"]);
   const to = G();
@@ -250,7 +250,7 @@ test("X15: strict CSV: text after a closing quote, hidden characters, trimmed me
   assert.match(big.errors[0]?.message ?? "", /At most 10000 lines/);
 });
 
-test("X12: command-line entries continue the numbering of a file, so no two lines share a number", () => {
+test("command-line entries continue the numbering of a file, so no two lines share a number", () => {
   const a = G();
   const b = G();
   const file = parsePayeeCsv(`# comment\n\n${a},1\n`, classic);

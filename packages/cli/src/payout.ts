@@ -28,6 +28,7 @@ import {
   parsePayeeArgs,
   parsePayeeCsv,
   proposalPayments,
+  readBaseReserve,
   readSmartState,
   renderPreflight,
   type SlotChunk,
@@ -420,6 +421,7 @@ export async function preflightPayout(
     }
   }
   const window = lookalikeWindow(p.lookalike);
+  const baseReserve = p.kind === "classic" ? await readBaseReserve(ctx.horizon()) : undefined;
   const report = evaluatePreflight(
     {
       kind: p.kind,
@@ -433,6 +435,7 @@ export async function preflightPayout(
       ...(window ? { lookalike: window } : {}),
       ...(p.label ? { label: p.label } : {}),
       ...(p.treasuryFee !== undefined ? { treasuryFee: p.treasuryFee } : {}),
+      ...(baseReserve !== undefined ? { baseReserve } : {}),
       ...(smart ? { smart } : {}),
     },
     facts,
@@ -509,15 +512,22 @@ export async function openSlots(
   treasury: string,
   /** Also read the proposals that were cancelled (invalidated) but whose signed transactions are still valid: they hold their numbers until they expire. */
   opts: { readonly withClosed?: boolean } = {},
-): Promise<{ readonly chunks: SlotChunk[]; readonly accountSequence: bigint }> {
+): Promise<{
+  readonly chunks: SlotChunk[];
+  readonly accountSequence: bigint;
+  /** True when the treasury has more proposals than are read; the chunks are the first ones only. */
+  readonly truncated: boolean;
+}> {
   const account = await loadClassicAccount(ctx.horizon(), treasury);
   const accountSequence = BigInt(account.sequence);
   const chunks: SlotChunk[] = [];
+  let truncated = false;
   const read = async (
     status: "open" | readonly ProposalStatus[],
     closed: boolean,
   ): Promise<void> => {
-    const list = await ctx.client(false).list(treasury, { status, limit: 50 });
+    const list = await ctx.client(false).listAll(treasury, { status });
+    truncated ||= list.truncated;
     for (const item of list.items) {
       const view = await ctx.client(false).get(item.id);
       if (view.unchanged) continue;
@@ -540,7 +550,7 @@ export async function openSlots(
   };
   await read("open", false);
   if (opts.withClosed) await read(["invalidated"], true);
-  return { chunks, accountSequence };
+  return { chunks, accountSequence, truncated };
 }
 
 /**

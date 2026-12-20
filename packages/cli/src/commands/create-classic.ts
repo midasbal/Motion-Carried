@@ -6,9 +6,10 @@ import {
   type ClassicCreatePlan,
   ClassicCreateRefused,
   chooseMarketFee,
+  classicCreateToken,
   containsSecretSeed,
-  DEFAULT_BASE_RESERVE_STROOPS,
   planClassicCreate,
+  readBaseReserve,
   readClassicCreateCurrent,
   renderXray,
   xrayClassicAccount,
@@ -191,9 +192,6 @@ export function resolveCreateClassic(
   };
 }
 
-/** What a person must type, or name with --expect: the last 8 characters of the account. */
-export const createToken = (account: string): string => account.slice(-8);
-
 /** Refuse --yes and --expect when the plan carries a critical finding: the id is typed on a terminal. */
 export function criticalGate(
   plan: Pick<ClassicCreatePlan, "findings">,
@@ -202,7 +200,7 @@ export function criticalGate(
   const critical = plan.findings.filter((f) => f.severity === "critical");
   if (critical.length > 0 && (opts.yes || opts.expect !== undefined)) {
     throw new UsageError(
-      `--yes and --expect are not accepted: the plan carries ${critical.length === 1 ? "a critical finding" : `${critical.length} critical findings`} (${critical.map((f) => f.code).join(", ")}). Read it above and run this on a terminal, typing the end of the account's address.`,
+      `--yes and --expect are not accepted: the plan carries ${critical.length === 1 ? "a critical finding" : `${critical.length} critical findings`} (${critical.map((f) => f.code).join(", ")}). Read it above and run this on a terminal, typing the confirmation code.`,
     );
   }
 }
@@ -233,17 +231,6 @@ function submitError(e: unknown): Error {
   );
 }
 
-async function baseReserve(ctx: Ctx): Promise<bigint> {
-  try {
-    const page = await ctx.horizon().ledgers().order("desc").limit(1).call();
-    const r = (page.records[0] as { base_reserve_in_stroops?: number } | undefined)
-      ?.base_reserve_in_stroops;
-    return typeof r === "number" && r > 0 ? BigInt(r) : DEFAULT_BASE_RESERVE_STROOPS;
-  } catch {
-    return DEFAULT_BASE_RESERVE_STROOPS;
-  }
-}
-
 async function missingAccounts(ctx: Ctx, keys: readonly string[]): Promise<string[]> {
   const out: string[] = [];
   for (const k of keys) {
@@ -263,7 +250,7 @@ export const treasuryCreateClassic: Command = {
   usage:
     "carried treasury create classic --key NAME --signer NAME:WEIGHT|G...:WEIGHT ... [--medium N] [--high N] [--low N] [--master-weight N]",
   description:
-    "The account is the one the key NAME holds: it must already exist, hold some XLM and have that one key as its only signer. The command adds the signers you name and sets the account's own weight and the three thresholds, in ONE transaction signed now by that key, and shows the plan first. It refuses, before anything is sent, a plan whose thresholds the signers cannot reach (nobody could then sign a payment or change the signers), weights outside 1 to 255, a repeated signer, an account that is already a multisig, and an account that cannot pay the reserve (each signer holds 0.5 XLM). Defaults: the account's own key keeps weight 0 (it stops signing; --master-weight keeps it as a signer), medium and high are a strict majority of the total weight, and low is the same as medium, because a low-threshold signer can use up the account's next sequence number and so cancel any prepared transaction (give --low 1 to allow that on purpose). The plan names what losing one key would do; a plan where losing one key makes the signers impossible to change carries a CRITICAL finding, and then --yes and --expect are refused and the end of the account's address is typed on a terminal. Signers are written NAME:WEIGHT (a key in the keystore) or G...:WEIGHT (someone else's public key); the weight is 1 when left out. --file treasury.json holds the same fields (key, signers, masterWeight, low, medium, high, name); flags win. --dry-run prints the plan and stops. Afterwards it prints the account's X-ray and remembers the treasury on this machine. Nothing moves except the fee and the signer reserve; the account's balances, history and settings stay as they are. Testnet only: mainnet is refused at the signing call.",
+    "The account is the one the key NAME holds: it must already exist, hold some XLM and have that one key as its only signer. The command adds the signers you name and sets the account's own weight and the three thresholds, in ONE transaction signed now by that key, and shows the plan first. It refuses, before anything is sent, a plan whose thresholds the signers cannot reach (nobody could then sign a payment or change the signers), weights outside 1 to 255, a repeated signer, an account that is already a multisig, and an account that cannot pay the reserve (each signer holds 0.5 XLM). Defaults: the account's own key keeps weight 0 (it stops signing; --master-weight keeps it as a signer), medium and high are a strict majority of the total weight, and low is the same as medium, because a low-threshold signer can use up the account's next sequence number and so cancel any prepared transaction (give --low 1 to allow that on purpose). The plan names what losing one key would do; a plan where losing one key makes the signers impossible to change carries a CRITICAL finding, and then --yes and --expect are refused and the confirmation code is typed on a terminal. The plan prints a confirmation code, a hash of the whole transaction (account, sequence number, fee, how long it stays valid and every operation): a person types it, a script names it with --expect, and a code shown for one plan confirms no other. --dry-run prints it too; pin the fee with --fee so it does not move between the dry run and the real one. Signers are written NAME:WEIGHT (a key in the keystore) or G...:WEIGHT (someone else's public key); the weight is 1 when left out. --file treasury.json holds the same fields (key, signers, masterWeight, low, medium, high, name); flags win. --dry-run prints the plan and stops. Afterwards it prints the account's X-ray and remembers the treasury on this machine. Nothing moves except the fee and the signer reserve; the account's balances, history and settings stay as they are. Testnet only: mainnet is refused at the signing call.",
   positionals: [],
   options: {
     signer: {
@@ -388,7 +375,7 @@ export const treasuryCreateClassic: Command = {
     let plan: ClassicCreatePlan;
     try {
       plan = planClassicCreate(input, current, {
-        baseReserveStroops: await baseReserve(ctx),
+        baseReserveStroops: await readBaseReserve(ctx.horizon()),
         baseFee: fee.baseFee,
       });
     } catch (e) {
@@ -407,10 +394,17 @@ export const treasuryCreateClassic: Command = {
           ]
         : []),
     ];
-    ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, notes)}`);
+    const token = classicCreateToken(plan, {
+      sequence: current.info.sequence,
+      baseFee: fee.baseFee,
+    });
+    ctx.io.err(
+      `${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, notes)}\nConfirmation code ${token}: it is a hash of this exact transaction (account, sequence number, fee, validity and every operation), so it confirms this plan and no other. Pin the fee with --fee to keep it from changing between a dry run and the real one.\n`,
+    );
     if (dryRun) {
       emit(ctx, "Dry run: nothing was signed or sent.", {
         dryRun: true,
+        token,
         account,
         network: ctx.network.name,
         signers: plan.signers,
@@ -421,7 +415,6 @@ export const treasuryCreateClassic: Command = {
       return 0;
     }
     criticalGate(plan, o);
-    const token = createToken(account);
     await confirmAction(
       {
         verb: "create",
@@ -442,7 +435,10 @@ export const treasuryCreateClassic: Command = {
     const fresh = await readClassicCreateCurrent(ctx.horizon(), account);
     const shape = (c: typeof current): string =>
       JSON.stringify([c.info.signers, c.info.thresholds, c.balanceStroops > 0n]);
-    if (shape(fresh) !== shape(current)) {
+    if (
+      shape(fresh) !== shape(current) ||
+      classicCreateToken(plan, { sequence: fresh.info.sequence, baseFee: fee.baseFee }) !== token
+    ) {
       throw new UsageError(
         "The account changed while the plan was on the screen. Nothing was sent: run the command again.",
       );

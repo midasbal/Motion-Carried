@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Address, Keypair, nativeToScVal, type rpc, StrKey, xdr } from "@stellar/stellar-sdk";
+import { proposalFromFixture } from "../fixtures.js";
 import { TESTNET } from "../network.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { deploySmartAccount, reliedOn, thresholdParams } from "./deploy.js";
+import { prepareExecution } from "./execute.js";
 import {
   contractsToCheck,
   detectBatchContracts,
@@ -298,4 +300,38 @@ test("the contracts the decode needs hashes for are the pinned ones and everythi
   ]) {
     assert.ok(list.includes(a), a);
   }
+});
+
+test("a check that enforces a pin reads the code as it is now, never from the ten minute memory", async () => {
+  const { proposal } = proposalFromFixture("smart-ed25519.json");
+  const code: Record<string, string> = { ...pinned, [proposal.account]: proposal.wasmHash };
+  const n = node(code);
+  const server = Object.assign(n.server, {
+    getLatestLedger: async () => ({ sequence: proposal.expiryLedger - 100 }),
+  });
+  // A decode reads the policy and remembers its code ...
+  await readWasmHashes(server, [C.thresholdPolicy]);
+  // ... and then the policy is swapped behind its address.
+  code[C.thresholdPolicy] = "ee".repeat(32);
+  assert.equal(
+    (await readWasmHashes(server, [C.thresholdPolicy]))[C.thresholdPolicy],
+    pinned[C.thresholdPolicy],
+    "the memory still answers with the old code",
+  );
+  const options = {
+    payer: Keypair.random().publicKey(),
+    readRulePolicies: async () => [C.thresholdPolicy],
+  };
+  await assert.rejects(
+    prepareExecution(server, proposal, [], options),
+    (e: unknown) => e instanceof PinnedContractRefused && /policy .* now runs code/.test(e.message),
+  );
+  await assert.rejects(
+    deploySmartAccount(server, TESTNET, Keypair.random(), {
+      wasmHash: C.accountWasmHash,
+      signers: [ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 5))],
+      policies: [{ policy: C.thresholdPolicy, params: thresholdParams(1) }],
+    }),
+    PinnedContractRefused,
+  );
 });

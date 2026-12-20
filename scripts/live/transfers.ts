@@ -115,7 +115,6 @@ async function smartScenario(
         account,
         ruleIds: proposal.ruleIds,
         signaturePayload: v.payload,
-        scheme: "preimage-v1",
         sourceAccount: funder.publicKey(),
       });
       if (!check.matches)

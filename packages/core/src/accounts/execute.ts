@@ -65,6 +65,13 @@ const MAX_INSTRUCTIONS = 100_000_000;
 const MAX_READ_BYTES = 200_000;
 const MAX_WRITE_BYTES = 132_096;
 
+/**
+ * Ledgers an authorization must still have left when a transaction is prepared. The transaction is
+ * valid for 120 seconds (24 ledgers at five seconds), and an authorization that lapses before it is
+ * applied fails on the network after the fee is spent.
+ */
+export const EXPIRY_MARGIN_LEDGERS = 30;
+
 /** What the enforcing simulation measured. Events are the contract events that count toward the per-transaction cap. */
 export interface ExecutionCost {
   readonly instructions: number;
@@ -186,7 +193,7 @@ async function checkPinnedCode(
   options: PrepareOptions,
 ): Promise<void> {
   const network = networkByName(proposal.network);
-  const read = options.readWasmHashes ?? chainReader(server);
+  const read = options.readWasmHashes ?? chainReader(server, { fresh: true });
   const policies = await (options.readRulePolicies?.(proposal.ruleIds) ??
     policiesOfRules(
       server,
@@ -246,6 +253,13 @@ export async function prepareExecution(
     throw new ExecutionRefused(
       "The proposal has expired.",
       `expiry ledger ${proposal.expiryLedger}, current ${latest}`,
+    );
+  }
+  const left = proposal.expiryLedger - latest;
+  if (left < EXPIRY_MARGIN_LEDGERS) {
+    throw new ExecutionRefused(
+      `The approvals expire in ${left} ledger${left === 1 ? "" : "s"} (about ${left * 5} seconds), too soon to send safely: a transaction that is applied after they lapse fails and still costs its fee. Draft the proposal again.`,
+      `expiry ledger ${proposal.expiryLedger}, current ${latest}, margin ${EXPIRY_MARGIN_LEDGERS}`,
     );
   }
   await checkPinnedCode(server, proposal, verified.contexts, approvals, options);

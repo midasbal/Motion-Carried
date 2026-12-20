@@ -4,7 +4,6 @@ import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar
 import { canonicalJson } from "../proposals/canonical.js";
 import { createClassicProposal } from "../proposals/create.js";
 import { verifyProposal } from "../proposals/model.js";
-import { classifyClassicSubmitError } from "../proposals/run.js";
 import { describeClassic } from "./decode.js";
 import {
   chooseInnerFee,
@@ -51,7 +50,7 @@ function built(
   return b.build().toXDR();
 }
 
-test("L2: a bump to a number far above the account is critical, a small one a warning", () => {
+test("a bump to a number far above the account is critical, a small one a warning", () => {
   const decode = (bumpTo: string) =>
     describeClassic(
       buildClassicProposal({
@@ -71,7 +70,7 @@ test("L2: a bump to a number far above the account is critical, a small one a wa
   assert.match(huge?.message ?? "", /unable to send anything again/);
 });
 
-test("L13: account flags are named, not a number", () => {
+test("account flags are named, not a number", () => {
   const d = describeClassic(
     buildClassicProposal({
       account: treasury.publicKey(),
@@ -86,7 +85,7 @@ test("L13: account flags are named, not a number", () => {
   assert.doesNotMatch(text, /set 9/);
 });
 
-test("L10: ledger bounds, a minimum sequence and extra signers are refused, plain time bounds are not", () => {
+test("ledger bounds, a minimum sequence and extra signers are refused, plain time bounds are not", () => {
   const proposal = (over: Record<string, unknown>) =>
     adoptClassicXdr(built([pay()], over), info, PASS, NOW);
   assert.doesNotThrow(() => proposal({}));
@@ -118,7 +117,7 @@ test("L10: ledger bounds, a minimum sequence and extra signers are refused, plai
   );
 });
 
-test("L11: adopting a transaction caps how far away its expiry may be", () => {
+test("adopting a transaction caps how far away its expiry may be", () => {
   const thirtyOneDays = NOW + 31 * 24 * 3600;
   assert.throws(
     () => adoptClassicXdr(built([pay()], {}, thirtyOneDays), info, PASS, NOW),
@@ -129,7 +128,7 @@ test("L11: adopting a transaction caps how far away its expiry may be", () => {
   );
 });
 
-test("L3: the proposal's fee is the network's median with a low cap, the market fee is 1.5 times the 90th percentile, and an explicit fee wins", async () => {
+test("the proposal's fee is the network's median with a low cap, the market fee is 1.5 times the 90th percentile, and an explicit fee wins", async () => {
   const stats = (p50: string, p90 = "100") =>
     ({ feeStats: async () => ({ fee_charged: { p50, p90 } }) }) as never;
   assert.equal((await chooseInnerFee(stats("100"))).baseFee, "100");
@@ -166,30 +165,17 @@ test("L3: the proposal's fee is the network's median with a low cap, the market 
   assert.throws(() => parseBaseFee("2000000"), /between 100/);
 });
 
-test("L3: the fee line says the likely cost and who pays, and never a maximum", () => {
+test("the fee line says what the transaction carries, who pays it by default and when the treasury pays", () => {
   const text = describeFee(200n, 1);
   assert.match(text, /about 0\.00002 XLM/);
   assert.match(text, /200 stroops per operation, 1 operation\)/);
-  assert.match(text, /treasury pays nothing/);
+  assert.match(text, /By default carried execute wraps it/);
+  assert.match(text, /treasury then pays the fee it carries/);
+  assert.doesNotMatch(text, /treasury pays nothing/);
   assert.match(text, /fee-bump/);
   assert.doesNotMatch(text, /at most|maximum|1000000|1,000,000/i);
   assert.equal(stroopsAsXlm(10_000_000n), "1");
   assert.equal(stroopsAsXlm(123n), "0.0000123");
-});
-
-test("L4: a transaction that landed and failed is told apart from one the network refused, and from no answer", () => {
-  const rejected = (code: string) => ({
-    response: { data: { extras: { result_codes: { transaction: code } } } },
-  });
-  assert.equal(classifyClassicSubmitError(rejected("tx_failed")).kind, "landed-failed");
-  assert.equal(
-    classifyClassicSubmitError(rejected("tx_fee_bump_inner_failed")).kind,
-    "landed-failed",
-  );
-  assert.equal(classifyClassicSubmitError(rejected("tx_bad_seq")).kind, "rejected");
-  assert.equal(classifyClassicSubmitError(rejected("tx_insufficient_fee")).kind, "rejected");
-  assert.equal(classifyClassicSubmitError(rejected("tx_too_late")).kind, "rejected");
-  assert.equal(classifyClassicSubmitError(new Error("socket hang up")).kind, "no-answer");
 });
 
 test("a classic proposal whose XDR text happens to look like a secret seed is not refused", () => {

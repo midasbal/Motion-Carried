@@ -72,7 +72,6 @@ export interface RevalidationFinding {
 export type ApprovalCode =
   | "counts"
   | "signer-removed"
-  | "not-in-all-rules"
   | "weight-zero"
   | "bad-signature"
   | "approval-expired"
@@ -246,6 +245,11 @@ function smartRuleFindings(
   return { findings, usedRules, held };
 }
 
+const approvalSignerId = (rec: ApprovalRecord): string => {
+  if (rec.data.scheme !== "smart") throw new Error("Unexpected approval record");
+  return signerId(approvalSigner(rec.data.approval));
+};
+
 /** Whether one smart approval counts right now, and if not why. */
 function smartApprovalStanding(
   rec: ApprovalRecord,
@@ -256,7 +260,7 @@ function smartApprovalStanding(
 ): ApprovalStanding {
   if (rec.data.scheme !== "smart") throw new Error("Unexpected approval record");
   const approval = rec.data.approval;
-  const id = signerId(approvalSigner(approval));
+  const id = approvalSignerId(rec);
   const lapsedAt = delegatedExpiry(approval);
   if (lapsedAt !== undefined && state.ledger >= lapsedAt) {
     return standingOf(
@@ -282,14 +286,16 @@ function smartApprovalStanding(
       `Does not count: ${shortfall}. The signer has to approve again.`,
     );
   }
-  const inRules = usedRules.map((r) => r.signers.some((x) => signerId(x) === id));
+  // The account refuses a signature only from a signer who is in none of the rules the call uses;
+  // each rule counts the signers it holds itself.
+  const inRules = usedRules.filter((r) => r.signers.some((x) => signerId(x) === id));
   const names = usedRules.map((r) => r.id).join(", ");
-  if (usedRules.length > 0 && inRules.every(Boolean)) {
+  if (inRules.length > 0) {
     let revived = rec.lapsedAt !== undefined;
-    for (const r of usedRules) {
+    for (const r of inRules) {
       const was = rec.seenSignerIds?.[String(r.id)];
       const at = r.signers.findIndex((x) => signerId(x) === id);
-      const now = at >= 0 ? r.signerIds?.[at] : undefined;
+      const now = r.signerIds?.[at];
       if (was !== undefined && now !== undefined && was !== now) revived = true;
     }
     return standingOf(
@@ -301,15 +307,6 @@ function smartApprovalStanding(
         ? `Counts again: this signer was removed from a rule after approving and added back. The signature belongs to the key, not to the signer entry, so it is valid again. Check that you still want it to count.`
         : "Counts.",
       revived,
-    );
-  }
-  if (inRules.some(Boolean)) {
-    return standingOf(
-      record,
-      chunk,
-      rec.signer,
-      "not-in-all-rules",
-      `Does not count: the signer is in some of the rules this chunk uses (${names}) but not all. Attaching it would make the network refuse the call.`,
     );
   }
   return standingOf(
@@ -335,9 +332,14 @@ function smartChunk(
     standings.push(standing);
     if (standing.counts) usable.push(record);
   });
-  const counted = new Set(standings.filter((a) => a.counts).map((a) => a.signer)).size;
+  const counting = new Set(
+    standings
+      .filter((a) => a.counts)
+      .map((a) => approvalSignerId(p.approvals[a.record] as ApprovalRecord)),
+  );
   const rules: RuleStanding[] = usedRules.map((r) => {
     const required = approvalsRequired(r);
+    const counted = r.signers.filter((x) => counting.has(signerId(x))).length;
     return {
       ruleId: r.id,
       label: `rule ${r.id} "${r.name}"`,

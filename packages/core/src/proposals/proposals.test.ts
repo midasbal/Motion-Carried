@@ -18,7 +18,7 @@ import { ed25519Signer, type SignerRef } from "../accounts/signers.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
 import { TESTNET } from "../network.js";
-import { address, i128, u32 } from "../scval.js";
+import { address, i128, sym, u32, vec } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { canonicalJson } from "./canonical.js";
 import { createClassicPayout, createClassicProposal } from "./create.js";
@@ -51,6 +51,7 @@ import { inspectProposal } from "./view.js";
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
 const ACCOUNT = StrKey.encodeContract(raw(1));
 const PAYEE = StrKey.encodeEd25519PublicKey(raw(9));
+const BATCH = StrKey.encodeContract(raw(3));
 const NOW = 1_800_000_000;
 
 function chunkFor(
@@ -59,6 +60,8 @@ function chunkFor(
   ruleId = 0,
   expiry = 6_000_000,
   callOver?: SmartCall,
+  /** Calls nested under the first one, each approved under its own rule: `ruleIds` lists the root's rule first. */
+  nested: { calls: SmartCall[]; ruleIds: number[] } = { calls: [], ruleIds: [] },
 ): SmartProposal {
   const call: SmartCall = callOver ?? {
     contract: C.nativeAsset,
@@ -82,7 +85,19 @@ function chunkFor(
           args: [...call.args],
         }),
       ),
-      subInvocations: [],
+      subInvocations: nested.calls.map(
+        (c) =>
+          new xdr.SorobanAuthorizedInvocation({
+            function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+              new xdr.InvokeContractArgs({
+                contractAddress: new Address(c.contract).toScAddress(),
+                functionName: c.function,
+                args: [...c.args],
+              }),
+            ),
+            subInvocations: [],
+          }),
+      ),
     }),
   });
   return assembleProposal({
@@ -91,7 +106,7 @@ function chunkFor(
     wasmHash: C.accountWasmHash,
     call,
     entry,
-    ruleIds: [ruleId],
+    ruleIds: [ruleId, ...nested.ruleIds],
   });
 }
 
@@ -287,6 +302,64 @@ test("revalidation: a removed signer stops counting and a re-added one counts ag
   assert.equal(rv2.chunks[0]?.approvals[0]?.revived, true);
   const rv3 = revalidateProposal(fresh, state([rule([a, b, c])]));
   assert.equal(rv3.chunks[0]?.approvals[0]?.revived, false);
+});
+
+test("revalidation counts each rule's own signers: a signer in only one of the rules a chunk uses still counts there", async () => {
+  const [a, b, c] = keys as [Keypair, Keypair, Keypair];
+  // A batch rule (a, b) approves the root call and a payout rule (a, b, c) the transfer inside it.
+  // The network refuses only a signer who is in none of the rules; each rule counts its own signers.
+  const batchRule: RuleView = {
+    ...rule([a, b], 0, 2),
+    id: 3,
+    name: "batch",
+    scope: { kind: "call", contract: BATCH },
+  };
+  const payRule: RuleView = {
+    ...rule([a, b, c], 0, 3),
+    id: 1,
+    name: "payout",
+    scope: { kind: "call", contract: C.nativeAsset },
+  };
+  const root: SmartCall = { contract: BATCH, function: "batch_transfer", args: [] };
+  const transfer: SmartCall = {
+    contract: C.nativeAsset,
+    function: "transfer",
+    args: [address(ACCOUNT), address(PAYEE), i128(10_000_000n)],
+  };
+  let p = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: [chunkFor(300, 0n, 3, 6_000_000, root, { calls: [transfer], ruleIds: [1] })],
+    }),
+    NOW,
+  );
+  for (const k of [a, b, c]) p = await addApprovalSession(p, session(p, k), { now: NOW });
+  const rv = revalidateProposal(p, state([batchRule, payRule]));
+  const standing = rv.chunks[0]?.approvals.find((x) => x.signer === idOf(c));
+  assert.equal(standing?.counts, true, standing?.message);
+  assert.equal(rv.chunks[0]?.usable.length, 3);
+  const counted = Object.fromEntries((rv.chunks[0]?.rules ?? []).map((r) => [r.ruleId, r.counted]));
+  assert.deepEqual(counted, { 3: 2, 1: 3 });
+  assert.equal(rv.ready, true);
+  // A signer who is in neither rule is still left out.
+  const outsider = Keypair.random();
+  const second = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: [chunkFor(301, 0n, 3, 6_000_000, root, { calls: [transfer], ruleIds: [1] })],
+    }),
+    NOW,
+  );
+  const other = await addApprovalSession(second, session(second, outsider), { now: NOW });
+  const left = revalidateProposal(other, state([batchRule, payRule]));
+  assert.equal(left.chunks[0]?.approvals[0]?.code, "signer-removed");
+  assert.equal(left.chunks[0]?.usable.length, 0);
 });
 
 test("revalidation: rule changes, replaced code, expiry and scope invalidate", async () => {
@@ -654,7 +727,7 @@ async function afterFirstChunk(): Promise<{ p: Proposal; a: Keypair; b: Keypair;
   return { p, a, b, c };
 }
 
-test("M27: an approval can be added after a chunk ran, so a signer who was offboarded can be replaced for the chunks still open", async () => {
+test("an approval can be added after a chunk ran, so a signer who was offboarded can be replaced for the chunks still open", async () => {
   let { p, a, b, c } = await afterFirstChunk();
   // B is offboarded: the rule is now A and C. The remaining chunks have one counting approval of two.
   const after = state([rule([a, c], 0)]);
@@ -687,7 +760,7 @@ test("M27: an approval can be added after a chunk ran, so a signer who was offbo
   assert.equal(nextChunk(p)?.index, 1);
 });
 
-test("M27: a session after a chunk ran may sign every chunk (the executed one is ignored), but must cover the open ones", async () => {
+test("a session after a chunk ran may sign every chunk (the executed one is ignored), but must cover the open ones", async () => {
   const { p, c } = await afterFirstChunk();
   const everything = await addApprovalSession(p, session(p, c), { now: NOW });
   assert.equal(everything.approvals.filter((x) => x.signer === idOf(c)).length, 2);
@@ -708,7 +781,7 @@ test("M27: a session after a chunk ran may sign every chunk (the executed one is
   assert.throws(() => verifyProposal(gap), /left out a chunk that had not run/);
 });
 
-test("M27: a rule whose end has passed holds the proposal, and extending the rule lifts the hold", async () => {
+test("a rule whose end has passed holds the proposal, and extending the rule lifts the hold", async () => {
   const [a, b] = keys as [Keypair, Keypair, Keypair];
   let p = await smartProposal(2);
   p = await addApprovalSession(p, session(p, a), { now: NOW });
@@ -747,7 +820,7 @@ test("M27: a rule whose end has passed holds the proposal, and extending the rul
   );
 });
 
-test("M27: a removed rule and replaced code stay permanent", async () => {
+test("a removed rule and replaced code stay permanent", async () => {
   const [a, b] = keys as [Keypair, Keypair, Keypair];
   let p = await smartProposal(1);
   p = await addApprovalSession(p, session(p, a), { now: NOW });
@@ -760,7 +833,7 @@ test("M27: a removed rule and replaced code stay permanent", async () => {
   assert.equal(applyRevalidation(p, replaced, NOW).history.at(-1)?.code, "code-replaced");
 });
 
-test("M27: the same offboarding works for a classic proposal", async () => {
+test("the same offboarding works for a classic proposal", async () => {
   let p = classicProposal();
   const [a, b, c] = signers as [Keypair, Keypair, Keypair];
   p = await addApprovalSession(p, classicSession(p, a), { now: NOW });
@@ -779,7 +852,7 @@ test("M27: the same offboarding works for a classic proposal", async () => {
   assert.equal(revalidateProposal(p, withoutB).ready, true);
 });
 
-test("M29: a classic transaction that already carries a signature is refused everywhere a proposal is read", () => {
+test("a classic transaction that already carries a signature is refused everywhere a proposal is read", () => {
   const p = classicProposal();
   const chunk = p.chunks[0]?.signable as { txXdr: string; networkPassphrase: string };
   const signed = TransactionBuilder.fromXDR(chunk.txXdr, chunk.networkPassphrase);
@@ -804,7 +877,7 @@ test("M29: a classic transaction that already carries a signature is refused eve
   );
 });
 
-test("L7: two chunks that are the same transaction, or an approval that does not verify, are refused", async () => {
+test("two chunks that are the same transaction, or an approval that does not verify, are refused", async () => {
   const p = await smartProposal(2);
   const one = p.chunks[0]?.signable as SmartProposal;
   const twice = newProposal({
@@ -857,4 +930,27 @@ test("the view compares the contracts a proposal names with their pinned code, u
     codes({ [C.spendingLimitPolicy]: "ee".repeat(32) }).includes("pinned-contract-changed"),
   );
   assert.ok(codes({}).includes("pinned-contract-unchecked"));
+});
+
+test("a chunk that follows a rule change is said to be judged against the rules as they are now", () => {
+  const addSigner = (nonce: number) =>
+    chunkFor(nonce, 0n, 0, 6_000_000, {
+      contract: ACCOUNT,
+      function: "add_signer",
+      args: [u32(0), vec([sym("Delegated"), address(PAYEE)])],
+    });
+  const open = (chunks: SmartProposal[]) =>
+    openProposal(
+      newProposal({ kind: "smart", network: "testnet", creator: ACCOUNT, createdAt: NOW, chunks }),
+      NOW,
+    );
+  const live = state([rule([keys[0] as Keypair, keys[1] as Keypair])]);
+  const note = (chunks: SmartProposal[]) => inspectProposal(open(chunks), live).laterChunksNote;
+  assert.match(
+    note([addSigner(40), chunkFor(41, 10_000_000n)]) ?? "",
+    /judged against the rules as they are now/,
+  );
+  // Nothing follows the rule change, or the chunks only pay: nothing to say.
+  assert.equal(note([addSigner(42)]), undefined);
+  assert.equal(note([chunkFor(43, 10_000_000n), chunkFor(44, 10_000_000n)]), undefined);
 });

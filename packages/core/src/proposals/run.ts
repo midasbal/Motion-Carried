@@ -11,6 +11,7 @@ import { nonceConsumed } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
 import type { PolicyDirectory } from "../accounts/rules.js";
 import { toHex } from "../bytes.js";
+import { loadClassicAccount } from "../classic/account.js";
 import { chooseMarketFee } from "../classic/fee.js";
 import {
   type ClassicSignature,
@@ -19,6 +20,7 @@ import {
   parseClassicProposal,
   sufficientSignatures,
 } from "../classic/proposal.js";
+import { describeResultCodes, type ResultCodes } from "../classic/result.js";
 import { transactionCategory } from "../classic/threshold.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { type ChunkConfirmation, confirmChunk } from "../pool/confirm.js";
@@ -32,7 +34,7 @@ import {
   settleChunk,
   TransitionRefused,
 } from "./lifecycle.js";
-import { isClassicChunk, isSmartChunk, type Proposal } from "./model.js";
+import { type ChunkRecord, isClassicChunk, isSmartChunk, type Proposal } from "./model.js";
 import { type Revalidation, revalidateProposal } from "./revalidate.js";
 import { readClassicState, readSmartState } from "./state.js";
 
@@ -55,6 +57,38 @@ export interface RunOptions {
   readonly now?: () => number;
   /** Called once per smart chunk with the balance layer's result, before the chunk is sent. */
   readonly onBalances?: (chunk: number, balances: BalanceCheckSummary) => void;
+  /** How a classic transaction that got no answer is looked up. Defaults to `DEFAULT_LOOKUP`. */
+  readonly lookup?: LookupPacing;
+}
+
+/**
+ * How a sent classic transaction is looked up by its hash before its outcome is called unknown.
+ * Horizon shows a transaction a ledger or two (about five seconds each) after it was sent.
+ */
+export interface LookupPacing {
+  readonly attempts: number;
+  readonly pauseMs: number;
+  /** Waits between two looks. Defaults to a real timer. */
+  readonly pause?: (ms: number) => Promise<void>;
+}
+
+/** Six looks three seconds apart: about fifteen seconds in all, never open ended. */
+export const DEFAULT_LOOKUP: LookupPacing = { attempts: 6, pauseMs: 3000 };
+
+/** Look a classic chunk's own transaction up on Horizon, a bounded number of times, until it is on the chain. */
+export async function lookUpClassicChunk(
+  horizon: Horizon.Server,
+  network: NetworkConfig,
+  chunk: ChunkRecord,
+  txHash: string,
+  pacing: LookupPacing = DEFAULT_LOOKUP,
+): Promise<ChunkConfirmation> {
+  const wait = pacing.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let look = 1; ; look++) {
+    const found = await confirmChunk({ horizon }, network, chunk, txHash);
+    if (found.state !== "pending" || look >= pacing.attempts) return found;
+    await wait(pacing.pauseMs);
+  }
 }
 
 export class ChunkNotRunnable extends Error {
@@ -421,65 +455,117 @@ export async function executeNextClassicChunk(
         `The transaction was included in a ledger and failed (${outcome.reason}). Its sequence number is used, so it cannot be sent again: draft a new proposal.`,
       );
     }
+    // Whatever the answer was, the chain decides: another operator may have run this very transaction
+    // (a bad sequence number from the fee-bump's inner transaction says so), and a lost answer says
+    // nothing. A refusal is looked up once; an answer that never came, a bounded number of times.
+    const pacing =
+      outcome.kind === "rejected"
+        ? { ...DEFAULT_LOOKUP, attempts: 1 }
+        : (opts.lookup ?? DEFAULT_LOOKUP);
+    const found = await lookUpClassicChunk(
+      run.horizon,
+      run.network,
+      chunk,
+      chunkHash,
+      pacing,
+    ).catch((): ChunkConfirmation => ({ state: "pending" }));
+    const settled = settleFromConfirmation(p, chunk.index, chunkHash, found, clock());
+    if (settled) {
+      await publish(settled.proposal);
+      if (settled.outcome === "executed") return p;
+      throw new Error(
+        found.state === "failed"
+          ? `The transaction was included in a ledger and failed (${found.reason}). Its sequence number is used, so it cannot be sent again: draft a new proposal.`
+          : `The chain shows something else under this transaction's hash: ${settled.detail ?? "it is not this chunk's transaction"}. Nothing was settled.`,
+      );
+    }
     if (outcome.kind === "rejected") {
       // The network looked at it and refused it before any ledger: nothing landed and nothing is spent.
       await publish(releaseChunk(p, chunk.index, clock(), true));
-      throw new Error(
-        `The network refused the transaction before it entered a ledger (${outcome.reason}); nothing was spent and the chunk can be sent again.`,
-      );
+      throw new Error(rejectedMessage(outcome));
     }
-    // No answer: the transaction may still land. It stays marked as sent and is settled from the
-    // chain by its hash the next time.
-    throw new Error(`Submission failed: ${outcome.reason}`);
+    // No answer and nothing on the chain yet: the transaction may still land. It stays marked as sent
+    // and the next run looks its hash up again before it sends anything.
+    throw new Error(
+      `Submission got no answer (${outcome.reason}) and the chain does not show transaction ${chunkHash} yet. Its outcome is unknown. Run the command again: it looks this hash up first and sends the same signed transaction again only while the account's sequence number has not reached it, so it cannot pay twice.`,
+    );
   }
   return p;
 }
 
-/** The result codes Horizon puts on a rejected or failed submission, if any. */
-const resultCodes = (e: unknown): { transaction?: string; operations?: string[] } | undefined =>
-  (
-    e as {
-      response?: {
-        data?: { extras?: { result_codes?: { transaction?: string; operations?: string[] } } };
-      };
-    }
-  ).response?.data?.extras?.result_codes;
+/** What a refusal before any ledger means for the operator, in plain words. */
+function rejectedMessage(outcome: { readonly reason: string; readonly code?: string }): string {
+  const refused = `The network refused the transaction before it entered a ledger (${outcome.reason})`;
+  if (outcome.code === "tx_bad_seq") {
+    return `${refused}. The account's sequence number was used by another transaction, and that one is not this chunk's: this proposal can no longer run. Check carried slots and the pool for what took the number before drafting the payout again.`;
+  }
+  if (outcome.code === "tx_insufficient_fee") {
+    return `${refused}. The fee offered is below what the network asks now, or a copy of this transaction is already waiting at its signed fee and a replacement has to pay a good deal more. Nothing was spent: run the command again with a higher --fee.`;
+  }
+  return `${refused}. Nothing was spent. Run the command again: the chunk is checked against the chain first and is sent only if it can still run.`;
+}
 
-/** Transaction codes of a transaction that was included in a ledger and failed there (the fee was charged). */
-const LANDED_FAILURES = ["tx_failed", "tx_fee_bump_inner_failed"];
+/** The result codes Horizon puts on a rejected or failed submission, if any. */
+const resultCodes = (e: unknown): ResultCodes | undefined =>
+  (e as { response?: { data?: { extras?: { result_codes?: ResultCodes } } } }).response?.data
+    ?.extras?.result_codes;
 
 /**
  * Tell a classic submission error apart: a transaction that landed and failed, one the network
- * refused before any ledger (bad sequence, too late, fee too low, bad signatures), or no answer at all.
+ * refused before any ledger (bad sequence, too late, fee too low, bad signatures), or no answer at
+ * all. A fee-bump answers `tx_fee_bump_inner_failed` for both of the first two, so the inner
+ * transaction's own code decides; when it is missing nothing can be told and the answer counts as none.
  */
 export function classifyClassicSubmitError(e: unknown): {
   readonly kind: "landed-failed" | "rejected" | "no-answer";
   readonly reason: string;
+  /** The code that decided: the inner transaction's under a fee-bump. */
+  readonly code?: string;
 } {
   const codes = resultCodes(e);
   if (!codes) return { kind: "no-answer", reason: e instanceof Error ? e.message : String(e) };
-  const reason = JSON.stringify(codes);
-  return {
-    kind: LANDED_FAILURES.includes(codes.transaction ?? "") ? "landed-failed" : "rejected",
-    reason,
-  };
+  const reason = describeResultCodes(codes);
+  const code =
+    codes.transaction === "tx_fee_bump_inner_failed" ? codes.inner_transaction : codes.transaction;
+  if (code === undefined) return { kind: "no-answer", reason };
+  return { kind: code === "tx_failed" ? "landed-failed" : "rejected", reason, code };
 }
 
-/** The classic counterpart of reconcileSmartChunk. Horizon remembers every transaction, so there is no "unknown" for age. */
+/**
+ * The classic counterpart of reconcileSmartChunk. The chunk's own hash is looked up a bounded number
+ * of times. A transaction that is not on the chain after that has either lost its sequence number to
+ * another transaction (nothing can be concluded: the hash is shown) or never landed, and the same signed
+ * transaction can then be sent again, because the sequence number is spent once.
+ */
 export async function reconcileClassicChunk(
   horizon: Horizon.Server,
   network: NetworkConfig,
   p: Proposal,
   index: number,
   now: number = nowSeconds(),
+  pacing: LookupPacing = DEFAULT_LOOKUP,
 ): Promise<Reconciled> {
   const chunk = p.chunks[index];
   if (chunk?.state !== "submitted" || !chunk.txHash) return { proposal: p, outcome: "waiting" };
-  const conf = await confirmChunk({ horizon }, network, chunk, chunk.txHash);
+  const conf = await lookUpClassicChunk(horizon, network, chunk, chunk.txHash, pacing);
   const settled = settleFromConfirmation(p, index, chunk.txHash, conf, now);
   if (settled) return settled;
   if (chunk.validUntil !== undefined && now > chunk.validUntil) {
     return { proposal: releaseChunk(p, index, now), outcome: "released" };
   }
-  return { proposal: p, outcome: "waiting" };
+  const signable = chunk.signable;
+  if (!isClassicChunk(signable)) return { proposal: p, outcome: "waiting" };
+  const account = await loadClassicAccount(horizon, p.treasury);
+  if (BigInt(account.sequence) >= BigInt(signable.sequence)) {
+    return {
+      proposal: p,
+      outcome: "unknown",
+      detail: `The account's sequence number has reached this transaction's, but the chain shows no transaction ${chunk.txHash}: another transaction took the number, or Horizon has not recorded this one yet. Look the hash up in an explorer.`,
+    };
+  }
+  return {
+    proposal: releaseChunk(p, index, now, true),
+    outcome: "released",
+    detail: `Transaction ${chunk.txHash} is not on the chain and the account has not reached its sequence number, so it did not land. The same signed transaction is sent again; it can land only once.`,
+  };
 }

@@ -3,13 +3,12 @@
 // and what each step leaves behind. Pure: it reads nothing and sends nothing. The command line
 // shows this plan, asks for a typed confirmation of it, and only then runs it.
 import type { Keypair } from "@stellar/stellar-sdk";
-import { toHex } from "../bytes.js";
 import type { ClassicMemberPlan } from "../classic/carryover.js";
 import { approxTime } from "../format.js";
 import type { GovernFinding } from "../govern/types.js";
+import { planToken } from "../plan-token.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { signDelegated, signDelegatedAsClassic, signEd25519 } from "./approvals.js";
-import { sha256 } from "./digest.js";
 import { formatUnits } from "./headroom.js";
 import { MAX_RULE_NAME_BYTES } from "./linter.js";
 import type { SmartProposal } from "./proposal.js";
@@ -350,7 +349,7 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
     critical: findings.some((f) => f.severity === "critical"),
     steps,
   };
-  return { ...plan, token: planToken(plan) };
+  return { ...plan, token: planToken(planBody(plan), 8) };
 }
 
 // ---------------------------------------------------------------------------------- the text
@@ -437,10 +436,6 @@ export function planBody(plan: Omit<CreatePlan, "token">): string {
   }
   lines.push("", "Steps:", ...plan.steps.map((s, k) => `  ${k + 1}. ${s.text}`));
   return lines.join("\n");
-}
-
-function planToken(plan: Omit<CreatePlan, "token">): string {
-  return toHex(sha256(new TextEncoder().encode(planBody(plan)))).slice(0, 8);
 }
 
 const FINDING_LABEL: Record<GovernFinding["severity"], string> = {

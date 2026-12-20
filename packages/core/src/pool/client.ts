@@ -78,6 +78,9 @@ type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** The most proposals `listAll` reads; a treasury with more is cut and told so. */
+export const MAX_LISTED = 1000;
+
 /**
  * A client for the pool API that verifies everything it receives (verifyPoolProposal) and refuses
  * tampered data with a plain message. It holds no key; signing happens elsewhere.
@@ -383,6 +386,25 @@ export class PoolClient {
       items: json.items as unknown as PoolListItem[],
       ...(typeof json.next === "string" ? { next: json.next } : {}),
     };
+  }
+
+  /**
+   * Every proposal that matches, following the pool's pages. A treasury with more than `MAX_LISTED`
+   * of them is cut there and `truncated` says so, so a screen can say it shows the first ones only.
+   */
+  async listAll(
+    treasury: string,
+    opts: { status?: readonly ProposalStatus[] | "open" } = {},
+  ): Promise<{ items: PoolListItem[]; truncated: boolean }> {
+    const items: PoolListItem[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.list(treasury, { ...opts, ...(cursor ? { cursor } : {}) });
+      items.push(...page.items);
+      if (!page.next) return { items, truncated: false };
+      if (items.length >= MAX_LISTED) return { items, truncated: true };
+      cursor = page.next;
+    }
   }
 
   /** Post one signer's complete session. The returned proposal is verified. */

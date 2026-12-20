@@ -37,6 +37,8 @@ Node 22.13 or newer up to 24 (the demo refuses an older Node in one sentence) an
 - A claim step runs once. Only a check that reads and never sends is marked retryable.
 - Governance changes need the typed change id; `--yes` is refused for them and for any critical finding.
 - No mocks in product code. Every stand-in, test double and adversary simulation is listed in the README under Mocks: a software authenticator for passkeys, a local key where a wallet would sign, `mock_all_auths` in most Rust contract tests, fixed and recorded chain answers and small fake service objects in unit tests, fake webhook transports, PGlite, and the lying pool and the corrupted digest checker in the live checks.
+- A classic proposal holds the treasury's own operations only: `parseClassicProposal` refuses any other source, an oversized fee, a long life and a V0 envelope, and every path reads a proposal through it. Confirmation codes for plans that have no proposal yet (`treasury create classic`, `govern classic`, smart create) are hashes of the whole plan from `packages/core/src/plan-token.ts`; never derive a code from an address.
+- The decode's warning codes include `payout-under-unlimited-rule`, `single-approval`, `threshold-not-raised`, `spending-limit-raised`, `rule-end-cleared` and `duplicate-payee`; governance calls decode their arguments by name from the policy's signature, never by position shared between functions. Token amounts on every screen use decimals read from the chain (`readTokenUnits`).
 - The pool's schema is versioned in `packages/pool/src/schema.ts`: add a numbered, forward only step, never edit an old one. Pool test helpers live in `packages/pool/src/test-support/`.
 
 ## Where each promise is proved

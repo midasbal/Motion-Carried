@@ -153,7 +153,7 @@ const args = (p: Proposal, dir: string) => ({
   } as Record<string, string | boolean>,
 });
 
-test("M28: a transaction noted before a crash is settled from the chain on the next execute and is not sent again", async () => {
+test("a transaction noted before a crash is settled from the chain on the next execute and is not sent again", async () => {
   const { p, treasury, signers } = await readyProposal();
   const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
   try {
@@ -189,38 +189,96 @@ test("M28: a transaction noted before a crash is settled from the chain on the n
   }
 });
 
-test("M28: a noted transaction that can still land stops the run before anything is sent", async () => {
+/** A run on a proposal whose chunk was sent from this machine earlier and left a note; the chain shows it or not. */
+async function runWithNote(sequence: string, landed = false, checkPayout = false) {
   const { p, treasury, signers } = await readyProposal();
   const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
-  try {
-    const chunk = p.chunks[0]?.signable as { txHash: string };
-    const sent = beginChunk(p, 0, { txHash: chunk.txHash, at: NOW, validUntil: NOW + 100_000 });
-    saveSent(dir, sentRecordOf(sent, 0) as never);
-    const submitted: string[] = [];
-    const out = io();
-    const ctx = makeContext(
-      { pool: "http://pool.test" },
-      out.io,
-      {},
-      {
-        now: () => NOW + 10,
-        client: () => clientFor(p, []),
-        horizon: () => horizonFor(treasury, signers, "100", undefined, submitted),
+  const chunk = p.chunks[0]?.signable as { txHash: string };
+  const sent = beginChunk(p, 0, { txHash: chunk.txHash, at: NOW, validUntil: NOW + 100_000 });
+  saveSent(dir, sentRecordOf(sent, 0) as never);
+  const submitted: string[] = [];
+  const looked: string[] = [];
+  const base = horizonFor(
+    treasury,
+    signers,
+    sequence,
+    landed ? chunk.txHash : undefined,
+    submitted,
+  );
+  const horizon = {
+    ...base,
+    loadAccount: base.loadAccount.bind(base),
+    transactions: () => ({
+      transaction: (hash: string) => {
+        looked.push(hash);
+        return base.transactions().transaction(hash);
       },
-    );
-    await assert.rejects(execute.run(args(p, dir) as never, ctx), /Nothing was sent/);
-    assert.deepEqual(submitted, []);
-    assert.equal(
-      loadSent(dir, "testnet", p.id).records.length,
-      1,
-      "the note stays for the next run",
-    );
+    }),
+  } as unknown as Horizon.Server;
+  const out = io();
+  const ctx = makeContext(
+    { pool: "http://pool.test" },
+    out.io,
+    {},
+    {
+      now: () => NOW + 10,
+      pause: async () => undefined,
+      client: () => clientFor(p, []),
+      horizon: () => horizon,
+      rpc: () => {
+        throw new Error("the payout was checked against the chain");
+      },
+    },
+  );
+  const a = args(p, dir);
+  if (checkPayout) delete a.options["skip-preflight"];
+  try {
+    const status: { status?: number; error?: Error } = await execute
+      .run(a as never, ctx)
+      .then((s) => ({ status: s }))
+      .catch((error: Error) => ({ error }));
+    return {
+      ...status,
+      submitted,
+      looked,
+      hash: chunk.txHash,
+      err: out.err.join(""),
+      left: loadSent(dir, "testnet", p.id).records.length,
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test("a noted transaction the chain never shows, on an account that has not reached its sequence number, is looked up a few times and then sent again", async () => {
+  const r = await runWithNote("100");
+  assert.equal(r.status, 0, r.err);
+  assert.equal(
+    r.looked.filter((h) => h === r.hash).length >= 6,
+    true,
+    "looked up several times first",
+  );
+  assert.equal(r.submitted.length, 1, "the same signed transaction was sent again");
+  assert.equal(r.submitted[0], r.hash);
+  assert.match(r.err, /Earlier transaction for chunk 1[^\n]*released/);
 });
 
-test("M28: the note is written before the transaction is sent and removed after it settles", async () => {
+test("a noted transaction that landed is settled before the payout is checked, so the check never calls it a failure", async () => {
+  const r = await runWithNote("101", true, true);
+  assert.equal(r.status, 0, r.error?.message ?? r.err);
+  assert.deepEqual(r.submitted, []);
+});
+
+test("a noted transaction that is not on the chain while the account has used its number stops the run and prints the hash", async () => {
+  const r = await runWithNote("101");
+  assert.match(r.error?.message ?? "", /Nothing was sent/);
+  assert.deepEqual(r.submitted, []);
+  assert.ok(r.err.includes(r.hash), "the hash is printed");
+  assert.match(r.err, /unknown/);
+  assert.equal(r.left, 1, "the note stays for the next run");
+});
+
+test("the note is written before the transaction is sent and removed after it settles", async () => {
   const { p, treasury, signers } = await readyProposal();
   const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
   try {
@@ -267,7 +325,7 @@ test("a note of another proposal, or one that cannot be read, never hides the re
   }
 });
 
-test("L3: --fee-payer sends the chunk inside a fee bump paid by that key, and records the chunk's own hash", async () => {
+test("--fee-payer sends the chunk inside a fee bump paid by that key, and records the chunk's own hash", async () => {
   const { p, treasury, signers } = await readyProposal();
   const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
   const keys = mkdtempSync(join(tmpdir(), "carried-keys-"));
@@ -285,6 +343,8 @@ test("L3: --fee-payer sends the chunk inside a fee bump paid by that key, and re
               sequenceNumber: () => "1",
               signers: [{ key: id, weight: 1, type: "ed25519_public_key" }],
               thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+              balances: [{ asset_type: "native", balance: "100.0000000" }],
+              subentry_count: 0,
             },
       transactions: base.transactions.bind(base),
       feeStats: async () => ({ fee_charged: { p90: "400" } }),
@@ -348,6 +408,7 @@ function recordingHorizon(
   seen: { feeSource?: string; fee: string; inner?: string }[],
   payerMissing = false,
   payerWeight = 1,
+  payerBalance = "100.0000000",
 ): Horizon.Server {
   const base = horizonFor(treasury, signers, "100", undefined, []);
   return {
@@ -364,6 +425,8 @@ function recordingHorizon(
           sequenceNumber: () => "1",
           signers: [{ key: id, weight: payerWeight, type: "ed25519_public_key" }],
           thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+          balances: [{ asset_type: "native", balance: payerBalance }],
+          subentry_count: 0,
         };
       }
       return base.loadAccount(id);
@@ -421,7 +484,7 @@ test("execute sends a classic chunk as a fee-bump from the key that runs it, at 
     );
     const shown = out.err.join("");
     assert.match(shown, /Fee: likely about 0\.00002 XLM, paid by G[A-Z0-9]+ through a fee-bump/);
-    assert.match(shown, /the treasury pays nothing/);
+    assert.match(shown, /this run charges the treasury nothing/);
     assert.doesNotMatch(shown, /at most|maximum/i);
 
     // The same run with --fee 2000 offers 2000 per operation.
@@ -545,6 +608,47 @@ test("execute refuses a fee-bump payer whose own account its key cannot sign for
     a.options["keys-dir"] = keys;
     a.options["passphrase-stdin"] = true;
     await assert.rejects(execute.run(a as never, ctx), /cannot sign for its own account alone/);
+    assert.equal(seen.length, 0, "nothing was sent");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(keys, { recursive: true, force: true });
+  }
+});
+
+test("execute refuses a fee-bump payer whose account cannot cover the largest bid, before anything is sent", async () => {
+  const { p, treasury, signers } = await readyProposal();
+  const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
+  const keys = mkdtempSync(join(tmpdir(), "carried-keys-"));
+  try {
+    await saveKey(keys, "runner", Keypair.random(), "a long enough passphrase", NOW);
+    const seen: { feeSource?: string; fee: string; inner?: string }[] = [];
+    // Two entries of reserve is 1 XLM, so 1.00005 leaves 500 stroops; the bid is 600 per operation for one operation and the wrapper, 1200.
+    const horizon = recordingHorizon(
+      treasury,
+      signers,
+      { p50: "100", p90: "400" },
+      seen,
+      false,
+      1,
+      "1.0000500",
+    );
+    const out = io();
+    out.io.stdinLine = async () => "a long enough passphrase";
+    const ctx = makeContext(
+      { pool: "http://pool.test" },
+      out.io,
+      {},
+      { now: () => NOW + 10, client: () => clientFor(p, []), horizon: () => horizon },
+    );
+    const a = args(p, dir);
+    delete a.options["no-bump"];
+    a.options.key = "runner";
+    a.options["keys-dir"] = keys;
+    a.options["passphrase-stdin"] = true;
+    await assert.rejects(
+      execute.run(a as never, ctx),
+      /holds 0\.00005 XLM above its reserve, and the largest fee-bump here bids up to 0\.00012 XLM/,
+    );
     assert.equal(seen.length, 0, "nothing was sent");
   } finally {
     rmSync(dir, { recursive: true, force: true });

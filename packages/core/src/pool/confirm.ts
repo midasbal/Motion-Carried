@@ -8,6 +8,7 @@ import {
 import { consumedNonces, nonceLedgerKey } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry, type SmartProposal } from "../accounts/proposal.js";
 import { fromUtf8, toBase64 } from "../bytes.js";
+import { describeResultCodes, resultCodesOfXdr } from "../classic/result.js";
 import type { NetworkConfig } from "../network.js";
 import { type ChunkRecord, isClassicChunk, isSmartChunk } from "../proposals/model.js";
 
@@ -111,6 +112,7 @@ export async function confirmChunk(
     hash: string;
     successful: boolean;
     ledger_attr?: number;
+    result_xdr?: string;
     inner_transaction?: { hash: string };
   };
   try {
@@ -129,7 +131,13 @@ export async function confirmChunk(
   if (record.successful) {
     return { state: "executed", ledger: Number(record.ledger_attr ?? 0) };
   }
-  return { state: "failed", reason: "The transaction failed on the network" };
+  const codes = record.result_xdr ? resultCodesOfXdr(record.result_xdr) : undefined;
+  return {
+    state: "failed",
+    reason: codes
+      ? `The transaction failed on the network: ${describeResultCodes(codes)}`
+      : "The transaction failed on the network",
+  };
 }
 
 /**

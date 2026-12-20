@@ -32,7 +32,7 @@ export const CONFIRM_OPTIONS = {
   expect: {
     type: "string",
     value: "ID",
-    help: "the short proposal id this command must be about: the unattended way past warnings, governance and execute. It is derived from the proposal id, so it is a speed bump against running on the wrong proposal, not review",
+    help: "the short code this command must be about: the unattended way past warnings, governance and execute. For a proposal it is derived from the proposal id; for treasury create classic and govern classic it is the hash of the whole transaction the plan prints. It is a speed bump against running on the wrong proposal or plan, not review",
   },
 } as const;
 

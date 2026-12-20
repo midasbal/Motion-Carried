@@ -5,9 +5,11 @@
 import type { Horizon } from "@stellar/stellar-sdk";
 import { Account, Operation, StrKey, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
 import type { GovernFinding } from "../govern/types.js";
+import { classicPlanToken } from "../plan-token.js";
 import { loadClassicAccount } from "./account.js";
 import { describeClassic } from "./decode.js";
 import { buildClassicProposal } from "./proposal.js";
+import { DEFAULT_BASE_RESERVE_STROOPS } from "./reserve.js";
 import type { ClassicAccountInfo } from "./threshold.js";
 import { loadClassicDetails, type XrayReport, type XraySigner, xrayAccount } from "./xray.js";
 
@@ -17,7 +19,8 @@ export const MAX_ACCOUNT_SIGNERS = 20;
 export const MAX_WEIGHT = 255;
 /** Stroops in one XLM, and the reserve one signer or entry adds when the base reserve is 0.5 XLM. */
 const STROOPS = 10_000_000n;
-export const DEFAULT_BASE_RESERVE_STROOPS = 5_000_000n;
+/** The creating transaction is signed and sent at once, so it stays valid only briefly. */
+const CREATE_LIFETIME_SECONDS = 120;
 
 /** Thrown when a plan cannot be made safely. The message says what to change. Nothing was sent. */
 export class ClassicCreateRefused extends Error {
@@ -438,8 +441,6 @@ export function buildClassicCreateTransaction(
     readonly sequence: string;
     readonly networkPassphrase: string;
     readonly baseFee: string;
-    /** Seconds the transaction stays valid. Short: it is signed and sent at once. */
-    readonly timeoutSeconds?: number;
   },
 ) {
   const b = new TransactionBuilder(new Account(plan.account, p.sequence), {
@@ -447,7 +448,25 @@ export function buildClassicCreateTransaction(
     networkPassphrase: p.networkPassphrase,
   });
   for (const op of classicCreateOperations(plan.steps)) b.addOperation(op);
-  return b.setTimeout(p.timeoutSeconds ?? 120).build();
+  return b.setTimeout(CREATE_LIFETIME_SECONDS).build();
+}
+
+/**
+ * The code that confirms creating the treasury: a hash of the transaction it will send (account,
+ * sequence number, fee, how long it stays valid and every operation), so it confirms this plan and no
+ * other, and is not read off the account's address.
+ */
+export function classicCreateToken(
+  plan: ClassicCreatePlan,
+  p: { readonly sequence: string; readonly baseFee: string },
+): string {
+  return classicPlanToken({
+    source: plan.account,
+    sequence: p.sequence,
+    fee: p.baseFee,
+    lifetimeSeconds: CREATE_LIFETIME_SECONDS,
+    operations: classicCreateOperations(plan.steps),
+  });
 }
 
 /** The part of Horizon's account record the plan reads. */

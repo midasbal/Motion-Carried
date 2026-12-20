@@ -3,17 +3,21 @@ import {
   carriedFee,
   chooseInnerFee,
   chooseMarketFee,
+  classicSpendable,
+  DEFAULT_LOOKUP,
   describeBalanceCheck,
   executeNextClassicChunk,
   executeNextSmartChunk,
   executeSmartProposal,
   exportBundle,
+  feePayerRefusal,
   importBundle,
   isClassicChunk,
   nextChunk,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseBaseFee,
+  readBaseReserve,
   reconcileSent,
   stroopsAsXlm,
   TESTNET_POLICIES,
@@ -72,7 +76,24 @@ export async function describeBump(
   const market = await chooseMarketFee(horizon, explicit);
   // A fee-bump is charged for its operations plus one for the wrapper.
   const stroops = BigInt(likely.baseFee) * BigInt(operations + chunks);
-  return `Fee: likely about ${stroopsAsXlm(stroops)} XLM, paid by ${payer} through a fee-bump around each signed transaction (the treasury pays nothing). It is offered at the market rate of this moment, ${market.baseFee} stroops per operation (${market.basis}); the network charges only what the ledger needs.`;
+  return `Fee: likely about ${stroopsAsXlm(stroops)} XLM, paid by ${payer} through a fee-bump around each signed transaction, so this run charges the treasury nothing. It is offered at the market rate of this moment, ${market.baseFee} stroops per operation (${market.basis}); the network charges only what the ledger needs.`;
+}
+
+/**
+ * The most one fee-bump of this proposal can bid, in stroops: the account that pays must hold it above
+ * its reserve before the network takes the transaction, although only what the ledger needs is charged.
+ */
+async function largestBid(ctx: Ctx, p: Proposal, explicit: string | undefined): Promise<bigint> {
+  const market = Number((await chooseMarketFee(ctx.horizon(), explicit)).baseFee);
+  let worst = 0n;
+  for (const c of p.chunks) {
+    if (c.state === "executed" || !isClassicChunk(c.signable)) continue;
+    const { total, operations } = carriedFee(c.signable.txXdr, ctx.network.passphrase);
+    const rate = Math.max(Math.ceil(Number(total) / Math.max(1, operations)), market);
+    const bid = BigInt(rate) * BigInt(operations + 1);
+    if (bid > worst) worst = bid;
+  }
+  return worst;
 }
 
 /** The whole run, or with --next exactly one chunk (a chunk that cannot run is reported as the error it is). */
@@ -86,7 +107,7 @@ export const execute: Command = {
   usage:
     "carried execute <proposal-id> --key NAME   |   carried execute <proposal-id> --fee-payer NAME   |   carried execute <proposal-id> --no-bump",
   description:
-    "Anyone may run a ready proposal: the approvals are what authorize it, your key only pays the fees. A classic proposal carries a modest fee that the signers signed; execute sends each signed transaction unchanged inside a fee-bump that your key (--key, or --fee-payer for a different one) signs and pays at the market rate of the moment, so the treasury pays nothing and a rise in fees after signing needs no new approvals. A key that cannot pay is refused before anything is sent. --no-bump sends the transaction as it was signed instead, with the treasury paying the fee it carries (the signed fee is the only one it can offer, so it can be refused when fees have risen). Each chunk is revalidated against the chain right before it is sent. A transaction is written down on this machine before it is sent, so after a crash or a timeout the next run settles it from the chain before sending anything. A second payment is prevented by the network (the authorization's nonce, the transaction's sequence number), not by that note. A chunk is recorded as paid only when the chain shows it succeeded. It always asks for the short proposal id to be typed; unattended it needs --expect ID (--yes is refused).",
+    "Anyone may run a ready proposal: the approvals are what authorize it, your key only pays the fees. A classic proposal carries a modest fee that the signers signed; execute sends each signed transaction unchanged inside a fee-bump that your key (--key, or --fee-payer for a different one) signs and pays at the market rate of the moment, so this run charges the treasury nothing and a rise in fees after signing needs no new approvals. (Anyone who holds the signed pieces can also submit them without a fee-bump; the treasury then pays the fee they carry.) A key whose account is missing, cannot sign alone or cannot cover the largest bid is refused before anything is sent. --no-bump sends the transaction as it was signed instead, with the treasury paying the fee it carries (the signed fee is the only one it can offer, so it can be refused when fees have risen). Each chunk is revalidated against the chain right before it is sent. A transaction is written down on this machine before it is sent, so after a crash or a timeout the next run looks it up from the chain by its hash (a few tries, about fifteen seconds) before sending anything: if it landed, that is recorded; if it failed, the result code is shown; if it is not there and the account has not used its sequence number, the same signed transaction is sent again, which can land only once; otherwise the outcome is reported as unknown with the hash. A second payment is prevented by the network (the authorization's nonce, the transaction's sequence number), not by that note. A chunk is recorded as paid only when the chain shows it succeeded. It always asks for the short proposal id to be typed; unattended it needs --expect ID (--yes is refused).",
   positionals: [{ name: "proposal", help: "proposal id" }],
   options: {
     "skip-preflight": {
@@ -179,31 +200,95 @@ export const execute: Command = {
           )
         : undefined;
     if (feePayer) {
+      const payerId = feePayer.keypair.publicKey();
       try {
-        const payerId = feePayer.keypair.publicKey();
         const account = await ctx.horizon().loadAccount(payerId);
-        // The wrapper is signed by this key alone and needs the payer account's own low threshold, which a
-        // key that is only a signer of a bigger account, or whose weight was taken away, does not meet.
-        const signers = (account as { signers?: { key: string; weight: number }[] }).signers;
-        const low = (account as { thresholds?: { low_threshold?: number } }).thresholds
-          ?.low_threshold;
-        if (signers && low !== undefined) {
-          const weight = signers.find((x) => x.key === payerId)?.weight ?? 0;
-          if (weight < Math.max(low, 1)) {
-            throw new UsageError(
-              `The key ${payerId} cannot sign for its own account alone (its weight is ${weight}, the account's low threshold is ${low}), so the network would refuse the fee-bump. Pay with another key (--fee-payer NAME), or use --no-bump. Nothing was sent.`,
-            );
-          }
-        }
+        const spendable = classicSpendable(account, await readBaseReserve(ctx.horizon()));
+        const refusal = feePayerRefusal(
+          account,
+          payerId,
+          spendable,
+          await largestBid(ctx, p, baseFee),
+        );
+        if (refusal) throw new UsageError(`${refusal} Nothing was sent.`);
       } catch (e) {
         if (e instanceof UsageError) throw e;
         if ((e as { response?: { status?: number } }).response?.status === 404) {
           throw new UsageError(
-            `The key that would pay the fee-bump, ${feePayer.keypair.publicKey()}, has no account on the ${ctx.network.name}: fund it first, or use another key. Nothing was sent.`,
+            `The key that would pay the fee-bump, ${payerId}, has no account on the ${ctx.network.name}: fund it first, or use another key. Nothing was sent.`,
           );
         }
         throw e;
       }
+    }
+    // What the pool already shows as paid is not reported to it again.
+    const sent = new Set<string>(
+      p.chunks.filter((c) => c.state === "executed").map((c) => `${c.index}:${c.state}`),
+    );
+    const recorded: string[] = [];
+    const recordErrors: string[] = [];
+    let queue: Promise<void> = Promise.resolve();
+    const stateDir = sentDirectory(args.options["state-dir"] as string | undefined);
+    const note = (q: Proposal): void => {
+      for (const c of q.chunks) {
+        const tx = c.txHash;
+        if (!tx || c.state !== "executed") continue;
+        const k = `${c.index}:${c.state}`;
+        if (sent.has(k)) continue;
+        sent.add(k);
+        ctx.io.err(`chunk ${c.index + 1} executed: ${tx}\n`);
+        // Only a chunk this executor has itself seen succeed is worth a hint; the pool checks the chain anyway.
+        queue = queue.then(async () => {
+          try {
+            let r = await client.recordExecution(id, c.index, tx);
+            for (let again = 0; again < 4 && r.state === "pending"; again++) {
+              await ctx.pause(3000);
+              r = await client.recordExecution(id, c.index, tx);
+            }
+            recorded.push(`chunk ${c.index + 1}: pool says ${r.state}`);
+          } catch (e) {
+            recordErrors.push(
+              `chunk ${c.index + 1}: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+        });
+      }
+    };
+    // Anything this machine sent earlier is settled from the chain first, before the payout is
+    // checked again: after a crash or a timeout the transaction may have landed, and a check that
+    // ran first would call its payments failures. Nothing is sent until that is known.
+    const lookup = { ...DEFAULT_LOOKUP, pause: ctx.pause };
+    const earlier = loadSent(stateDir, ctx.network.name, p.id);
+    for (const name of earlier.unreadable) {
+      ctx.io.err(`Could not read the note ${name} in ${stateDir}; it was left alone.\n`);
+    }
+    const started = p;
+    let stop: string | undefined;
+    if (earlier.records.length > 0) {
+      const settled = await reconcileSent(
+        p,
+        earlier.records,
+        p.kind === "smart" ? { rpc: ctx.rpc() } : { horizon: ctx.horizon() },
+        ctx.network,
+        ctx.now(),
+        lookup,
+      );
+      for (const r of settled.results) {
+        ctx.io.err(
+          `Earlier transaction for chunk ${r.chunk + 1} (${r.txHash}): ${r.outcome}${r.detail ? `. ${r.detail}` : ""}\n`,
+        );
+        if (r.done)
+          removeSent(stateDir, { network: ctx.network.name, proposal: p.id, chunk: r.chunk });
+        else stop = `Chunk ${r.chunk + 1}: ${r.outcome}.`;
+      }
+      p = settled.proposal;
+      note(p);
+    }
+    if (stop) {
+      await queue;
+      throw new Error(
+        `${stop} Nothing was sent. A transaction sent from this machine earlier may still land or needs checking; run this command again after it has settled.`,
+      );
     }
     // What the treasury itself would pay: nothing under a fee-bump, the fee the transactions carry without one.
     let treasuryFee = 0n;
@@ -252,72 +337,6 @@ export const execute: Command = {
       },
       args.options,
     );
-    // What the pool already shows as paid is not reported to it again.
-    const sent = new Set<string>(
-      p.chunks.filter((c) => c.state === "executed").map((c) => `${c.index}:${c.state}`),
-    );
-    const recorded: string[] = [];
-    const recordErrors: string[] = [];
-    let queue: Promise<void> = Promise.resolve();
-    const stateDir = sentDirectory(args.options["state-dir"] as string | undefined);
-    const note = (q: Proposal): void => {
-      for (const c of q.chunks) {
-        const tx = c.txHash;
-        if (!tx || c.state !== "executed") continue;
-        const k = `${c.index}:${c.state}`;
-        if (sent.has(k)) continue;
-        sent.add(k);
-        ctx.io.err(`chunk ${c.index + 1} executed: ${tx}\n`);
-        // Only a chunk this executor has itself seen succeed is worth a hint; the pool checks the chain anyway.
-        queue = queue.then(async () => {
-          try {
-            let r = await client.recordExecution(id, c.index, tx);
-            for (let again = 0; again < 4 && r.state === "pending"; again++) {
-              await new Promise((res) => setTimeout(res, 3000));
-              r = await client.recordExecution(id, c.index, tx);
-            }
-            recorded.push(`chunk ${c.index + 1}: pool says ${r.state}`);
-          } catch (e) {
-            recordErrors.push(
-              `chunk ${c.index + 1}: ${e instanceof Error ? e.message : String(e)}`,
-            );
-          }
-        });
-      }
-    };
-    // Anything this machine sent earlier is settled from the chain first: after a crash or a
-    // timeout the transaction may have landed, and nothing is sent until that is known.
-    const earlier = loadSent(stateDir, ctx.network.name, p.id);
-    for (const name of earlier.unreadable) {
-      ctx.io.err(`Could not read the note ${name} in ${stateDir}; it was left alone.\n`);
-    }
-    const started = p;
-    let stop: string | undefined;
-    if (earlier.records.length > 0) {
-      const settled = await reconcileSent(
-        p,
-        earlier.records,
-        p.kind === "smart" ? { rpc: ctx.rpc() } : { horizon: ctx.horizon() },
-        ctx.network,
-        ctx.now(),
-      );
-      for (const r of settled.results) {
-        ctx.io.err(
-          `Earlier transaction for chunk ${r.chunk + 1} (${r.txHash}): ${r.outcome}${r.detail ? `. ${r.detail}` : ""}\n`,
-        );
-        if (r.done)
-          removeSent(stateDir, { network: ctx.network.name, proposal: p.id, chunk: r.chunk });
-        else stop = `Chunk ${r.chunk + 1}: ${r.outcome}.`;
-      }
-      p = settled.proposal;
-      note(p);
-    }
-    if (stop) {
-      await queue;
-      throw new Error(
-        `${stop} Nothing was sent. A transaction sent from this machine earlier may still land or needs checking; run this command again after it has settled.`,
-      );
-    }
     const onUpdate = async (q: Proposal): Promise<void> => {
       p = q;
       // The note of a sent transaction is on disk before the transaction is sent.
@@ -356,7 +375,7 @@ export const execute: Command = {
               ...(feePayer ? { feePayer: feePayer.keypair } : {}),
               ...(baseFee ? { baseFee } : {}),
             },
-            { onUpdate },
+            { onUpdate, lookup },
           );
         }
       }

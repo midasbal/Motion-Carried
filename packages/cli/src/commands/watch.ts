@@ -55,10 +55,10 @@ const iso = (seconds: number): string =>
 
 export const watch: Command = {
   name: "watch",
-  summary: "Follow a treasury's events and print each one as it happens",
+  summary: "Poll a treasury's event log and print each new event",
   usage: "carried watch <treasury-address> [--once] [--interval SECONDS]",
   description:
-    "Asks the pool for the events after the last one it printed, so none is missed however many arrive between two polls, and prints them oldest first. Events carry short ids, counts and transaction links, never payees, amounts or labels. Without --once it runs until you stop it.",
+    "Polls the pool's event log (the JSON events route, not the Atom feed) every --interval seconds and prints the events after the last one it printed, oldest first, so none is missed however many arrive between two polls; an event shows up within one interval of being written, not the moment it happens. Events carry short ids, counts and transaction links, never payees, amounts or labels. Without --once it runs until you stop it. The pool's Atom feed is for a feed reader; this command does not read it.",
   positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
   options: {
     once: { type: "boolean", help: "print the current events and exit" },

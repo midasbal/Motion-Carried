@@ -11,13 +11,14 @@ import {
 } from "@stellar/stellar-sdk";
 import { fromHex, toBase64, toHex } from "../bytes.js";
 import { assertSigningPassphrase } from "../network.js";
+import { MAX_BASE_FEE } from "./fee.js";
 
 /** Protocol limit on operations in one classic transaction. */
 export const MAX_CLASSIC_OPERATIONS = 100;
 /**
  * The longest a classic proposal may stay valid, 30 days. Anyone who holds the signed pieces can
- * submit them until the time bound, and it cannot be shortened afterwards, so a proposal taken in
- * from elsewhere or made with a long lifetime is capped here.
+ * submit them until the time bound, and it cannot be shortened afterwards, so a longer one is refused
+ * wherever a proposal is made, taken in or checked (`verifyProposal` counts from its creation time).
  */
 export const MAX_CLASSIC_LIFETIME_SECONDS = 30 * 24 * 3600;
 /**
@@ -35,7 +36,7 @@ export interface ClassicProposalParams {
   readonly networkPassphrase: string;
   /** Unix seconds before which the transaction is invalid. Defaults to 0 (valid at once), so clock skew cannot make it too early. */
   readonly minTime?: number;
-  /** Unix seconds after which the transaction is invalid. Defaults to seven days from now. */
+  /** Unix seconds after which the transaction is invalid. Defaults to 72 hours from now. */
   readonly maxTime?: number;
   /** Per operation fee in stroops. */
   readonly baseFee?: string;
@@ -75,6 +76,8 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
   if (p.memo) builder.addMemo(p.memo);
   for (const op of p.operations) builder.addOperation(op);
   const tx = builder.build();
+  const foreign = foreignSourceReason(tx, p.account);
+  if (foreign) throw new Error(foreign);
   return {
     version: 1,
     account: p.account,
@@ -86,6 +89,23 @@ export function buildClassicProposal(p: ClassicProposalParams): ClassicProposal 
     maxTime,
   };
 }
+
+/**
+ * The reason a transaction is refused when one of its operations is for another account, or nothing.
+ * A signature over the transaction hash is also valid for any other account whose own key made it, so
+ * an operation that acts for that account would let one cosigner's approval of the treasury's
+ * proposal also authorize a payment out of the cosigner's personal account.
+ */
+export function foreignSourceReason(tx: Transaction, account: string): string | undefined {
+  const index = tx.operations.findIndex((o) => o.source !== undefined && o.source !== account);
+  if (index < 0) return undefined;
+  const op = tx.operations[index];
+  return `Operation ${index + 1} (${op?.type}) is made on behalf of ${op?.source}, not the treasury ${account}; a proposal may hold the treasury's own operations only, because a signature on it would also authorize that operation for anyone who signs for the other account.`;
+}
+
+/** The old envelope format has no place in a proposal: the checks and the decode read the current one only. */
+export const OLD_ENVELOPE_REASON =
+  "This transaction is in the old V0 envelope format, which this product does not read. Rebuild it as a current transaction.";
 
 /**
  * Preconditions beyond the time bounds change when or by whom a transaction can run, which the
@@ -130,6 +150,7 @@ export function parseClassicProposal(p: ClassicProposal, expectedPassphrase?: st
   }
   const tx = TransactionBuilder.fromXDR(p.txXdr, p.networkPassphrase);
   if (!(tx instanceof Transaction)) throw new Error("A fee-bump envelope cannot be a proposal");
+  if (tx.toEnvelope().type !== "envelopeTypeTx") throw new Error(OLD_ENVELOPE_REASON);
   if (toHex(tx.hash()) !== p.txHash) {
     throw new Error("The transaction hash does not match the stored transaction");
   }
@@ -147,6 +168,16 @@ export function parseClassicProposal(p: ClassicProposal, expectedPassphrase?: st
     );
   }
   refusePreconditions(tx);
+  // A creator on another client could post any fee: the executor's fee-bump must offer at least the
+  // fee the signed transaction carries, so an absurd one makes the proposal unaffordable to run.
+  const perOperation = Number(tx.fee) / Math.max(1, tx.operations.length);
+  if (perOperation > MAX_BASE_FEE) {
+    throw new Error(
+      `This transaction offers ${perOperation} stroops per operation, more than the ${MAX_BASE_FEE} a proposal may carry. It is refused: rebuild it with a lower fee.`,
+    );
+  }
+  const foreign = foreignSourceReason(tx, p.account);
+  if (foreign) throw new Error(foreign);
   const bounds = tx.timeBounds;
   if (!bounds) throw new Error("The transaction has no time bounds");
   if (Number(bounds.minTime) !== p.minTime) {

@@ -96,7 +96,6 @@ await step("mixed rule: the account's own digest equals the local one", async ()
     account,
     ruleIds: first.ruleIds,
     signaturePayload: v.payload,
-    scheme: "preimage-v1",
     sourceAccount: funder.publicKey(),
   });
   if (!c.matches) throw new Error("digest mismatch");

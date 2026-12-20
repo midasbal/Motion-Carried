@@ -6,6 +6,7 @@ import { TESTNET } from "../network.js";
 import { address, i128, scStruct, sym, u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { describeProposal, shortWalletValue } from "./decode.js";
+import { projectRules } from "./decode-governance.js";
 import { policiesMap, spendingLimitParams, thresholdParams } from "./deploy.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "./proposal.js";
 import { BATCH_WASM_HASHES, PINNED_TESTNET_CONTRACTS } from "./registry.js";
@@ -33,7 +34,11 @@ const invocation = (call: SmartCall, subs: xdr.SorobanAuthorizedInvocation[] = [
   });
 
 /** A proposal assembled the way drafting does, from an unsigned entry (no network needed). */
-function proposalFor(call: SmartCall, subs: SmartCall[] = []): SmartProposal {
+function proposalFor(
+  call: SmartCall,
+  subs: SmartCall[] = [],
+  ruleIds: number[] = Array<number>(1 + subs.length).fill(1),
+): SmartProposal {
   const entry = new xdr.SorobanAuthorizationEntry({
     credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
       new xdr.SorobanAddressCredentials({
@@ -54,7 +59,7 @@ function proposalFor(call: SmartCall, subs: SmartCall[] = []): SmartProposal {
     wasmHash: C.accountWasmHash,
     call,
     entry,
-    ruleIds: Array<number>(1 + subs.length).fill(1),
+    ruleIds,
   });
 }
 
@@ -935,4 +940,328 @@ test("the decode text never abbreviates a payee, token, spender or contract", ()
   assert.match(named, /muxed id 7/);
   // The structured values keep their short form for a renderer that wants one.
   assert.ok(describeProposal(proposalFor(cases[0] as SmartCall)).lines[0]?.values?.[1]?.short);
+});
+
+test("each policy setter is read through its own argument names, the weight setter included", () => {
+  const weight = (rule: xdr.ScVal, account: string) =>
+    describeProposal(
+      proposalFor({
+        contract: C.weightedThresholdPolicy,
+        function: "set_signer_weight",
+        args: [signerScVal(sixKeys[0] as SignerRef), u32(2), rule, address(account)],
+      }),
+      undefined,
+      chainRules,
+    );
+  const ok = weight(ruleArg({ id: 1, name: "payout XLM" }), ACCOUNT);
+  assert.match(
+    ok.lines[0]?.text ?? "",
+    new RegExp(`Change the weight of Ed25519 key ${"0b".repeat(32)} in rule 1 "payout XLM" to 2`),
+  );
+  assert.equal(warn(ok, "rule-argument-unknown"), undefined);
+  assert.equal(warn(ok, "policy-call-other-account"), undefined);
+  // The rule and the account the call really carries are the ones that are checked.
+  const unknownRule = weight(ruleArg({ id: 9, name: "made up" }), ACCOUNT);
+  assert.match(unknownRule.lines[0]?.text ?? "", /rule 9 \(the account has no such rule\)/);
+  assert.ok(warn(unknownRule, "rule-argument-unknown"));
+  const elsewhere = weight(ruleArg({ id: 1, name: "payout XLM" }), OTHER);
+  assert.ok(warn(elsewhere, "policy-call-other-account"));
+  assert.ok((warn(elsewhere, "policy-call-other-account")?.message ?? "").includes(OTHER));
+  const differs = weight(ruleArg({ id: 1, name: "treasurer", signers: sixSigners }), ACCOUNT);
+  assert.ok(warn(differs, "policy-rule-differs"));
+  // The weighted policy's threshold setter and the spending limit setter keep their shape.
+  const threshold = describeProposal(
+    proposalFor({
+      contract: C.weightedThresholdPolicy,
+      function: "set_threshold",
+      args: [u32(2), ruleArg({ id: 1, name: "payout XLM" }), address(OTHER)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.match(threshold.lines[0]?.text ?? "", /rule 1 "payout XLM" to 2/);
+  assert.ok(warn(threshold, "policy-call-other-account"));
+  const limit = describeProposal(
+    proposalFor({
+      contract: C.spendingLimitPolicy,
+      function: "set_spending_limit",
+      args: [i128(5_0000000n), ruleArg({ id: 1, name: "payout XLM" }), address(OTHER)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.match(limit.lines[0]?.text ?? "", /spending limit of rule 1 "payout XLM" to 5 XLM/);
+  assert.ok(warn(limit, "policy-call-other-account"));
+});
+
+test("a plain transfer gets the destination guards a batch payout gets", () => {
+  const transferTo = (to: string, token: string = C.nativeAsset): SmartProposal =>
+    proposalFor({
+      contract: token,
+      function: "transfer",
+      args: [address(ACCOUNT), address(to), i128(1000_0000000n)],
+    });
+  // The token's own address, the treasury itself and a batch contract the chain says runs the pinned build.
+  const toToken = describeProposal(transferTo(C.nativeAsset));
+  const dest = warn(toToken, "payment-destination");
+  assert.equal(dest?.severity, "critical");
+  assert.match(dest?.message ?? "", /token contract itself/);
+  assert.equal(
+    warn(describeProposal(transferTo(ACCOUNT)), "payment-destination")?.severity,
+    "critical",
+  );
+  const known = { wasmHashes: { [BATCH]: BATCH_WASM_HASHES[0] as string } };
+  const toBatch = warn(
+    describeProposal(transferTo(BATCH), undefined, known),
+    "payment-destination",
+  );
+  assert.equal(toBatch?.severity, "critical");
+  assert.match(toBatch?.message ?? "", /batch payout contract/);
+  // An ordinary contract payee is a warning to read, an ordinary account has none.
+  const contractPayee = StrKey.encodeContract(raw(8));
+  assert.equal(
+    warn(describeProposal(transferTo(contractPayee)), "payment-to-contract")?.severity,
+    "warning",
+  );
+  assert.deepEqual(describeProposal(transferTo(PAYEE)).warnings, []);
+  // The same guard runs for a token the product does not know by name.
+  assert.ok(warn(describeProposal(transferTo(OTHER, OTHER)), "payment-destination"));
+});
+
+test("a payout approved under a rule without a spending limit is flagged when another rule limits the token", () => {
+  const unlimitedSetup: RuleView = {
+    id: 0,
+    name: "setup",
+    scope: { kind: "default" },
+    validUntil: null,
+    signers: [sixKeys[0] as SignerRef],
+    signerIds: [4],
+    policies: [],
+  };
+  const pay = (ruleId: number, rules: RuleView[]) =>
+    describeProposal(
+      proposalFor(
+        {
+          contract: C.nativeAsset,
+          function: "transfer",
+          args: [address(ACCOUNT), address(PAYEE), i128(50_000_0000000n)],
+        },
+        [],
+        [ruleId],
+      ),
+      undefined,
+      { rules, ledger: 4_990_000 },
+    );
+  // The setup rule skips the limit of rule 1: critical, and the line says which limit is skipped.
+  const bypass = warn(pay(0, [unlimitedSetup, govRule, payRule]), "payout-under-unlimited-rule");
+  assert.equal(bypass?.severity, "critical");
+  assert.match(
+    bypass?.message ?? "",
+    /"setup" \(rule 0\).*no spending limit.*"payout XLM" \(rule 1\).*100 XLM/,
+  );
+  // A sibling rule for the same token that needs more approvals is a deliberate escape: a warning.
+  const strict: RuleView = {
+    ...payRule,
+    id: 5,
+    name: "large payouts",
+    policies: [{ address: C.thresholdPolicy, kind: "threshold", threshold: 3, policyId: 9 }],
+  };
+  assert.equal(
+    warn(pay(5, [govRule, payRule, strict]), "payout-under-unlimited-rule")?.severity,
+    "warning",
+  );
+  // The limited rule itself, a treasury with no limited rule, and an unknown rule list say nothing.
+  assert.equal(
+    warn(pay(1, [unlimitedSetup, govRule, payRule]), "payout-under-unlimited-rule"),
+    undefined,
+  );
+  assert.equal(warn(pay(0, [unlimitedSetup, govRule]), "payout-under-unlimited-rule"), undefined);
+  assert.equal(
+    warn(
+      describeProposal(
+        proposalFor(
+          {
+            contract: C.nativeAsset,
+            function: "transfer",
+            args: [address(ACCOUNT), address(PAYEE), i128(1n)],
+          },
+          [],
+          [0],
+        ),
+      ),
+      "payout-under-unlimited-rule",
+    ),
+    undefined,
+  );
+});
+
+test("amounts of a token are written in the token's own units, the same number the proposer saw", () => {
+  const send = (token: string, amount: bigint) =>
+    proposalFor({
+      contract: token,
+      function: "transfer",
+      args: [address(ACCOUNT), address(PAYEE), i128(amount)],
+    });
+  // A token that reports six decimals: 500000 base units are 0.5, not 500000 and not 0.05.
+  const own = describeProposal(send(OTHER, 500_000n), { [OTHER]: { decimals: 6 } });
+  assert.match(
+    own.lines[0]?.text ?? "",
+    /: 0\.5 \(its base units read with the 6 decimals the token reports\) to /,
+  );
+  assert.ok((own.lines[0]?.text ?? "").includes(OTHER));
+  assert.match(
+    warn(own, "unknown-token-transfer")?.message ?? "",
+    /the 6 decimals the token itself reports/,
+  );
+  // A Stellar Asset Contract is named in full, with its issuer.
+  const usdc = `USDC:${PAYEE}`;
+  const sac = describeProposal(send(OTHER, 50_000_000n), {
+    [OTHER]: { symbol: usdc, decimals: 7 },
+  });
+  assert.match(sac.lines[0]?.text ?? "", new RegExp(`Send 5 ${usdc} to `));
+  assert.equal(warn(sac, "unknown-token-transfer"), undefined);
+  // A token whose decimals could not be read stays in base units and says so.
+  const unread = describeProposal(send(OTHER, 500_000n));
+  assert.match(unread.lines[0]?.text ?? "", /500000 base units/);
+  // A batch of the same token writes every payment in those units too.
+  const pay = scStruct({ to: address(PAYEE), amount: i128(500_000n) });
+  const batch = describeProposal(
+    proposalFor(
+      {
+        contract: BATCH,
+        function: "batch_transfer",
+        args: [address(OTHER), address(ACCOUNT), vec([pay])],
+      },
+      [
+        {
+          contract: OTHER,
+          function: "transfer",
+          args: [address(ACCOUNT), address(PAYEE), i128(500_000n)],
+        },
+      ],
+    ),
+    { [OTHER]: { decimals: 6 } },
+  );
+  assert.match(batch.lines.map((l) => l.text).join("\n"), /1\. 0\.5 token C/);
+});
+
+test("a signer added by an earlier chunk keeps the signer numbers lined up, so a later chunk can remove it", () => {
+  const added = ed25519Signer(C.ed25519Verifier, raw(40));
+  const ahead = projectRules(
+    [govRule, payRule],
+    [{ kind: "add-signer", ruleId: 1, signer: added }],
+  );
+  const rule = ahead.find((r) => r.id === 1) as RuleView;
+  assert.equal(rule.signers.length, rule.signerIds?.length);
+  // The account numbers it after the highest number it has given out (6 here).
+  assert.equal(rule.signerIds?.[3], 7);
+  const removal = describeProposal(
+    proposalFor(accountCall("remove_signer", [u32(1), u32(7)])),
+    undefined,
+    { rules: ahead },
+  );
+  assert.equal(warn(removal, "signer-not-found"), undefined);
+  assert.match(
+    removal.lines[0]?.text ?? "",
+    new RegExp(`signer number 7 \\(Ed25519 key ${"28".repeat(32)}\\)`),
+  );
+  // A signer another rule already holds keeps the number the registry gave it.
+  const twice = projectRules(
+    [govRule, payRule],
+    [
+      { kind: "add-signer", ruleId: 0, signer: added },
+      { kind: "add-signer", ruleId: 1, signer: added },
+    ],
+  );
+  assert.deepEqual(
+    twice.map((r) => r.signerIds?.[3]),
+    [7, 7],
+  );
+});
+
+test("a change that weakens a rule is a warning on the screen of a proposal made elsewhere", () => {
+  const lower = describeProposal(
+    proposalFor({
+      contract: C.thresholdPolicy,
+      function: "set_threshold",
+      args: [u32(1), ruleArg({ id: 1, name: "payout XLM" }), address(ACCOUNT)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.equal(warn(lower, "single-approval")?.severity, "warning");
+  assert.match(warn(lower, "single-approval")?.message ?? "", /only 1 approval of its 3 signers/);
+  const raise = describeProposal(
+    proposalFor({
+      contract: C.spendingLimitPolicy,
+      function: "set_spending_limit",
+      args: [i128(500_0000000n), ruleArg({ id: 1, name: "payout XLM" }), address(ACCOUNT)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.match(
+    warn(raise, "spending-limit-raised")?.message ?? "",
+    /500 XLM per period where it allows 100 XLM now/,
+  );
+  // A lower limit is not weakening.
+  const cut = describeProposal(
+    proposalFor({
+      contract: C.spendingLimitPolicy,
+      function: "set_spending_limit",
+      args: [i128(50_0000000n), ruleArg({ id: 1, name: "payout XLM" }), address(ACCOUNT)],
+    }),
+    undefined,
+    chainRules,
+  );
+  assert.equal(warn(cut, "spending-limit-raised"), undefined);
+  const ends: RuleView = { ...govRule, validUntil: 5_000_000 };
+  const open = describeProposal(
+    proposalFor(accountCall("update_context_rule_valid_until", [u32(0), voidVal()])),
+    undefined,
+    { rules: [ends, payRule], ledger: 4_990_000 },
+  );
+  assert.match(warn(open, "rule-end-cleared")?.message ?? "", /ends at ledger 5000000 now/);
+});
+
+test("text from a proposal carries no direction override, so a renderer cannot forget to filter it", () => {
+  const d = describeProposal(
+    proposalFor({
+      contract: OTHER,
+      function: "do_thing",
+      args: [xdrString("pay \u202eevil\u202c")],
+    }),
+  );
+  const text = d.lines.map((l) => l.text).join("\n");
+  assert.ok(!text.includes("\u202e"), "no raw override reaches the decode text");
+  assert.match(text, /pay \\u202eevil\\u202c/);
+});
+
+test("two rules added by one proposal get two different numbers, and an unreadable period is never shown as NaN", () => {
+  const newRule = (name: string, params: xdr.ScVal) =>
+    accountCall("add_context_rule", [
+      scopeScVal({ kind: "call", contract: C.nativeAsset }),
+      xdrString(name),
+      voidVal(),
+      vec([signerScVal(externalSigner(C.ed25519Verifier, raw(0x61)))]),
+      policiesMap([{ policy: C.spendingLimitPolicy, params }]),
+    ]);
+  const d = describeProposal(
+    proposalFor(
+      newRule("first", spendingLimitParams(10_0000000n, 100)),
+      [
+        newRule(
+          "second",
+          scStruct({ spending_limit: i128(5_0000000n), period_ledgers: xdrString("soon") }),
+        ),
+      ],
+      [0, 0],
+    ),
+  );
+  const added = d.effects.flatMap((e) => (e.kind === "add-rule" ? [e.rule.id] : []));
+  assert.equal(added.length, 2);
+  assert.notEqual(added[0], added[1]);
+  const text = d.lines.map((l) => l.text).join("\n");
+  assert.ok(!text.includes("NaN"));
+  assert.match(text, /per an unreadable period/);
 });

@@ -91,7 +91,7 @@ test("a classic delegate's threshold is rechecked at revalidation: raised, or a 
   assert.equal(unknown.ready, true, "without a reading of the account it is not rechecked");
 });
 
-test("L8: a delegate whose signed entry has lapsed can approve again without withdrawing first", async () => {
+test("a delegate whose signed entry has lapsed can approve again without withdrawing first", async () => {
   const { proposal } = proposalFromFixture("smart-delegated.json");
   const classic = Keypair.random().publicKey();
   const keys = [Keypair.random(), Keypair.random()];

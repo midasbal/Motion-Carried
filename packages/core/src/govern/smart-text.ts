@@ -114,10 +114,12 @@ export function impactLines(plan: SmartGovernPlan): string[] {
   const affected = impact.items.filter((i) => i.effect !== "unaffected");
   const out: string[] = [];
   if (impact.items.length === 0)
-    out.push("Open proposals: none, so nothing waits on the rules being changed.");
+    out.push(
+      "Open proposals: none known to the pool, so none it knows of waits on the rules being changed.",
+    );
   else {
     out.push(
-      `Open proposals: ${impact.items.length}; ${affected.length === 0 ? "none is affected" : `${affected.length} affected`}.`,
+      `Open proposals known to the pool: ${impact.items.length}; ${affected.length === 0 ? "none is affected by what is judged here (see the notes)" : `${affected.length} affected`}.`,
     );
   }
   for (const i of affected) {

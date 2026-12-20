@@ -118,11 +118,7 @@ test("Rust and TypeScript agree on the digest of 300 generated preimages", { ski
     cases.map((c) => digestRequest(c.account, c.ids, toHex(c.payload))),
   );
   cases.forEach((c, i) => {
-    assert.equal(
-      answers[i],
-      toHex(authDigest("preimage-v1", c.account, c.ids, c.payload)),
-      `case ${i}`,
-    );
+    assert.equal(answers[i], toHex(authDigest(c.account, c.ids, c.payload)), `case ${i}`);
   });
 });
 
@@ -142,7 +138,7 @@ test("Rust and TypeScript agree on the signature payload and digest of generated
   cases.forEach((c, i) => {
     const e = xdr.SorobanAuthorizationEntry.fromXDR(c.b64, "base64");
     const payload = signaturePayload(e, c.expiry, pass);
-    const digest = authDigest("preimage-v1", c.account, c.ids, payload);
+    const digest = authDigest(c.account, c.ids, payload);
     assert.equal(
       answers[i],
       `${toHex(payload)} ${toHex(digest)} ${c.account} ${c.expiry} ${c.ids.length}`,
@@ -244,7 +240,7 @@ test("TypeScript computes the recorded vectors that the Rust tests also assert",
   assert.equal(p.account, "CANE2KKRBAG3B7GDOXKTZ7NQLQWFQWXRTKS7FRXGZ63Z6GNXI2XKEP63");
   assert.equal(toHex(payload), "f710d1b8de705fe5942903125dcb93a9068861f5ef7c2dba17bf1e8c93d6ed8b");
   assert.equal(
-    toHex(authDigest("preimage-v1", p.account, [0], payload)),
+    toHex(authDigest(p.account, [0], payload)),
     "55cb7cf71898a3f997c36dcaf8558c4c15ab82f2245de21ec3fee4657c174a30",
   );
   const classic = JSON.parse(

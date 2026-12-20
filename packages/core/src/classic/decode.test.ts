@@ -157,22 +157,18 @@ test("the structured lines carry the full recipient and asset issuer", () => {
   );
 });
 
-test("the memo is always shown, and an operation with another source is flagged in a batch too", () => {
+test("the memo is always shown, in a batch too", () => {
   const pay = classicPaymentOperations([{ to: PAYEE, amount: "1" }]);
   assert.equal(describeClassic(propose(pay)).memo.text, "No memo");
   const withMemo = describeClassic(propose(pay, "10", Memo.text("invoice 7")));
   assert.equal(withMemo.memo.text, 'Memo (text): "invoice 7"');
   assert.equal(withMemo.lines.at(-1)?.text, 'Memo (text): "invoice 7"');
   assert.match(describeClassic(propose(pay, "10", Memo.id("42"))).memo.text, /Memo \(id\): 42/);
-  const other = Keypair.random().publicKey();
   const batch = [
     Operation.payment({ destination: PAYEE, asset: Asset.native(), amount: "1" }),
-    Operation.payment({ destination: PAYEE, asset: Asset.native(), amount: "2", source: other }),
+    Operation.payment({ destination: PAYEE, asset: Asset.native(), amount: "2" }),
   ];
-  const d = describeClassic(propose(batch));
-  assert.match(d.lines[0]?.text ?? "", /^Batch payout/);
-  const w = d.warnings.find((x) => x.code === "operation-other-source");
-  assert.ok((w?.message ?? "").includes(other));
+  assert.match(describeClassic(propose(batch)).lines[0]?.text ?? "", /^Batch payout/);
 });
 
 test("dangerous and unknown operations are critical warnings", () => {

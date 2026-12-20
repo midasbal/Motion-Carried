@@ -101,7 +101,7 @@ test("a new payout on an occupied slot is named before it is created; free numbe
   assert.equal(highestOpen([], 10n, NOW), 10n);
 });
 
-test("X11: the way out names a cancelled proposal that still holds the number, with the exact revoke line", () => {
+test("the way out names a cancelled proposal that still holds the number, with the exact revoke line", () => {
   const cancelled = "c".repeat(64);
   const waiting = "b".repeat(64);
   const rows = slotsOf(

@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
 import {
   assertPlainText,
   type ClassicGovernPlan,
   ClassicGovernRefused,
   classicGovernImpact,
+  classicPlanToken,
   createClassicProposal,
+  DEFAULT_CLASSIC_LIFETIME_SECONDS,
   describeClassicAccount,
   draftOf,
   type GovernFinding,
@@ -20,7 +21,7 @@ import {
   signerReserveFinding,
   signProposer,
 } from "@motion-carried/core";
-import { StrKey, type xdr } from "@stellar/stellar-sdk";
+import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import type { Ctx } from "../context.js";
@@ -29,6 +30,9 @@ import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { proposalFee } from "./propose.js";
 import { emit, showAndConfirm } from "./shared.js";
+
+/** Characters of the change id: a hash of the whole transaction the change will become. */
+const CHANGE_ID_LENGTH = 12;
 
 const MARK: Record<GovernFinding["severity"], string> = {
   critical: "CRITICAL",
@@ -100,21 +104,6 @@ async function openClassicProposals(ctx: Ctx, treasury: string): Promise<Proposa
   return out;
 }
 
-/**
- * What a script names with --expect: a short digest of the change itself (the account, the sequence
- * number it takes and its operations), printed by the preview. The proposal's own id does not exist
- * until it is built, so it cannot be known beforehand; this one changes if anything about the change does.
- */
-export function changeIdOf(
-  account: string,
-  sequence: bigint,
-  operations: readonly xdr.Operation[],
-): string {
-  const h = createHash("sha256");
-  h.update(`${account}|${sequence}|${operations.map((o) => o.toXDR("base64")).join("|")}`);
-  return h.digest("hex").slice(0, 12);
-}
-
 const weightList = (o: unknown): string[] => (Array.isArray(o) ? (o as string[]) : []);
 
 function parseWeights(texts: string[]): { key: string; weight: number }[] {
@@ -133,7 +122,7 @@ export const governClassic: Command = {
   usage:
     "carried govern classic ADDRESS [--add-signer G...:WEIGHT] [--remove-signer G...] [--set-weight G...:WEIGHT] [--low N] [--medium N] [--high N] [--master-weight N] --key NAME",
   description:
-    "Builds ONE setOptions transaction (every change or none) as a proposal on the account's next free sequence number and posts it to the pool; the signers then approve and execute it like any other proposal. A change of signers or thresholds needs the account's HIGH threshold, from the signers it has now. Before anything is created it shows the signers and thresholds now and after, who must approve, the lockout check (a change that leaves payments or the signer list out of reach is refused outright; one that leaves the account one key from loss is critical), the sequence number it takes and which open proposals it kills (a governance transaction uses a sequence number, and a proposal on that number or below can never be submitted), and what it does to each open proposal's approvals: a removed signer's approval stops counting. A new signer's approvals on a proposal cannot be predicted. Governance: --yes is refused and the proposal's short id must be typed on a terminal; a script names the change instead with --expect CHANGEID (the id the preview prints, which --dry-run --json also returns); for a critical finding --expect is refused too. --dry-run shows all of this and creates nothing (no key needed). --after-open builds the change after the open proposals (it waits for them: nothing is killed, but it cannot run if one is abandoned: see carried slots).",
+    "Builds ONE setOptions transaction (every change or none) as a proposal on the account's next free sequence number and posts it to the pool; the signers then approve and execute it like any other proposal. A change of signers or thresholds needs the account's HIGH threshold, from the signers it has now. Before anything is created it shows the signers and thresholds now and after, who must approve, the lockout check (a change that leaves payments or the signer list out of reach is refused outright; one that leaves the account one key from loss is critical), the sequence number it takes and which open proposals it kills (a governance transaction uses a sequence number, and a proposal on that number or below can never be submitted), and what it does to each open proposal's approvals: a removed signer's approval stops counting. A new signer's approvals on a proposal cannot be predicted. Governance: --yes is refused and the proposal's short id must be typed on a terminal; a script names the change instead with --expect CHANGEID (the id the preview prints, which --dry-run --json also returns; it is a hash of the whole transaction the change becomes: account, sequence number, fee, how long it stays valid and every operation, so it moves when the fee does and confirms no other change); for a critical finding --expect is refused too. --dry-run shows all of this and creates nothing (no key needed). --after-open builds the change after the open proposals (it waits for them: nothing is killed, but it cannot run if one is abandoned: see carried slots).",
   positionals: [{ name: "address", help: "the classic treasury (a G address)" }],
   options: {
     "add-signer": {
@@ -283,7 +272,16 @@ export const governClassic: Command = {
       }
     }
     const critical = findings.some((f) => f.severity === "critical");
-    const changeId = changeIdOf(address, slot.sequence, plan.operations);
+    const changeId = classicPlanToken(
+      {
+        source: address,
+        sequence: slot.sequence,
+        fee: baseFee,
+        lifetimeSeconds: DEFAULT_CLASSIC_LIFETIME_SECONDS,
+        operations: plan.operations,
+      },
+      CHANGE_ID_LENGTH,
+    );
     ctx.io.err(previewLines(address, plan, slot, impact, findings, changeId).join("\n"));
 
     const summary = {

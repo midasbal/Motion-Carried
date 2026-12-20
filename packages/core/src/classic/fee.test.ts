@@ -7,7 +7,7 @@ import {
   type Transaction,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
-import { carriedFee } from "./fee.js";
+import { carriedFee, feePayerRefusal } from "./fee.js";
 import { buildClassicProposal, feeBump, parseClassicProposal } from "./proposal.js";
 
 const PASS = "Test SDF Network ; September 2015";
@@ -71,4 +71,27 @@ test("a bump below the inner fee rate is refused by the builder, so the market r
   assert.throws(() =>
     TransactionBuilder.buildFeeBumpTransaction(Keypair.random(), "100", inner, PASS),
   );
+});
+
+test("a key that cannot sign alone or whose account cannot cover the whole bid is refused as a fee payer", () => {
+  const key = Keypair.random().publicKey();
+  const account = (weight: number, low = 1) => ({
+    signers: [{ key, weight }],
+    thresholds: { low_threshold: low },
+  });
+  assert.equal(feePayerRefusal(account(1), key, 5_000n, 1_200n), undefined);
+  assert.equal(
+    feePayerRefusal(account(1), key, 1_200n, 1_200n),
+    undefined,
+    "exactly the bid is enough",
+  );
+  assert.match(
+    feePayerRefusal(account(0), key, 5_000n, 1_200n) ?? "",
+    /cannot sign for its own account alone/,
+  );
+  assert.match(feePayerRefusal(account(1, 2), key, 5_000n, 1_200n) ?? "", /low threshold is 2/);
+  const short = feePayerRefusal(account(1), key, 500n, 1_200n) ?? "";
+  assert.match(short, /holds 0\.00005 XLM above its reserve/);
+  assert.match(short, /bids up to 0\.00012 XLM/);
+  assert.match(feePayerRefusal(account(1), key, -300n, 1_200n) ?? "", /holds 0 XLM/);
 });

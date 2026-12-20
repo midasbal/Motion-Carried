@@ -71,7 +71,7 @@ function payout(treasury: string, to: string): Proposal {
   });
 }
 
-test("M4: the payee check an approver runs names a look-alike, a first-time payee and a guard that could not run", async () => {
+test("the payee check an approver runs names a look-alike, a first-time payee and a guard that could not run", async () => {
   const treasury = Keypair.random().publicKey();
   const known = Keypair.random().publicKey();
   // A real look-alike needs 40 bits of mining; the window is narrowed, as the live checks do.
@@ -112,7 +112,7 @@ test("M4: the payee check an approver runs names a look-alike, a first-time paye
   }
 });
 
-test("M3: a dust guard that cannot run says so instead of returning an empty list silently", async () => {
+test("a dust guard that cannot run says so instead of returning an empty list silently", async () => {
   const out = quiet();
   const ctx = makeContext(
     { pool: "http://pool.test" },
@@ -124,7 +124,7 @@ test("M3: a dust guard that cannot run says so instead of returning an empty lis
   assert.match(out.err.join(""), /dust guard unavailable: The pool keeps no books/);
 });
 
-test("X16: the payee book never writes outside its directory, whatever the treasury argument says", () => {
+test("the payee book never writes outside its directory, whatever the treasury argument says", () => {
   const dir = mkdtempSync(join(tmpdir(), "carried-book-path-"));
   try {
     for (const bad of ["../../etc/x", "G/../x", "GABC"]) {
@@ -142,7 +142,7 @@ test("X16: the payee book never writes outside its directory, whatever the treas
   }
 });
 
-test("X12: a file and --payee entries share one numbering", () => {
+test("a file and --payee entries share one numbering", () => {
   const dir = mkdtempSync(join(tmpdir(), "carried-list-"));
   try {
     mkdirSync(dir, { recursive: true });
@@ -161,7 +161,7 @@ test("X12: a file and --payee entries share one numbering", () => {
   }
 });
 
-test("M5: carried propose is refused with --offline, with what to do instead", async () => {
+test("carried propose is refused with --offline, with what to do instead", async () => {
   const out = quiet();
   const ctx = makeContext({ offline: true }, out.io, {});
   await assert.rejects(

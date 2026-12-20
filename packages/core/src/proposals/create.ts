@@ -109,7 +109,6 @@ export async function createSmartProposalChecked(
       account: p.account,
       ruleIds: s.ruleIds,
       signaturePayload: fromHex(s.payload),
-      scheme: requireSupportedWasm(wasmHash).scheme,
       sourceAccount: p.sourceAccount,
     });
     if (!cross.matches) {

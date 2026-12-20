@@ -45,20 +45,20 @@ test("any changed field is refused", () => {
 test("the rule ids are part of the digest", () => {
   const p = ed();
   const payload = Buffer.from(p.payload, "hex");
-  const a = authDigest("preimage-v1", p.account, [0], payload);
-  const b = authDigest("preimage-v1", p.account, [1], payload);
+  const a = authDigest(p.account, [0], payload);
+  const b = authDigest(p.account, [1], payload);
   assert.notDeepEqual(a, b);
   assert.throws(() => authDigestPreimage(p.account, [0], new Uint8Array(31)), /32 bytes/);
 });
 
 test("the registry fails closed on unknown and unverified hashes", () => {
-  assert.equal(requireSupportedWasm(ed().wasmHash).scheme, "preimage-v1");
+  assert.equal(requireSupportedWasm(ed().wasmHash).status, "supported");
   assert.equal(requireSupportedWasm(ed().wasmHash.toUpperCase()).status, "supported");
   assert.throws(() => requireSupportedWasm("00".repeat(32)), UnsupportedAccountError);
-  // A recognised build that is not verified end to end is named, and still refused.
-  const planned = "1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a";
-  assert.throws(() => requireSupportedWasm(planned), /not verified/);
-  assert.equal(lookupWasm(planned)?.status, "planned");
+  // A recognised build that this product does not operate is named, and still refused.
+  const refused = "1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a";
+  assert.throws(() => requireSupportedWasm(refused), /does not operate it/);
+  assert.equal(lookupWasm(refused)?.status, "refused");
   assert.throws(
     () => verifySmartProposal({ ...ed(), wasmHash: "00".repeat(32) }),
     UnsupportedAccountError,

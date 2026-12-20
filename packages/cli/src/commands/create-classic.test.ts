@@ -171,7 +171,7 @@ function standIn(account: string, opts: { balance?: string; asked?: string[] } =
     terminal: {
       ask: async (p) => {
         asked.push(p);
-        return account.slice(-8);
+        return /Type (\S+) to create/.exec(p)?.[1] ?? "";
       },
     },
     stdinLine: async () => stdinKey,
@@ -228,7 +228,8 @@ test("create classic: plan, typed confirmation, one signed transaction, then the
     const plan = s.err.join("");
     for (const k of signers) assert.ok(plan.includes(k));
     assert.ok(plan.includes(kp.publicKey()));
-    assert.match(s.asked.join("\n"), new RegExp(`Type ${kp.publicKey().slice(-8)} to create`));
+    assert.match(s.asked.join("\n"), /Type [0-9a-f]{8} to create/);
+    assert.doesNotMatch(s.asked.join("\n"), new RegExp(`Type ${kp.publicKey().slice(-8)} to`));
     const out = s.out.join("");
     assert.match(out, /is now a multisig account/);
     assert.match(out, /Remembered on this machine as team/);
@@ -259,6 +260,40 @@ test("create classic: --dry-run signs and sends nothing; --yes is not accepted f
   s2.setKey(kp.secret());
   await assert.rejects(() => runCreate(s2, [...args, "--yes"]), /--yes is not accepted/);
   assert.equal(s2.submitted.length, 0);
+});
+
+test("create classic: the code is a hash of the plan, so the account's last characters and another plan's code confirm nothing", async () => {
+  const kp = Keypair.random();
+  const signers = ["--signer", G(), "--signer", G(), "--signer", G()];
+  const dry = async (extra: string[]): Promise<string> => {
+    const s = standIn(kp.publicKey());
+    s.setKey(kp.secret());
+    await runCreate(s, ["--key-stdin", ...signers, "--dry-run", ...extra], true);
+    return (JSON.parse(s.out.join("")) as { token: string }).token;
+  };
+  const token = await dry(["--fee", "100"]);
+  assert.match(token, /^[0-9a-f]{8}$/);
+  assert.equal(await dry(["--fee", "100"]), token, "the same plan gives the same code");
+  const dearer = await dry(["--fee", "200"]);
+  assert.notEqual(dearer, token, "a different fee is a different plan");
+
+  const attempt = async (expect: string, extra: string[]): Promise<ReturnType<typeof standIn>> => {
+    const s = standIn(kp.publicKey());
+    s.setKey(kp.secret());
+    await runCreate(s, ["--key-stdin", ...signers, ...extra, "--expect", expect]).catch(() => 1);
+    return s;
+  };
+  assert.equal((await attempt(kp.publicKey().slice(-8), ["--fee", "100"])).submitted.length, 0);
+  assert.equal(
+    (await attempt(token, ["--fee", "200"])).submitted.length,
+    0,
+    "the code of the cheaper plan",
+  );
+  assert.equal(
+    (await attempt(token, ["--fee", "100"])).submitted.length,
+    1,
+    "its own code goes ahead",
+  );
 });
 
 test("create classic: a plan the signers cannot reach is refused before anything is signed", async () => {

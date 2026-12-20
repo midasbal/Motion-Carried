@@ -13,8 +13,9 @@ export interface GovernFinding {
 
 /**
  * What a change would do to one open proposal of the same treasury, judged by the same check the
- * pool and the CLI run on every proposal (`revalidateProposal`) against the treasury as it would be
- * after the change. Nothing is applied or stored.
+ * pool and the CLI run on every proposal (`revalidateProposal`) against the treasury's rules and
+ * spending room as the change leaves them. Nothing is applied or stored. The report's caveats say
+ * which limits of the check apply.
  */
 export type ImpactEffect =
   /** Nothing about the proposal changes. */

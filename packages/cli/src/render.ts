@@ -105,6 +105,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(
       `Checked against the chain now: ${view.revalidation.ready ? "ready to execute" : "not ready"}.`,
     );
+    if (view.laterChunksNote) l.push(t(view.laterChunksNote));
   }
   if (opts.independent) l.push("", ...renderIndependent(opts.independent));
   l.push(rule);

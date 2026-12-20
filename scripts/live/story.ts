@@ -575,6 +575,8 @@ async function classicLane(): Promise<void> {
     "2",
     "--name",
     "story classic",
+    "--fee",
+    "100",
     "--passphrase-stdin",
     "--keys-dir",
     keys,
@@ -592,7 +594,11 @@ async function classicLane(): Promise<void> {
       const unchanged = await loadClassicAccount(horizon, ops);
       if (unchanged.signers.filter((s) => s.weight > 0).length !== 1)
         throw new Error("the account changed before it was confirmed");
-      const made = (await ok("classic", [...classicArgs, "--expect", ops.slice(-8)], [PASS])).json;
+      // The code is a hash of the whole transaction, so it comes from the plan, not from the address.
+      const dry = (await ok("classic", [...classicArgs, "--dry-run"], [PASS])).json;
+      if (!/^[0-9a-f]{8}$/.test(String(dry.token))) throw new Error("the plan shows no code");
+      const made = (await ok("classic", [...classicArgs, "--expect", String(dry.token)], [PASS]))
+        .json;
       if (!made.matchesPlan) throw new Error("the account does not read back as planned");
       if (!made.xray) throw new Error("no X-ray was printed");
       const after = await loadClassicAccount(horizon, ops);

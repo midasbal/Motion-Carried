@@ -90,6 +90,10 @@ function poolOf(open: readonly Proposal[], created: ProposalDraft[] = []): PoolC
     list: async (_t: string, o: { status?: unknown }) => ({
       items: o.status === "open" ? open.map((p) => ({ id: p.id })) : [],
     }),
+    listAll: async (_t: string, o: { status?: unknown }) => ({
+      items: o.status === "open" ? open.map((p) => ({ id: p.id })) : [],
+      truncated: false,
+    }),
     get: async (id: string) => ({
       unchanged: false,
       view: view(open.find((p) => p.id === id) as Proposal),
@@ -308,6 +312,24 @@ test("--expect names the change id the dry run prints: a wrong one stops, the ri
     ctxFor(other, horizonOf(members), poolOf([]), true),
   );
   assert.notEqual((JSON.parse(other.out.join("")) as { changeId: string }).changeId, changeId);
+});
+
+test("the change id is a hash of the whole transaction: the same change with another fee is another id", async () => {
+  const idWith = async (extra: Record<string, unknown>): Promise<string> => {
+    const t = quiet();
+    await governClassic.run(
+      argsOf([treasury.publicKey()], {
+        "add-signer": [`${stranger}:1`],
+        "dry-run": true,
+        ...extra,
+      }),
+      ctxFor(t, horizonOf(members), poolOf([]), true),
+    );
+    return (JSON.parse(t.out.join("")) as { changeId: string }).changeId;
+  };
+  const cheap = await idWith({ fee: "100" });
+  assert.equal(await idWith({ fee: "100" }), cheap);
+  assert.notEqual(await idWith({ fee: "250" }), cheap);
 });
 
 test("built after the open proposals it takes the number above them and kills none", async () => {

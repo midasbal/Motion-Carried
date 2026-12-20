@@ -12,7 +12,6 @@ import {
 import { toHex } from "../bytes.js";
 import { simulate } from "../chain.js";
 import { address, bytes, scStruct, u32, vec } from "../scval.js";
-import type { DigestScheme } from "./registry.js";
 
 /** The value every signer of an OpenZeppelin account approves, built from public data only. */
 export function authDigestPreimage(
@@ -35,12 +34,10 @@ export function sha256(data: Uint8Array): Uint8Array {
 }
 
 /**
- * Digest each signer signs, per the account's scheme. preimage-v1 is the
- * OpenZeppelin 0.8.0 scheme (sha256 of the XDR of the preimage struct), the only
- * scheme the product operates; accounts with other code are refused by the registry.
+ * Digest each signer signs: sha256 of the XDR of the preimage struct, the OpenZeppelin 0.8.0
+ * scheme and the only one the product computes; accounts with other code are refused by the registry.
  */
 export function authDigest(
-  _scheme: DigestScheme,
   account: string,
   ruleIds: readonly number[],
   signaturePayload: Uint8Array,
@@ -80,12 +77,11 @@ export async function crossCheckDigest(
     account: string;
     ruleIds: readonly number[];
     signaturePayload: Uint8Array;
-    scheme: DigestScheme;
     /** Any funded account; it only supplies the source of the read-only call. */
     sourceAccount: string;
   },
 ): Promise<DigestCrossCheck> {
-  const local = authDigest(params.scheme, params.account, params.ruleIds, params.signaturePayload);
+  const local = authDigest(params.account, params.ruleIds, params.signaturePayload);
   const preimage = authDigestPreimage(params.account, params.ruleIds, params.signaturePayload);
   const source = await server.getAccount(params.sourceAccount);
   const tx: Transaction = new TransactionBuilder(

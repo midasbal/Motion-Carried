@@ -603,6 +603,8 @@ await step(
       "2",
       "--name",
       "classic ops",
+      "--fee",
+      "100",
       "--passphrase-stdin",
       "--keys-dir",
       keys,
@@ -614,7 +616,9 @@ await step(
     const unchanged = await loadClassicAccount(horizon, ops);
     if (unchanged.signers.filter((s) => s.weight > 0).length !== 1)
       throw new Error("the account changed before it was confirmed");
-    const made = await carriedOk([...args, "--expect", ops.slice(-8)], { stdin: [PASS] });
+    const dry = await carriedOk([...args, "--dry-run"], { stdin: [PASS] });
+    if (!/^[0-9a-f]{8}$/.test(String(dry.token))) throw new Error("the plan shows no code");
+    const made = await carriedOk([...args, "--expect", String(dry.token)], { stdin: [PASS] });
     if (!made.matchesPlan) throw new Error("the account does not read back as planned");
     if (!made.xray) throw new Error("no X-ray was printed");
     const after = await loadClassicAccount(horizon, ops);
@@ -741,11 +745,16 @@ await step(
       "m3",
       "--medium",
       "2",
+      "--fee",
+      "100",
       "--passphrase-stdin",
       "--keys-dir",
       keys,
     ];
-    const classic = await carriedOk([...bankArgs, "--expect", bank.slice(-8)], { stdin: [PASS] });
+    const bankPlan = await carriedOk([...bankArgs, "--dry-run"], { stdin: [PASS] });
+    const classic = await carriedOk([...bankArgs, "--expect", String(bankPlan.token)], {
+      stdin: [PASS],
+    });
     const report = await carriedOk(["treasury", "carryover", bank]);
     const names = (report.report.cannotCarry as { item: string }[]).map((c) => c.item);
     for (const want of [

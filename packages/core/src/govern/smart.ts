@@ -4,7 +4,12 @@
 import type { rpc, xdr } from "@stellar/stellar-sdk";
 import { projectRules, ruleUnusable } from "../accounts/decode-governance.js";
 import { type Effect, signerConcern } from "../accounts/decode-support.js";
-import { formatUnits, type UnitFormat } from "../accounts/headroom.js";
+import {
+  formatUnits,
+  type Headroom,
+  headroomWithLimit,
+  type UnitFormat,
+} from "../accounts/headroom.js";
 import {
   type Finding,
   lintRules,
@@ -20,6 +25,7 @@ import {
   ruleLabel,
 } from "../accounts/rules.js";
 import { type SignerRef, signerId, signerScVal } from "../accounts/signers.js";
+import { thresholdDrift } from "../accounts/weakening.js";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import type { Proposal } from "../proposals/model.js";
@@ -108,8 +114,6 @@ const ledgerOf = (state: SmartState): number => state.ledger;
 const usable = (r: RuleView, ledger: number): boolean => ruleUnusable(r, ledger) === undefined;
 
 const thresholdPolicyOf = (r: RuleView) => r.policies.filter((p) => p.kind === "threshold");
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 // ---------------------------------------------------------------- one change as effects
 
@@ -524,33 +528,6 @@ function oneKeyFromLoss(
   return out;
 }
 
-/** Strict N of N rules that gain a signer without a higher threshold become weaker, and the reverse. */
-function thresholdDrift(before: readonly RuleView[], after: readonly RuleView[]): GovernFinding[] {
-  const out: GovernFinding[] = [];
-  for (const a of after) {
-    const b = ruleById(before, a.id);
-    if (!b) continue;
-    const nb = approvalsRequired(b);
-    const na = approvalsRequired(a);
-    if (nb === null || na === null) continue;
-    if (a.signers.length > b.signers.length && nb === b.signers.length && na < a.signers.length) {
-      out.push({
-        code: "threshold-not-raised",
-        severity: "warning",
-        message: `${ruleLabel(a)} needed every one of its ${plural(b.signers.length, "signer")} and now needs ${na} of ${a.signers.length}: the approval count did not rise with the new signer. Add --threshold ${a.id}=${a.signers.length} to keep it strict.`,
-      });
-    }
-    if (na === 1 && a.signers.length > 1 && nb !== 1) {
-      out.push({
-        code: "single-approval",
-        severity: "warning",
-        message: `${ruleLabel(a)} would need only 1 approval of its ${a.signers.length} signers: any one of them could act alone under it.`,
-      });
-    }
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------- the plan
 
 /**
@@ -646,7 +623,17 @@ export function planSmartGovernance(
   const findings: GovernFinding[] = [];
   const touched = new Set(input.ops.map((o) => o.ruleId));
   findings.push(...oneKeyFromLoss(state.rules, afterRules, touched, account, state.ledger));
-  findings.push(...thresholdDrift(state.rules, afterRules));
+  for (const { ruleId, ...f } of thresholdDrift(state.rules, afterRules)) {
+    const rule = ruleById(afterRules, ruleId);
+    findings.push(
+      f.code === "threshold-not-raised" && rule
+        ? {
+            ...f,
+            message: `${f.message} Add --threshold ${rule.id}=${rule.signers.length} to keep it strict.`,
+          }
+        : f,
+    );
+  }
   for (const op of input.ops) {
     if (op.kind !== "add-signer") continue;
     for (const s of op.signers) {
@@ -690,10 +677,17 @@ export function planSmartGovernance(
     });
   }
 
-  const after: SmartState = { ...state, rules: afterRules };
+  const spending = limitsAfter(state, steps, input.units);
+  const after: SmartState = {
+    ...state,
+    rules: afterRules,
+    ...(spending.headroom ? { headroom: spending.headroom } : {}),
+  };
   const impact: ImpactReport = input.proposals
     ? impactOnProposals(input.proposals, state, after, [
-        "Judged against the treasury as it will be once every call has run. A proposal approved under a rule that this change removes can never run; one that loses approvals needs them again.",
+        IMPACT_JUDGES,
+        ...spending.notes,
+        IMPACT_NOT_JUDGED,
       ])
     : {
         items: [],
@@ -713,6 +707,47 @@ export function planSmartGovernance(
     impact,
     critical: findings.some((f) => f.severity === "critical"),
   };
+}
+
+const IMPACT_JUDGES =
+  "Each open proposal is judged alone against the treasury as it will be once every call has run: whether its rules still exist, are in force and cover its calls, which approvals still count and how many its rules need, and whether its payouts fit the spending limit. A proposal approved under a rule that this change removes can never run; one that loses approvals needs them again.";
+
+const IMPACT_NOT_JUDGED =
+  "Not judged: open payouts that together pass a limit each of them fits alone, spending made before this change runs, and the balance of the treasury.";
+
+/**
+ * The spending room as the change leaves it, and one sentence for every limit it changes that says
+ * which limit the open payouts are judged against. A rule whose room was not read cannot be judged
+ * against its new limit, and the sentence says so.
+ */
+function limitsAfter(
+  state: SmartState,
+  steps: readonly GovernStep[],
+  units: Readonly<Record<string, UnitFormat>> = {},
+): { headroom: Readonly<Record<number, Headroom>> | undefined; notes: string[] } {
+  const newLimits = new Map<number, bigint>();
+  for (const e of steps.flatMap((s) => s.effects)) {
+    if (e.kind === "set-limit") newLimits.set(e.ruleId, e.limit);
+  }
+  let headroom = state.headroom;
+  const notes: string[] = [];
+  for (const [ruleId, limit] of newLimits) {
+    const rule = ruleById(state.rules, ruleId);
+    const token = rule?.scope.kind === "call" ? rule.scope.contract : undefined;
+    const unit = (token && (units[token] ?? state.units?.[token])) || {};
+    const room = state.headroom?.[ruleId];
+    if (!room) {
+      notes.push(
+        `The spending room of rule ${ruleId} was not read, so open payouts are not judged against the new limit of ${formatUnits(limit, unit)}.`,
+      );
+      continue;
+    }
+    headroom = { ...headroom, [ruleId]: headroomWithLimit(room, limit) };
+    notes.push(
+      `Spending limit of rule ${ruleId} judged as it would be after this change: ${formatUnits(limit, unit)} per ${room.periodLedgers} ledgers (now ${formatUnits(room.limit, unit)}); what the period already holds stays counted.`,
+    );
+  }
+  return { headroom, notes };
 }
 
 /** A hint for each rule left needing more approvals than it has signers: the flag that fixes it. */

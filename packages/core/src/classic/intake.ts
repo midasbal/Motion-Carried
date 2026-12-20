@@ -4,7 +4,9 @@ import type { ApprovalData, ApprovalSession, Proposal } from "../proposals/model
 import { describeClassic } from "./decode.js";
 import {
   type ClassicProposal,
+  foreignSourceReason,
   MAX_CLASSIC_LIFETIME_SECONDS,
+  OLD_ENVELOPE_REASON,
   parseClassicProposal,
 } from "./proposal.js";
 import type { ClassicAccountInfo } from "./threshold.js";
@@ -179,12 +181,8 @@ export function adoptClassicXdr(
       `The transaction's source is ${tx.source}, not the treasury ${treasury.id}. It would be authorized by that other account's signers, not by this treasury's, so it is not a treasury proposal.`,
     );
   }
-  const other = tx.operations.findIndex((o) => o.source !== undefined && o.source !== treasury.id);
-  if (other >= 0) {
-    throw new IntakeRefused(
-      `Operation ${other + 1} acts on behalf of ${tx.operations[other]?.source}, so it needs that account's signatures as well as the treasury's. A proposal here collects the treasury's signers only.`,
-    );
-  }
+  const foreign = foreignSourceReason(tx, treasury.id);
+  if (foreign) throw new IntakeRefused(foreign);
   const bounds = tx.timeBounds;
   if (!bounds || Number(bounds.maxTime) === 0) {
     throw new IntakeRefused(
@@ -219,7 +217,7 @@ export function adoptClassicXdr(
     );
   }
   const unsigned = xdr.TransactionEnvelope.fromXDR(tx.toXDR(), "base64");
-  if (unsigned.type !== "envelopeTypeTx") throw new IntakeRefused("Unexpected envelope kind.");
+  if (unsigned.type !== "envelopeTypeTx") throw new IntakeRefused(OLD_ENVELOPE_REASON);
   const bare = xdr.TransactionEnvelope.envelopeTypeTx(
     new xdr.TransactionV1Envelope({ tx: unsigned.v1.tx, signatures: [] }),
   );

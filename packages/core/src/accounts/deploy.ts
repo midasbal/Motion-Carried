@@ -159,7 +159,7 @@ export async function deploySmartAccount(
 ): Promise<{ account: string; outcome: TxOutcome }> {
   requireSupportedWasm(params.wasmHash);
   await assertPinned(
-    params.readWasmHashes ?? chainReader(server),
+    params.readWasmHashes ?? chainReader(server, { fresh: true }),
     reliedOn(params.signers, params.policies),
   );
   const salt = randomBytes(32);

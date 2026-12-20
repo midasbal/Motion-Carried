@@ -17,6 +17,7 @@ import { fromBase64 } from "../bytes.js";
 import {
   type ClassicProposal,
   type ClassicSignature,
+  MAX_CLASSIC_LIFETIME_SECONDS,
   parseClassicProposal,
   verifyClassicSignature,
 } from "../classic/proposal.js";
@@ -221,6 +222,15 @@ function expiryOf(kind: ProposalKind, chunks: readonly Signable[]): Expiry {
   return { unit: "time", value: Math.min(...times) };
 }
 
+/** A classic transaction can be submitted by anyone who holds its signed pieces until its expiry, so that is capped. */
+function refuseLongLife(chunk: ClassicProposal, createdAt: number): void {
+  if (chunk.maxTime > createdAt + MAX_CLASSIC_LIFETIME_SECONDS) {
+    throw new Error(
+      `A classic proposal stays valid for at most ${MAX_CLASSIC_LIFETIME_SECONDS / 86400} days from when it is made: anyone who holds the signed pieces can submit them until then.`,
+    );
+  }
+}
+
 /** Create a proposal in the draft state. Every signable is verified first. */
 export function newProposal(input: NewProposal): Proposal {
   if (input.chunks.length === 0) throw new Error("A proposal needs at least one chunk");
@@ -234,6 +244,7 @@ export function newProposal(input: NewProposal): Proposal {
     } else {
       if (!isClassicChunk(s)) throw new Error("A classic proposal holds transactions only");
       parseClassicProposal(s, networkByName(input.network).passphrase);
+      refuseLongLife(s, input.createdAt);
       treasuries.add(s.account);
     }
   }
@@ -289,6 +300,7 @@ export function verifyProposal(p: Proposal): void {
         throw new Error("A classic proposal holds transactions only");
       parseClassicProposal(c.signable, networkByName(p.network).passphrase);
       if (c.signable.account !== p.treasury) throw new Error("A chunk is for another treasury");
+      refuseLongLife(c.signable, p.createdAt);
     }
   });
   if (proposalId(p) !== p.id) throw new Error("The id does not match the proposal's contents");

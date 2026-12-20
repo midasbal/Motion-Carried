@@ -69,11 +69,14 @@ export interface PreflightInput {
   /** "Line" for a file, "Payee" for command-line entries. */
   readonly label?: string;
   /**
-   * Classic only: the fee in stroops the treasury itself would pay for these payments, the one the
-   * proposal's transactions carry (0 when someone else's fee-bump pays at execution). Without it the
+   * Classic only: the fee in stroops the treasury itself would pay for these payments if the
+   * transaction is sent as signed, the one the proposal's transactions carry (0 when it is known that
+   * someone else's fee-bump pays). It is kept back from what the treasury can spend. Without it the
    * network minimum for each line is assumed.
    */
   readonly treasuryFee?: bigint;
+  /** Classic: the network's base reserve in stroops, as it reads today; the public networks' 0.5 XLM when it was not read. */
+  readonly baseReserve?: bigint;
   readonly known?: readonly KnownPayee[];
   /** Addresses that sent this treasury only dust (from its books), never paid by it: not a safe payee. */
   readonly dustSenders?: readonly DustSenderInput[];
@@ -242,15 +245,22 @@ interface Env {
 function smartRefusals(input: PreflightInput): Map<number, string[]> {
   const out = new Map<number, string[]>();
   if (input.kind !== "smart") return out;
-  const first = input.lines[0];
-  const token = first ? tokenOf(first.asset, input.networkPassphrase) : "";
-  const check = checkRecipients(
-    { account: input.treasury, token, batchContracts: input.smart?.batchContracts ?? [] },
-    input.lines.map((l) => ({ to: l.to, amount: 1n })),
-  );
-  for (const r of check.refusals) {
-    const n = Number(/^Payment (\d+)/.exec(r)?.[1] ?? 0);
-    out.set(n, [...(out.get(n) ?? []), r]);
+  // Each line is judged against its own token: a list may pay several.
+  const byToken = new Map<string, number[]>();
+  input.lines.forEach((l, i) => {
+    const token = tokenOf(l.asset, input.networkPassphrase);
+    byToken.set(token, [...(byToken.get(token) ?? []), i]);
+  });
+  for (const [token, indexes] of byToken) {
+    const check = checkRecipients(
+      { account: input.treasury, token, batchContracts: input.smart?.batchContracts ?? [] },
+      indexes.map((i) => ({ to: input.lines[i]?.to ?? "", amount: 1n })),
+    );
+    for (const r of check.refusals) {
+      const inGroup = Number(/^Payment (\d+)/.exec(r)?.[1] ?? 0);
+      const n = (indexes[inGroup - 1] ?? -1) + 1;
+      out.set(n, [...(out.get(n) ?? []), r.replace(/^Payment \d+/, `Payment ${n}`)]);
+    }
   }
   return out;
 }
@@ -610,8 +620,8 @@ function classicTreasuryFindings(
     ];
   }
   const fee = input.treasuryFee ?? 100n * BigInt(input.lines.length);
-  const reserve =
-    BigInt(2 + acct.numSubEntries + acct.numSponsoring - acct.numSponsored) * BASE_RESERVE;
+  const unit = input.baseReserve ?? BASE_RESERVE;
+  const reserve = BigInt(2 + acct.numSubEntries + acct.numSponsoring - acct.numSponsored) * unit;
   const spendable = acct.balance - reserve - acct.sellingLiabilities - fee;
   const nativeTotal = totals.find((t) => t.asset.kind === "native")?.units ?? 0n;
   if (nativeTotal > 0n) {
@@ -620,7 +630,7 @@ function classicTreasuryFindings(
         f(
           "fail",
           "treasury-short",
-          `The treasury can spend ${xlm(spendable < 0n ? 0n : spendable)} (balance ${xlm(acct.balance)}, minus its reserve of ${xlm(reserve)}, offers selling ${xlm(acct.sellingLiabilities)}${fee > 0n ? ` and fees of ${xlm(fee)}` : ""}) but this pays ${xlm(nativeTotal)} (seen: op_underfunded, and the whole transaction fails).`,
+          `The treasury can spend ${xlm(spendable < 0n ? 0n : spendable)} (balance ${xlm(acct.balance)}, minus its reserve of ${xlm(reserve)} at ${xlm(unit)} per entry, the network's base reserve${input.baseReserve === undefined ? " (the public networks' value today, not read)" : ""}, offers selling ${xlm(acct.sellingLiabilities)}${fee > 0n ? ` and ${xlm(fee)} kept back for the fee in case the transaction is sent as signed, without a fee-bump` : ""}) but this pays ${xlm(nativeTotal)} (seen: op_underfunded, and the whole transaction fails).`,
         ),
       );
     } else {
@@ -628,7 +638,7 @@ function classicTreasuryFindings(
         f(
           "info",
           "treasury-ok",
-          `The treasury can spend ${xlm(spendable)} after its reserve${fee > 0n ? ` and its fee of ${xlm(fee)}` : ""}; this pays ${xlm(nativeTotal)}.`,
+          `The treasury can spend ${xlm(spendable)} after its reserve${fee > 0n ? ` and ${xlm(fee)} kept back for the fee in case the transaction is sent as signed, without a fee-bump` : ""}; this pays ${xlm(nativeTotal)}.`,
         ),
       );
     }
@@ -637,7 +647,7 @@ function classicTreasuryFindings(
       f(
         "fail",
         "treasury-fee",
-        `The treasury cannot pay the fee of ${xlm(fee)} above its reserve.`,
+        `The treasury cannot pay the fee of ${xlm(fee)} above its reserve, which it would owe if the transaction is sent as signed, without a fee-bump.`,
       ),
     );
   }

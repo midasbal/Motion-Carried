@@ -177,7 +177,7 @@ test("adoption refuses, in plain words, a wrong source, other accounts' operatio
         }),
       ],
     }),
-    /needs that account's signatures|acts on behalf of/,
+    /Operation 1 \(payment\) is made on behalf of G.*not the treasury/,
   );
   refused(adoptable({ maxTime: 0 }), /no expiry/);
   refused(adoptable({ maxTime: NOW - 5 }), /already passed/);

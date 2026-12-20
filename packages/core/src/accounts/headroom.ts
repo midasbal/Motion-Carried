@@ -102,6 +102,16 @@ export async function readHeadroom(
   return headroomFromPolicyData(data, ledger);
 }
 
+/**
+ * The room a rule would have under another limit. Spending already counted in the period stays
+ * counted: a limit change only moves the line it is compared with.
+ */
+export const headroomWithLimit = (room: Headroom, limit: bigint): Headroom => ({
+  ...room,
+  limit,
+  remaining: limit - room.spent,
+});
+
 export interface FitResult {
   readonly fits: boolean;
   /** How much of the payout fits right now. */
@@ -130,6 +140,9 @@ export interface UnitFormat {
   /** Decimal places of the token (7 for XLM). Without it amounts show as base units. */
   readonly decimals?: number;
 }
+
+/** The native asset: XLM, seven decimals. */
+export const NATIVE_UNIT: UnitFormat = { symbol: "XLM", decimals: 7 };
 
 export function formatUnits(amount: bigint, unit: UnitFormat = {}): string {
   const suffix = unit.symbol ? ` ${unit.symbol}` : unit.decimals === undefined ? " base units" : "";

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type rpc, SorobanDataBuilder, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, type rpc, SorobanDataBuilder, StrKey, xdr } from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
 import { ArchivedEntryError } from "../rent/archived.js";
-import { readContractDecimals } from "./facts.js";
+import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
+import { gatherFacts, readContractDecimals, readTokenUnits } from "./facts.js";
 
 const TOKEN = StrKey.encodeContract(Buffer.alloc(32, 4));
 const SOURCE = StrKey.encodeEd25519PublicKey(new Uint8Array(32).fill(1));
@@ -49,4 +50,160 @@ test("a token whose entries are archived is a restore to do, not a token that do
     }),
   } as unknown as rpc.Server;
   assert.equal(await readContractDecimals(answering, TESTNET, SOURCE, TOKEN), 6);
+});
+
+const ISSUER = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 5));
+const SAC = StrKey.encodeContract(Buffer.alloc(32, 6));
+const OWN = StrKey.encodeContract(Buffer.alloc(32, 7));
+const SILENT = StrKey.encodeContract(Buffer.alloc(32, 8));
+
+/** A node with a Stellar Asset Contract for USDC, a token with six decimals and one that answers nothing. */
+function tokenNode(counts: { simulations: number }): rpc.Server {
+  return {
+    getLedgerEntries: async (...keys: xdr.LedgerKey[]) => ({
+      latestLedger: 1,
+      entries: keys.flatMap((k): unknown[] => {
+        if (k.type !== "contractData") return [];
+        const contract = Address.fromScAddress(k.contractData.contract).toString();
+        return [
+          {
+            key: k,
+            liveUntilLedgerSeq: 100,
+            val: xdr.LedgerEntryData.contractData(
+              new xdr.ContractDataEntry({
+                ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
+                contract: k.contractData.contract,
+                key: xdr.ScVal.scvLedgerKeyContractInstance(),
+                durability: xdr.ContractDataDurability.persistent,
+                val: xdr.ScVal.scvContractInstance(
+                  new xdr.ScContractInstance({
+                    executable:
+                      contract === SAC
+                        ? xdr.ContractExecutable.contractExecutableStellarAsset()
+                        : xdr.ContractExecutable.contractExecutableWasm(
+                            Buffer.alloc(32, 9) as never,
+                          ),
+                    storage: null,
+                  }),
+                ),
+              }),
+            ),
+          },
+        ];
+      }),
+    }),
+    simulateTransaction: async (tx: {
+      operations: {
+        func: { invokeContract: { contractAddress: xdr.ScAddress; functionName: Buffer } };
+      }[];
+    }) => {
+      counts.simulations++;
+      const call = tx.operations[0]?.func.invokeContract;
+      const contract = Address.fromScAddress(call?.contractAddress as xdr.ScAddress).toString();
+      const fn = String(call?.functionName);
+      const answer =
+        contract === SAC && fn === "name"
+          ? xdr.ScVal.scvString(`USDC:${ISSUER}`)
+          : contract === OWN && fn === "decimals"
+            ? xdr.ScVal.scvU32(6)
+            : undefined;
+      return answer
+        ? { minResourceFee: "1", events: [], result: { retval: answer, auth: [] } }
+        : { error: "HostError: Error(WasmVm, MissingValue)", events: [] };
+    },
+    _simulateTransaction: async () => ({ error: "x" }),
+  } as unknown as rpc.Server;
+}
+
+test("token units come from the chain: the network's own asset, a token's own decimals, and what cannot be read is named", async () => {
+  const counts = { simulations: 0 };
+  const server = tokenNode(counts);
+  const read = await readTokenUnits(server, TESTNET, SOURCE, [C.nativeAsset, SAC, OWN, SILENT]);
+  assert.deepEqual(read.units[C.nativeAsset], { symbol: "XLM", decimals: 7 });
+  // A Stellar Asset Contract names its asset in full, issuer included; seven decimals by definition.
+  assert.deepEqual(read.units[SAC], { symbol: `USDC:${ISSUER}`, decimals: 7 });
+  // Any other token reports its own decimals and gets no name of its own: it would prove nothing.
+  assert.deepEqual(read.units[OWN], { decimals: 6 });
+  assert.deepEqual(read.unread, [SILENT]);
+  // Decimals never change, so a second read of the same tokens asks the node only about what failed.
+  const before = counts.simulations;
+  await readTokenUnits(server, TESTNET, SOURCE, [SAC, OWN]);
+  assert.equal(counts.simulations, before);
+});
+
+test("the facts of an account are read with its liabilities, sponsorship and memo requirement", async () => {
+  const payee = Keypair.random().publicKey();
+  const treasury = Keypair.random().publicKey();
+  const entryFor = (g: string): xdr.AccountEntry =>
+    new xdr.AccountEntry({
+      accountId: Keypair.fromPublicKey(g).xdrAccountId(),
+      balance: g === payee ? 90_000_000n : 500_000_000n,
+      seqNum: 1n,
+      numSubEntries: 3,
+      inflationDest: null,
+      flags: 1,
+      homeDomain: "",
+      thresholds: Buffer.from([1, 0, 0, 0]),
+      signers: [],
+      ext: xdr.AccountEntryExt.v1(
+        new xdr.AccountEntryExtensionV1({
+          liabilities: new xdr.Liabilities({ buying: 7n, selling: 11n }),
+          ext: xdr.AccountEntryExtensionV1Ext.v2(
+            new xdr.AccountEntryExtensionV2({
+              numSponsored: 2,
+              numSponsoring: 4,
+              signerSponsoringIDs: [],
+              ext: xdr.AccountEntryExtensionV2Ext.v0(),
+            }),
+          ),
+        }),
+      ),
+    });
+  const server = {
+    getLedgerEntries: async (...keys: xdr.LedgerKey[]) => ({
+      latestLedger: 77,
+      entries: keys.flatMap((k): unknown[] => {
+        if (k.type === "account") {
+          const g = StrKey.encodeEd25519PublicKey(k.account.accountId.ed25519.toBytes());
+          return [{ key: k, val: xdr.LedgerEntryData.account(entryFor(g)) }];
+        }
+        if (k.type === "data") {
+          return [
+            {
+              key: k,
+              val: xdr.LedgerEntryData.data(
+                new xdr.DataEntry({
+                  accountId: k.data.accountId,
+                  dataName: "config.memo_required",
+                  dataValue: Buffer.from("1"),
+                  ext: xdr.DataEntryExt.v0(),
+                }),
+              ),
+            },
+          ];
+        }
+        return [];
+      }),
+    }),
+  } as unknown as rpc.Server;
+  const facts = await gatherFacts(server, {
+    lines: [{ line: 1, to: payee, amount: "1", asset: { kind: "native" } }],
+    treasury,
+    kind: "classic",
+    network: TESTNET,
+    source: SOURCE,
+  });
+  assert.equal(facts.ledger, 77);
+  assert.deepEqual(facts.accounts.get(payee), {
+    balance: 90_000_000n,
+    sellingLiabilities: 11n,
+    buyingLiabilities: 7n,
+    numSubEntries: 3,
+    numSponsoring: 4,
+    numSponsored: 2,
+    flags: 1,
+  });
+  assert.equal(facts.accounts.get(treasury)?.balance, 500_000_000n);
+  assert.ok(facts.memoRequired.has(payee));
+  assert.ok(!facts.memoRequired.has(treasury));
 });

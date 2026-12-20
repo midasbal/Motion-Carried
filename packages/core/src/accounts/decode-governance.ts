@@ -18,6 +18,7 @@ import {
   show,
   signerConcern,
   structFields,
+  type TokenUnits,
   tokenAmount,
   validUntilText,
   wholeNumber,
@@ -32,6 +33,7 @@ import {
 } from "./rules.js";
 import { type SignerRef, signerId } from "./signers.js";
 import { TESTNET_POLICIES } from "./template.js";
+import { looseningFindings, thresholdDrift } from "./weakening.js";
 
 /** The policy contracts this product knows how to read, by address. */
 export const KNOWN_POLICIES: Readonly<Record<string, string>> = {
@@ -85,15 +87,16 @@ function readPolicy(
     }
     if (policy === TESTNET_CONTRACTS.spendingLimitPolicy) {
       const limit = amountOf(f.get("spending_limit"));
-      const periodValue = f.get("period_ledgers");
-      const period = Number(periodValue ? show(periodValue) : 0);
-      const seconds = period * (env.dctx.ledgerSeconds ?? 5);
+      const period = wholeNumber(f.get("period_ledgers"));
       const amount =
         limit === undefined ? "an unreadable amount" : tokenAmount(token, limit, env.units);
       return {
         name,
         known: true,
-        params: `at most ${amount} per period of ${period} ledgers (${approxTime(seconds)})`,
+        params:
+          period === undefined
+            ? `at most ${amount} per an unreadable period`
+            : `at most ${amount} per period of ${period} ledgers (${approxTime(period * (env.dctx.ledgerSeconds ?? 5))})`,
       };
     }
     const weights = mapEntries(f.get("signer_weights")).map(
@@ -240,12 +243,26 @@ type Describer = (env: CallEnv) => void;
 const vecItems = (v: xdr.ScVal | undefined): readonly xdr.ScVal[] | undefined =>
   v?.type === "scvVec" ? (v.vec ?? []) : undefined;
 
-/** How many arguments each policy setter takes (value or signer, the rule, the account). */
-const SETTER_ARITY: Readonly<Record<string, number>> = {
-  set_threshold: 3,
-  set_spending_limit: 3,
-  set_signer_weight: 4,
-};
+/**
+ * The arguments of each policy setter in call order, named as the policy contracts declare them.
+ * Every read of a setter's arguments goes through these names, so a setter with another shape
+ * (the weight setter takes a signer first) can never be read with another setter's positions.
+ */
+const SETTER_ARGS = {
+  set_threshold: ["threshold", "context_rule", "smart_account"],
+  set_spending_limit: ["spending_limit", "context_rule", "smart_account"],
+  set_signer_weight: ["signer", "weight", "context_rule", "smart_account"],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+type SetterArgs = Readonly<Record<string, xdr.ScVal | undefined>>;
+
+/** The arguments of a setter call by name, or undefined when the call is not a setter with its argument count. */
+function setterArgs(fn: string, args: readonly xdr.ScVal[]): SetterArgs | undefined {
+  if (!Object.hasOwn(SETTER_ARGS, fn)) return undefined;
+  const names: readonly string[] = SETTER_ARGS[fn as keyof typeof SETTER_ARGS];
+  if (args.length !== names.length) return undefined;
+  return Object.fromEntries(names.map((name, i) => [name, args[i]]));
+}
 
 /**
  * A rule scoped to the treasury cannot call a policy contract directly (the call is not one on the
@@ -261,7 +278,7 @@ function wrappedPolicySetter(env: CallEnv): boolean {
   const fn = a[1] && a[1].type === "scvSymbol" ? a[1].value.toString() : undefined;
   const inner = vecItems(a[2]);
   if (!fn || !inner || KNOWN_POLICIES[target] === undefined) return false;
-  if (!POLICY_CALLS.has(fn) || inner.length !== SETTER_ARITY[fn]) return false;
+  if (!isPolicySetter(target, fn, inner)) return false;
   env.warn(
     "warning",
     "policy-call-via-execute",
@@ -461,7 +478,7 @@ const describeAddContextRule: Describer = (env) => {
     env.into.effects.push({
       kind: "add-rule",
       rule: {
-        id: -1 - env.into.effects.length,
+        id: -1 - env.into.effects.filter((e) => e.kind === "add-rule").length,
         name: a[1] ? show(a[1]).replaceAll('"', "") : "",
         scope: scope.scopeRef,
         validUntil: until ?? null,
@@ -587,11 +604,9 @@ function ruleDifferences(arg: ArgRule, live: RuleView): string[] {
   return out;
 }
 
-const POLICY_CALLS = new Set(["set_threshold", "set_spending_limit", "set_signer_weight"]);
-
-/** True when the call is a setter of a policy contract this product knows. */
-export const isPolicySetter = (contract: string, fn: string): boolean =>
-  KNOWN_POLICIES[contract] !== undefined && POLICY_CALLS.has(fn);
+/** True when the call is a setter of a policy contract this product knows, with the arguments that setter takes. */
+export const isPolicySetter = (contract: string, fn: string, args: readonly xdr.ScVal[]): boolean =>
+  KNOWN_POLICIES[contract] !== undefined && setterArgs(fn, args) !== undefined;
 
 /**
  * `set_threshold`, `set_spending_limit` and `set_signer_weight` take the rule as an argument and
@@ -601,10 +616,10 @@ export const isPolicySetter = (contract: string, fn: string): boolean =>
  * above the rule's real signer count.
  */
 export function describePolicyCall(env: CallEnv): void {
-  const a = env.args;
+  const a = setterArgs(env.fn, env.args) ?? {};
   const policyName = KNOWN_POLICIES[env.contract] ?? "policy";
   env.into.named.push({ address: env.contract, role: "policy" });
-  const arg = readArgRule(a[1]);
+  const arg = readArgRule(a.context_rule);
   const id = arg.id;
   const live = liveRule(id, env.dctx);
   const known = env.dctx.rules !== undefined;
@@ -614,17 +629,17 @@ export function describePolicyCall(env: CallEnv): void {
   else {
     target = `rule ${id ?? "?"} (named "${arg.name ?? "?"}" in the call itself; not checked against the account)`;
   }
-  const account = addr(a[2]);
+  const account = addr(a.smart_account);
   const values: DecodedValue[] = [fullValue("policy", env.contract, policyName)];
 
   if (env.fn === "set_threshold") {
-    const value = a[0] ? show(a[0]) : "?";
+    const value = a.threshold ? show(a.threshold) : "?";
     env.push(
       "governance",
       `Change the approvals needed by ${target} to ${value}.${env.under}`,
       values,
     );
-    const threshold = wholeNumber(a[0]);
+    const threshold = wholeNumber(a.threshold);
     if (live && threshold !== undefined) {
       const weighted = env.contract === TESTNET_CONTRACTS.weightedThresholdPolicy;
       const w = weightedRequirement(live);
@@ -647,7 +662,7 @@ export function describePolicyCall(env: CallEnv): void {
       });
     }
   } else if (env.fn === "set_spending_limit") {
-    const limit = amountOf(a[0]);
+    const limit = amountOf(a.spending_limit);
     const token = live?.scope.kind === "call" ? live.scope.contract : undefined;
     env.push(
       "governance",
@@ -667,10 +682,10 @@ export function describePolicyCall(env: CallEnv): void {
       env.into.effects.push({ kind: "set-limit", ruleId: live.id, policy: env.contract, limit });
     }
   } else {
-    const signer = readSignerScVal(a[0]);
+    const signer = readSignerScVal(a.signer);
     env.push(
       "governance",
-      `Change the weight of ${signer.text} in ${target} to ${a[1] ? show(a[1]) : "?"}.${env.under}`,
+      `Change the weight of ${signer.text} in ${target} to ${a.weight ? show(a.weight) : "?"}.${env.under}`,
       [...values, signer.value],
     );
   }
@@ -735,6 +750,25 @@ export function ruleUnusable(rule: RuleView, ledger: number | undefined): string
   return undefined;
 }
 
+/**
+ * The number the account's signer registry gives a signer added to a rule: the number it already
+ * has when another rule holds the same signer, else the next one after the highest any rule holds
+ * (the registry counts up and never reuses a number). A signer removed earlier leaves a gap this
+ * cannot see; a call naming the number then reads as "not found", which is the safe side.
+ */
+function registryIdFor(byId: ReadonlyMap<number, RuleView>, signer: SignerRef): number {
+  let highest = -1;
+  for (const r of byId.values()) {
+    for (const [i, s] of r.signers.entries()) {
+      const id = r.signerIds?.[i];
+      if (id === undefined) continue;
+      if (signerId(s) === signerId(signer)) return id;
+      highest = Math.max(highest, id);
+    }
+  }
+  return highest + 1;
+}
+
 /** Apply the changes a proposal makes to a copy of the live rules, in order. */
 export function projectRules(rules: readonly RuleView[], effects: readonly Effect[]): RuleView[] {
   const byId = rulesNow(rules);
@@ -755,7 +789,13 @@ export function projectRules(rules: readonly RuleView[], effects: readonly Effec
         break;
       case "add-signer":
         if (!rule.signers.some((s) => signerId(s) === signerId(e.signer))) {
-          byId.set(rule.id, { ...rule, signers: [...rule.signers, e.signer] });
+          byId.set(rule.id, {
+            ...rule,
+            signers: [...rule.signers, e.signer],
+            ...(rule.signerIds
+              ? { signerIds: [...rule.signerIds, registryIdFor(byId, e.signer)] }
+              : {}),
+          });
         }
         break;
       case "remove-signer": {
@@ -818,7 +858,12 @@ const nameOf = (r: RuleView): string =>
  * that could no longer authorize anything, and above all the loss of the last rule that can change
  * the treasury itself, are critical. Without the live rules this cannot be judged and says so.
  */
-export function finishGovernance(dctx: DecodeContext, into: Pieces, account: string): void {
+export function finishGovernance(
+  dctx: DecodeContext,
+  into: Pieces,
+  account: string,
+  units: TokenUnits,
+): void {
   const warn = (severity: "critical" | "warning", code: string, message: string): void => {
     into.warnings.push({ severity, code, message });
   };
@@ -863,6 +908,14 @@ export function finishGovernance(dctx: DecodeContext, into: Pieces, account: str
       "lockout",
       `LOCKOUT: after this proposal every rule that can change the treasury itself expires (the last at ledger ${last}), and from then on its signers, rules and policies could never be changed again unless another governance rule is added first.`,
     );
+  }
+  const amountText = (r: RuleView, amount: bigint): string =>
+    tokenAmount(r.scope.kind === "call" ? r.scope.contract : undefined, amount, units);
+  for (const f of [
+    ...thresholdDrift(before, after),
+    ...looseningFindings(before, after, amountText),
+  ]) {
+    warn(f.severity, f.code, f.message);
   }
   for (const b of before) {
     const now = afterById.get(b.id);

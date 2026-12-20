@@ -53,6 +53,11 @@ export interface ProposalView {
    * is gone (a renewed rule, a new period, the time). Absent when nothing holds it or there is no live state.
    */
   readonly holds?: readonly { readonly code: string; readonly message: string }[];
+  /**
+   * Said when a chunk that has not run follows a chunk that changes the treasury's rules: its
+   * standing above is judged against the rules as they are now, because the chunks before it have not run.
+   */
+  readonly laterChunksNote?: string;
 }
 
 /** The findings that hold a proposal: blocks that can clear without a new proposal. */
@@ -141,6 +146,13 @@ export function inspectProposal(
       revived: standings.some((s) => s.revived),
     };
   });
+  const changesRules = chunks.some(
+    (c, i) =>
+      c.state !== "executed" &&
+      "effects" in c.decode &&
+      c.decode.effects.length > 0 &&
+      chunks.some((later) => later.index > i && later.state !== "executed"),
+  );
   return {
     id: p.id,
     shortId: p.id.slice(0, 12),
@@ -156,5 +168,11 @@ export function inspectProposal(
     executed: p.chunks.filter((c) => c.state === "executed").length,
     ...(revalidation ? { revalidation } : {}),
     ...(revalidation?.held ? { holds: holdsOf(revalidation) } : {}),
+    ...(revalidation && changesRules
+      ? {
+          laterChunksNote:
+            "A chunk that follows a rule change is judged against the rules as they are now, not as the chunks before it will leave them. It is checked again when it is its turn to run.",
+        }
+      : {}),
   };
 }

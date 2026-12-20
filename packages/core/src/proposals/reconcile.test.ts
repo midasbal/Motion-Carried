@@ -80,7 +80,7 @@ test("reconcile: a transaction that is not this chunk's settles nothing", async 
   assert.notEqual(other.proposal.chunks[0]?.state, "executed");
 });
 
-test("L5: a transaction that is on the chain but cannot be read is never released", async () => {
+test("a transaction that is on the chain but cannot be read is never released", async () => {
   const p = sent();
   const unreadable = await reconcileSmartChunk(
     serverSaying({ status: "SUCCESS", envelopeXdr: undefined, ledger: 9 }),
@@ -94,7 +94,7 @@ test("L5: a transaction that is on the chain but cannot be read is never release
   assert.match(unreadable.detail ?? "", /no transaction body/);
 });
 
-test("M28: a noted smart transaction the RPC no longer holds is settled from its nonce", async () => {
+test("a noted smart transaction the RPC no longer holds is settled from its nonce", async () => {
   const p = sent();
   const record = sentRecordOf(p, 0);
   assert.ok(record);

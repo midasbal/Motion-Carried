@@ -72,6 +72,7 @@ const ioOf = (out: string[], err: string[] = []): Io => ({
 
 const emptyPool = {
   list: async () => ({ items: [] }),
+  listAll: async () => ({ items: [], truncated: false }),
 } as unknown as PoolClient;
 
 function run(

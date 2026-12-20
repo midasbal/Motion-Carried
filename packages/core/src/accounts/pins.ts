@@ -58,12 +58,15 @@ const memory = new WeakMap<rpc.Server, Map<string, { hash: string; at: number }>
 const MEMORY_MS = 10 * 60 * 1000;
 
 /**
- * The wasm hash of each address, read in one request and remembered per node for ten minutes. An
- * address that is not a wasm contract, does not exist or cannot be read is left out of the answer.
+ * The wasm hash of each address, read in one request and remembered per node for ten minutes (the
+ * decode and the health check can use the memory). An enforcement that must see the code as it is
+ * right now asks with `fresh`, which skips the memory. An address that is not a wasm contract,
+ * does not exist or cannot be read is left out of the answer.
  */
 export async function readWasmHashes(
   server: rpc.Server,
   addresses: readonly string[],
+  options: { readonly fresh?: boolean } = {},
 ): Promise<WasmHashes> {
   const mem = memory.get(server) ?? new Map<string, { hash: string; at: number }>();
   memory.set(server, mem);
@@ -71,7 +74,7 @@ export async function readWasmHashes(
   const out: Record<string, string> = {};
   const missing: string[] = [];
   for (const address of new Set(addresses.map((a) => a.trim()))) {
-    const hit = mem.get(key(address));
+    const hit = options.fresh ? undefined : mem.get(key(address));
     if (hit && now - hit.at < MEMORY_MS) out[address] = hit.hash;
     else missing.push(address);
   }
@@ -103,9 +106,9 @@ export async function readWasmHashes(
 
 /** The reader that asks this node. */
 export const chainReader =
-  (server: rpc.Server): WasmHashReader =>
+  (server: rpc.Server, options: { readonly fresh?: boolean } = {}): WasmHashReader =>
   (addresses) =>
-    readWasmHashes(server, addresses);
+    readWasmHashes(server, addresses, options);
 
 /** Why one contract is or is not the code the product reviewed; undefined when it is. */
 export function pinProblem(target: PinTarget, hashes: WasmHashes): PinProblem | undefined {

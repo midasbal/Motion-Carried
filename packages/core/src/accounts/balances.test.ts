@@ -156,7 +156,7 @@ test("a token that is not a Stellar Asset Contract is checked by its events only
   assert.deepEqual(r.checked, []);
 });
 
-test("X10: a payment to the asset's issuer is not a mismatch: the issuer holds no balance of it", () => {
+test("a payment to the asset's issuer is not a mismatch: the issuer holds no balance of it", () => {
   const issuerG = G();
   const r = reconcileBalances(
     [fact(issuerG, 10n)],
@@ -170,7 +170,7 @@ test("X10: a payment to the asset's issuer is not a mismatch: the issuer holds n
   assert.equal(without.ok, false);
 });
 
-test("M6: the balance layer is described per token, and an RPC without state changes says so", async () => {
+test("the balance layer is described per token, and an RPC without state changes says so", async () => {
   assert.deepEqual(describeBalanceCheck({ checked: [token], eventsOnly: [] }), [
     `balance check: passed (token ${token})`,
   ]);

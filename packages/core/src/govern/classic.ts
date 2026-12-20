@@ -3,6 +3,7 @@
 // number it takes, and what it does to the proposals that are open. Everything here is arithmetic on the account as the chain reports it; nothing is sent.
 import { type Horizon, Operation, StrKey, type xdr } from "@stellar/stellar-sdk";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
+import { readBaseReserve } from "../classic/reserve.js";
 import type { SlotChunk } from "../classic/slots.js";
 import type { ClassicAccountInfo, ClassicSignerInfo } from "../classic/threshold.js";
 import type { Proposal } from "../proposals/model.js";
@@ -587,27 +588,38 @@ export function signerReserveFinding(
   };
 }
 
-/** Lumens the account holds above its reserve, offers and fees' worth of nothing: what it can still spend. */
-export async function readClassicSpendable(horizon: Horizon.Server, id: string): Promise<bigint> {
-  const a = (await horizon.loadAccount(id)) as unknown as {
-    readonly balances?: readonly {
-      readonly asset_type: string;
-      readonly balance?: string;
-      readonly selling_liabilities?: string;
-    }[];
-    readonly subentry_count?: number;
-    readonly num_sponsoring?: number;
-    readonly num_sponsored?: number;
-  };
-  const stroops = (t: string | undefined): bigint => {
-    const [whole = "0", frac = ""] = (t ?? "0").split(".");
-    return BigInt(whole) * STROOPS_PER_XLM + BigInt(frac.padEnd(7, "0").slice(0, 7));
-  };
+/** The part of a Horizon account record that decides what the account can still spend. */
+export interface SpendableRecord {
+  readonly balances?: readonly {
+    readonly asset_type: string;
+    readonly balance?: string;
+    readonly selling_liabilities?: string;
+  }[];
+  readonly subentry_count?: number;
+  readonly num_sponsoring?: number;
+  readonly num_sponsored?: number;
+}
+
+const stroopsOf = (t: string | undefined): bigint => {
+  const [whole = "0", frac = ""] = (t ?? "0").split(".");
+  return BigInt(whole) * STROOPS_PER_XLM + BigInt(frac.padEnd(7, "0").slice(0, 7));
+};
+
+/** Stroops an account holds above its reserve and its offers: what it can still spend. */
+export function classicSpendable(a: SpendableRecord, baseReserve: bigint): bigint {
   const native = a.balances?.find((b) => b.asset_type === "native");
   const entries =
     2n +
     BigInt(a.subentry_count ?? 0) +
     BigInt(a.num_sponsoring ?? 0) -
     BigInt(a.num_sponsored ?? 0);
-  return stroops(native?.balance) - stroops(native?.selling_liabilities) - entries * SIGNER_RESERVE;
+  return (
+    stroopsOf(native?.balance) - stroopsOf(native?.selling_liabilities) - entries * baseReserve
+  );
+}
+
+/** Read an account and say what it can still spend, with the base reserve the network sets now. */
+export async function readClassicSpendable(horizon: Horizon.Server, id: string): Promise<bigint> {
+  const a = (await horizon.loadAccount(id)) as unknown as SpendableRecord;
+  return classicSpendable(a, await readBaseReserve(horizon));
 }

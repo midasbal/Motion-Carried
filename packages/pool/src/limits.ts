@@ -1,4 +1,4 @@
-import { POOL_LIMITS } from "@motion-carried/core";
+import { MAX_CLASSIC_LIFETIME_SECONDS, POOL_LIMITS } from "@motion-carried/core";
 
 /**
  * Every number that bounds the pool, in one place. `RuntimeLimits` can be changed per pool (tests and
@@ -113,7 +113,7 @@ export const FIXED = {
   /** The longest one treasury's sync may take before the indexer pass stops waiting for it, in seconds. */
   bookTimeoutSeconds: 90,
   /** A classic proposal expires at most this far ahead, in seconds. */
-  maxClassicLifetimeSeconds: 60 * 24 * 3600,
+  maxClassicLifetimeSeconds: MAX_CLASSIC_LIFETIME_SECONDS,
   /** Most characters the free-form headroom list of one proposal may take, in its JSON form. */
   maxHeadroomJson: 20_000,
   /** Deliveries taken from the queue at once, and how many such takes one run makes. */

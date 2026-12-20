@@ -272,7 +272,7 @@ export async function setupSafeTreasury(
     params.onStep?.(s);
   };
   const payer = params.deployer.publicKey();
-  const read = params.readWasmHashes ?? chainReader(server);
+  const read = params.readWasmHashes ?? chainReader(server, { fresh: true });
 
   const bootstrap = bootstrapRule(params.template, params.bootstrap);
   const trusted = [

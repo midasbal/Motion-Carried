@@ -102,12 +102,37 @@ export function stroopsAsXlm(stroops: bigint | number): string {
 }
 
 /**
- * The fee a screen shows: the likely cost in XLM and who pays it. `innerTotal` is the whole fee of the
- * signed transaction (what the treasury would pay without a bump), `bumpPayer` is who pays at execution.
+ * The fee a screen shows: what the signed transaction carries, who pays it by default and when the
+ * treasury pays instead. `innerTotal` is the whole fee of the signed transaction.
  */
 export function describeFee(innerTotal: bigint | number, operations: number): string {
   const total = BigInt(innerTotal);
-  return `Fee: about ${stroopsAsXlm(total)} XLM (${total / BigInt(Math.max(1, operations))} stroops per operation, ${operations} operation${operations === 1 ? "" : "s"}). The treasury pays nothing: whoever runs execute wraps the signed transaction in a fee-bump and pays it from their own key at the market rate of that day, and nobody signs again if fees rise.`;
+  return `Fee: about ${stroopsAsXlm(total)} XLM (${total / BigInt(Math.max(1, operations))} stroops per operation, ${operations} operation${operations === 1 ? "" : "s"}) in the signed transaction. By default carried execute wraps it in a fee-bump paid from the executor's own key at the market rate of that day, so nobody signs again if fees rise; anyone who holds the signed pieces can submit it as signed instead, and the treasury then pays the fee it carries.`;
+}
+
+/**
+ * Why a key cannot pay a fee-bump on its own, in plain words, or nothing. The wrapper is signed by that
+ * key alone, so the key needs its account's low threshold by itself, and the account must hold the whole
+ * bid above its reserve (the network charges only what the ledger needs, but it checks the bid).
+ */
+export function feePayerRefusal(
+  account: {
+    readonly signers: readonly { readonly key: string; readonly weight: number }[];
+    readonly thresholds: { readonly low_threshold: number };
+  },
+  key: string,
+  spendable: bigint,
+  bid: bigint,
+): string | undefined {
+  const weight = account.signers.find((x) => x.key === key)?.weight ?? 0;
+  const low = account.thresholds.low_threshold;
+  if (weight < Math.max(low, 1)) {
+    return `The key ${key} cannot sign for its own account alone (its weight is ${weight}, the account's low threshold is ${low}), so the network would refuse the fee-bump. Pay with another key (--fee-payer NAME), or use --no-bump.`;
+  }
+  if (spendable < bid) {
+    return `The account of ${key} holds ${stroopsAsXlm(spendable < 0n ? 0n : spendable)} XLM above its reserve, and the largest fee-bump here bids up to ${stroopsAsXlm(bid)} XLM (the network charges only what the ledger needs, but the account must cover the whole bid). Fund it, give a lower --fee, or pay with another key (--fee-payer NAME).`;
+  }
+  return undefined;
 }
 
 /** The fee a signed (or unsigned) classic transaction carries: the whole fee in stroops and its number of operations. */

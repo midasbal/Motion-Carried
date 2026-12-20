@@ -21,6 +21,12 @@ function counted(rv: Revalidation): number {
 const codesOf = (rv: Revalidation): Set<string> =>
   new Set([...rv.findings, ...rv.chunks.flatMap((c) => c.findings)].map((f) => f.code));
 
+/** The first temporary block of a check, from its chunks or from the proposal as a whole (a spending limit). */
+const temporaryBlock = (rv: Revalidation) =>
+  [...rv.chunks.flatMap((c) => c.findings), ...rv.findings].find(
+    (f) => f.severity === "block" && !f.permanent,
+  );
+
 function judge(
   before: Revalidation,
   after: Revalidation,
@@ -45,18 +51,14 @@ function judge(
     };
   }
   if (after.held && !before.held) {
-    const why = after.chunks
-      .flatMap((c) => c.findings)
-      .find((f) => f.severity === "block" && !f.permanent);
+    const why = temporaryBlock(after);
     return {
       effect: "held",
       detail: `it would be held with its approvals kept${why ? `: ${why.message}` : ""}`,
     };
   }
   if (before.held && !after.held) {
-    const why = before.chunks
-      .flatMap((c) => c.findings)
-      .find((f) => f.severity === "block" && !f.permanent);
+    const why = temporaryBlock(before);
     return {
       effect: "released",
       detail: `it is held now${why ? ` (${why.message})` : ""} and this change lifts the hold${after.ready ? ": it would be ready to run" : ", but it would still wait for approvals"}`,

@@ -55,6 +55,8 @@ export interface Ctx {
   readonly passkey: PasskeyOrigins;
   readonly poolUrl: () => string;
   readonly now: () => number;
+  /** Wait this many milliseconds, between two looks at the chain. */
+  readonly pause: (ms: number) => Promise<void>;
   readonly rpc: () => rpc.Server;
   readonly horizon: () => Horizon.Server;
   /** A verifying client. With `check` the executed chunks it is told about are confirmed on the chain. */
@@ -69,7 +71,7 @@ export function makeContext(
   g: GlobalOptions,
   io: Io,
   env: NodeJS.ProcessEnv = process.env,
-  overrides: Partial<Pick<Ctx, "now" | "client" | "rpc" | "horizon">> = {},
+  overrides: Partial<Pick<Ctx, "now" | "pause" | "client" | "rpc" | "horizon">> = {},
 ): Ctx {
   let network: NetworkConfig;
   try {
@@ -104,6 +106,7 @@ export function makeContext(
     passkey,
     poolUrl,
     now: overrides.now ?? (() => Math.floor(Date.now() / 1000)),
+    pause: overrides.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     rpc: overrides.rpc ?? (() => (r ??= createRpc(network))),
     horizon: overrides.horizon ?? (() => (h ??= createHorizon(network))),
     client:

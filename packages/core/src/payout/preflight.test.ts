@@ -431,7 +431,7 @@ test("payees: an address that only ever sent dust is critical to pay, and a dust
 
 // ---- Phase 5.5b: execution re-check, aggregation, decimals, issuer and frozen treasury ----
 
-test("M1: at execution only the destinations the proposal creates may be missing; a payment to one closed since drafting is refused", () => {
+test("at execution only the destinations the proposal creates may be missing; a payment to one closed since drafting is refused", () => {
   const closed = G();
   const made = G();
   const f = facts({
@@ -458,7 +458,7 @@ test("M1: at execution only the destinations the proposal creates may be missing
   assert.equal(r.ok, false);
 });
 
-test("M2: two lines to one missing account create it once, and two lines to one trustline are judged together", () => {
+test("two lines to one missing account create it once, and two lines to one trustline are judged together", () => {
   const d = G();
   const f = facts({
     accounts: [
@@ -500,7 +500,7 @@ test("M2: two lines to one missing account create it once, and two lines to one 
   assert.equal(two.ok, false);
 });
 
-test("M7: amounts are read with the token's own decimals, and an amount with more places than the token has is refused", () => {
+test("amounts are read with the token's own decimals, and an amount with more places than the token has is refused", () => {
   const token = C();
   const d = G();
   const withDecimals = (n?: number) =>
@@ -541,7 +541,7 @@ test("M7: amounts are read with the token's own decimals, and an amount with mor
   assert.match(fromProposal.treasury.map((x) => x.message).join("|"), /holds 5000; this pays 100/);
 });
 
-test("M8: an issuer pays its own asset without a trustline, and a frozen treasury trustline is caught", () => {
+test("an issuer pays its own asset without a trustline, and a frozen treasury trustline is caught", () => {
   const d = G();
   const mine = { kind: "issued", code: "USD", issuer: treasury } as const;
   const f = facts({
@@ -589,7 +589,7 @@ test("the treasury balance check counts the fee the proposal carries, and nothin
   const carried = 5n * XLM;
   const short = evaluatePreflight({ ...base, lines: [line(d, "4.5")], treasuryFee: carried }, f);
   assert.equal(short.treasury[0]?.code, "treasury-short");
-  assert.match(short.treasury[0]?.message ?? "", /fees of 5 XLM/);
+  assert.match(short.treasury[0]?.message ?? "", /5 XLM kept back for the fee/);
   const bumped = evaluatePreflight({ ...base, lines: [line(d, "4.5")], treasuryFee: 0n }, f);
   assert.equal(bumped.ok, true);
   assert.doesNotMatch(bumped.treasury[0]?.message ?? "", /fee/);

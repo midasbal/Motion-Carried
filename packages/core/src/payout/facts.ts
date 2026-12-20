@@ -8,12 +8,14 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
+import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
 import { describeRecipient } from "../accounts/payout.js";
 import { fromUtf8 } from "../bytes.js";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import { ArchivedEntryError } from "../rent/archived.js";
 import { address as addressVal } from "../scval.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { assetKey, type PayeeAsset, type PayeeLine } from "./list.js";
 
 /**
@@ -80,45 +82,28 @@ function sdkAsset(a: PayeeAsset): Asset | undefined {
   return undefined;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: the SDK's generated entry classes are read by field name
-type Loose = any;
-
-function accountFact(entry: Loose): AccountFact {
-  const a = entry.account ?? entry;
-  let buying = 0n;
-  let selling = 0n;
-  let sponsoring = 0;
-  let sponsored = 0;
-  const v1 = a.ext?.type === "v1" ? a.ext.value : undefined;
-  if (v1) {
-    buying = BigInt(v1.liabilities.buying);
-    selling = BigInt(v1.liabilities.selling);
-    const v2 = v1.ext?.type === "v2" ? v1.ext.value : undefined;
-    if (v2) {
-      sponsored = Number(v2.numSponsored);
-      sponsoring = Number(v2.numSponsoring);
-    }
-  }
+function accountFact(a: xdr.AccountEntry): AccountFact {
+  const v1 = a.ext.type === "v1" ? a.ext.v1 : undefined;
+  const v2 = v1?.ext.type === "v2" ? v1.ext.v2 : undefined;
   return {
-    balance: BigInt(a.balance),
-    sellingLiabilities: selling,
-    buyingLiabilities: buying,
-    numSubEntries: Number(a.numSubEntries),
-    numSponsoring: sponsoring,
-    numSponsored: sponsored,
-    flags: Number(a.flags),
+    balance: a.balance,
+    sellingLiabilities: v1?.liabilities.selling ?? 0n,
+    buyingLiabilities: v1?.liabilities.buying ?? 0n,
+    numSubEntries: a.numSubEntries,
+    numSponsoring: v2?.numSponsoring ?? 0,
+    numSponsored: v2?.numSponsored ?? 0,
+    flags: a.flags,
   };
 }
 
-function trustFact(entry: Loose): TrustFact {
-  const t = entry.trustLine ?? entry;
-  const v1 = t.ext?.type === "v1" ? t.ext.value : undefined;
+function trustFact(t: xdr.TrustLineEntry): TrustFact {
+  const v1 = t.ext.type === "v1" ? t.ext.v1 : undefined;
   return {
-    balance: BigInt(t.balance),
-    limit: BigInt(t.limit),
-    buyingLiabilities: v1 ? BigInt(v1.liabilities.buying) : 0n,
-    sellingLiabilities: v1 ? BigInt(v1.liabilities.selling) : 0n,
-    flags: Number(t.flags),
+    balance: t.balance,
+    limit: t.limit,
+    buyingLiabilities: v1?.liabilities.buying ?? 0n,
+    sellingLiabilities: v1?.liabilities.selling ?? 0n,
+    flags: t.flags,
   };
 }
 
@@ -132,7 +117,7 @@ const balanceKey = (contract: string, holder: string): xdr.LedgerKey =>
   );
 
 async function readKeys(server: rpc.Server, keys: readonly xdr.LedgerKey[]) {
-  const out: { key: string; val: Loose }[] = [];
+  const out: { key: string; val: xdr.LedgerEntryData }[] = [];
   let ledger = 0;
   for (let i = 0; i < keys.length; i += KEYS_PER_REQUEST) {
     const res = await server.getLedgerEntries(...keys.slice(i, i + KEYS_PER_REQUEST));
@@ -159,6 +144,88 @@ export async function readContractDecimals(
     if (e instanceof ArchivedEntryError) throw e;
     return undefined;
   }
+}
+
+/**
+ * The classic asset a Stellar Asset Contract wraps, or undefined when the contract is another kind
+ * of token (or will not name itself: then only the enforcing simulation decides). A contract whose
+ * entries are archived is a different case and throws: it names itself once restored.
+ */
+export async function readStellarAsset(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  contract: string,
+): Promise<PayeeAsset | undefined> {
+  const inst = await server.getLedgerEntries(new Contract(contract).getFootprint());
+  const data = inst.entries[0]?.val;
+  const exec =
+    data && data.type === "contractData" && data.contractData.val.type === "scvContractInstance"
+      ? data.contractData.val.instance.executable
+      : undefined;
+  if (exec?.type !== "contractExecutableStellarAsset") return undefined;
+  try {
+    const name = scValToNative(
+      await readContract(server, network, source, contract, "name", []),
+    ) as string;
+    if (name === "native") return { kind: "native" };
+    const [code, issuer] = name.split(":");
+    if (code && issuer && StrKey.isValidEd25519PublicKey(issuer)) {
+      return { kind: "issued", code, issuer };
+    }
+  } catch (e) {
+    if (e instanceof ArchivedEntryError) throw e;
+  }
+  return undefined;
+}
+
+/** Units read from the chain, kept per node: a token's decimals never change. */
+const unitMemory = new WeakMap<rpc.Server, Map<string, UnitFormat>>();
+
+export interface TokenUnitsRead {
+  /** How to write an amount of each token that was read. */
+  readonly units: Readonly<Record<string, UnitFormat>>;
+  /** Tokens whose decimals could not be read: their amounts must be shown in base units, and said so. */
+  readonly unread: readonly string[];
+}
+
+/**
+ * The units to show amounts of these tokens in, read from the chain and remembered. A Stellar Asset
+ * Contract is the network's own definition of its asset (seven decimals, the asset named in full,
+ * issuer included). Any other token is read with its own `decimals()` and carries no symbol: a
+ * token's own name for itself proves nothing, so its amounts are labelled with its contract address.
+ */
+export async function readTokenUnits(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  tokens: readonly string[],
+): Promise<TokenUnitsRead> {
+  const memory = unitMemory.get(server) ?? new Map<string, UnitFormat>();
+  unitMemory.set(server, memory);
+  const units: Record<string, UnitFormat> = {};
+  const unread: string[] = [];
+  for (const token of new Set(tokens)) {
+    let unit = token === TESTNET_CONTRACTS.nativeAsset ? NATIVE_UNIT : memory.get(token);
+    if (!unit) {
+      try {
+        const asset = await readStellarAsset(server, network, source, token);
+        if (asset?.kind === "native") unit = NATIVE_UNIT;
+        else if (asset?.kind === "issued") {
+          unit = { symbol: `${asset.code}:${asset.issuer}`, decimals: 7 };
+        } else {
+          const decimals = await readContractDecimals(server, network, source, token);
+          if (decimals !== undefined) unit = { decimals };
+        }
+      } catch {
+        unit = undefined;
+      }
+      if (unit) memory.set(token, unit);
+    }
+    if (unit) units[token] = unit;
+    else unread.push(token);
+  }
+  return { units, unread };
 }
 
 export interface FactsRequest {
@@ -192,30 +259,8 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
   // Token contracts first: a Stellar Asset Contract tells which classic asset it wraps.
   const tokenAssets = new Map<string, PayeeAsset>();
   for (const c of tokenContracts) {
-    const inst = await server.getLedgerEntries(new Contract(c).getFootprint());
-    const data = inst.entries[0]?.val;
-    const exec =
-      data && data.type === "contractData" && data.contractData.val.type === "scvContractInstance"
-        ? data.contractData.val.instance.executable
-        : undefined;
-    if (exec?.type === "contractExecutableStellarAsset") {
-      try {
-        const name = scValToNative(
-          await readContract(server, req.network, req.source, c, "name", []),
-        ) as string;
-        if (name === "native") tokenAssets.set(c, { kind: "native" });
-        else {
-          const [code, issuer] = name.split(":");
-          if (code && issuer && StrKey.isValidEd25519PublicKey(issuer)) {
-            tokenAssets.set(c, { kind: "issued", code, issuer });
-          }
-        }
-      } catch (e) {
-        // A token that will not name itself is treated as an opaque token: only the enforcing simulation decides.
-        // One whose entries are archived is a different case: it names itself once restored.
-        if (e instanceof ArchivedEntryError) throw e;
-      }
-    }
+    const asset = await readStellarAsset(server, req.network, req.source, c);
+    if (asset) tokenAssets.set(c, asset);
   }
   // The scale an amount is read with: a Stellar Asset Contract has seven decimals; any other token says its own.
   const decimals = new Map<string, number>();
@@ -274,7 +319,7 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
   for (const c of holders) for (const t of sacTokens) add(`b|${c}|${t}`, balanceKey(t, c));
 
   const { entries, ledger } = await readKeys(server, keys);
-  const found = new Map<string, Loose>();
+  const found = new Map<string, xdr.LedgerEntryData>();
   for (const e of entries) found.set(e.key, e.val);
   const accounts = new Map<string, AccountFact | null>();
   const trust = new Map<string, TrustFact | null>();
@@ -285,18 +330,16 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
     const tag = tags[i] as string;
     const val = found.get(k.toXDR("base64"));
     const [kind, a, b] = tag.split("|") as [string, string, string];
-    if (kind === "a") accounts.set(a, val ? accountFact(val.account ?? val) : null);
-    else if (kind === "t") trust.set(`${a}|${b}`, val ? trustFact(val.trustLine ?? val) : null);
-    else if (kind === "c") contracts.set(a, Boolean(val));
-    else if (kind === "d" && val) {
-      const data = (val.data ?? val) as Loose;
-      const raw = data.dataValue as Uint8Array | { value?: Uint8Array } | undefined;
-      const bytes = raw instanceof Uint8Array ? raw : raw?.value;
-      if (bytes && fromUtf8(bytes) === "1") memoRequired.add(a);
+    if (kind === "a") accounts.set(a, val?.type === "account" ? accountFact(val.account) : null);
+    else if (kind === "t") {
+      trust.set(`${a}|${b}`, val?.type === "trustline" ? trustFact(val.trustLine) : null);
+    } else if (kind === "c") contracts.set(a, Boolean(val));
+    else if (kind === "d" && val?.type === "data") {
+      if (fromUtf8(val.data.dataValue.toBytes()) === "1") memoRequired.add(a);
     } else if (kind === "b") {
       let authorized = true;
-      if (val) {
-        const native = scValToNative((val.contractData ?? val).val) as { authorized?: boolean };
+      if (val?.type === "contractData") {
+        const native = scValToNative(val.contractData.val) as { authorized?: boolean };
         authorized = native?.authorized !== false;
       }
       contractBalances.set(`${a}|${b}`, val ? { authorized } : null);

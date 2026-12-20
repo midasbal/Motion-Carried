@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import {
   adoptClassicXdr,
   createAdoptedClassicProposal,
+  describeFee,
   draftOf,
   IntakeRefused,
   loadClassicAccount,
@@ -22,7 +23,7 @@ export const adopt: Command = {
     "Take an unsigned classic transaction made elsewhere into a proposal, with its decode and checks",
   usage: "carried adopt <xdr-file | xdr> --treasury ADDRESS --key NAME",
   description:
-    "For a transaction built in Lab, a wallet or another tool: it is read as the treasury's own proposal, decoded, its payments are checked against the chain like a composed payout, and after you confirm it is posted to the pool for the signers. It is refused, with the reason, when its source is not the treasury, an operation needs another account's signature, it has no expiry or an expired one, its sequence number is already used, or it holds an operation that cannot be decoded. Signatures already on the envelope are not imported: signed copies are taken in with carried approve --signed-xdr.",
+    "For a transaction built in Lab, a wallet or another tool: it is read as the treasury's own proposal, decoded, its payments are checked against the chain like a composed payout, and after you confirm it is posted to the pool for the signers. It is refused, with the reason, when its source is not the treasury, an operation is made on behalf of another account, it has no expiry or an expired one, its sequence number is already used, or it holds an operation that cannot be decoded. The fee is shown as the transaction carries it; by default whoever runs carried execute pays the actual fee, through a fee-bump. Signatures already on the envelope are not imported: signed copies are taken in with carried approve --signed-xdr.",
   positionals: [
     { name: "xdr", help: "a file holding the transaction envelope (base64), or the base64 itself" },
   ],
@@ -62,9 +63,7 @@ export const adopt: Command = {
     const reasons: string[] = [];
     let firstPayees: string[] = [];
     const tx = parseClassicProposal(taken.chunk);
-    ctx.io.err(
-      `Fee: ${Number(tx.fee) / 10_000_000} XLM for ${tx.operations.length} operation${tx.operations.length === 1 ? "" : "s"} (paid by the treasury when it runs).\n`,
-    );
+    ctx.io.err(`${describeFee(BigInt(tx.fee), tx.operations.length)}\n`);
     // Another open proposal on the same sequence number excludes this one: only one of them can ever run.
     const open = await openSlots(ctx, treasury);
     const clash = slotCollision(open.chunks, BigInt(taken.chunk.sequence) - 1n, 1, ctx.now());

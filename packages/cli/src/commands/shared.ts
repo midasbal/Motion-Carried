@@ -1,6 +1,7 @@
 import {
   type ClassicState,
   inspectProposal,
+  isSmartChunk,
   PoolError,
   PoolTampered,
   type Proposal,
@@ -8,8 +9,12 @@ import {
   type RevalidationState,
   readClassicState,
   readSmartState,
+  readTokenUnits,
+  type SmartProposal,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  type TokenUnits,
+  tokensNamed,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { type ConfirmOptions, confirmAction, governanceReasons, warningTexts } from "../confirm.js";
@@ -24,39 +29,97 @@ import { renderView } from "../render.js";
 export const POOL_PRIVACY_NOTE =
   "A proposal on a shared pool can be read by anyone who knows the treasury's address; a team that wants them private runs its own pool (npm run pool).";
 
-/** The treasury as it is now, for a decode that names live rules and limits. Absent offline and where there is no reader. */
-export async function stateOf(ctx: Ctx, p: Proposal): Promise<RevalidationState | undefined> {
-  if (ctx.offline) return undefined;
+/** What the chain said about the treasury: its state, or why there is none. */
+interface StateRead {
+  readonly state: RevalidationState | undefined;
+  /** Set when a read was tried and failed; absent offline and where there is no reader. */
+  readonly failure?: string;
+}
+
+async function readState(ctx: Ctx, p: Proposal): Promise<StateRead> {
+  if (ctx.offline) return { state: undefined };
   try {
     if (p.kind === "smart") {
-      if (ctx.network.name !== "testnet") return undefined;
-      return await readSmartState(
-        ctx.rpc(),
-        ctx.network,
-        p.treasury,
-        TESTNET_READ_SOURCE,
-        TESTNET_POLICIES,
-        {
-          units: NATIVE_UNITS,
-          horizon: ctx.horizon(),
-        },
-      );
+      if (ctx.network.name !== "testnet") return { state: undefined };
+      return {
+        state: await readSmartState(
+          ctx.rpc(),
+          ctx.network,
+          p.treasury,
+          TESTNET_READ_SOURCE,
+          TESTNET_POLICIES,
+          { units: NATIVE_UNITS, horizon: ctx.horizon() },
+        ),
+      };
     }
-    return (await readClassicState(ctx.horizon(), p.treasury)) as ClassicState;
+    return { state: (await readClassicState(ctx.horizon(), p.treasury)) as ClassicState };
   } catch (e) {
+    const failure = e instanceof Error ? e.message : String(e);
     ctx.io.err(
-      `Could not read the treasury from the chain (${e instanceof Error ? e.message : String(e)}); showing what the proposal itself holds.\n`,
+      `Could not read the treasury from the chain (${failure}). The screen below shows only what the proposal itself holds: the live rules, the lockout check, the spending room and the contract code are NOT checked.\n`,
     );
-    return undefined;
+    return { state: undefined, failure };
   }
 }
 
-export async function viewOf(ctx: Ctx, p: Proposal): Promise<ProposalView> {
-  return inspectProposal(
-    p,
-    await stateOf(ctx, p),
-    ctx.network.name === "testnet" ? NATIVE_UNITS : undefined,
+/** The treasury as it is now, for a decode that names live rules and limits. Absent offline and where there is no reader. */
+export async function stateOf(ctx: Ctx, p: Proposal): Promise<RevalidationState | undefined> {
+  return (await readState(ctx, p)).state;
+}
+
+/**
+ * The units to write the amounts of a smart proposal in: the network's own asset, plus the tokens
+ * the proposal and the treasury's spending limits name, read from the chain. A token whose
+ * decimals cannot be read is said so, and its amounts stay in base units.
+ */
+async function unitsFor(
+  ctx: Ctx,
+  p: Proposal,
+  state: RevalidationState | undefined,
+): Promise<TokenUnits> {
+  const chunks = p.chunks.flatMap((c) =>
+    isSmartChunk(c.signable) ? [c.signable as SmartProposal] : [],
   );
+  const tokens = tokensNamed(chunks, state && "rules" in state ? state.rules : []);
+  let units: TokenUnits = NATIVE_UNITS;
+  let why = "this ran with --offline";
+  if (!ctx.offline) {
+    try {
+      units = {
+        ...NATIVE_UNITS,
+        ...(await readTokenUnits(ctx.rpc(), ctx.network, TESTNET_READ_SOURCE, tokens)).units,
+      };
+      why = "the chain did not answer for it";
+    } catch (e) {
+      why = `the chain could not be read (${e instanceof Error ? e.message : String(e)})`;
+    }
+  }
+  const unread = tokens.filter((t) => units[t] === undefined);
+  if (unread.length > 0) {
+    ctx.io.err(
+      `The decimals of ${unread.join(", ")} could not be read (${why}), so amounts of ${unread.length === 1 ? "that token are" : "those tokens are"} shown in base units.\n`,
+    );
+  }
+  return units;
+}
+
+interface Screen {
+  readonly view: ProposalView;
+  /** True when the treasury's state was read and failed: the screen is not a check of the live rules. */
+  readonly stateFailed: boolean;
+}
+
+async function screenOf(ctx: Ctx, p: Proposal): Promise<Screen> {
+  const read = await readState(ctx, p);
+  const smartOnTestnet = p.kind === "smart" && ctx.network.name === "testnet";
+  const units = smartOnTestnet ? await unitsFor(ctx, p, read.state) : undefined;
+  const state =
+    units && read.state && "rules" in read.state ? { ...read.state, units } : read.state;
+  return { view: inspectProposal(p, state, units), stateFailed: read.failure !== undefined };
+}
+
+export async function viewOf(ctx: Ctx, p: Proposal): Promise<ProposalView> {
+  return (await screenOf(ctx, p)).view;
 }
 
 /** Names this machine's payee book holds for the given addresses; a book that cannot be read names nothing. */
@@ -103,9 +166,12 @@ export async function showAndConfirm(
   },
   opts: ConfirmOptions,
 ): Promise<ProposalView> {
-  const view = await viewOf(ctx, p);
+  const { view, stateFailed } = await screenOf(ctx, p);
   const reasons = [
     ...governanceReasons(view.chunks.map((c) => c.decode)),
+    ...(stateFailed
+      ? ["the treasury's live state could not be read, so nothing here was checked against it"]
+      : []),
     ...(action.reasons ?? []),
   ];
   const decodes = view.chunks.map((c) => c.decode);

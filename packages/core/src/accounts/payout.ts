@@ -64,6 +64,7 @@ export interface RecipientContext {
 
 export interface RecipientNote {
   readonly index: number;
+  readonly code: "duplicate-payee" | "payment-to-contract" | "muxed-payee";
   readonly severity: "warning" | "info";
   readonly message: string;
 }
@@ -109,6 +110,7 @@ export function checkRecipients(
     else {
       notes.push({
         index: i,
+        code: "duplicate-payee",
         severity: "warning",
         message: `Payment ${n} goes to the same address as payment ${earlier} (${short(info.input)}). Check that it is not entered twice by mistake.`,
       });
@@ -128,6 +130,7 @@ export function checkRecipients(
     } else if (info.kind === "contract" || info.kind === "muxed-contract") {
       notes.push({
         index: i,
+        code: "payment-to-contract",
         severity: "warning",
         message: `Payment ${n} goes to a contract (${short(info.base)}): make sure it can receive and use these funds.`,
       });
@@ -135,6 +138,7 @@ export function checkRecipients(
     if (info.muxId !== undefined) {
       notes.push({
         index: i,
+        code: "muxed-payee",
         severity: "info",
         message: `Payment ${n} uses a muxed address: the funds go to ${short(info.base)} and the id ${info.muxId} only labels the payment for the receiver.`,
       });

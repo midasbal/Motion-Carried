@@ -17,12 +17,17 @@ export const slots: Command = {
   async run(args, ctx) {
     const treasury = args.options.treasury as string | undefined;
     if (!treasury) throw new UsageError("--treasury is required.");
-    const { chunks, accountSequence } = await openSlots(ctx, treasury, { withClosed: true });
+    const { chunks, accountSequence, truncated } = await openSlots(ctx, treasury, {
+      withClosed: true,
+    });
     const rows = slotsOf(chunks, accountSequence, ctx.now());
     const advice = slotAdvice(rows);
     const lines = [
       `The account is at sequence number ${accountSequence}; the next transaction that can run uses ${accountSequence + 1n}.`,
       rows.length === 0 ? "No open classic proposals." : "",
+      truncated
+        ? "This treasury has more proposals than are read here: the slots below are the first ones only."
+        : "",
       ...rows
         .sort((a, b) => a.slot - b.slot)
         .map(
@@ -46,6 +51,7 @@ export const slots: Command = {
     ].filter((l, i, a) => !(l === "" && a[i - 1] === ""));
     emit(ctx, `${lines.join("\n")}\n`, {
       accountSequence: accountSequence.toString(),
+      truncated,
       slots: rows.map((r) => ({ ...r, sequence: r.sequence.toString() })),
       stuck: advice.stuck.map((r) => `${r.proposal}:${r.chunk}`),
       options: advice.options,

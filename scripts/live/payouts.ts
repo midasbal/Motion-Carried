@@ -12,19 +12,23 @@ import {
   executeSmartProposal,
   gatherFacts,
   i128,
+  inspectProposal,
   invokeAsSource,
   loadClassicAccount,
   openProposal,
   parsePayeeArgs,
   readContract,
   readSmartState,
+  readTokenUnits,
   revalidateProposal,
+  type SmartProposal,
   setupSafeTreasury,
   signEd25519,
   signerId,
   smartPayoutOf,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  tokensNamed,
   uploadWasm,
 } from "@motion-carried/core";
 import {
@@ -1190,7 +1194,7 @@ await step(
 );
 
 await step(
-  "a payout of 100 of a 6-decimal token moves exactly 100 tokens (100000000 base units), read with the token's own decimals",
+  "a payout of 100 of a 6-decimal token moves exactly 100 tokens (100000000 base units), read with the token's own decimals, and the approver's screen shows the same 100",
   async () => {
     const parsed = parsePayeeArgs([`${sixPayee.publicKey()}:100`], {
       kind: "smart",
@@ -1237,7 +1241,23 @@ await step(
         { now: now(), ledger: state.ledger, rules: state.rules },
       );
     }
-    p = applyRevalidation(p, revalidateProposal(p, await live()), now());
+    const state = await live();
+    // What an approver reads: the token's decimals come from the chain, not from a default of seven.
+    const read = await readTokenUnits(
+      server,
+      network,
+      TESTNET_READ_SOURCE,
+      tokensNamed(
+        p.chunks.map((c) => c.signable as SmartProposal),
+        state.rules,
+      ),
+    );
+    const shown = inspectProposal(p, { ...state, units: read.units }, read.units)
+      .chunks.flatMap((c) => c.decode.lines.map((l) => l.text))
+      .join("\n");
+    if (!/: 100 \(its base units read with the 6 decimals the token reports\)/.test(shown))
+      throw new Error(`the approver's screen does not show 100: ${shown}`);
+    p = applyRevalidation(p, revalidateProposal(p, state), now());
     p = await executeSmartProposal(p, {
       server,
       network,

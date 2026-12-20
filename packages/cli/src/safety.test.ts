@@ -240,7 +240,7 @@ test("a confirm screen prints every payee address in full, under its line, even 
   assert.ok(!raw(confirm));
 });
 
-test("E10: a rule name read from the chain reaches the screen through the real decode as visible text", () => {
+test("a rule name read from the chain reaches the screen through the real decode as visible text", () => {
   const { proposal: chunk } = proposalFromFixture("varial-test-b.json");
   const p = newProposal({
     kind: "smart",

@@ -480,16 +480,6 @@ export function describeClassic(
   const into: Pieces = { lines: [], warnings: [] };
   const ops = tx.operations;
 
-  ops.forEach((op, i) => {
-    if (op.source && op.source !== proposal.account) {
-      into.warnings.push({
-        severity: "warning",
-        code: "operation-other-source",
-        message: `Operation ${i + 1} (${op.type}) acts on behalf of ${op.source}, not on the treasury. It needs that account's own signatures.`,
-      });
-    }
-  });
-
   let hasPower = false;
   const payments = ops.filter((o) => o.type === "payment");
   if (ops.length > 1 && payments.length === ops.length) {

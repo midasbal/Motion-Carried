@@ -269,9 +269,9 @@ export function assembleProposal(p: {
   const expiryLedger = addressCredentials(p.entry)?.signatureExpirationLedger;
   if (expiryLedger === undefined) throw new Error("The entry has no address credentials");
   const payload = signaturePayload(p.entry, expiryLedger, p.network.passphrase);
-  const scheme = requireSupportedWasm(p.wasmHash).scheme;
+  requireSupportedWasm(p.wasmHash);
   const preimage = authDigestPreimage(p.account, p.ruleIds, payload);
-  const digest = authDigest(scheme, p.account, p.ruleIds, payload);
+  const digest = authDigest(p.account, p.ruleIds, payload);
   return {
     version: 1,
     network: p.network.name,
@@ -308,7 +308,7 @@ export interface VerifiedProposal {
 export function verifySmartProposal(p: SmartProposal): VerifiedProposal {
   if (p.version !== 1) throw new Error(`Unknown proposal version ${String(p.version)}`);
   const network = networkByName(p.network);
-  const mapped = requireSupportedWasm(p.wasmHash);
+  requireSupportedWasm(p.wasmHash);
   const entry = parseAccountEntry(p);
   const cred = addressCredentials(entry);
   if (!cred) throw new Error("The proposal entry does not use address credentials");
@@ -336,7 +336,7 @@ export function verifySmartProposal(p: SmartProposal): VerifiedProposal {
   }
   const payload = signaturePayload(entry, p.expiryLedger, network.passphrase);
   const preimage = authDigestPreimage(p.account, p.ruleIds, payload);
-  const digest = authDigest(mapped.scheme, p.account, p.ruleIds, payload);
+  const digest = authDigest(p.account, p.ruleIds, payload);
   if (toHex(payload) !== p.payload)
     throw new Error("The signature payload does not match the entry");
   if (toHex(digest) !== p.digest) throw new Error("The digest does not match the entry");

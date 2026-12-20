@@ -16,6 +16,7 @@ import { ArchivedEntryError } from "../rent/archived.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { Approval } from "./approvals.js";
 import {
+  EXPIRY_MARGIN_LEDGERS,
   type PrepareOptions,
   prepareExecution,
   type ReadyToSubmit,
@@ -41,6 +42,8 @@ interface Stub {
 
 /** A server that answers the few calls preparation and submission make. Responses are scripted per test. */
 function stub(opts: {
+  /** Ledgers left before the fixture's proposal expires (default 100). */
+  ledgersLeft?: number;
   simulate: () => unknown;
   send?: () => unknown[];
   transaction?: () => unknown;
@@ -49,7 +52,7 @@ function stub(opts: {
   let sequence = 100;
   const replies = opts.send?.() ?? [];
   const server = {
-    getLatestLedger: async () => ({ sequence: proposal.expiryLedger - 100 }),
+    getLatestLedger: async () => ({ sequence: proposal.expiryLedger - (opts.ledgersLeft ?? 100) }),
     getAccount: async () => new Account(payer.publicKey(), String(sequence++)),
     simulateTransaction: async () => opts.simulate(),
     sendTransaction: async (tx: { hash(): Uint8Array }) => {
@@ -222,13 +225,28 @@ test("execution is refused when a contract it relies on does not run the pinned 
         [proposal.account]: "6281ecdb2805f07891e261190609dc3768660a9eda4c6d7cf5518d4545ef7646",
       }),
     }),
-    /not verified yet|upgraded/,
+    /does not operate it|upgraded/,
   );
   assert.equal(s.sent.length, 0, "nothing was sent");
   // A policy the product never reviewed is refused too.
   await assert.rejects(
     ready(s, { readRulePolicies: async () => [TESTNET_CONTRACTS.nativeAsset] }),
     /could not be read|not one this product has reviewed/,
+  );
+});
+
+test("a proposal that is about to expire is refused before anything is signed or sent", async () => {
+  const soon = stub({ simulate: okSim, ledgersLeft: EXPIRY_MARGIN_LEDGERS - 1 });
+  await assert.rejects(
+    ready(soon),
+    /expire in 29 ledgers \(about 145 seconds\).*Draft the proposal again/,
+  );
+  assert.equal(soon.sent.length, 0);
+  // With the margin left it goes through, and an expired proposal keeps its own sentence.
+  await ready(stub({ simulate: okSim, ledgersLeft: EXPIRY_MARGIN_LEDGERS }));
+  await assert.rejects(
+    ready(stub({ simulate: okSim, ledgersLeft: 0 })),
+    /The proposal has expired/,
   );
 });
 

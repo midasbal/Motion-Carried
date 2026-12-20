@@ -2,6 +2,7 @@ import { Address, StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { toHex } from "../bytes.js";
 import { approxTime, type DecodedValue, fullValue } from "../format.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { plain } from "../text.js";
 import { formatUnits, type Headroom, type UnitFormat } from "./headroom.js";
 import { describeRecipient } from "./payout.js";
 import type { WasmHashes } from "./pins.js";
@@ -139,7 +140,8 @@ export function show(v: xdr.ScVal): string {
   const text = JSON.stringify(native, (_k, x: unknown) =>
     typeof x === "bigint" ? x.toString() : x instanceof Uint8Array ? toHex(x) : x,
   );
-  return text ?? String(native);
+  // JSON escapes the C0 controls; the direction overrides and C1 controls pass, so they are escaped here.
+  return plain(text ?? String(native), { json: true });
 }
 
 export function amountOf(v: xdr.ScVal | undefined): bigint | undefined {

@@ -1,4 +1,4 @@
-import { scValToNative } from "@stellar/stellar-sdk";
+import { scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { approxTime, fullValue, recipient } from "../format.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
@@ -27,8 +27,14 @@ import {
   tokenText,
   tokenValue,
 } from "./decode-support.js";
-import { checkPayoutFits, formatUnits, spendUnderRules } from "./headroom.js";
-import { checkRecipients } from "./payout.js";
+import {
+  checkPayoutFits,
+  formatUnits,
+  NATIVE_UNIT,
+  type RuleSpend,
+  spendUnderRules,
+} from "./headroom.js";
+import { checkRecipients, type PayoutLine } from "./payout.js";
 import { pinProblem, type WasmHashes } from "./pins.js";
 import {
   type ContextSummary,
@@ -37,7 +43,7 @@ import {
   verifySmartProposal,
 } from "./proposal.js";
 import { BATCH_WASM_HASHES } from "./registry.js";
-import { approvalsRequired, hasLimit, requirementText } from "./rules.js";
+import { approvalsRequired, hasLimit, type RuleView, requirementText, ruleLabel } from "./rules.js";
 
 /**
  * Plain-language reading of a proposal, computed from the authorization entry the
@@ -117,7 +123,7 @@ export interface DecodedProposal {
 
 /** Units of tokens the product knows by name; others are shown in base units with the contract id. */
 export const KNOWN_TOKEN_UNITS: TokenUnits = {
-  [TESTNET_CONTRACTS.nativeAsset]: { symbol: "XLM", decimals: 7 },
+  [TESTNET_CONTRACTS.nativeAsset]: NATIVE_UNIT,
 };
 
 const APPROVE_FACT =
@@ -174,30 +180,69 @@ const describeTransferFrom: Describer = (env) => {
   );
 };
 
+/** The contracts the chain says run the pinned batch build, among those the decode was given hashes for. */
+function knownBatchContracts(dctx: DecodeContext): string[] {
+  const known = (dctx.knownBatchWasmHashes ?? BATCH_WASM_HASHES).map((h) => h.toLowerCase());
+  return Object.entries(dctx.wasmHashes ?? {})
+    .filter(([, hash]) => known.includes(hash.toLowerCase()))
+    .map(([address]) => address);
+}
+
+/**
+ * Where a payout sends funds: refuses (critically) a destination that loses or loops them, and
+ * warns about a contract that must be able to receive. One check for a plain transfer and a batch.
+ */
+function warnDestinations(
+  env: CallEnv,
+  token: string,
+  lines: readonly PayoutLine[],
+  batchContracts: readonly string[],
+): void {
+  const check = checkRecipients({ account: env.account, token, batchContracts }, lines);
+  for (const r of check.refusals) env.warn("critical", "payment-destination", r);
+  for (const n of check.notes) {
+    if (n.severity === "warning") env.warn("warning", n.code, n.message);
+  }
+}
+
 const describeTransfer: Describer = (env) => {
   const a = env.args;
   const from = addr(a[0]);
-  const known = env.units[env.contract] !== undefined;
+  const known = env.units[env.contract]?.symbol !== undefined;
   const amount = amountOf(a[2]);
   const to = addr(a[1]);
   if (known) {
     const { name, unit } = tokenText(env.contract, env.units);
     env.push(
       "payout",
-      `Send ${amount === undefined ? "?" : formatUnits(amount, unit.symbol ? unit : { symbol: name })} to ${payeeText(to)}.${env.under}`,
+      `Send ${amount === undefined ? "?" : formatUnits(amount, { ...unit, symbol: name })} to ${payeeText(to)}.${env.under}`,
       [tokenValue(env.contract, env.units), recipient(to)],
     );
   } else {
+    const decimals = env.units[env.contract]?.decimals;
+    const howMuch =
+      amount === undefined
+        ? "?"
+        : decimals === undefined
+          ? `${amount} base units`
+          : `${formatUnits(amount, { decimals })} (its base units read with the ${decimals} decimals the token reports)`;
     env.push(
       "other",
-      `Call transfer on the unknown token contract ${env.contract}: ${amount === undefined ? "?" : `${amount} base units`} to ${payeeText(to)}.${env.under}`,
+      `Call transfer on the unknown token contract ${env.contract}: ${howMuch} to ${payeeText(to)}.${env.under}`,
       [fullValue("token", env.contract, "unknown token"), recipient(to)],
     );
     env.warn(
       "warning",
       "unknown-token-transfer",
-      `The contract ${env.contract} is not a token this product recognizes. Its transfer function can do anything, and the amount is in its own base units. Do not read this as a payout of a known token.`,
+      `The contract ${env.contract} is not a token this product recognizes. Its transfer function can do anything, and ${
+        decimals === undefined
+          ? "the amount is in its own base units"
+          : `the amount is read with the ${decimals} decimals the token itself reports`
+      }. Do not read this as a payout of a known token.`,
     );
+  }
+  if (amount !== undefined) {
+    warnDestinations(env, env.contract, [{ to, amount }], knownBatchContracts(env.dctx));
   }
   if (from !== env.account) {
     env.warn(
@@ -208,13 +253,36 @@ const describeTransfer: Describer = (env) => {
   }
 };
 
+interface DeclaredPayment {
+  readonly to?: unknown;
+  readonly amount?: unknown;
+}
+
+/** The payment list of a batch call, or undefined when the argument cannot be read as one. */
+function readPayments(v: xdr.ScVal | undefined): readonly DeclaredPayment[] | undefined {
+  if (!v) return [];
+  try {
+    const list = scValToNative(v) as unknown;
+    return Array.isArray(list) ? (list as DeclaredPayment[]) : [];
+  } catch {
+    return undefined;
+  }
+}
+
 const describeBatchTransfer: Describer = (env) => {
   const a = env.args;
   const token = addr(a[0]);
   const { name, unit } = tokenText(token, env.units);
-  const shown = unit.symbol ? unit : { symbol: name };
-  const list = a[2] ? (scValToNative(a[2]) as unknown) : [];
-  const payments = Array.isArray(list) ? (list as { to?: unknown; amount?: unknown }[]) : [];
+  const shown = { ...unit, symbol: name };
+  const payments = readPayments(a[2]);
+  if (payments === undefined) {
+    env.push(
+      "payout",
+      `Batch payout through ${env.contract}: the payment list cannot be read.${env.under}`,
+      [fullValue("contract", env.contract, "batch contract"), tokenValue(token, env.units)],
+    );
+    return;
+  }
   let total = 0n;
   for (const p of payments) if (typeof p.amount === "bigint") total += p.amount;
   env.push(
@@ -232,14 +300,7 @@ const describeBatchTransfer: Describer = (env) => {
       recipient(String(p.to)),
     ]);
   });
-  const check = checkRecipients(
-    { account: env.account, token, batchContracts: [env.contract] },
-    lines,
-  );
-  for (const r of check.refusals) env.warn("critical", "payment-destination", r);
-  for (const n of check.notes) {
-    if (n.severity === "warning") env.warn("warning", "payment-to-contract", n.message);
-  }
+  warnDestinations(env, token, lines, [env.contract, ...knownBatchContracts(env.dctx)]);
 };
 
 const describeUnrecognized: Describer = (env) => {
@@ -257,7 +318,7 @@ const describeUnrecognized: Describer = (env) => {
 
 /** The describer for a call on a contract other than the treasury, by its function and shape. */
 function tokenDescriber(env: CallEnv): Describer {
-  if (isPolicySetter(env.contract, env.fn)) return describePolicyCall;
+  if (isPolicySetter(env.contract, env.fn, env.args)) return describePolicyCall;
   const n = env.args.length;
   if (env.fn === "approve" && n === 4) return describeApprove;
   if (env.fn === "transfer_from" && n === 4) return describeTransferFrom;
@@ -320,10 +381,8 @@ function batchMismatch(
   children: readonly ContextSummary[],
   account: string,
 ): BatchProblem | undefined {
-  let declared: { to?: unknown; amount?: unknown }[] = [];
-  try {
-    declared = batch.args[2] ? (scValToNative(batch.args[2]) as typeof declared) : [];
-  } catch {
+  const declared = readPayments(batch.args[2]);
+  if (declared === undefined) {
     return {
       code: "batch-mismatch",
       message: "The payment list of the batch call cannot be read.",
@@ -347,7 +406,7 @@ function batchMismatch(
   }
   for (let i = 0; i < declared.length; i++) {
     const c = actual[i] as ContextSummary;
-    const d = declared[i] as { to?: unknown; amount?: unknown };
+    const d = declared[i] as DeclaredPayment;
     if (c.contract !== token) {
       return {
         code: "batch-token-mismatch",
@@ -431,6 +490,70 @@ function pinWarnings(named: Pieces["named"], dctx: DecodeContext): DecodedWarnin
     });
   }
   return out;
+}
+
+/**
+ * The token contracts a set of chunks names (what each transfer, approval and batch payout moves)
+ * and, given the live rules, the token each spending limit counts: the tokens whose units the
+ * decode needs to write their amounts.
+ */
+export function tokensNamed(
+  chunks: readonly SmartProposal[],
+  rules: readonly RuleView[] = [],
+): string[] {
+  const out = new Set<string>();
+  for (const chunk of chunks) {
+    for (const c of verifySmartProposal(chunk).contexts) {
+      if (c.contract === chunk.account) continue;
+      if (c.function === "batch_transfer") out.add(addr(c.args[0]));
+      else if (["transfer", "transfer_from", "approve"].includes(c.function)) out.add(c.contract);
+    }
+  }
+  for (const r of rules) if (hasLimit(r) && r.scope.kind === "call") out.add(r.scope.contract);
+  return [...out];
+}
+
+const sameContract = (a: string, b: string): boolean =>
+  a.trim().toUpperCase() === b.trim().toUpperCase();
+
+/**
+ * A payout approved under a rule with no spending limit while another rule limits the same token
+ * skips that limit: the rule ids are the drafter's choice and sit inside the digest. Judged as the
+ * linter judges the rules themselves: critical when the unlimited rule is the Default rule or needs
+ * no more approvals than the limited one, a warning when it needs more (a deliberate way around).
+ */
+function warnUnlimitedPayouts(
+  spends: readonly RuleSpend[],
+  rules: readonly RuleView[] | undefined,
+  units: TokenUnits,
+  into: Pieces,
+): void {
+  for (const spend of spends) {
+    const used = rules?.find((r) => r.id === spend.ruleId);
+    if (!rules || !used || hasLimit(used)) continue;
+    const limited = rules.find(
+      (r) => hasLimit(r) && r.scope.kind === "call" && sameContract(r.scope.contract, spend.token),
+    );
+    const limit = limited?.policies.find((p) => p.kind === "spending-limit")?.limit;
+    if (!limited || limit === undefined) continue;
+    const usedNeeds = approvalsRequired(used);
+    const limitedNeeds = approvalsRequired(limited);
+    const deliberate =
+      used.scope.kind !== "default" &&
+      usedNeeds !== null &&
+      limitedNeeds !== null &&
+      usedNeeds > limitedNeeds;
+    const unit = units[spend.token] ?? {};
+    into.warnings.push({
+      severity: deliberate ? "warning" : "critical",
+      code: "payout-under-unlimited-rule",
+      message: `This payout of ${formatUnits(spend.amount, unit)} is approved under ${ruleLabel(used)}, which has no spending limit, while ${ruleLabel(limited)} limits the same token to ${formatUnits(limit, unit)} per period. The limit is not applied to this payout. ${
+        deliberate
+          ? `${ruleLabel(used)} needs more approvals (${usedNeeds}) than the limited rule (${limitedNeeds}): make sure that way around the limit is intended.`
+          : `${ruleLabel(used)} needs no more approvals than the limited rule, so its signers can pick it to skip the limit.`
+      }`,
+    });
+  }
 }
 
 const hexGroups = (hex: string): string => (hex.match(/.{1,4}/g) ?? []).join(" ");
@@ -574,11 +697,13 @@ export function describeProposal(
     (dctx.rules ?? []).filter((r) => used.includes(r.id)),
     into,
   );
-  finishGovernance(dctx, into, proposal.account);
+  finishGovernance(dctx, into, proposal.account, units);
   into.warnings.push(...pinWarnings(into.named, dctx));
 
+  const spends = spendUnderRules(contexts, proposal.ruleIds, proposal.account);
+  warnUnlimitedPayouts(spends, dctx.rules, units, into);
   const headroom: DecodedHeadroom[] = [];
-  for (const spend of spendUnderRules(contexts, proposal.ruleIds, proposal.account)) {
+  for (const spend of spends) {
     const rule = dctx.rules?.find((r) => r.id === spend.ruleId);
     const room = dctx.headroom?.[spend.ruleId];
     if (!room || (rule && !hasLimit(rule))) continue;

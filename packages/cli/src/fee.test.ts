@@ -83,7 +83,7 @@ test("the proposal's fee is the one given, or the recent median with a low cap, 
     shown,
     /NOTE {2}Fee: about 0\.00005 XLM \(250 stroops per operation, 2 operations\)/,
   );
-  assert.match(shown, /whoever runs execute wraps the signed transaction in a fee-bump/);
+  assert.match(shown, /By default carried execute wraps it in a fee-bump paid from the executor/);
   assert.match(shown, /recent median fee/);
   assert.doesNotMatch(shown, /at most|maximum|1,?000,?000/i);
   const huge = io();
@@ -141,6 +141,6 @@ test("the confirm screen of a classic proposal states the likely fee and who pay
   const p = composeClassicPayout({ ...base, baseFee: "300", lines } as never).proposal;
   const screen = renderView(inspectProposal(p));
   assert.match(screen, /Fee: about 0\.00003 XLM \(300 stroops per operation, 1 operation\)/);
-  assert.match(screen, /whoever runs execute wraps the signed transaction in a fee-bump/);
+  assert.match(screen, /By default carried execute wraps it in a fee-bump paid from the executor/);
   assert.doesNotMatch(screen, /at most|maximum|1,?000,?000/i);
 });

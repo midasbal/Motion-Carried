@@ -5,6 +5,7 @@ import type { NetworkConfig, NetworkName } from "../network.js";
 import { markConsumed, releaseChunk, resumeSent, TransitionRefused } from "./lifecycle.js";
 import { isClassicChunk, isSmartChunk, type Proposal, type Signable } from "./model.js";
 import {
+  type LookupPacing,
   type Reconciled,
   type ReconcileOutcome,
   reconcileClassicChunk,
@@ -153,6 +154,8 @@ export async function reconcileSent(
   chain: ChainReaders,
   network: NetworkConfig,
   now: number,
+  /** How a classic transaction is looked up on Horizon; see `reconcileClassicChunk`. */
+  pacing?: LookupPacing,
 ): Promise<SentReconciliation> {
   let p = p0;
   const results: SentResult[] = [];
@@ -190,7 +193,7 @@ export async function reconcileSent(
     let rec: Reconciled | undefined =
       r.guard.kind === "sequence"
         ? chain.horizon
-          ? await reconcileClassicChunk(chain.horizon, network, p, r.chunk, now)
+          ? await reconcileClassicChunk(chain.horizon, network, p, r.chunk, now, pacing)
           : undefined
         : chain.rpc
           ? await reconcileSmartChunk(chain.rpc, network, p, r.chunk, now)
