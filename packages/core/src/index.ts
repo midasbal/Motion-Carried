@@ -20,6 +20,7 @@ export * from "./accounts/setup.js";
 export * from "./accounts/signers.js";
 export * from "./accounts/template.js";
 export * from "./accounts/webauthn.js";
+export * from "./authority/index.js";
 export * from "./books/index.js";
 export * from "./bytes.js";
 export * from "./chain.js";

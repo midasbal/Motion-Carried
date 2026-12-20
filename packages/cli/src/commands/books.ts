@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import {
   AUDIT_LIMITS,
+  type BookStatus,
   bookMessage,
   buildAuditPack,
+  type PoolClient,
   PoolError,
   parseAuditPack,
   signMessage,
@@ -240,6 +242,16 @@ export const auditVerify: Command = {
   },
 };
 
+/** The status of a kept book, or nothing when the pool shows none to this reader. */
+async function readStatus(client: PoolClient, address: string): Promise<BookStatus | undefined> {
+  try {
+    return await client.bookStatus(address);
+  } catch (e) {
+    if (e instanceof PoolError && e.code === "not_found") return undefined;
+    throw e;
+  }
+}
+
 export const treasuryRegister: Command = {
   name: "treasury register",
   summary: "Ask the pool to keep a treasury's books from now on",
@@ -289,12 +301,25 @@ export const treasuryRegister: Command = {
         signer.keypair,
       );
     }
-    const { status, created } = await ctx.client(false).registerBook({
+    const client = ctx.client(false);
+    const answer = await client.registerBook({
       treasury: address,
       ...(from === undefined ? {} : { fromLedger: from }),
       ...(creationTx ? { creationTx } : {}),
       ...(proof ? { proof, at } : {}),
     });
+    const created = answer.created;
+    // A book the pool already keeps is answered without its status (the same answer whether its
+    // reads are private or not), so the status comes from the normal read, which sends any token held.
+    const status = answer.status ?? (await readStatus(client, address));
+    if (!status) {
+      emit(
+        ctx,
+        `Already registered: the pool keeps books for ${address}, but shows no status without a read token for it. If its reads are private, keep a colleague's token (carried treasury read-token save ${address}) and read them with: carried books ${address}`,
+        { created },
+      );
+      return 0;
+    }
     const opening = status.atCreation
       ? "opening at zero, verified from its creation"
       : "no verified opening yet (a statement will ask for a checkpoint)";

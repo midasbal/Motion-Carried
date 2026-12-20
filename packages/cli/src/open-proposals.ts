@@ -1,6 +1,5 @@
 import type { Proposal } from "@motion-carried/core";
 import type { Ctx } from "./context.js";
-import { privateReadsHint } from "./private-hint.js";
 
 /** The open proposals of a treasury as the impact preview needs them. */
 export interface OpenProposals {
@@ -24,7 +23,6 @@ export async function readOpenProposals(
 ): Promise<OpenProposals> {
   const client = ctx.client(false);
   const list = await client.listAll(treasury, { status: "open" });
-  if (list.items.length === 0) privateReadsHint(ctx, treasury);
   const proposals: Proposal[] = [];
   for (let i = 0; i < list.items.length; i += AT_ONCE) {
     const fetched = await Promise.all(

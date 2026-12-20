@@ -79,3 +79,20 @@ test("no token means no header, and no more than eight are sent", async () => {
   await many.client.list(treasury);
   assert.equal(many.sent[0]?.authorization?.split(",").length, READ_TOKENS_PER_REQUEST);
 });
+
+test("a first registration comes back with its status and a kept book without one", async () => {
+  const answers = [
+    new Response(JSON.stringify({ treasury, kind: "smart", fromLedger: 5 }), { status: 201 }),
+    new Response(JSON.stringify({ treasury, kept: true }), { status: 200 }),
+  ];
+  const client = new PoolClient({
+    baseUrl: "http://pool.test",
+    fetch: async () => answers.shift() as Response,
+    chain: false,
+  });
+  const first = await client.registerBook({ treasury });
+  assert.equal(first.created, true);
+  assert.equal(first.status?.fromLedger, 5);
+  const again = await client.registerBook({ treasury });
+  assert.deepEqual(again, { created: false });
+});

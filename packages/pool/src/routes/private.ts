@@ -94,7 +94,7 @@ export async function setPrivate(
         ctx.lim.privateTreasuries,
       );
     } else {
-      await ctx.store.disablePrivate(network, change.address, ctx.now());
+      await ctx.store.disablePrivate(network, change.address, ctx.now(), change.signer);
     }
   } catch (e) {
     if (e instanceof ReadCapReached) {
@@ -186,6 +186,6 @@ export async function revoke(
     return fail("not_found", "This treasury has no read token with this id.");
   }
   await change.spend();
-  await ctx.store.revokeReadToken(id, ctx.now());
+  await ctx.store.revokeReadToken(id, ctx.now(), change.signer);
   return reply(200, { revoked: id });
 }

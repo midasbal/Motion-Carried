@@ -39,6 +39,8 @@ test("with no option every set runs except the story, which runs only when named
 test("--only and --from pick sets, and a typo is an error that lists the sets", () => {
   const some = parseArgs(argv("--only", "books,cli"));
   assert.ok(some.kind === "run" && some.chosen.map((s) => s.name).join() === "cli,books");
+  const authority = parseArgs(argv("--only", "authority"));
+  assert.ok(authority.kind === "run" && authority.chosen.map((s) => s.name).join() === "authority");
   const from = parseArgs(argv("--from", "health"));
   assert.ok(from.kind === "run" && from.chosen.map((s) => s.name).join() === "health,mainnet");
   for (const bad of [

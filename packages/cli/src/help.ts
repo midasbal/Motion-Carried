@@ -3,7 +3,10 @@ import { COMMANDS } from "./commands/registry.js";
 import { GLOBAL_OPTIONS } from "./context.js";
 
 const GROUPS: { title: string; names: string[] }[] = [
-  { title: "Check", names: ["verify", "inspect", "check", "preflight", "slots", "watch"] },
+  {
+    title: "Check",
+    names: ["verify", "inspect", "check", "authority", "drill", "preflight", "slots", "watch"],
+  },
   { title: "Rent: keep a treasury alive", names: ["health", "extend", "restore"] },
   {
     title: "Propose and approve",

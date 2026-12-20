@@ -16,6 +16,11 @@ test("registering a classic treasury keeps its books, and a second registration 
   assert.equal(first.json.throughLedger, 0);
   const again = await call(pool, "POST", "/v1/treasuries", { treasury: id, fromLedger: 5 });
   assert.equal(again.status, 200);
+  assert.deepEqual(
+    again.json,
+    { treasury: id, kept: true },
+    "a kept book answers without a status",
+  );
 
   clock.t += 100;
   const pass = await pool.index();
@@ -174,8 +179,10 @@ test("a stranger cannot claim an opening for a smart treasury, rewrite how it is
     proof: sign(stranger, 150),
   });
   assert.equal(good.status, 200, JSON.stringify(good.json));
-  assert.equal(good.json.fromLedger, 150);
-  assert.equal(good.json.atCreation, false, "widening never grants an opening");
+  assert.deepEqual(good.json, { treasury, kept: true });
+  const widened = await call(pool, "GET", `/v1/treasuries/${treasury}/books`);
+  assert.equal(widened.json.fromLedger, 150);
+  assert.equal(widened.json.atCreation, false, "widening never grants an opening");
   world.chain.oldest = 50;
   const replay = await call(pool, "POST", "/v1/treasuries", {
     treasury,

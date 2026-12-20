@@ -31,7 +31,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
-import { keysDirectory, listKeys } from "../keystore.js";
+import { keysDirectory, namesByAddress } from "../keystore.js";
 import { readOpenProposals } from "../open-proposals.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
@@ -153,13 +153,8 @@ export function signersFrom(
 }
 
 /** How a signer is written on the screen: the whole address, and the keystore name when this machine has the key. */
-function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
-  const byAddress = new Map<string, string>();
-  try {
-    for (const k of listKeys(keysDir)) byAddress.set(k.publicKey, k.name);
-  } catch {
-    // an unreadable keystore only means fewer names
-  }
+export function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
+  const byAddress = namesByAddress(keysDir);
   return (s: SignerRef): string => {
     if (s.kind === "delegated") {
       const name = named.get(signerId(s)) ?? byAddress.get(s.address);

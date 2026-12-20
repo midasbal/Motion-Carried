@@ -52,6 +52,7 @@
     "live:health": "tsc -b && node scripts/dist/live/health.js",
     "live:govern": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/govern.js",
     "live:checkfix": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/check-fix.js",
+    "live:authority": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/authority.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },
   "devDependencies": {

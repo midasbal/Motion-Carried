@@ -1,5 +1,6 @@
 import { adopt } from "./adopt.js";
 import { approve, sign } from "./approve.js";
+import { authority } from "./authority.js";
 import {
   auditPack,
   auditVerify,
@@ -14,6 +15,7 @@ import { check, treasuryAdd, treasuryList } from "./check.js";
 import type { Command } from "./command.js";
 import { treasuryCreateSmart } from "./create.js";
 import { treasuryCreateClassic } from "./create-classic.js";
+import { drill } from "./drill.js";
 import { execute, exportCommand, importCommand } from "./execute.js";
 import { extend } from "./extend.js";
 import {
@@ -48,6 +50,8 @@ export const COMMANDS: readonly Command[] = [
   verify,
   inspect,
   check,
+  authority,
+  drill,
   health,
   extend,
   restore,

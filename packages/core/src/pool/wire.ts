@@ -17,7 +17,7 @@
  *   GET  /v1/treasuries/{address}/webhooks   -> WebhookList       (never a URL or a secret)
  *   POST /v1/treasuries/{address}/webhooks   WebhookRegisterRequest -> WebhookRegistered (201; the secret once)
  *   DELETE /v1/treasuries/{address}/webhooks/{id}   WebhookRemoveRequest -> {removed}
- *   POST /v1/treasuries                      BookRegisterRequest -> BookStatus (201, or 200 if already kept)
+ *   POST /v1/treasuries                      BookRegisterRequest -> BookStatus (201, a first registration) or BookKept (200, a book already kept)
  *   GET  /v1/treasuries/{address}/books      -> BookStatus        (ETag; where the pool's books of the treasury stand)
  *   GET  /v1/treasuries/{address}/movements?asset=&after=&limit=  -> MovementPage  (ETag)
  *   GET  /v1/treasuries/{address}/statement  -> Statement         (proved against the chain at the moment of the request)
@@ -67,6 +67,7 @@ import type {
   Signable,
 } from "../proposals/model.js";
 import type { ProposalPurpose } from "../proposals/purpose.js";
+import type { ReadAccessAction } from "./proof.js";
 
 /** Limits both sides know, so a client can refuse before sending what the pool would refuse. */
 export const POOL_LIMITS = {
@@ -356,6 +357,9 @@ export const OPEN_STATUSES: readonly ProposalStatus[] = [
  * - proposal.cancelled: a signer or the creator cancelled it.
  * - webhook.changed: a signer registered, changed or removed a webhook of the treasury. It says
  *   how many hooks are active and who did it, never the URL.
+ * - access.changed: a signer turned private reads on or off, issued a read token or revoked one. It
+ *   says who did it and how many tokens are active, and names a token by its id and kind, never by
+ *   its value.
  */
 export const EVENT_TYPES = [
   "proposal.created",
@@ -370,6 +374,7 @@ export const EVENT_TYPES = [
   "proposal.invalidated",
   "proposal.cancelled",
   "webhook.changed",
+  "access.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -381,7 +386,7 @@ export interface PoolEvent {
   readonly type: EventType;
   readonly network: NetworkName;
   readonly treasury: string;
-  /** The full proposal id; empty for an event about the treasury itself (`webhook.changed`). */
+  /** The full proposal id; empty for an event about the treasury itself (`webhook.changed`, `access.changed`). */
   readonly proposal: string;
   /** The first 8 characters of the proposal id, how people refer to it; empty with an empty proposal. */
   readonly short: string;
@@ -403,6 +408,16 @@ export interface PoolEvent {
     readonly by: string;
     readonly active: number;
     readonly total: number;
+  };
+  /**
+   * Only on `access.changed`: what was done, by whom (a short signer id), how many read tokens are
+   * active after it, and for `issue` and `revoke` the token's public id and kind.
+   */
+  readonly access?: {
+    readonly action: ReadAccessAction;
+    readonly by: string;
+    readonly active: number;
+    readonly token?: { readonly id: string; readonly kind: ReadTokenKind };
   };
 }
 
@@ -537,6 +552,16 @@ export interface BookRegisterRequest {
    */
   readonly proof?: ActionProof;
   readonly at?: number;
+}
+
+/**
+ * The answer to a registration of a treasury whose book the pool already keeps. It carries no
+ * status, so a stranger gets the same answer whether or not the treasury's reads are private; the
+ * status is read from the books route, which asks for a read token when there is one.
+ */
+export interface BookKept {
+  readonly treasury: string;
+  readonly kept: true;
 }
 
 export interface BookCrossCheck {

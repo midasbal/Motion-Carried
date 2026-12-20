@@ -8,8 +8,9 @@ import {
   signMessage,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
+import { render } from "./messages.js";
 import { txHashesOf } from "./store.js";
-import { booksPool } from "./test-support/books-pool.js";
+import { booksPool, idOf } from "./test-support/books-pool.js";
 import type { Loose } from "./test-support/fixtures.js";
 import { call } from "./test-support/testkit.js";
 
@@ -201,7 +202,8 @@ test("a token is refused when it is wrong, expired, revoked or for another treas
 
   assert.equal(await list(bearer(p.token)), 1);
   assert.equal(await list(bearer(p.token), other), 0, "a token opens its own treasury only");
-  assert.equal(await list(bearer(`${p.token.slice(0, -1)}0`)), 0, "a wrong secret");
+  const flipped = p.token.endsWith("0") ? "1" : "0";
+  assert.equal(await list(bearer(`${p.token.slice(0, -1)}${flipped}`)), 0, "a wrong secret");
   assert.equal(await list(bearer(`junk,${p.token}`)), 1, "the right token among others");
   const nine = [...Array(8).fill("junk"), p.token].join(",");
   assert.equal(await list(bearer(nine)), 0, "only the first eight are tried");
@@ -372,20 +374,99 @@ test("when the chain cannot be read, the last good check of the issuer is truste
   assert.equal(await read(), 1, "the chain is back, the signer is still one");
 });
 
-test("a stranger cannot change the registration of a private treasury's kept book, a holder of a token can read it", async () => {
+test("a stranger's registration of a kept book is answered the same for a private and a public treasury, with no status", async () => {
   const h = open();
   const p = await privateTreasury(h);
-  const stranger = await call(h.pool, "POST", "/v1/treasuries", { treasury: p.treasury });
-  assert.equal(stranger.status, 401);
-  assert.equal(stranger.json.error.code, "proof_required");
-  const holder = await call(
+  const publicId = idOf("B");
+  assert.equal((await call(h.pool, "POST", "/v1/treasuries", { treasury: publicId })).status, 201);
+  const ask = async (treasury: string, headers: Record<string, string> = {}) =>
+    call(h.pool, "POST", "/v1/treasuries", { treasury }, headers);
+  const open1 = await ask(publicId);
+  const closed = await ask(p.treasury);
+  assert.equal(open1.status, 200);
+  assert.equal(closed.status, 200);
+  assert.deepEqual(open1.json, { treasury: publicId, kept: true });
+  assert.deepEqual(closed.json, { treasury: p.treasury, kept: true });
+  assert.equal(open1.headers.get("etag"), closed.headers.get("etag"));
+  // A reader with a token gets the same answer; the status is a read, which the token opens.
+  assert.deepEqual((await ask(p.treasury, bearer(p.token))).json, closed.json);
+  assert.equal((await call(h.pool, "GET", `/v1/treasuries/${p.treasury}/books`)).status, 404);
+  const read = await call(
     h.pool,
-    "POST",
-    "/v1/treasuries",
-    { treasury: p.treasury },
+    "GET",
+    `/v1/treasuries/${p.treasury}/books`,
+    undefined,
     bearer(p.token),
   );
-  assert.equal(holder.status, 200);
+  assert.equal(read.status, 200);
+  assert.equal(read.json.treasury, p.treasury);
+});
+
+test("a stranger asking for an earlier start on a kept book is refused the same for a private and a public treasury", async () => {
+  const h = open();
+  const p = await privateTreasury(h);
+  const publicId = idOf("B");
+  await call(h.pool, "POST", "/v1/treasuries", { treasury: publicId });
+  for (const treasury of [p.treasury, publicId]) {
+    const r = await call(h.pool, "POST", "/v1/treasuries", { treasury, fromLedger: 1 });
+    assert.equal(r.status, 200, "a classic book has no earlier start to ask for");
+    assert.deepEqual(r.json, { treasury, kept: true });
+  }
+});
+
+/** The 64 hex characters of a token that must never appear anywhere. */
+const secretOf = (token: string): string => token.slice(-64);
+
+test("turning private reads on or off, issuing a token and revoking one are events that name the signer and the token, never its value", async () => {
+  const h = open();
+  const { treasury: t, token: first, info } = await privateTreasury(h);
+  const feed = (await issue(h, t, 1, "feed")).json;
+  const second = (await issue(h, t, 1)).json;
+  assert.equal((await revoke(h, t, info.id, 0)).status, 200);
+  const unknown = await revoke(h, t, "f".repeat(16), 0);
+  assert.equal(unknown.status, 404, "a token the treasury does not have changes nothing");
+
+  const log = async (headers: Record<string, string> = {}) =>
+    (await call(h.pool, "GET", `/v1/treasuries/${t}/events?after=0&limit=100`, undefined, headers))
+      .json.items as Loose[];
+  const accessOf = (items: Loose[]) =>
+    items.filter((e) => e.type === "access.changed").map((e) => e.access);
+  assert.deepEqual(await log(), [], "a stranger reads no events of a private treasury");
+  const signers = h.world.keys.map(
+    (k) => `${k.publicKey().slice(0, 4)}...${k.publicKey().slice(-4)}`,
+  );
+  assert.deepEqual(accessOf(await log(bearer(second.token))), [
+    { action: "on", by: signers[0], active: 0 },
+    { action: "issue", by: signers[0], active: 1, token: { id: info.id, kind: "bearer" } },
+    { action: "issue", by: signers[1], active: 2, token: { id: feed.info.id, kind: "feed" } },
+    { action: "issue", by: signers[1], active: 3, token: { id: second.info.id, kind: "bearer" } },
+    { action: "revoke", by: signers[0], active: 2, token: { id: info.id, kind: "bearer" } },
+  ]);
+
+  // Turning private reads off is the last entry of the treasury's own log, and the log is public again.
+  assert.equal((await turnOff(h, t, 1)).status, 200);
+  const newest = await call(h.pool, "GET", `/v1/treasuries/${t}/events?limit=1`);
+  assert.deepEqual(newest.json.items[0].access, { action: "off", by: signers[1], active: 0 });
+
+  // Nothing a reader or a receiver sees holds a token value.
+  const atom = await raw(h, `/v1/treasuries/${t}/feed.atom`);
+  assert.match(atom.body, /private reads turned off/);
+  assert.match(atom.body, /a feed token was issued/);
+  const claimed = await h.store.claimDeliveries(h.clock.t + 10 ** 6, 100, 0);
+  const told = claimed.filter((d) => d.event.type === "access.changed");
+  assert.equal(told.length, 6, "the treasury's webhook hears every change");
+  const everything = [
+    JSON.stringify(await log()),
+    atom.body,
+    ...told.flatMap((d) =>
+      (["json", "slack", "discord"] as const).map((f) => render(f, d.event, {}).body),
+    ),
+  ].join("\n");
+  for (const token of [first, feed.token, second.token]) {
+    assert.ok(!everything.includes(secretOf(token)), "no token secret");
+    assert.ok(!everything.includes(token), "no token");
+  }
+  assert.match(everything, new RegExp(info.id), "a token is named by its id");
 });
 
 test("a browser may send the Authorization header to the pool", async () => {

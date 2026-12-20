@@ -85,3 +85,49 @@ test("a webhook change reads as one plain sentence that names no URL", () => {
     /was removed by GABC1234/,
   );
 });
+
+test("an access change reads as one plain sentence that names the signer and the token's id, never a value", () => {
+  const change = {
+    seq: 3,
+    id: "d".repeat(32),
+    type: "access.changed",
+    network: "testnet",
+    treasury: "C".padEnd(56, "A"),
+    proposal: "",
+    short: "",
+    at: T0,
+    access: {
+      action: "issue",
+      by: "GABC...WXYZ",
+      active: 2,
+      token: { id: "1".repeat(16), kind: "feed" },
+    },
+  } as PoolEvent;
+  assert.match(
+    sentence(change),
+    new RegExp(
+      `feed token ${"1".repeat(16)} was issued for testnet treasury .* by GABC...WXYZ \\(2 read tokens active now\\)`,
+    ),
+  );
+  assert.match(headline(change), /a feed token was issued/);
+  const on = { ...change, access: { action: "on", by: "GABC...WXYZ", active: 0 } } as PoolEvent;
+  assert.match(sentence(on), /turned on by GABC...WXYZ/);
+  assert.match(headline(on), /private reads turned on/);
+  const off = { ...change, access: { action: "off", by: "GABC...WXYZ", active: 0 } } as PoolEvent;
+  assert.match(sentence(off), /turned off by GABC...WXYZ.*Every read token was revoked/);
+  assert.match(headline(off), /private reads turned off/);
+  const revoked = {
+    ...change,
+    access: {
+      action: "revoke",
+      by: "GABC...WXYZ",
+      active: 1,
+      token: { id: "2".repeat(16), kind: "bearer" },
+    },
+  } as PoolEvent;
+  assert.match(
+    sentence(revoked),
+    /read token 2{16} of .* was revoked by GABC...WXYZ \(1 read token active now\)/,
+  );
+  assert.match(headline(revoked), /a read token was revoked/);
+});

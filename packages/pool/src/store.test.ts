@@ -883,8 +883,8 @@ async function privateReadsContract(store: PoolStore): Promise<void> {
 
   // Turning off revokes every token of that treasury and no other.
   await store.addReadToken(readToken("b2", B, T0 + 20), 3);
-  assert.equal(await store.disablePrivate("testnet", A, T0 + 30), true);
-  assert.equal(await store.disablePrivate("testnet", A, T0 + 31), false);
+  assert.equal(await store.disablePrivate("testnet", A, T0 + 30, "GISSUER"), true);
+  assert.equal(await store.disablePrivate("testnet", A, T0 + 31, "GISSUER"), false);
   assert.equal(await store.isPrivate("testnet", A), false);
   assert.ok((await store.readTokensOf("testnet", A)).every((t) => t.revokedAt !== undefined));
   assert.equal((await store.getReadToken("b2"))?.revokedAt, undefined);

@@ -74,7 +74,8 @@ const registrantOf = (ctx: PoolContext, ip: string): string =>
   toHex(sha256(utf8(`${ctx.registrantSalt}|${ip}`))).slice(0, 24);
 
 /**
- * Ask the pool to keep a treasury's books. Anyone may ask for a treasury the pool does not keep yet:
+ * Ask the pool to keep a treasury's books. A first registration answers 201 with the status; a book
+ * the pool already keeps answers 200 without one (see `kept`). Anyone may ask for a treasury the pool does not keep yet:
  * it only asks the pool to read public data. What stops abuse is the checks: the address must be a
  * real account or a smart account the product knows, the pool and each address have a ceiling on
  * the books they keep, and the opening is verified rather than claimed.
@@ -106,9 +107,6 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   // Every registration and every attempt to change one costs the pool reads of the chain.
   limited(ctx.limiters.registrations.hit(ip), "registrations from this address");
   const known = await ctx.store.getBook(network, t.address);
-  // A kept book of a private treasury answers a stranger like a book nobody may change.
-  if (known && !(await readAccess(ctx, req).may(t.address)))
-    return fail("proof_required", KEPT_BOOK);
   const caps = {
     pool: ctx.lim.maxTreasuries,
     perRegistrant: ctx.lim.booksPerAddress,
@@ -161,7 +159,7 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
         caps,
       );
       ctx.wake();
-      return reply(created ? 201 : 200, statusOf(ctx, state), { etag: etagOf(state.version) });
+      return created ? reply(201, statusOf(ctx, state), { etag: etagOf(state.version) }) : kept(t);
     } catch (e) {
       if (e instanceof BookCapReached) return fail("too_large", capMessage(e));
       throw e;
@@ -173,18 +171,22 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   const reg = known.registration;
   const earlier = t.kind === "smart" && start < reg.fromLedger;
   const newCreation = creation !== undefined && !reg.atCreation;
-  if (!earlier && !newCreation) {
-    return reply(200, statusOf(ctx, known), { etag: etagOf(known.version) });
-  }
+  if (!earlier && !newCreation) return kept(t);
   if (creation === undefined) await requireSigner(ctx, t, draft);
-  const state = await ctx.store.reviseBook(network, t.address, {
+  await ctx.store.reviseBook(network, t.address, {
     fromLedger: start,
     atCreation: creation !== undefined,
     ...(creation !== undefined ? { creationTx: draft.creationTx as string } : {}),
   });
   ctx.wake();
-  return reply(200, statusOf(ctx, state), { etag: etagOf(state.version) });
+  return kept(t);
 }
+
+/**
+ * The answer for a book the pool already keeps. It carries no status, so it is the same whether or
+ * not the treasury's reads are private; the status comes from the (gated) books read.
+ */
+const kept = (t: { address: string }): Response => reply(200, { treasury: t.address, kept: true });
 
 /** A change without a creation proof needs a proof by a current signer, good once, made just now. */
 async function requireSigner(

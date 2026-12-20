@@ -319,6 +319,17 @@ export function scanKeys(dir: string): { keys: KeyInfo[]; broken: BrokenKey[] } 
 
 export const listKeys = (dir: string): KeyInfo[] => scanKeys(dir).keys;
 
+/** Key names by public address, to write a signer as a person knows it. An unreadable keystore only means fewer names. */
+export function namesByAddress(dir: string): Map<string, string> {
+  const names = new Map<string, string>();
+  try {
+    for (const k of listKeys(dir)) names.set(k.publicKey, k.name);
+  } catch {
+    // no names, the addresses are written whole
+  }
+  return names;
+}
+
 export interface OpenOptions {
   /** Lowest scrypt cost accepted. Tests lower it. */
   readonly minimumCost?: number;

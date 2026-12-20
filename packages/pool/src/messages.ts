@@ -2,6 +2,7 @@ import {
   canonicalJson,
   type PoolEvent,
   plain,
+  type ReadTokenKind,
   replaceControls,
   type WebhookFormat,
 } from "@motion-carried/core";
@@ -47,9 +48,31 @@ function webhookSentence(e: PoolEvent): string {
     : `A webhook of ${treasury} was registered or registered again by ${w.by} (${hooks}). Registering again replaces its secret.`;
 }
 
+const tokenWord = (kind: ReadTokenKind): string => (kind === "feed" ? "feed token" : "read token");
+
+/** What happened to who may read the treasury, in plain words. A token is named by id and kind, never by value. */
+function accessSentence(e: PoolEvent): string {
+  const a = e.access;
+  const treasury = `${e.network} treasury ${short(e.treasury)}`;
+  if (!a) return `Who may read ${treasury} changed.`;
+  const tokens = `${a.active} read ${a.active === 1 ? "token" : "tokens"} active now`;
+  const named = a.token ? `${tokenWord(a.token.kind)} ${a.token.id}` : "a read token";
+  switch (a.action) {
+    case "on":
+      return `Private reads of ${treasury} were turned on by ${a.by}. From now on its proposals, books and events need a read token.`;
+    case "off":
+      return `Private reads of ${treasury} were turned off by ${a.by}. Every read token was revoked and the treasury can be read by anyone who knows its address.`;
+    case "issue":
+      return `${named} was issued for ${treasury} by ${a.by} (${tokens}).`;
+    case "revoke":
+      return `${named} of ${treasury} was revoked by ${a.by} (${tokens}).`;
+  }
+}
+
 /** What happened, in numbers and plain words. No payee, amount or label. */
 export function sentence(e: PoolEvent): string {
   if (e.type === "webhook.changed") return webhookSentence(e);
+  if (e.type === "access.changed") return accessSentence(e);
   const who = `Proposal ${e.short} (${e.network}, treasury ${short(e.treasury)})`;
   const parts = e.chunks ? `${e.chunks.done} of ${e.chunks.total} ${stepWord(e)}` : "";
   switch (e.type) {
@@ -78,11 +101,27 @@ export function sentence(e: PoolEvent): string {
   }
 }
 
+const accessHeadline = (e: PoolEvent): string => {
+  switch (e.access?.action) {
+    case "on":
+      return "private reads turned on";
+    case "off":
+      return "private reads turned off";
+    case "issue":
+      return `a ${e.access.token?.kind === "feed" ? "feed" : "read"} token was issued`;
+    case "revoke":
+      return `a ${e.access.token?.kind === "feed" ? "feed" : "read"} token was revoked`;
+    default:
+      return "read access changed";
+  }
+};
+
 /** A short line for a feed entry title. */
 export function headline(e: PoolEvent): string {
   if (e.type === "webhook.changed") {
     return `Treasury ${short(e.treasury)}: a webhook was ${e.webhook?.action === "removed" ? "removed" : "registered"}`;
   }
+  if (e.type === "access.changed") return `Treasury ${short(e.treasury)}: ${accessHeadline(e)}`;
   switch (e.type) {
     case "proposal.created":
       return `Proposal ${e.short} created`;

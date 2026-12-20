@@ -946,6 +946,71 @@ await step(
   },
 );
 
+await step(
+  "private reads: every change of read access is an event of the treasury that names the signer and the token's id, and no event holds a token value",
+  async () => {
+    const target = readTokenTarget("bearer", DAY);
+    const issued = await privateClient.issueReadToken(classic, {
+      kind: "bearer",
+      lifetimeSeconds: DAY,
+      ...signedBy("issue", classic, target, a),
+    });
+    const reader = readerWith(issued.token);
+    const events = (await reader.events(classic, { after: 0, limit: 100 })).items;
+    const changes = events.filter((e) => e.type === "access.changed");
+    const short = (k: Keypair): string =>
+      `${k.publicKey().slice(0, 4)}...${k.publicKey().slice(-4)}`;
+    // The sweep's revocation of the removed signer's token is not a signer's act and writes none.
+    const wanted = [
+      ["on", a],
+      ["issue", a],
+      ["revoke", b],
+      ["issue", a],
+      ["issue", c],
+      ["issue", a],
+    ] as const;
+    const seen = changes.map((e) => `${e.access?.action} by ${e.access?.by}`);
+    if (seen.join(", ") !== wanted.map(([x, k]) => `${x} by ${short(k)}`).join(", "))
+      throw new Error(`access events: ${seen.join(", ")}`);
+    const named = new Set(changes.flatMap((e) => (e.access?.token ? [e.access.token.id] : [])));
+    const kept = new Set((await reader.listReadTokens(classic)).items.map((t) => t.id));
+    if (named.size !== kept.size || ![...named].every((id) => kept.has(id)))
+      throw new Error("the tokens the events name are not the tokens the pool keeps");
+    if (!changes.some((e) => e.access?.action === "revoke" && e.access.token?.id === bearer.id))
+      throw new Error("the revocation does not name its token");
+    const text = JSON.stringify(changes);
+    if (/mc[rf]_/.test(text) || /[0-9a-f]{64}/.test(text))
+      throw new Error("an event holds something that looks like a token value");
+    return `${changes.length} access events for ${classic}, named by short signer id and token id (${named.size} tokens), none with a token value`;
+  },
+);
+
+await step(
+  "a stranger's registration of an address whose book already exists is answered the same for a private and a public treasury, with no book status",
+  async () => {
+    const register = async (treasury: string) => {
+      const res = await fetch(`${pool.url}/v1/treasuries`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ treasury }),
+      });
+      return {
+        status: res.status,
+        etag: res.headers.get("etag"),
+        body: (await res.text()).replaceAll(treasury, "<treasury>"),
+      };
+    };
+    const open = payer.publicKey();
+    for (const t of [classic, open]) await register(t);
+    const [closed, public1] = [await register(classic), await register(open)];
+    if (JSON.stringify(closed) !== JSON.stringify(public1))
+      throw new Error(`${JSON.stringify(closed)} against ${JSON.stringify(public1)}`);
+    if (closed.status !== 200 || /fromLedger|movements|atCreation/.test(closed.body))
+      throw new Error(`HTTP ${closed.status} ${closed.body}`);
+    return `a kept book answers HTTP ${closed.status} ${closed.body} for the private treasury and for a public one alike`;
+  },
+);
+
 receiver.close();
 
 // ------------------------------------------------------------------ done

@@ -1,6 +1,7 @@
 import { slotAdvice, slotsOf } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { openSlots } from "../payout.js";
+import { privateReadsHint } from "../private-hint.js";
 import type { Command } from "./command.js";
 import { emit } from "./shared.js";
 
@@ -20,6 +21,7 @@ export const slots: Command = {
     const { chunks, accountSequence, truncated } = await openSlots(ctx, treasury, {
       withClosed: true,
     });
+    if (chunks.length === 0) privateReadsHint(ctx, treasury);
     const rows = slotsOf(chunks, accountSequence, ctx.now());
     const advice = slotAdvice(rows);
     const lines = [

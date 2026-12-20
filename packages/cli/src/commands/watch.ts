@@ -46,6 +46,26 @@ function describeRaw(e: PoolEvent): string {
       return `${p} cancelled`;
     case "webhook.changed":
       return `A webhook was ${e.webhook?.action ?? "changed"} (${e.webhook?.active ?? 0} active)`;
+    case "access.changed":
+      return accessText(e);
+  }
+}
+
+/** Who changed read access and how; a token is named by id and kind, never by value. */
+function accessText(e: PoolEvent): string {
+  const a = e.access;
+  if (!a) return "Read access changed";
+  const tokens = `${a.active} ${a.active === 1 ? "token" : "tokens"} active`;
+  const token = a.token ? `${a.token.kind} token ${a.token.id}` : "a token";
+  switch (a.action) {
+    case "on":
+      return `Private reads turned on by ${a.by}`;
+    case "off":
+      return `Private reads turned off by ${a.by}`;
+    case "issue":
+      return `${token} issued by ${a.by} (${tokens})`;
+    case "revoke":
+      return `${token} revoked by ${a.by} (${tokens})`;
   }
 }
 

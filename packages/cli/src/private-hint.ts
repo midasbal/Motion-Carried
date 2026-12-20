@@ -7,6 +7,12 @@ import { poolKey, readTokensFor } from "./read-tokens.js";
  * treasury it knows nothing about, so an empty or missing answer is all the CLI sees. When this
  * machine holds no token for the pool (and the treasury, when it is known), one line on the error
  * stream says what else the answer can mean and how to get a token. Never when a token is held.
+ *
+ * It is printed only where an empty answer is the whole point of the command or leaves a person
+ * with no idea why: a read by proposal id (`fetchProposal`, used by every command that takes a
+ * proposal id), `carried slots` and `carried watch`. A list that feeds another step (open proposals
+ * for a check, the books, a payout) stays silent, so a public treasury with nothing open is not
+ * second-guessed on every command.
  */
 export function privateReadsHint(ctx: Ctx, treasury?: string): void {
   const scope = { pool: poolKey(ctx.poolUrl()), network: ctx.network.name };

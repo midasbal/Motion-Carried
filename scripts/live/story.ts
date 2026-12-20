@@ -67,7 +67,8 @@ import { digestBuilt, skipForTooling } from "./tooling.js";
  * created; nothing is sent), pay out of it (propose, two approvals, execute),
  * let the pool lie about that proposal, then prove its books and verify its audit pack.
  * Classic lane, at the same time: a classic 2 of 3 treasury where the network refuses one
- * signature and two signatures pay through a fee-bump. Then two read-only mainnet claims
+ * signature and two signatures pay through a fee-bump. After both, one read-only claim reads the
+ * smart treasury's authority map (`carried authority`). Then two read-only mainnet claims
  * (mainnet.01 and mainnet.02, the set `mainnet`).
  *
  * The lanes only collect their results; they are recorded afterwards in a fixed order
@@ -106,6 +107,8 @@ const plainSigner = Keypair.random().publicKey();
 const shared = new Lane("setup");
 const smart = new Lane("smart");
 const classic = new Lane("classic");
+// Runs after both lanes and is recorded last, so the ids of the claims before it never move.
+const reading = new Lane("reading");
 
 const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
@@ -727,6 +730,27 @@ async function classicLane(): Promise<void> {
   );
 }
 
+/** Read only, after the smart lane: the map of the story treasury as the chain has it. */
+async function readingLane(): Promise<void> {
+  await reading.step(
+    "`carried authority` reads the story treasury's rules from the chain: payouts need 2 of 3 up to 10 XLM, governance needs 2 of 3, and no single key acts alone or stops anything",
+    async () => {
+      const j = (await ok("smart", ["authority", need(T, "the treasury")])).json;
+      const rule = (id: number) => (j.routes as { ruleId: number }[]).find((r) => r.ruleId === id);
+      const payout = rule(payoutRule) as { need: number; limit?: { amount: string } } | undefined;
+      const caps = j.capabilities as { id: string; fewest: number }[];
+      const governance = caps.find((c) => c.id === "governance");
+      if (payout?.need !== 2 || payout.limit?.amount !== String(10n * XLM))
+        throw new Error(`the payout rule: ${JSON.stringify(payout)}`);
+      if (governance?.fewest !== 2) throw new Error(`governance: ${JSON.stringify(governance)}`);
+      if (caps.some((c) => c.fewest === 1) || j.aloneKeys.length !== 0 || j.lossStops.length !== 0)
+        throw new Error("a single key acts alone or stops something");
+      return `rule ${payoutRule} needs ${payout.need} approvals with a limit of ${payout.limit.amount} stroops, governance needs ${governance.fewest} signers, ${(j.signers as unknown[]).length} signers, no key alone, no key whose loss stops anything`;
+    },
+    { retry: "read-only" },
+  );
+}
+
 /** A lane that throws outside its checks is a failed setup, not a crash that loses the other lane's results. */
 async function guarded(lane: Lane, body: () => Promise<void>): Promise<void> {
   try {
@@ -745,6 +769,7 @@ try {
   if (ready) {
     // Both lanes start now; their results are recorded below in a fixed order.
     await Promise.all([guarded(smart, smartLane), guarded(classic, classicLane)]);
+    await guarded(reading, readingLane);
   }
 } finally {
   liar.close();
@@ -752,7 +777,7 @@ try {
 }
 
 beginSet("story");
-recordLanes("story", [shared, smart, classic]);
+recordLanes("story", [shared, smart, classic, reading]);
 
 // Real data, read only: its claims keep their own ids, mainnet.01 and mainnet.02.
 beginSet("mainnet");

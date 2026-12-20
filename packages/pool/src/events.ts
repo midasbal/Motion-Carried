@@ -4,6 +4,8 @@ import {
   type PoolEvent,
   type Proposal,
   purposeOf,
+  type ReadAccessAction,
+  type ReadTokenKind,
   revalidateProposal,
   sha256,
   type TreasuryState,
@@ -178,6 +180,38 @@ export function webhookEvent(change: {
       by: signerShort(change.by),
       active: change.active,
       total: change.total,
+    },
+  };
+}
+
+/**
+ * The event for a change to who may read a treasury: private reads turned on or off, a token
+ * issued or revoked, by which signer, and how many tokens are active after it. A token is named by
+ * its public id and kind, never by its value. `key` tells two changes apart.
+ */
+export function accessEvent(change: {
+  readonly network: NewEvent["network"];
+  readonly treasury: string;
+  readonly action: ReadAccessAction;
+  readonly by: string;
+  readonly active: number;
+  readonly token?: { readonly id: string; readonly kind: ReadTokenKind };
+  readonly at: number;
+  readonly key: string;
+}): NewEvent {
+  return {
+    id: eventId(change.treasury, "access.changed", `${change.action}|${change.key}|${change.at}`),
+    type: "access.changed",
+    network: change.network,
+    treasury: change.treasury,
+    proposal: "",
+    short: "",
+    at: change.at,
+    access: {
+      action: change.action,
+      by: signerShort(change.by),
+      active: change.active,
+      ...(change.token ? { token: change.token } : {}),
     },
   };
 }

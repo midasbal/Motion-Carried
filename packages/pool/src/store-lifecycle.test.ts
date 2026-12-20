@@ -196,6 +196,61 @@ async function webhookChanges(store: PoolStore): Promise<void> {
   assert.equal((await store.listEvents({ network: NET, treasury: A, limit: 50 })).length, before);
 }
 
+async function accessChanges(store: PoolStore): Promise<void> {
+  const by = "GSIGNERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const hookOne = await store.upsertWebhook(hook(1, A), T0, undefined, by);
+  const log = async () =>
+    (await store.listEvents({ network: NET, treasury: A, limit: 50 }))
+      .filter((e) => e.type === "access.changed")
+      .reverse();
+  const token = (id: string, kind: "bearer" | "feed") => ({
+    id,
+    network: NET,
+    treasury: A,
+    kind,
+    hash: id.repeat(4),
+    issuer: by,
+    issuedAt: T0 + 20,
+    expiresAt: T0 + 2000,
+  });
+
+  assert.equal(await store.enablePrivate(NET, A, by, T0 + 10, 5), true);
+  assert.equal(await store.enablePrivate(NET, A, by, T0 + 11, 5), false);
+  await store.addReadToken(token("aaaaaaaaaaaaaaaa", "bearer"), 5);
+  await store.addReadToken(token("bbbbbbbbbbbbbbbb", "feed"), 5);
+  assert.equal(await store.revokeReadToken("nothing", T0 + 30, by), false);
+  assert.equal(await store.revokeReadToken("aaaaaaaaaaaaaaaa", T0 + 31, by), true);
+  assert.equal(await store.revokeReadToken("aaaaaaaaaaaaaaaa", T0 + 32, by), false);
+  assert.equal(await store.revokeReadToken("bbbbbbbbbbbbbbbb", T0 + 33), true, "the sweep's own");
+  assert.equal(await store.disablePrivate(NET, A, T0 + 40, by), true);
+  assert.equal(await store.disablePrivate(NET, A, T0 + 41, by), false);
+
+  // One event per change that took effect, none for a repeat, an unknown token or the sweep.
+  const events = await log();
+  const short = events[0]?.access?.by;
+  assert.ok(short && !short.includes(by), "the signer is named by its short id");
+  assert.deepEqual(
+    events.map((e) => e.access),
+    [
+      { action: "on", by: short, active: 0 },
+      { action: "issue", by: short, active: 1, token: { id: "aaaaaaaaaaaaaaaa", kind: "bearer" } },
+      { action: "issue", by: short, active: 2, token: { id: "bbbbbbbbbbbbbbbb", kind: "feed" } },
+      { action: "revoke", by: short, active: 1, token: { id: "aaaaaaaaaaaaaaaa", kind: "bearer" } },
+      { action: "off", by: short, active: 0 },
+    ],
+  );
+  assert.ok(events.every((e) => e.proposal === "" && e.short === ""));
+  assert.ok(!JSON.stringify(events).includes("a".repeat(17)), "no token hash in an event");
+  // The treasury's own hook is told of each one, and `off` is the last entry of the log.
+  const told = await store.claimDeliveries(T0 + 10_000, 50, 60);
+  assert.deepEqual(
+    told.filter((d) => d.event.type === "access.changed").map((d) => d.webhook.id),
+    events.map(() => hookOne.id),
+  );
+  const last = (await store.listEvents({ network: NET, treasury: A, limit: 1 }))[0];
+  assert.equal(last?.access?.action, "off");
+}
+
 const dustRow = (n: number) => ({
   id: `${String(n).padStart(19, "0")}-0000000001`,
   source: "events" as const,
@@ -270,6 +325,10 @@ const cases: [string, (store: PoolStore) => Promise<void>][] = [
   [
     "a webhook change is an event for the other hooks, never with a URL, and a re-registration is a rotation",
     webhookChanges,
+  ],
+  [
+    "turning private reads on or off and issuing or revoking a token are events, never with a token value",
+    accessChanges,
   ],
 ];
 

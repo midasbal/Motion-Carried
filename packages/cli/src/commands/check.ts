@@ -36,23 +36,34 @@ import type { Command } from "./command.js";
 import { governClassic } from "./govern-classic.js";
 import { emit } from "./shared.js";
 
+/**
+ * A classic account as the chain has it. One that does not exist is a usage error saying what that
+ * leaves undone (`consequence`).
+ */
+export async function readClassicAccount(
+  ctx: Ctx,
+  address: string,
+  consequence: string,
+): Promise<ClassicAccountInfo> {
+  try {
+    return await loadClassicAccount(ctx.horizon(), address);
+  } catch (e) {
+    if ((e as { response?: { status?: number } }).response?.status === 404) {
+      throw new UsageError(
+        `${address} does not exist on the ${ctx.network.name} (it was never created, or it was merged). ${consequence}`,
+      );
+    }
+    throw e;
+  }
+}
+
 /** Read a classic account and examine it. Every ordinary signer's own account is looked up, a few at a time. */
 async function checkClassicWithInfo(
   ctx: Ctx,
   address: string,
 ): Promise<{ info: ClassicAccountInfo; report: CheckReport }> {
   const horizon = ctx.horizon();
-  let info: Awaited<ReturnType<typeof loadClassicAccount>>;
-  try {
-    info = await loadClassicAccount(horizon, address);
-  } catch (e) {
-    if ((e as { response?: { status?: number } }).response?.status === 404) {
-      throw new UsageError(
-        `${address} does not exist on the ${ctx.network.name} (it was never created, or it was merged). There is nothing to examine.`,
-      );
-    }
-    throw e;
-  }
+  const info = await readClassicAccount(ctx, address, "There is nothing to examine.");
   const exists = await signerAccountsExist(horizon, info);
   return { info, report: checkAccount(info, exists, await loadClassicDetails(horizon, address)) };
 }

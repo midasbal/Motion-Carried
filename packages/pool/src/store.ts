@@ -329,7 +329,7 @@ export interface PoolStore extends BooksStore {
   /**
    * Turn private reads on. False when they already were. The count of private treasuries and the
    * insert are one transaction, so two requests cannot both pass `cap`; a refused one throws
-   * ReadCapReached.
+   * ReadCapReached. A change writes an `access.changed` event naming `by`, in the same transaction.
    */
   enablePrivate(
     network: NetworkName,
@@ -338,15 +338,25 @@ export interface PoolStore extends BooksStore {
     at: number,
     cap: number,
   ): Promise<boolean>;
-  /** Turn private reads off and revoke every token of the treasury, in one transaction. False when they were off. */
-  disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean>;
-  /** Store a token. The count of the treasury's active tokens and the insert are one transaction; past `cap` it throws ReadCapReached. */
+  /**
+   * Turn private reads off and revoke every token of the treasury, in one transaction, with an
+   * `access.changed` event naming `by`. False when they were off (nothing is written then).
+   */
+  disablePrivate(network: NetworkName, treasury: string, at: number, by: string): Promise<boolean>;
+  /**
+   * Store a token and write the `access.changed` event naming its issuer. The count of the
+   * treasury's active tokens, the insert and the event are one transaction; past `cap` it throws
+   * ReadCapReached.
+   */
   addReadToken(token: ReadTokenRow, cap: number): Promise<void>;
   getReadToken(id: string): Promise<ReadTokenRow | undefined>;
   /** Every token of a treasury the pool still keeps, oldest first, revoked and expired ones included. */
   readTokensOf(network: NetworkName, treasury: string): Promise<readonly ReadTokenRow[]>;
-  /** Revoke a token. False when it was revoked already or does not exist. */
-  revokeReadToken(id: string, at: number): Promise<boolean>;
+  /**
+   * Revoke a token. False when it was revoked already or does not exist. With `by`, a signer's
+   * revocation, it also writes an `access.changed` event; the sweep revokes without one.
+   */
+  revokeReadToken(id: string, at: number, by?: string): Promise<boolean>;
   /** Tokens that are neither revoked nor expired at `now`, a page at a time after `after`, for the sweep. */
   activeReadTokens(
     now: number,

@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PoolError } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
+import { slots } from "./commands/slots.js";
 import { watch } from "./commands/watch.js";
 import { makeContext } from "./context.js";
 import type { Io } from "./io.js";
 import { readOpenProposals } from "./open-proposals.js";
+import { openSlots } from "./payout.js";
 import { fetchProposal, privateReadsHint } from "./private-hint.js";
 import { poolKey, saveReadToken } from "./read-tokens.js";
 
@@ -23,6 +25,7 @@ function rig(
   t: { after: (f: () => void) => void },
   client: Record<string, unknown>,
   env: Record<string, string> = {},
+  horizon?: unknown,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "carried-hint-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -41,6 +44,7 @@ function rig(
     {
       now: () => NOW,
       client: () => client as never,
+      ...(horizon ? { horizon: () => horizon as never } : {}),
     },
   );
   const hold = (forTreasury: string, pool = POOL): void =>
@@ -113,13 +117,16 @@ test("a proposal id the pool does not have gives the hint, and another failure d
   assert.equal(held.err.length, 0);
 });
 
-test("no open proposals and no events give the hint, and open proposals do not", async (t) => {
-  const empty = rig(t, {
-    listAll: async () => ({ items: [], truncated: false }),
-    events: async () => ({ items: [] }),
-  });
-  await readOpenProposals(empty.ctx, treasury);
-  assert.ok(hint(empty.err));
+const emptyAccount = {
+  loadAccount: async () => ({
+    accountId: () => treasury,
+    sequenceNumber: () => "7",
+    signers: [],
+    thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+  }),
+};
+
+test("no events and no open slots give the hint, and open proposals do not", async (t) => {
   const watched = rig(t, { events: async () => ({ items: [] }) });
   assert.equal(
     await watch.run({ positionals: [treasury], options: { once: true } } as never, watched.ctx),
@@ -127,10 +134,30 @@ test("no open proposals and no events give the hint, and open proposals do not",
   );
   assert.ok(hint(watched.err));
   assert.match(watched.err.join(""), /No events yet/);
+  const nothing = rig(
+    t,
+    { listAll: async () => ({ items: [], truncated: false }) },
+    {},
+    emptyAccount,
+  );
+  await slots.run({ positionals: [], options: { treasury } } as never, nothing.ctx);
+  assert.ok(hint(nothing.err));
   const some = rig(t, {
     listAll: async () => ({ items: [{ id: proposal }], truncated: false }),
     fetch: async () => ({ proposal: { kind: "classic" } }),
   });
   await readOpenProposals(some.ctx, treasury);
   assert.equal(some.err.length, 0);
+});
+
+test("a list that feeds another step stays silent when it is empty", async (t) => {
+  const client = {
+    listAll: async () => ({ items: [], truncated: false }),
+    events: async () => ({ items: [] }),
+  };
+  const open = rig(t, client, {}, emptyAccount);
+  assert.deepEqual(await readOpenProposals(open.ctx, treasury), { proposals: [], cut: false });
+  const slotted = await openSlots(open.ctx, treasury, { withClosed: true });
+  assert.equal(slotted.chunks.length, 0);
+  assert.equal(open.err.length, 0);
 });

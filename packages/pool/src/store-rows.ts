@@ -88,6 +88,7 @@ export const eventData = (e: NewEvent): string =>
     ...(e.chunks === undefined ? {} : { chunks: e.chunks }),
     ...(e.reason === undefined ? {} : { reason: e.reason }),
     ...(e.webhook === undefined ? {} : { webhook: e.webhook }),
+    ...(e.access === undefined ? {} : { access: e.access }),
   });
 
 export interface WebhookDbRow {

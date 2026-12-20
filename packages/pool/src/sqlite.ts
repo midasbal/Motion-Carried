@@ -22,7 +22,13 @@ import {
   type SyncUpdate,
   stateFromRow,
 } from "@motion-carried/indexer";
-import { deriveEvents, type EventInfo, type NewEvent, webhookEvent } from "./events.js";
+import {
+  accessEvent,
+  deriveEvents,
+  type EventInfo,
+  type NewEvent,
+  webhookEvent,
+} from "./events.js";
 import { hostKeyOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
 import { type SecretBox, sealStored } from "./secret-box.js";
@@ -175,7 +181,6 @@ export class SqliteStore implements PoolStore {
     return row ? toStored(row) : undefined;
   }
 
-  /** Store the events, and queue each new one for every active webhook of its treasury. */
   /**
    * Store the events and queue each new one for every active webhook of its treasury, except
    * `exceptHook`: a hook is not told about its own registration, only the others are.
@@ -289,6 +294,14 @@ export class SqliteStore implements PoolStore {
       "select count(*) as total, coalesce(sum(status = 'active'), 0) as active from webhooks where network = ? and treasury = ?",
     ).get(network, treasury) as { total: number; active: number };
     return { active: Number(r.active), total: Number(r.total) };
+  }
+
+  /** How many read tokens of a treasury are neither revoked nor expired at `now`. */
+  private activeTokens(network: string, treasury: string, now: number): number {
+    const r = this.stmt(
+      "select count(*) as n from read_tokens where network = ? and treasury = ? and revoked_at is null and expires_at > ?",
+    ).get(network, treasury, now) as { n: number };
+    return Number(r.n);
   }
 
   async upsertWebhook(
@@ -554,11 +567,27 @@ export class SqliteStore implements PoolStore {
       if (Number(res.changes) === 0) return false;
       const n = this.stmt("select count(*) as n from private_treasuries").get() as { n: number };
       if (Number(n.n) > cap) throw new ReadCapReached("private", cap);
+      this.writeEvents([
+        accessEvent({
+          network,
+          treasury,
+          action: "on",
+          by,
+          active: this.activeTokens(network, treasury, at),
+          at,
+          key: by,
+        }),
+      ]);
       return true;
     });
   }
 
-  async disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean> {
+  async disablePrivate(
+    network: NetworkName,
+    treasury: string,
+    at: number,
+    by: string,
+  ): Promise<boolean> {
     await this.init();
     return this.transaction(() => {
       this.stmt(
@@ -567,7 +596,11 @@ export class SqliteStore implements PoolStore {
       const res = this.stmt(
         "delete from private_treasuries where network = ? and treasury = ?",
       ).run(network, treasury);
-      return Number(res.changes) === 1;
+      if (Number(res.changes) !== 1) return false;
+      this.writeEvents([
+        accessEvent({ network, treasury, action: "off", by, active: 0, at, key: by }),
+      ]);
+      return true;
     });
   }
 
@@ -590,6 +623,18 @@ export class SqliteStore implements PoolStore {
         token.issuedAt,
         token.expiresAt,
       );
+      this.writeEvents([
+        accessEvent({
+          network: token.network,
+          treasury: token.treasury,
+          action: "issue",
+          by: token.issuer,
+          active: this.activeTokens(token.network, token.treasury, token.issuedAt),
+          token: { id: token.id, kind: token.kind },
+          at: token.issuedAt,
+          key: token.id,
+        }),
+      ]);
     });
   }
 
@@ -609,12 +654,32 @@ export class SqliteStore implements PoolStore {
     return rows.map(readTokenOf);
   }
 
-  async revokeReadToken(id: string, at: number): Promise<boolean> {
+  async revokeReadToken(id: string, at: number, by?: string): Promise<boolean> {
     await this.init();
-    const res = this.stmt(
-      "update read_tokens set revoked_at = ? where id = ? and revoked_at is null",
-    ).run(at, id);
-    return Number(res.changes) === 1;
+    return this.transaction(() => {
+      const res = this.stmt(
+        "update read_tokens set revoked_at = ? where id = ? and revoked_at is null",
+      ).run(at, id);
+      if (Number(res.changes) !== 1) return false;
+      if (by !== undefined) {
+        const t = readTokenOf(
+          this.stmt("select * from read_tokens where id = ?").get(id) as unknown as ReadTokenDbRow,
+        );
+        this.writeEvents([
+          accessEvent({
+            network: t.network,
+            treasury: t.treasury,
+            action: "revoke",
+            by,
+            active: this.activeTokens(t.network, t.treasury, at),
+            token: { id: t.id, kind: t.kind },
+            at,
+            key: id,
+          }),
+        ]);
+      }
+      return true;
+    });
   }
 
   async activeReadTokens(

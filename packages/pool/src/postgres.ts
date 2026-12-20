@@ -20,7 +20,13 @@ import {
   stateFromRow,
 } from "@motion-carried/indexer";
 import postgres from "postgres";
-import { deriveEvents, type EventInfo, type NewEvent, webhookEvent } from "./events.js";
+import {
+  accessEvent,
+  deriveEvents,
+  type EventInfo,
+  type NewEvent,
+  webhookEvent,
+} from "./events.js";
 import { hostKeyOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
 import { type SecretBox, sealStored } from "./secret-box.js";
@@ -286,6 +292,19 @@ export class PostgresStore implements PoolStore {
     return { active: Number(rows[0]?.active ?? 0), total: Number(rows[0]?.total ?? 0) };
   }
 
+  /** How many read tokens of a treasury are neither revoked nor expired at `now`. */
+  private async activeTokens(
+    tx: Tx,
+    network: string,
+    treasury: string,
+    now: number,
+  ): Promise<number> {
+    const rows = await tx<{ n: string }[]>`
+      select count(*) as n from read_tokens
+      where network = ${network} and treasury = ${treasury} and revoked_at is null and expires_at > ${now}`;
+    return Number(rows[0]?.n ?? 0);
+  }
+
   async upsertWebhook(
     w: NewWebhook,
     now: number,
@@ -505,6 +524,7 @@ export class PostgresStore implements PoolStore {
   ): Promise<boolean> {
     await this.init();
     return this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${treasuryLock(network, treasury)}))`;
       // Counting and inserting happen behind one lock, so two requests cannot both fit under a cap for one.
       await tx`select pg_advisory_xact_lock(hashtext('motion-carried-private'))`;
       const res = await tx`
@@ -513,25 +533,47 @@ export class PostgresStore implements PoolStore {
       if (res.count === 0) return false;
       const n = await tx<{ n: string }[]>`select count(*) as n from private_treasuries`;
       if (Number(n[0]?.n ?? 0) > cap) throw new ReadCapReached("private", cap);
+      await this.writeEvents(tx, [
+        accessEvent({
+          network,
+          treasury,
+          action: "on",
+          by,
+          active: await this.activeTokens(tx, network, treasury, at),
+          at,
+          key: by,
+        }),
+      ]);
       return true;
     });
   }
 
-  async disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean> {
+  async disablePrivate(
+    network: NetworkName,
+    treasury: string,
+    at: number,
+    by: string,
+  ): Promise<boolean> {
     await this.init();
     return this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${treasuryLock(network, treasury)}))`;
       await tx`
         update read_tokens set revoked_at = ${at}
         where network = ${network} and treasury = ${treasury} and revoked_at is null`;
       const res = await tx`
         delete from private_treasuries where network = ${network} and treasury = ${treasury}`;
-      return res.count === 1;
+      if (res.count !== 1) return false;
+      await this.writeEvents(tx, [
+        accessEvent({ network, treasury, action: "off", by, active: 0, at, key: by }),
+      ]);
+      return true;
     });
   }
 
   async addReadToken(token: ReadTokenRow, cap: number): Promise<void> {
     await this.init();
     await this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${treasuryLock(token.network, token.treasury)}))`;
       await tx`select pg_advisory_xact_lock(hashtext(${`read-tokens|${token.network}|${token.treasury}`}))`;
       const n = await tx<{ n: string }[]>`
         select count(*) as n from read_tokens
@@ -542,6 +584,18 @@ export class PostgresStore implements PoolStore {
         insert into read_tokens (id, network, treasury, kind, hash, issuer, issued_at, expires_at)
         values (${token.id}, ${token.network}, ${token.treasury}, ${token.kind}, ${token.hash},
                 ${token.issuer}, ${token.issuedAt}, ${token.expiresAt})`;
+      await this.writeEvents(tx, [
+        accessEvent({
+          network: token.network,
+          treasury: token.treasury,
+          action: "issue",
+          by: token.issuer,
+          active: await this.activeTokens(tx, token.network, token.treasury, token.issuedAt),
+          token: { id: token.id, kind: token.kind },
+          at: token.issuedAt,
+          key: token.id,
+        }),
+      ]);
     });
   }
 
@@ -559,11 +613,32 @@ export class PostgresStore implements PoolStore {
     return rows.map(readTokenOf);
   }
 
-  async revokeReadToken(id: string, at: number): Promise<boolean> {
+  async revokeReadToken(id: string, at: number, by?: string): Promise<boolean> {
     await this.init();
-    const res = await this
-      .sql`update read_tokens set revoked_at = ${at} where id = ${id} and revoked_at is null`;
-    return res.count === 1;
+    const token = await this.getReadToken(id);
+    return this.sql.begin(async (tx) => {
+      if (token) {
+        await tx`select pg_advisory_xact_lock(hashtext(${treasuryLock(token.network, token.treasury)}))`;
+      }
+      const res = await tx`
+        update read_tokens set revoked_at = ${at} where id = ${id} and revoked_at is null`;
+      if (res.count !== 1) return false;
+      if (token && by !== undefined) {
+        await this.writeEvents(tx, [
+          accessEvent({
+            network: token.network,
+            treasury: token.treasury,
+            action: "revoke",
+            by,
+            active: await this.activeTokens(tx, token.network, token.treasury, at),
+            token: { id: token.id, kind: token.kind },
+            at,
+            key: id,
+          }),
+        ]);
+      }
+      return true;
+    });
   }
 
   async activeReadTokens(

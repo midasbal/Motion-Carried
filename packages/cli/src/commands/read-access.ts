@@ -10,7 +10,6 @@ import {
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
-import { privateReadsHint } from "../private-hint.js";
 import {
   forgetReadTokens,
   loadReadTokens,
@@ -217,7 +216,6 @@ export const readTokenList: Command = {
   async run(args, ctx) {
     const treasury = treasuryAddress(args.positionals[0]);
     const { items } = await ctx.client(false).listReadTokens(treasury);
-    if (items.length === 0) privateReadsHint(ctx, treasury);
     const held = new Set(
       loadReadTokens(ctx.stateDir)
         .filter(
