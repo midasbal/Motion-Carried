@@ -40,6 +40,7 @@ import { UsageError } from "./args.js";
 import type { Ctx } from "./context.js";
 import { NATIVE_UNITS } from "./context.js";
 import { knownFromBook, loadBook, payeesDirectory, saveBook, withPayee } from "./payees.js";
+import { privateReadsHint } from "./private-hint.js";
 
 /** Options every command that takes a payee list shares. */
 export const PAYEE_OPTIONS = {
@@ -527,6 +528,7 @@ export async function openSlots(
     closed: boolean,
   ): Promise<void> => {
     const list = await ctx.client(false).listAll(treasury, { status });
+    if (!closed && list.items.length === 0) privateReadsHint(ctx, treasury);
     truncated ||= list.truncated;
     for (const item of list.items) {
       const view = await ctx.client(false).get(item.id);

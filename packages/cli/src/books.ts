@@ -35,6 +35,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "./args.js";
 import type { Ctx } from "./context.js";
 import { knownPayees } from "./payout.js";
+import { privateReadsHint } from "./private-hint.js";
 
 /** How long a read of the chain from this computer may take before it stops and says how far it got. */
 const DEFAULT_READ_SECONDS = 120;
@@ -521,6 +522,7 @@ export async function linkProposals(
   } catch {
     return { links: new Map(), lookedUp: false };
   }
+  if (list.length > 0 && links.size === 0) privateReadsHint(ctx, st.treasury);
   return { links, lookedUp: true };
 }
 

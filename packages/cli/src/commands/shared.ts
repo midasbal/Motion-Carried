@@ -23,11 +23,11 @@ import { loadBook, payeesDirectory } from "../payees.js";
 import { renderView } from "../render.js";
 
 /**
- * Said once on the first screen of a treasury creation: a proposal kept on a shared pool is public
- * by the treasury's address, so a team that wants its proposals private runs its own pool.
+ * Said once on the first screen of a treasury creation: who can read the plan on a shared pool, what
+ * private reads change and what they do not.
  */
 export const POOL_PRIVACY_NOTE =
-  "A proposal on a shared pool can be read by anyone who knows the treasury's address; a team that wants them private runs its own pool (npm run pool).";
+  "A proposal on a shared pool can be read by anyone who knows the treasury's address unless its signers turn on private reads (carried treasury private on); the pool's operator can read everything either way, and a payment is public on the chain once it is paid. Running your own pool (npm run pool) is how to exclude the operator.";
 
 /** What the chain said about the treasury: its state, or why there is none. */
 interface StateRead {

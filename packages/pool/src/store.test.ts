@@ -9,7 +9,13 @@ import { canonicalJson, openProposal, type Proposal } from "@motion-carried/core
 import postgres from "postgres";
 import { PostgresStore } from "./postgres.js";
 import { SqliteStore } from "./sqlite.js";
-import { type PoolStore, StoreConflict, WEBHOOK_DISABLE_AFTER } from "./store.js";
+import {
+  type PoolStore,
+  ReadCapReached,
+  type ReadTokenRow,
+  StoreConflict,
+  WEBHOOK_DISABLE_AFTER,
+} from "./store.js";
 import { makeWorld, T0, type World } from "./test-support/fixtures.js";
 import { startTestPostgres, type TestPostgres } from "./test-support/pgserver.js";
 
@@ -800,7 +806,92 @@ async function booksContract(store: PoolStore): Promise<void> {
   assert.equal(listed.length, 2);
 }
 
+// ---------------------------------------------------------------- private reads
+
+const readToken = (id: string, treasury: string, issuedAt: number, life = 1000): ReadTokenRow => ({
+  id,
+  network: "testnet",
+  treasury,
+  kind: "bearer",
+  hash: id.repeat(4),
+  issuer: "GISSUER",
+  issuedAt,
+  expiresAt: issuedAt + life,
+});
+
+async function privateReadsContract(store: PoolStore): Promise<void> {
+  const A = "CA";
+  const B = "CB";
+  assert.equal(await store.isPrivate("testnet", A), false);
+  assert.equal(await store.enablePrivate("testnet", A, "GISSUER", T0, 2), true);
+  assert.equal(await store.enablePrivate("testnet", A, "GISSUER", T0 + 1, 2), false, "already on");
+  assert.equal(await store.isPrivate("testnet", A), true);
+  assert.equal(await store.isPrivate("mainnet", A), false);
+  assert.equal(await store.enablePrivate("testnet", B, "GISSUER", T0, 2), true);
+  await assert.rejects(
+    () => store.enablePrivate("testnet", "CC", "GISSUER", T0, 2),
+    (e: unknown) => e instanceof ReadCapReached && e.scope === "private",
+  );
+  assert.equal(await store.isPrivate("testnet", "CC"), false, "a refused one is not kept");
+
+  // Six at once under a cap of three: exactly three are stored.
+  const raced = await Promise.allSettled(
+    ["a1", "a2", "a3", "a4", "a5", "a6"].map((id) => store.addReadToken(readToken(id, A, T0), 3)),
+  );
+  assert.equal(raced.filter((r) => r.status === "fulfilled").length, 3);
+  const mine = await store.readTokensOf("testnet", A);
+  assert.equal(mine.length, 3);
+  assert.equal(mine[0]?.issuer, "GISSUER");
+  const first = mine[0] as ReadTokenRow;
+  assert.deepEqual(await store.getReadToken(first.id), first);
+  assert.equal(await store.getReadToken("nothing"), undefined);
+
+  // A revoked token and an expired one free their place and stop being active.
+  assert.equal(await store.revokeReadToken(first.id, T0 + 5), true);
+  assert.equal(await store.revokeReadToken(first.id, T0 + 6), false, "revoked once");
+  assert.equal((await store.getReadToken(first.id))?.revokedAt, T0 + 5);
+  await store.addReadToken(readToken("b1", B, T0, 10), 3);
+  assert.deepEqual(
+    (await store.activeReadTokens(T0 + 20, 10)).map((t) => t.id).sort(),
+    mine
+      .map((t) => t.id)
+      .filter((id) => id !== first.id)
+      .sort(),
+  );
+  await store.addReadToken(readToken("a7", A, T0 + 20), 3);
+
+  // The sweep's page resumes after a cursor, ordered by treasury and id.
+  const all = await store.activeReadTokens(T0 + 20, 10);
+  assert.deepEqual(
+    all.map((t) => `${t.treasury}:${t.id}`),
+    [...all.map((t) => `${t.treasury}:${t.id}`)].sort(),
+  );
+  const head = await store.activeReadTokens(T0 + 20, 2);
+  const tail = await store.activeReadTokens(T0 + 20, 10, {
+    network: "testnet",
+    treasury: head[1]?.treasury as string,
+    id: head[1]?.id as string,
+  });
+  assert.deepEqual(
+    [...head, ...tail].map((t) => t.id),
+    all.map((t) => t.id),
+  );
+
+  // Long expired tokens are deleted.
+  assert.equal(await store.purgeReadTokens(T0 + 11), 1, "b1 expired at T0 + 10");
+  assert.equal((await store.readTokensOf("testnet", B)).length, 0);
+
+  // Turning off revokes every token of that treasury and no other.
+  await store.addReadToken(readToken("b2", B, T0 + 20), 3);
+  assert.equal(await store.disablePrivate("testnet", A, T0 + 30), true);
+  assert.equal(await store.disablePrivate("testnet", A, T0 + 31), false);
+  assert.equal(await store.isPrivate("testnet", A), false);
+  assert.ok((await store.readTokensOf("testnet", A)).every((t) => t.revokedAt !== undefined));
+  assert.equal((await store.getReadToken("b2"))?.revokedAt, undefined);
+}
+
 const cases: [string, (store: PoolStore) => Promise<void>][] = [
+  ["private reads: switch, tokens, caps, revocation and the sweep's page", privateReadsContract],
   ["books: registration, resumable idempotent sync, gaps and ordered movements", booksContract],
   ["proposals, listing, paging, pruning and transaction lookup", proposalsContract],
   ["events are written with the proposal, in order, once", eventsContract],

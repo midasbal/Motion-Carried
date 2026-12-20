@@ -1,6 +1,7 @@
 import { PROPOSAL_ID_PATTERN, signAction, toHex } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
+import { fetchProposal } from "../private-hint.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
@@ -22,7 +23,7 @@ export const cancel: Command = {
     const id = args.positionals[0];
     if (!id || !PROPOSAL_ID_PATTERN.test(id)) throw new UsageError("Give the proposal id.");
     const client = ctx.client(true);
-    const p = (await client.fetch(id)).proposal;
+    const p = (await fetchProposal(ctx, client, id)).proposal;
     const signer = await loadSigner(args.options, ctx.network, ctx.io);
     await showAndConfirm(
       ctx,
@@ -64,7 +65,7 @@ export const withdraw: Command = {
     const id = args.positionals[0];
     if (!id || !PROPOSAL_ID_PATTERN.test(id)) throw new UsageError("Give the proposal id.");
     const client = ctx.client(true);
-    const p = (await client.fetch(id)).proposal;
+    const p = (await fetchProposal(ctx, client, id)).proposal;
     const signer = await loadSigner(args.options, ctx.network, ctx.io);
     const g = signer.keypair.publicKey();
     const raw = toHex(signer.keypair.rawPublicKey());

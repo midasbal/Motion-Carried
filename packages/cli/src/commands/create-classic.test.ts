@@ -263,7 +263,7 @@ test("create classic: --dry-run signs and sends nothing; --yes is not accepted f
   const screen = s.err.join("");
   assert.match(
     screen,
-    /\nA proposal on a shared pool can be read by anyone who knows the treasury's address; a team that wants them private runs its own pool \(npm run pool\)\./,
+    /\nA proposal on a shared pool can be read by anyone who knows the treasury's address unless its signers turn on private reads \(carried treasury private on\); the pool's operator can read everything either way, and a payment is public on the chain once it is paid\. Running your own pool \(npm run pool\) is how to exclude the operator\./,
     "the first screen says who can read a proposal on a shared pool",
   );
   const s2 = standIn(kp.publicKey());
@@ -304,6 +304,20 @@ test("create classic: the code is a hash of the plan, so the account's last char
     1,
     "its own code goes ahead",
   );
+  const refused = standIn(kp.publicKey());
+  refused.setKey(kp.secret());
+  await assert.rejects(
+    () => runCreate(refused, ["--key-stdin", ...signers, "--fee", "200", "--expect", token]),
+    /does not match: this plan's code is [0-9a-f]{8}, at a fee of 200 stroops.*pin --fee N, the fee the dry run printed/,
+  );
+  const printed = standIn(kp.publicKey());
+  printed.setKey(kp.secret());
+  await runCreate(printed, ["--key-stdin", ...signers, "--dry-run", "--fee", "100"], true);
+  assert.match(
+    printed.err.join(""),
+    /covers a fee of 100 stroops per operation: pin it with --fee 100/,
+  );
+  assert.equal((JSON.parse(printed.out.join("")) as { fee: string }).fee, "100");
 });
 
 test("create classic: a plan the signers cannot reach is refused before anything is signed", async () => {

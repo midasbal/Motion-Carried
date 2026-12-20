@@ -13,7 +13,7 @@ export const isRecord = (v: unknown): v is Json =>
 
 const CORS_COMMON = {
   "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type, if-none-match",
+  "access-control-allow-headers": "content-type, if-none-match, authorization",
   "access-control-expose-headers": "etag, retry-after",
   "access-control-max-age": "600",
 };

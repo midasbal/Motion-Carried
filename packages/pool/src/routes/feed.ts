@@ -1,16 +1,11 @@
 import { EVENTS_PAGE_MAX, type PoolEvents } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
+import { treasuryOf } from "../address.js";
 import { atomFeed } from "../atom.js";
+import { readAccess } from "../auth.js";
 import type { PoolContext } from "../context.js";
 import { BASE_HEADERS, etagMatches, fail, notModified, reply } from "../respond.js";
 
 export const FEED_ENTRIES = 50;
-
-function treasuryOf(address: string): void {
-  if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) {
-    fail("bad_request", "Give the treasury address, as C... or G....");
-  }
-}
 
 /**
  * The treasury's recent events as an Atom feed. The ETag is the count and the highest sequence
@@ -21,10 +16,13 @@ export async function feed(ctx: PoolContext, req: Request, address: string): Pro
   treasuryOf(address);
   const network = ctx.chain.network.name;
   // Read the mark first: if an event lands before the list is read, the feed is newer than its tag, which only costs one extra fetch.
-  const mark = await ctx.store.eventMark(network, address);
+  const open = await readAccess(ctx, req, true).may(address);
+  const mark = open ? await ctx.store.eventMark(network, address) : { count: 0, maxSeq: 0 };
   const etag = `"feed-${mark.count}-${mark.maxSeq}"`;
   if (etagMatches(req, etag)) return notModified(etag);
-  const events = await ctx.store.listEvents({ network, treasury: address, limit: FEED_ENTRIES });
+  const events = open
+    ? await ctx.store.listEvents({ network, treasury: address, limit: FEED_ENTRIES })
+    : [];
   const body = atomFeed(network, address, events, {
     linkTemplate: ctx.linkTemplate,
     ...(ctx.publicUrl ? { selfUrl: `${ctx.publicUrl}/v1/treasuries/${address}/feed.atom` } : {}),
@@ -46,7 +44,7 @@ export async function feed(ctx: PoolContext, req: Request, address: string): Pro
  */
 export async function events(
   ctx: PoolContext,
-  _req: Request,
+  req: Request,
   address: string,
   url: URL,
 ): Promise<Response> {
@@ -64,12 +62,14 @@ export async function events(
   if (!Number.isInteger(limit) || limit < 1 || limit > EVENTS_PAGE_MAX) {
     return fail("bad_request", `The limit is a whole number from 1 to ${EVENTS_PAGE_MAX}.`);
   }
-  const items = await ctx.store.listEvents({
-    network: ctx.chain.network.name,
-    treasury: address,
-    limit,
-    ...(after === undefined ? {} : { after }),
-  });
+  const items = (await readAccess(ctx, req).may(address))
+    ? await ctx.store.listEvents({
+        network: ctx.chain.network.name,
+        treasury: address,
+        limit,
+        ...(after === undefined ? {} : { after }),
+      })
+    : [];
   const out: PoolEvents = { items };
   return reply(200, out);
 }

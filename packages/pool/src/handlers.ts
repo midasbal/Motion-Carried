@@ -15,6 +15,7 @@ import { bookStatus, movements, registerBook, statement } from "./routes/books.j
 import { create } from "./routes/create.js";
 import { executions } from "./routes/executions.js";
 import { events, feed } from "./routes/feed.js";
+import { issue, listTokens, revoke, setPrivate } from "./routes/private.js";
 import { byTransaction, getOne, health, list } from "./routes/read.js";
 import { listHooks, register, remove } from "./routes/webhooks.js";
 import { StoreConflict } from "./store.js";
@@ -32,7 +33,10 @@ export type { SweepResult } from "./sweep.js";
 
 export interface Pool {
   handle(req: Request, ctx?: RequestContext): Promise<Response>;
-  /** Check open proposals against the chain, then delete old proposals that never got an approval. */
+  /**
+   * Delete old proposals that never got an approval, check open proposals against the chain, and
+   * revoke the read tokens of signers who are no longer signers.
+   */
   sweep(): Promise<SweepResult>;
   /** Send the webhook deliveries that are due. Never overlaps itself. */
   deliver(): Promise<DeliverResult>;
@@ -86,12 +90,25 @@ export function createPool(opts: PoolOptions): Pool {
         return events(ctx, req, address, url);
       if (tr[2] === "webhooks") {
         if (!tr[3] && req.method === "POST") return register(ctx, req, address);
-        if (!tr[3] && req.method === "GET") return listHooks(ctx, address);
+        if (!tr[3] && req.method === "GET") return listHooks(ctx, req, address);
         if (tr[3] && req.method === "DELETE") return remove(ctx, req, address, tr[3]);
       }
     }
+    const rt = /^\/v1\/treasuries\/([^/]+)\/(private|read-tokens)(?:\/([0-9a-f]{16}))?$/.exec(path);
+    if (rt) {
+      const address = rt[1] ?? "";
+      if (rt[2] === "private" && !rt[3]) {
+        if (req.method === "POST") return setPrivate(ctx, req, address, true);
+        if (req.method === "DELETE") return setPrivate(ctx, req, address, false);
+      }
+      if (rt[2] === "read-tokens") {
+        if (!rt[3] && req.method === "POST") return issue(ctx, req, address);
+        if (!rt[3] && req.method === "GET") return listTokens(ctx, req, address);
+        if (rt[3] && req.method === "DELETE") return revoke(ctx, req, address, rt[3]);
+      }
+    }
     const tx = /^\/v1\/transactions\/([^/]+)$/.exec(path);
-    if (tx && req.method === "GET") return byTransaction(ctx, ip, tx[1] ?? "");
+    if (tx && req.method === "GET") return byTransaction(ctx, req, ip, tx[1] ?? "");
     const m = /^\/v1\/proposals\/([^/]+)(?:\/(approvals|executions|cancel|withdraw))?$/.exec(path);
     if (m) {
       const id = m[1] ?? "";

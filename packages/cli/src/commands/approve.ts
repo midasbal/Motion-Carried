@@ -38,6 +38,7 @@ import { assertFree, writeOutput } from "../files.js";
 import { digestBinaryPath, independentCheck, refuseOnIndependent } from "../independent.js";
 import { describeKey, keysDirectory, openKey, validName } from "../keystore.js";
 import { checkProposalPayees } from "../payout.js";
+import { fetchProposal } from "../private-hint.js";
 import { renderIndependent } from "../render.js";
 import { askPassphrase, KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -221,7 +222,7 @@ export const approve: Command = {
     if (!id || !PROPOSAL_ID_PATTERN.test(id))
       throw new UsageError("Give the proposal id (64 hex characters).");
     const client = ctx.client(true);
-    const view = await client.fetch(id);
+    const view = await fetchProposal(ctx, client, id);
     const p = view.proposal;
     const file = args.options["signature-file"] as string | undefined;
     const signedXdr = args.options["signed-xdr"] as string[] | undefined;

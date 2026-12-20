@@ -9,7 +9,6 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   networkByName,
@@ -19,7 +18,7 @@ import {
   type SentRecord,
   sentRecordOf,
 } from "@motion-carried/core";
-import { ensurePrivateDirectory } from "./files.js";
+import { ensurePrivateDirectory, stateDirectory } from "./files.js";
 
 /**
  * The record of transactions this machine sent, kept so that after a crash or a timeout the next
@@ -31,9 +30,7 @@ import { ensurePrivateDirectory } from "./files.js";
  * number), so a lost or stale file costs a wait or a fee and never money twice.
  */
 export function sentDirectory(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
-  if (explicit) return explicit;
-  if (env.CARRIED_STATE_DIR) return join(env.CARRIED_STATE_DIR, "sent");
-  return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "motion-carried", "sent");
+  return explicit ?? join(stateDirectory(env), "sent");
 }
 
 /** The network enters a file name, so only the two known names are accepted: nothing can climb out of the directory. */

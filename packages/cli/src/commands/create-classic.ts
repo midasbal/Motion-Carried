@@ -418,12 +418,13 @@ export const treasuryCreateClassic: Command = {
       baseFee: fee.baseFee,
     });
     ctx.io.err(
-      `${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, notes)}\nConfirmation code ${token}: it is a hash of this exact transaction (account, sequence number, fee, validity and every operation), so it confirms this plan and no other. Pin the fee with --fee to keep it from changing between a dry run and the real one.\n`,
+      `${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, notes)}\nConfirmation code ${token}: it is a hash of this exact transaction (account, sequence number, fee, validity and every operation), so it confirms this plan and no other. The code covers a fee of ${fee.baseFee} stroops per operation: pin it with --fee ${fee.baseFee} to use this code in a later run.\n`,
     );
     if (dryRun) {
       emit(ctx, "Dry run: nothing was signed or sent.", {
         dryRun: true,
         token,
+        fee: fee.baseFee,
         account,
         network: ctx.network.name,
         signers: plan.signers,
@@ -434,6 +435,11 @@ export const treasuryCreateClassic: Command = {
       return 0;
     }
     criticalGate(plan, o);
+    if (o.expect !== undefined && o.expect !== token) {
+      throw new UsageError(
+        `--expect ${o.expect} does not match: this plan's code is ${token}, at a fee of ${fee.baseFee} stroops per operation. Nothing was sent. The code covers the fee: pin --fee N, the fee the dry run printed, to use the dry run's code.`,
+      );
+    }
     await confirmAction(
       {
         verb: "create",

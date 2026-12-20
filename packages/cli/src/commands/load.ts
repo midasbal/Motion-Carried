@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { type PoolProposal, PROPOSAL_ID_PATTERN, parseBundle } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import type { Ctx } from "../context.js";
+import { fetchProposal } from "../private-hint.js";
 
 /** A proposal from a file (a bundle, no pool needed) or from a pool by id. Either way it is verified here. */
 export async function loadProposal(
@@ -25,7 +26,7 @@ export async function loadProposal(
       "A proposal id is read from a pool, and --offline forbids the network: give a proposal file (carried export) instead.",
     );
   }
-  const view = await ctx.client(true).fetch(what);
+  const view = await fetchProposal(ctx, ctx.client(true), what);
   for (const u of view.unverified ?? []) ctx.io.err(`NOTE  chunk ${u.chunk + 1}: ${u.reason}\n`);
   const numbered =
     view.number === undefined

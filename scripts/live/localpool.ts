@@ -62,10 +62,18 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
   });
 }
 
-/** Ask the pool for the treasury's statement: this also brings its books up to the chain, which a read of the books alone does not. */
-export async function settleBooks(poolUrl: string, treasury: string): Promise<void> {
+/**
+ * Ask the pool for the treasury's statement: this also brings its books up to the chain, which a
+ * read of the books alone does not. A treasury with private reads needs its read token here too.
+ */
+export async function settleBooks(
+  poolUrl: string,
+  treasury: string,
+  readToken?: string,
+): Promise<void> {
   for (let i = 0; i < 2; i++) {
     await fetch(`${poolUrl}/v1/treasuries/${treasury}/statement`, {
+      ...(readToken ? { headers: { authorization: `Bearer ${readToken}` } } : {}),
       signal: AbortSignal.timeout(60_000),
     });
     await new Promise((r) => setTimeout(r, 1500));
@@ -96,7 +104,11 @@ export async function startLyingPool(
   const answer = async (req: IncomingMessage, res: ServerResponse, body: Buffer): Promise<void> => {
     const target = await fetch(`${poolUrl}${req.url}`, {
       method: req.method ?? "GET",
-      headers: { accept: "application/json" },
+      headers: {
+        accept: "application/json",
+        // A read token passes through, so a private treasury can be read through the proxy too.
+        ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+      },
       ...(req.method === "POST" ? { body } : {}),
     });
     let out = await target.text();

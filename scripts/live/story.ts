@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   type AssetStatement,
   type AuditCheck,
@@ -60,7 +61,8 @@ import { digestBuilt, skipForTooling } from "./tooling.js";
  * The story: ONE treasury used from start to finish, through the real `carried` program in
  * separate processes, on the test network. `npm run demo -- --only story`.
  *
- * Smart lane: create the treasury (`carried treasury create smart`), try to break it (three
+ * Smart lane: create the treasury (`carried treasury create smart`), turn private reads on and
+ * issue the lane's read token (the evidence of the creation claim), try to break it (three
  * refusals: two by simulation and one by the product's own limit check when the payout is
  * created; nothing is sent), pay out of it (propose, two approvals, execute),
  * let the pool lie about that proposal, then prove its books and verify its audit pack.
@@ -179,6 +181,8 @@ const ready = await shared.setup(
 // ------------------------------------------------------------------ the smart lane
 
 let T = "";
+/** The read token of the smart treasury, once its signers turned private reads on. */
+let readToken = "";
 let payoutRule = 0;
 let proposalId = "";
 let payoutTxs: string[] = [];
@@ -317,7 +321,42 @@ async function smartLane(): Promise<void> {
         ...own.filter((e) => e.address === T || e.role === "storage").map((e) => e.daysLeft ?? 0),
       );
       if (least < 89) throw new Error(`an own entry has only ${least.toFixed(1)} days left`);
-      return `the plan run exited 2 and left the payer's sequence at ${before}; ${T} created with ${state.rules.length} rules, no Default rule, payout rule ${payoutRule} limited to 10 XLM, books registered at creation ledger ${book.fromLedger}; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; ${links(hashes)}`;
+      // From here on the treasury is read only with a token: the lane's own program keeps it and sends it.
+      const a = as("alice");
+      await ok("smart", ["treasury", "private", "on", T, ...where, ...a.args, "--yes"], a.stdin);
+      const issued = (
+        await ok(
+          "smart",
+          ["treasury", "read-token", "issue", T, ...where, ...a.args, "--yes"],
+          a.stdin,
+        )
+      ).json;
+      readToken = need(issued.token as string, "the read token");
+      // The lying pool below is a second address of the same pool: the lane keeps the token for it too.
+      await ok(
+        "smart",
+        ["treasury", "read-token", "save", T, "--pool", liar.url, "--token-stdin"],
+        [readToken],
+      );
+      const tokenFile = join(
+        need(envOf("smart").CARRIED_STATE_DIR, "the lane's state"),
+        "read-tokens.json",
+      );
+      if ((statSync(tokenFile).mode & 0o777) !== 0o600)
+        throw new Error("the token file is not mode 600");
+      const withToken = await new PoolClient({
+        baseUrl: pool.url,
+        chain: false,
+        readTokens: () => [readToken],
+      }).listReadTokens(T);
+      if (!withToken.items.some((t) => t.id === issued.id))
+        throw new Error("the pool does not accept the token it issued");
+      const withoutToken = await client.listReadTokens(T).then(
+        (r) => r.items.length,
+        () => 0,
+      );
+      if (withoutToken !== 0) throw new Error("the pool listed the tokens to a reader without one");
+      return `the plan run exited 2 and left the payer's sequence at ${before}; ${T} created with ${state.rules.length} rules, no Default rule, payout rule ${payoutRule} limited to 10 XLM, books registered at creation ledger ${book.fromLedger}; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; private reads turned on and token ${String(issued.id)} issued by alice, kept in a mode 600 file of this lane and refused to a reader without it, so every later read of this treasury in this lane goes with the token; ${links(hashes)}`;
     },
   );
   await smart.setup("fund the new treasury with 15 XLM", async () =>
@@ -472,7 +511,7 @@ async function smartLane(): Promise<void> {
   await smart.step(
     "the books of this treasury, registered at its creation, prove: opening zero plus every movement equals the chain's balance at the same ledger",
     async () => {
-      await settleBooks(pool.url, need(T, "the treasury"));
+      await settleBooks(pool.url, need(T, "the treasury"), need(readToken, "the read token"));
       const r = await ok("smart", ["books", T, ...where, "--all"]);
       const st = r.json.statement as Statement;
       statement = st;

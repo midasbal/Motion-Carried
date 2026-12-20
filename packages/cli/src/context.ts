@@ -11,7 +11,9 @@ import {
 } from "@motion-carried/core";
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { UsageError } from "./args.js";
+import { stateDirectory } from "./files.js";
 import type { Io } from "./io.js";
+import { poolKey, readTokensFor } from "./read-tokens.js";
 
 /** The pool the product runs on testnet; used when --pool is not given. Mainnet has no default. */
 export const DEFAULT_TESTNET_POOL = "https://motion-carried-production.up.railway.app";
@@ -58,13 +60,18 @@ export interface Ctx {
   /** The sites a passkey approval may have been made on; every read of a proposal checks it. */
   readonly passkey: PasskeyOrigins;
   readonly poolUrl: () => string;
+  /** Where this machine keeps what it remembers between runs (sent notes, read tokens). */
+  readonly stateDir: string;
   readonly now: () => number;
   /** Wait this many milliseconds, between two looks at the chain. */
   readonly pause: (ms: number) => Promise<void>;
   readonly rpc: () => rpc.Server;
   readonly horizon: () => Horizon.Server;
-  /** A verifying client. With `check` the executed chunks it is told about are confirmed on the chain. */
-  readonly client: (check?: boolean) => PoolClient;
+  /**
+   * A verifying client. With `check` the executed chunks it is told about are confirmed on the
+   * chain. It sends the read tokens this machine holds for the pool, or only `tokens` when given.
+   */
+  readonly client: (check?: boolean, tokens?: readonly string[]) => PoolClient;
 }
 
 export const NATIVE_UNITS = {
@@ -95,6 +102,8 @@ export function makeContext(
   let r: rpc.Server | undefined;
   let h: Horizon.Server | undefined;
   let announced = false;
+  let warnedTokens = false;
+  const stateDir = stateDirectory(env);
   const poolUrl = (): string => {
     const url =
       g.pool ?? env.CARRIED_POOL ?? (network.name === "testnet" ? DEFAULT_TESTNET_POOL : undefined);
@@ -109,13 +118,14 @@ export function makeContext(
     offline: g.offline === true,
     passkey,
     poolUrl,
+    stateDir,
     now: overrides.now ?? (() => Math.floor(Date.now() / 1000)),
     pause: overrides.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     rpc: overrides.rpc ?? (() => (r ??= createRpc(network))),
     horizon: overrides.horizon ?? (() => (h ??= createHorizon(network))),
     client:
       overrides.client ??
-      ((check = true) => {
+      ((check = true, tokens) => {
         const url = poolUrl();
         // Every command that talks to a pool says which one, once, on the error stream.
         if (!announced) {
@@ -125,6 +135,24 @@ export function makeContext(
         return new PoolClient({
           baseUrl: url,
           passkey,
+          readTokens: (treasury) => {
+            if (tokens) return tokens;
+            try {
+              const scope = { pool: poolKey(url), network: network.name };
+              return readTokensFor(
+                stateDir,
+                treasury ? { ...scope, treasury } : scope,
+                ctx.now(),
+              ).map((t) => t.token);
+            } catch (e) {
+              // A damaged file must not look like a pool that cannot be reached: say so, once, and send none.
+              if (!warnedTokens) {
+                warnedTokens = true;
+                io.err(`${e instanceof Error ? e.message : String(e)}\n`);
+              }
+              return [];
+            }
+          },
           ...(check
             ? { chain: { network, readers: { rpc: ctx.rpc(), horizon: ctx.horizon() } } }
             : { chain: false }),

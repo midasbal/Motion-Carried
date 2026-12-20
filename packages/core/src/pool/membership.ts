@@ -86,3 +86,15 @@ export function treasurySigner(
     ...verifiers.ed25519.map((v) => `external:${v}:${raw}`),
   ].find(has);
 }
+
+/**
+ * Whether a signer id (as `treasurySigner` returns it) still belongs to the treasury: any signer of
+ * any rule that has not expired (smart), or a key with weight (classic). Used to re-check who issued
+ * a read token without that person's proof.
+ */
+export function isTreasurySignerId(state: TreasuryState, id: string): boolean {
+  if (!isSmart(state)) return state.account.signers.some((s) => s.key === id && s.weight > 0);
+  return state.rules
+    .filter((r) => r.validUntil === null || r.validUntil >= state.ledger)
+    .some((r) => r.signers.some((s) => signerId(s) === id));
+}

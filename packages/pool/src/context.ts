@@ -136,6 +136,10 @@ export interface PoolContext {
   readonly located: TtlMap;
   /** When a book's last-active time was last written, so reading a book does not write to the database each time. */
   readonly touched: TtlMap;
+  /** Whether a treasury has private reads on, by network and address, kept for a few seconds. */
+  readonly privacy: TtlMap<boolean>;
+  /** When each read token's issuer was last found to be a signer, by token id. Entries last as long as the grace period. */
+  readonly issuerChecks: TtlMap;
   /** Hashes already given as hints, by proposal, chunk and hash, so asking again does not spend the proposal's budget. */
   readonly hinted: TtlMap;
 }
@@ -185,6 +189,8 @@ export function makeContext(opts: PoolOptions): PoolContext {
     located: new TtlMap(FIXED.locateEverySeconds, 5000, now),
     touched: new TtlMap(FIXED.bookTouchSeconds, Math.max(1000, lim.maxTreasuries * 2), now),
     hinted: new TtlMap(3600, 20_000, now),
+    privacy: new TtlMap<boolean>(FIXED.privateCacheSeconds, 5000, now),
+    issuerChecks: new TtlMap(FIXED.readTokenGraceSeconds, 20_000, now),
   };
 }
 

@@ -1,8 +1,9 @@
+import { recheckIssuers } from "./auth.js";
 import type { PoolContext } from "./context.js";
 import { FIXED } from "./limits.js";
 import { refresh } from "./refresh.js";
 import { measure } from "./stats.js";
-import type { OpenCursor } from "./store.js";
+import type { OpenCursor, ReadTokenCursor } from "./store.js";
 
 export interface SweepResult {
   readonly checked: number;
@@ -10,6 +11,8 @@ export interface SweepResult {
   readonly deleted: number;
   /** Books nobody used for the idle period, released. */
   readonly released: number;
+  /** Read tokens revoked because the signer who issued them is no longer a signer. */
+  readonly revokedTokens: number;
   /** True when the time limit stopped the pass before every open proposal was checked; the next pass resumes. */
   readonly partial?: boolean;
   /** True when another sweep was already running and this call did nothing. */
@@ -22,18 +25,21 @@ export interface SweepResult {
  * are checked against the chain, a page at a time, for at most `sweepSeconds`, and the next pass
  * resumes after the last one checked (a restart starts again from the oldest). Proposals that ended
  * without paying anything are deleted after the retention period whether or not anyone approved
- * them; proposals that paid anything are kept as the books' record. Never overlaps itself.
+ * them; proposals that paid anything are kept as the books' record. Read tokens whose issuer is no
+ * longer a signer are revoked, and tokens that expired a week ago are deleted. Never overlaps itself.
  */
 export function makeSweep(ctx: PoolContext): () => Promise<SweepResult> {
   let running = false;
   let resumeAfter: OpenCursor | undefined;
+  let tokensAfter: ReadTokenCursor | undefined;
   let lastAlerts = "";
   return async () => {
-    if (running) return { checked: 0, deleted: 0, released: 0, skipped: true };
+    if (running) return { checked: 0, deleted: 0, released: 0, revokedTokens: 0, skipped: true };
     running = true;
     try {
       const deleted = await ctx.store.pruneEnded(ctx.now() - ctx.retention);
       const released = await ctx.store.releaseIdleBooks(ctx.now() - ctx.idleBookSeconds);
+      await ctx.store.purgeReadTokens(ctx.now() - FIXED.readTokenKeepSeconds);
       for (const l of Object.values(ctx.limiters)) l.sweep();
       const started = Date.now();
       let checked = 0;
@@ -65,6 +71,9 @@ export function makeSweep(ctx: PoolContext): () => Promise<SweepResult> {
           break;
         }
       }
+      // The read tokens get a budget of their own, so a long pass over proposals never starves them.
+      const tokens = await recheckIssuers(ctx, tokensAfter, ctx.lim.sweepSeconds * 1000);
+      tokensAfter = tokens.next;
       const stats = await measure(ctx);
       ctx.stats = { at: ctx.now(), value: stats };
       const alerts = stats.alerts.join(" ");
@@ -72,7 +81,13 @@ export function makeSweep(ctx: PoolContext): () => Promise<SweepResult> {
         lastAlerts = alerts;
         if (alerts !== "") console.error(`pool alert: ${alerts}`);
       }
-      return { checked, deleted, released, ...(partial ? { partial } : {}) };
+      return {
+        checked,
+        deleted,
+        released,
+        revokedTokens: tokens.revoked,
+        ...(partial ? { partial } : {}),
+      };
     } finally {
       running = false;
     }

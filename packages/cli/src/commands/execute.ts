@@ -27,6 +27,7 @@ import { CONFIRM_OPTIONS } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { assertFree, writeOutput } from "../files.js";
 import { openPayments, preflightPayout, rememberPaid } from "../payout.js";
+import { fetchProposal } from "../private-hint.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { loadSent, removeSent, sentDirectory, syncSent } from "../sent.js";
 import type { Command } from "./command.js";
@@ -153,7 +154,7 @@ export const execute: Command = {
     if (!id || !PROPOSAL_ID_PATTERN.test(id))
       throw new UsageError("Give the proposal id (64 hex characters).");
     const client = ctx.client(true);
-    let p: Proposal = (await client.fetch(id)).proposal;
+    let p: Proposal = (await fetchProposal(ctx, client, id)).proposal;
     const nextOnly = args.options.next === true;
     if (nextOnly && p.kind !== "smart") {
       throw new UsageError(
@@ -442,7 +443,7 @@ export const exportCommand: Command = {
     if (!id || !PROPOSAL_ID_PATTERN.test(id)) throw new UsageError("Give the proposal id.");
     if (!out) throw new UsageError("--out FILE is required.");
     assertFree(out);
-    const view = await ctx.client(true).fetch(id);
+    const view = await fetchProposal(ctx, ctx.client(true), id);
     const text = exportBundle(view, ctx.now());
     writeOutput(out, text);
     emit(

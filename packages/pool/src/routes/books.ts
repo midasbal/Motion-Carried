@@ -17,7 +17,8 @@ import {
   verifyCreation,
 } from "@motion-carried/core";
 import { type BookState, bookStatement } from "@motion-carried/indexer";
-import { StrKey } from "@stellar/stellar-sdk";
+import { treasuryOf } from "../address.js";
+import { readAccess } from "../auth.js";
 import { chainCall, chainReadAllowed, limited, type PoolContext } from "../context.js";
 import { FIXED } from "../limits.js";
 import {
@@ -32,11 +33,8 @@ import {
 import { BookCapReached } from "../store.js";
 import { actionProof } from "./actions.js";
 
-function treasuryOf(address: string): { kind: ProposalKind; address: string } {
-  if (StrKey.isValidContract(address)) return { kind: "smart", address };
-  if (StrKey.isValidEd25519PublicKey(address)) return { kind: "classic", address };
-  return fail("bad_request", "Give the treasury address, as C... or G....");
-}
+const KEPT_BOOK =
+  "This treasury is already kept, and a stranger cannot change how. Give the transaction that created it (creationTx), or a proof by a current signer (proof and at).";
 
 function booksOf(ctx: PoolContext): NonNullable<PoolContext["books"]> {
   if (!ctx.books) return fail("not_found", "This pool does not keep books.");
@@ -108,6 +106,9 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   // Every registration and every attempt to change one costs the pool reads of the chain.
   limited(ctx.limiters.registrations.hit(ip), "registrations from this address");
   const known = await ctx.store.getBook(network, t.address);
+  // A kept book of a private treasury answers a stranger like a book nobody may change.
+  if (known && !(await readAccess(ctx, req).may(t.address)))
+    return fail("proof_required", KEPT_BOOK);
   const caps = {
     pool: ctx.lim.maxTreasuries,
     perRegistrant: ctx.lim.booksPerAddress,
@@ -192,10 +193,7 @@ async function requireSigner(
   draft: Partial<BookRegisterRequest>,
 ): Promise<void> {
   if (draft.proof === undefined || draft.at === undefined) {
-    return fail(
-      "proof_required",
-      "This treasury is already kept, and a stranger cannot change how. Give the transaction that created it (creationTx), or a proof by a current signer (proof and at).",
-    );
+    return fail("proof_required", KEPT_BOOK);
   }
   if (Math.abs(ctx.now() - draft.at) > ctx.lim.webhookProofSkewSeconds) {
     return fail(
@@ -246,11 +244,13 @@ async function touch(ctx: PoolContext, reg: BookState["registration"]): Promise<
   await ctx.store.touchBook(reg.network, reg.treasury, ctx.now(), FIXED.bookTouchSeconds);
 }
 
-/** The book of a treasury, which a read counts as using. */
-async function registered(ctx: PoolContext, address: string): Promise<BookState> {
+/** The book of a treasury, which a read counts as using. A private treasury without a token has none, as far as the reader can tell. */
+async function registered(ctx: PoolContext, req: Request, address: string): Promise<BookState> {
   booksOf(ctx);
   const t = treasuryOf(address);
-  const state = await ctx.store.getBook(ctx.chain.network.name as NetworkName, t.address);
+  const state = (await readAccess(ctx, req).may(t.address))
+    ? await ctx.store.getBook(ctx.chain.network.name as NetworkName, t.address)
+    : undefined;
   if (!state) {
     return fail(
       "not_found",
@@ -266,7 +266,7 @@ export async function bookStatus(
   req: Request,
   address: string,
 ): Promise<Response> {
-  const s = await registered(ctx, address);
+  const s = await registered(ctx, req, address);
   const etag = etagOf(s.version);
   if (etagMatches(req, etag)) return notModified(etag);
   return reply(200, statusOf(ctx, s), { etag });
@@ -278,7 +278,7 @@ export async function movements(
   address: string,
   url: URL,
 ): Promise<Response> {
-  const s = await registered(ctx, address);
+  const s = await registered(ctx, req, address);
   const limitRaw = url.searchParams.get("limit");
   const limit = limitRaw === null ? BOOKS_LIMITS.movementsPerPage : Number(limitRaw);
   if (!Number.isInteger(limit) || limit < 1 || limit > BOOKS_LIMITS.movementsPerPage) {
@@ -315,7 +315,7 @@ export async function statement(
   address: string,
 ): Promise<Response> {
   const books = booksOf(ctx);
-  const s = await registered(ctx, address);
+  const s = await registered(ctx, req, address);
   const key = `${s.registration.network}:${s.registration.treasury}`;
   const cached = ctx.statements.get(key);
   const age = cached ? ctx.now() - cached.at : Infinity;

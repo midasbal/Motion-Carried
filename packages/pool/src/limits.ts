@@ -35,6 +35,10 @@ export interface RuntimeLimits {
   readonly webhooksPerTreasury: number;
   /** Webhook registrations and removals one treasury accepts per hour. */
   readonly webhookChangesPerTreasuryPerHour: number;
+  /** Treasuries that may have private reads on at once; past it turning them on is refused. */
+  readonly privateTreasuries: number;
+  /** Read tokens one treasury may have active (not revoked, not expired). */
+  readonly readTokensPerTreasury: number;
   /** How far a webhook proof's time may differ from the pool's clock, in seconds. */
   readonly webhookProofSkewSeconds: number;
   /** Deliveries sent at the same moment by one pool process. */
@@ -83,6 +87,8 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   refreshSeconds: 10,
   webhooksPerTreasury: 5,
   webhookChangesPerTreasuryPerHour: 20,
+  privateTreasuries: 2000,
+  readTokensPerTreasury: 50,
   webhookProofSkewSeconds: 600,
   deliveryConcurrency: 4,
   maxTreasuries: 500,
@@ -124,6 +130,16 @@ export const FIXED = {
   /** How long one request may take end to end, and how long its headers may take, in seconds. */
   requestTimeoutSeconds: 30,
   headersTimeoutSeconds: 15,
+  /** How long a check that a token's issuer is still a signer is reused, in seconds. */
+  readTokenRecheckSeconds: 300,
+  /** How long the last good check of an issuer is trusted when the chain cannot be read, in seconds, counted from when it was made. */
+  readTokenGraceSeconds: 3600,
+  /** A token is deleted this long after it expired, in seconds (until then it still lists as expired or revoked). */
+  readTokenKeepSeconds: 7 * 86400,
+  /** How long the answer to "is this treasury private" is reused in one process, in seconds. */
+  privateCacheSeconds: 5,
+  /** Active read tokens the sweep re-checks at a time. */
+  readTokenPage: 200,
   /** A book's last-active time is refreshed at most this often, in seconds. */
   bookTouchSeconds: 3600,
 } as const;

@@ -40,6 +40,17 @@ const GROUPS: { title: string; names: string[] }[] = [
     title: "Books and audit",
     names: ["books", "books export", "books checkpoint", "audit pack", "audit verify"],
   },
+  {
+    title: "Private reads",
+    names: [
+      "treasury private on",
+      "treasury private off",
+      "treasury read-token issue",
+      "treasury read-token list",
+      "treasury read-token revoke",
+      "treasury read-token save",
+    ],
+  },
   { title: "Notifications", names: ["webhook add", "webhook list", "webhook remove"] },
   { title: "Keys", names: ["key new", "key import", "key list", "key show", "key remove"] },
 ];

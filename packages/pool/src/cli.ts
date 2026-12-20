@@ -93,6 +93,15 @@ async function main(): Promise<void> {
       ...(env.POOL_MAX_TREASURIES
         ? { maxTreasuries: wholeNumber("POOL_MAX_TREASURIES", env.POOL_MAX_TREASURIES, 1) }
         : {}),
+      ...(env.POOL_MAX_PRIVATE_TREASURIES
+        ? {
+            privateTreasuries: wholeNumber(
+              "POOL_MAX_PRIVATE_TREASURIES",
+              env.POOL_MAX_PRIVATE_TREASURIES,
+              1,
+            ),
+          }
+        : {}),
     },
     trustedProxyHops: setting(env, "POOL_TRUSTED_HOPS", 0, 0),
     ...(env.POOL_CLIENT_IP_HEADER ? { clientIpHeader: env.POOL_CLIENT_IP_HEADER } : {}),

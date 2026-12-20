@@ -1,6 +1,7 @@
 import { EVENTS_PAGE_MAX, type PoolEvent, plain } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
+import { privateReadsHint } from "../private-hint.js";
 import type { Command } from "./command.js";
 import { explorerTx } from "./rent-shared.js";
 
@@ -113,7 +114,10 @@ export const watch: Command = {
           const recent = (await client.events(treasury, { limit: first })).items;
           cursor = recent.reduce((m, e) => Math.max(m, e.seq), 0);
           for (const e of [...recent].reverse()) show(e);
-          if (recent.length === 0 && !ctx.json) ctx.io.err("No events yet for this treasury.\n");
+          if (recent.length === 0) {
+            if (!ctx.json) ctx.io.err("No events yet for this treasury.\n");
+            privateReadsHint(ctx, treasury);
+          }
         } else {
           for (;;) {
             const page = (await client.events(treasury, { after: cursor, limit: EVENTS_PAGE_MAX }))

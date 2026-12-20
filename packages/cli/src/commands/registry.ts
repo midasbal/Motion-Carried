@@ -30,6 +30,14 @@ import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
 import { payeeAdd, payeeList, payeeRemove } from "./payee.js";
 import { preflight } from "./preflight.js";
 import { propose, rerun, revoke } from "./propose.js";
+import {
+  readTokenIssue,
+  readTokenList,
+  readTokenRevoke,
+  readTokenSave,
+  treasuryPrivateOff,
+  treasuryPrivateOn,
+} from "./read-access.js";
 import { restore } from "./restore.js";
 import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
@@ -81,6 +89,12 @@ export const COMMANDS: readonly Command[] = [
   webhookAdd,
   webhookList,
   webhookRemove,
+  treasuryPrivateOn,
+  treasuryPrivateOff,
+  readTokenIssue,
+  readTokenList,
+  readTokenRevoke,
+  readTokenSave,
   keyNew,
   keyImport,
   keyList,

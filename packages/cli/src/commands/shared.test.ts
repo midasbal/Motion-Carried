@@ -13,7 +13,7 @@ import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { makeContext } from "../context.js";
 import type { Io } from "../io.js";
-import { showAndConfirm, viewOf } from "./shared.js";
+import { POOL_PRIVACY_NOTE, showAndConfirm, viewOf } from "./shared.js";
 
 const NOW = 1_800_000_000;
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
@@ -135,4 +135,15 @@ test("when the treasury cannot be read the screen says what is not checked and t
     err.join(""),
     /live rules, the lockout check, the spending room and the contract code are NOT checked/,
   );
+});
+
+test("the creation screen says who can read a plan, what private reads change and what they leave open", () => {
+  assert.match(POOL_PRIVACY_NOTE, /can be read by anyone who knows the treasury's address/);
+  assert.match(
+    POOL_PRIVACY_NOTE,
+    /unless its signers turn on private reads \(carried treasury private on\)/,
+  );
+  assert.match(POOL_PRIVACY_NOTE, /operator can read everything either way/);
+  assert.match(POOL_PRIVACY_NOTE, /public on the chain once it is paid/);
+  assert.match(POOL_PRIVACY_NOTE, /your own pool .* exclude the operator/);
 });

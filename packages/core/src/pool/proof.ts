@@ -293,6 +293,33 @@ export function webhookUrlDigest(url: string): string {
   return toHex(sha256(utf8(new URL(url).toString())));
 }
 
+// ---------------------------------------------------------------- private reads
+
+export type ReadAccessAction = "on" | "off" | "issue" | "revoke";
+
+/**
+ * What a signer signs to turn private reads on or off, issue a read token or revoke one. It names
+ * the action, what it is for (`on` and `off`: none; `issue`: the kind and the life asked for;
+ * `revoke`: the token's id), the network, the treasury and the time it was made. A proof is good
+ * once and goes stale like a webhook proof.
+ */
+export function readAccessMessage(
+  action: ReadAccessAction,
+  p: {
+    readonly network: NetworkName;
+    readonly treasury: string;
+    readonly target: string;
+    /** Unix seconds. */
+    readonly at: number;
+  },
+): string {
+  return `Motion Carried ${action} private reads ${p.target} on ${p.network} for ${p.treasury} at ${p.at}`;
+}
+
+/** What `issue` signs: the kind and the life in seconds. */
+export const readTokenTarget = (kind: string, lifetimeSeconds: number): string =>
+  `${kind}:${lifetimeSeconds}`;
+
 // ---------------------------------------------------------------- books
 
 /**

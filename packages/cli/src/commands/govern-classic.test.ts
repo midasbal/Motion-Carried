@@ -330,6 +330,32 @@ test("the change id is a hash of the whole transaction: the same change with ano
   const cheap = await idWith({ fee: "100" });
   assert.equal(await idWith({ fee: "100" }), cheap);
   assert.notEqual(await idWith({ fee: "250" }), cheap);
+
+  const t = quiet();
+  await assert.rejects(
+    governClassic.run(
+      argsOf([treasury.publicKey()], {
+        "add-signer": [`${stranger}:1`],
+        fee: "250",
+        expect: cheap,
+      }),
+      ctxFor(t, horizonOf(members), poolOf([]), true),
+    ),
+    /at a fee of 250 stroops per operation.*pin --fee N, the fee the dry run printed/,
+  );
+  const shown = quiet();
+  await governClassic.run(
+    argsOf([treasury.publicKey()], {
+      "add-signer": [`${stranger}:1`],
+      "dry-run": true,
+      fee: "100",
+    }),
+    ctxFor(shown, horizonOf(members), poolOf([]), true),
+  );
+  assert.match(
+    shown.err.join(""),
+    /covers a fee of 100 stroops per operation: to use this id in a later run, pin the fee with --fee 100/,
+  );
 });
 
 test("built after the open proposals it takes the number above them and kills none", async () => {

@@ -5,6 +5,7 @@ import type {
   Proposal,
   ProposalStatus,
   ProposerProof,
+  ReadTokenKind,
   WebhookFormat,
   WebhookStatus,
 } from "@motion-carried/core";
@@ -168,6 +169,44 @@ export class BookCapReached extends Error {
   }
 }
 
+/** A read token as stored: its public id and the hash of its secret, never the secret. */
+export interface ReadTokenRow {
+  readonly id: string;
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly kind: ReadTokenKind;
+  /** SHA-256 of the secret part, hex. */
+  readonly hash: string;
+  /** The signer id of whoever issued it; the token works only while that signer stays one. */
+  readonly issuer: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly revokedAt?: number;
+}
+
+/** Where a pass over the active tokens resumes: rows are visited by network, treasury, then id. */
+export interface ReadTokenCursor {
+  readonly network: NetworkName;
+  readonly treasury: string;
+  readonly id: string;
+}
+
+/** A treasury or a token would pass a cap. */
+export class ReadCapReached extends Error {
+  readonly scope: "private" | "tokens";
+  readonly limit: number;
+  constructor(scope: "private" | "tokens", limit: number) {
+    super(
+      scope === "private"
+        ? "The pool keeps as many private treasuries as it may"
+        : "This treasury has as many active read tokens as it may",
+    );
+    this.name = "ReadCapReached";
+    this.scope = scope;
+    this.limit = limit;
+  }
+}
+
 /** How big the data is, for the operator's alerts. */
 export interface StoreFootprint {
   /** The size of the database in bytes, when the store can tell. */
@@ -285,6 +324,37 @@ export interface PoolStore extends BooksStore {
     leaseSeconds: number,
   ): Promise<readonly ClaimedDelivery[]>;
   finishDelivery(id: number, outcome: DeliveryOutcome, now: number): Promise<void>;
+  /** Whether the treasury turned private reads on. */
+  isPrivate(network: NetworkName, treasury: string): Promise<boolean>;
+  /**
+   * Turn private reads on. False when they already were. The count of private treasuries and the
+   * insert are one transaction, so two requests cannot both pass `cap`; a refused one throws
+   * ReadCapReached.
+   */
+  enablePrivate(
+    network: NetworkName,
+    treasury: string,
+    by: string,
+    at: number,
+    cap: number,
+  ): Promise<boolean>;
+  /** Turn private reads off and revoke every token of the treasury, in one transaction. False when they were off. */
+  disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean>;
+  /** Store a token. The count of the treasury's active tokens and the insert are one transaction; past `cap` it throws ReadCapReached. */
+  addReadToken(token: ReadTokenRow, cap: number): Promise<void>;
+  getReadToken(id: string): Promise<ReadTokenRow | undefined>;
+  /** Every token of a treasury the pool still keeps, oldest first, revoked and expired ones included. */
+  readTokensOf(network: NetworkName, treasury: string): Promise<readonly ReadTokenRow[]>;
+  /** Revoke a token. False when it was revoked already or does not exist. */
+  revokeReadToken(id: string, at: number): Promise<boolean>;
+  /** Tokens that are neither revoked nor expired at `now`, a page at a time after `after`, for the sweep. */
+  activeReadTokens(
+    now: number,
+    limit: number,
+    after?: ReadTokenCursor,
+  ): Promise<readonly ReadTokenRow[]>;
+  /** Delete the tokens that expired before `time`. Returns how many. */
+  purgeReadTokens(time: number): Promise<number>;
   /** Newest first, by (createdAt, id). */
   list(query: ListQuery): Promise<ListPage>;
   countOpen(network: NetworkName, treasury: string): Promise<number>;

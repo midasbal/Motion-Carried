@@ -291,6 +291,34 @@ async function bulkRows(db: SchemaDb): Promise<void> {
   await addColumn(db, "book_movements", "bulk", "integer");
 }
 
+/**
+ * Private reads: the treasuries that turned them on, and the read tokens issued for them. A token
+ * is stored as the hash of its secret only; the id is public.
+ */
+async function privateReads(db: SchemaDb): Promise<void> {
+  await db.run(`create table if not exists private_treasuries (
+    network text not null,
+    treasury text not null,
+    enabled_at bigint not null,
+    enabled_by text not null,
+    primary key (network, treasury)
+  )`);
+  await db.run(`create table if not exists read_tokens (
+    id text primary key,
+    network text not null,
+    treasury text not null,
+    kind text not null,
+    hash text not null,
+    issuer text not null,
+    issued_at bigint not null,
+    expires_at bigint not null,
+    revoked_at bigint
+  )`);
+  await db.run(
+    "create index if not exists read_tokens_by_treasury on read_tokens (network, treasury)",
+  );
+}
+
 const STEPS: readonly Step[] = [
   { version: 1, name: "tables as first versioned", up: baseline },
   { version: 2, name: "transaction lookup table", up: transactionLookup },
@@ -299,6 +327,7 @@ const STEPS: readonly Step[] = [
   { version: 5, name: "book activity", up: bookActivity },
   { version: 6, name: "webhook rotation time", up: webhookRotation },
   { version: 7, name: "folded rows above the dust line", up: bulkRows },
+  { version: 8, name: "private reads", up: privateReads },
 ];
 
 /** The highest version this build knows. A database above it was made by a newer pool. */

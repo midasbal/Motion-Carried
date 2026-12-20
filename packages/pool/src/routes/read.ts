@@ -15,11 +15,12 @@ import {
   utf8,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
+import { readAccess } from "../auth.js";
 import { chainReadAllowed, limited, type PoolContext, viewOf } from "../context.js";
 import { needsRefresh, refresh } from "../refresh.js";
 import { etagMatches, etagOf, fail, notModified, reply } from "../respond.js";
 import { poolStats } from "../stats.js";
-import type { ListCursor, StoredProposal } from "../store.js";
+import type { ListCursor, ListPage, StoredProposal } from "../store.js";
 
 /** A proposal as a list shows it: public by treasury address, so no label, only what a person needs to find the right one. */
 export const toItem = (s: StoredProposal): PoolListItem => ({
@@ -89,7 +90,10 @@ export async function getOne(
   id: string,
 ): Promise<Response> {
   let s = await ctx.store.get(id);
-  if (!s) return fail("not_found", "No proposal has this id.");
+  // A proposal of a private treasury is refused before anything else is done with it, in the words for an id nobody has.
+  if (!s || !(await readAccess(ctx, req).may(s.proposal.treasury))) {
+    return fail("not_found", "No proposal has this id.");
+  }
   // Looking the proposal up on the chain costs the pool a read, so a visitor who has used their
   // share is given the stored answer instead of an error: it is the same proposal, a little older.
   if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip)) s = await refresh(ctx, s);
@@ -129,13 +133,15 @@ export async function list(ctx: PoolContext, req: Request, url: URL): Promise<Re
       return fail("bad_request", "The cursor is not one this pool gave out.");
     }
   }
-  const page = await ctx.store.list({
-    network: ctx.chain.network.name,
-    treasury,
-    limit,
-    ...(statuses ? { statuses } : {}),
-    ...(cursor ? { cursor } : {}),
-  });
+  const page: ListPage = (await readAccess(ctx, req).may(treasury))
+    ? await ctx.store.list({
+        network: ctx.chain.network.name,
+        treasury,
+        limit,
+        ...(statuses ? { statuses } : {}),
+        ...(cursor ? { cursor } : {}),
+      })
+    : { items: [] };
   const out: PoolList = {
     items: page.items.map(toItem),
     ...(page.next
@@ -153,11 +159,20 @@ export async function list(ctx: PoolContext, req: Request, url: URL): Promise<Re
 }
 
 /** The proposals that have a chunk behind a transaction hash, as summaries. */
-export async function byTransaction(ctx: PoolContext, ip: string, hash: string): Promise<Response> {
+export async function byTransaction(
+  ctx: PoolContext,
+  req: Request,
+  ip: string,
+  hash: string,
+): Promise<Response> {
   if (!TX_HASH_PATTERN.test(hash))
     return fail("bad_request", "A transaction hash is 64 lowercase hexadecimal characters.");
   limited(ctx.limiters.expensiveReads.hit(ip), "transaction lookups from this address");
   const found = await ctx.store.findByTx(ctx.chain.network.name, hash, 10);
-  const out: PoolList = { items: found.map(toItem) };
+  // Proposals of private treasuries are left out unless a token this request carries opens that treasury.
+  const access = readAccess(ctx, req);
+  const shown: StoredProposal[] = [];
+  for (const s of found) if (await access.may(s.proposal.treasury)) shown.push(s);
+  const out: PoolList = { items: shown.map(toItem) };
   return reply(200, out);
 }

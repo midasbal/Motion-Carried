@@ -13,6 +13,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { UsageError } from "./args.js";
 
@@ -46,6 +47,12 @@ export function writeOutput(path: string, data: string): void {
   } finally {
     closeSync(fd);
   }
+}
+
+/** Where this program keeps what it needs to remember between runs but nobody edits: notes of sent transactions, read tokens. */
+export function stateDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.CARRIED_STATE_DIR) return env.CARRIED_STATE_DIR;
+  return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "motion-carried");
 }
 
 /** Refuse early, before anything is signed, an output path that already exists or is a link. */

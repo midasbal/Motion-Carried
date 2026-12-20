@@ -21,6 +21,18 @@
  *   GET  /v1/treasuries/{address}/books      -> BookStatus        (ETag; where the pool's books of the treasury stand)
  *   GET  /v1/treasuries/{address}/movements?asset=&after=&limit=  -> MovementPage  (ETag)
  *   GET  /v1/treasuries/{address}/statement  -> Statement         (proved against the chain at the moment of the request)
+ *   POST   /v1/treasuries/{address}/private             ReadAccessChange -> {private: true}   (a current signer turns private reads on)
+ *   DELETE /v1/treasuries/{address}/private             ReadAccessChange -> {private: false}  (and revokes every read token of the treasury)
+ *   POST   /v1/treasuries/{address}/read-tokens         ReadTokenIssueRequest -> ReadTokenIssued (201; the token once)
+ *   GET    /v1/treasuries/{address}/read-tokens         -> ReadTokenList      (needs a read token itself)
+ *   DELETE /v1/treasuries/{address}/read-tokens/{id}    ReadAccessChange -> {revoked}
+ *
+ * Private reads: a treasury whose signers turned them on is read only with a read token, sent as
+ * `Authorization: Bearer TOKEN` (several tokens of the pool may be sent, separated by commas, when
+ * the treasury is not known before the read), or for its Atom feed as `?token=` in the URL (a feed
+ * token, valid for that feed only). A read without a valid token of a private treasury is answered
+ * exactly as a treasury the pool knows nothing about: an empty list, empty events, an empty feed,
+ * `not_found` for a proposal or for books. A token the pool does not accept is treated as no token.
  *
  * Privacy: a pool hides nothing by itself. Listing a treasury's proposals needs only the treasury's
  * address, and one proposal needs its id, which is a hash of its content and not a secret. A list
@@ -405,6 +417,50 @@ export interface PoolEvents {
 
 /** Most events one events request returns. */
 export const EVENTS_PAGE_MAX = 100;
+
+/** A bearer token reads everything of one treasury; a feed token reads its Atom feed and nothing else. */
+export type ReadTokenKind = "bearer" | "feed";
+export const READ_TOKEN_KINDS: readonly ReadTokenKind[] = ["bearer", "feed"];
+/** How long a read token lives when none is asked for, and the longest it may live. */
+export const READ_TOKEN_DEFAULT_SECONDS = 30 * 86400;
+export const READ_TOKEN_MAX_SECONDS = 90 * 86400;
+/** The most tokens one request may carry in its Authorization value. */
+export const READ_TOKENS_PER_REQUEST = 8;
+/** `mcr_` (bearer) or `mcf_` (feed), the token's public id (16 hex), then its secret (64 hex). */
+export const READ_TOKEN_PATTERN = /^mc[rf]_[0-9a-f]{16}_[0-9a-f]{64}$/;
+
+/** Turn private reads on or off, or revoke one token: a current signer's proof over `readAccessMessage`, made at `at`. */
+export interface ReadAccessChange {
+  readonly at: number;
+  readonly proof: ActionProof;
+}
+
+/** Issue a read token: the kind and the life asked for are part of the signed message. */
+export interface ReadTokenIssueRequest extends ReadAccessChange {
+  readonly kind: ReadTokenKind;
+  readonly lifetimeSeconds: number;
+}
+
+/** What the pool knows of a token. The secret is never part of it. */
+export interface ReadTokenInfo {
+  readonly id: string;
+  readonly kind: ReadTokenKind;
+  /** The signer who issued it. */
+  readonly issuer: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly revokedAt?: number;
+}
+
+/** The token appears here, once, and nowhere else. */
+export interface ReadTokenIssued {
+  readonly token: string;
+  readonly info: ReadTokenInfo;
+}
+
+export interface ReadTokenList {
+  readonly items: readonly ReadTokenInfo[];
+}
 
 export type WebhookFormat = "discord" | "slack" | "json";
 export const WEBHOOK_FORMATS: readonly WebhookFormat[] = ["discord", "slack", "json"];

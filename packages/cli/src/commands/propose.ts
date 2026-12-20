@@ -30,6 +30,7 @@ import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { listWarnings, openSlots, PAYEE_OPTIONS, preflightPayout, readPayees } from "../payout.js";
+import { fetchProposal } from "../private-hint.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";
@@ -133,7 +134,7 @@ export const propose: Command = {
     if (from) {
       if (!PROPOSAL_ID_PATTERN.test(from))
         throw new UsageError("Give the full id of the earlier proposal.");
-      const prior = (await ctx.client(true).fetch(from)).proposal;
+      const prior = (await fetchProposal(ctx, ctx.client(true), from)).proposal;
       kind = prior.kind;
       treasury = prior.treasury;
       // The amounts are written at the token's own scale, read from the chain, not at seven places.
@@ -325,7 +326,7 @@ export const revoke: Command = {
     const id = args.positionals[0];
     if (!id || !PROPOSAL_ID_PATTERN.test(id))
       throw new UsageError("Give the id of the classic proposal to revoke.");
-    const target: PoolProposal = await ctx.client(true).fetch(id);
+    const target: PoolProposal = await fetchProposal(ctx, ctx.client(true), id);
     const t = target.proposal;
     if (t.kind !== "classic") {
       throw new UsageError(

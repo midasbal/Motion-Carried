@@ -39,6 +39,9 @@ import {
   type NewWebhook,
   type OpenCursor,
   type PoolStore,
+  ReadCapReached,
+  type ReadTokenCursor,
+  type ReadTokenRow,
   StoreConflict,
   type StoredProposal,
   type StoreFootprint,
@@ -59,6 +62,8 @@ import {
   PROPOSAL_COLUMNS,
   type ProposalDbRow,
   proposalColumnList,
+  type ReadTokenDbRow,
+  readTokenOf,
   toStored,
   type WebhookDbRow,
   webhookOf,
@@ -522,6 +527,115 @@ export class SqliteStore implements PoolStore {
     this.stmt(
       "update deliveries set status = 'dead', last_result = 'webhook disabled' where webhook = ? and status = 'pending'",
     ).run(webhook);
+  }
+
+  async isPrivate(network: NetworkName, treasury: string): Promise<boolean> {
+    await this.init();
+    return (
+      this.stmt("select 1 from private_treasuries where network = ? and treasury = ?").get(
+        network,
+        treasury,
+      ) !== undefined
+    );
+  }
+
+  async enablePrivate(
+    network: NetworkName,
+    treasury: string,
+    by: string,
+    at: number,
+    cap: number,
+  ): Promise<boolean> {
+    await this.init();
+    return this.transaction(() => {
+      const res = this.stmt(
+        "insert or ignore into private_treasuries (network, treasury, enabled_at, enabled_by) values (?, ?, ?, ?)",
+      ).run(network, treasury, at, by);
+      if (Number(res.changes) === 0) return false;
+      const n = this.stmt("select count(*) as n from private_treasuries").get() as { n: number };
+      if (Number(n.n) > cap) throw new ReadCapReached("private", cap);
+      return true;
+    });
+  }
+
+  async disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean> {
+    await this.init();
+    return this.transaction(() => {
+      this.stmt(
+        "update read_tokens set revoked_at = ? where network = ? and treasury = ? and revoked_at is null",
+      ).run(at, network, treasury);
+      const res = this.stmt(
+        "delete from private_treasuries where network = ? and treasury = ?",
+      ).run(network, treasury);
+      return Number(res.changes) === 1;
+    });
+  }
+
+  async addReadToken(token: ReadTokenRow, cap: number): Promise<void> {
+    await this.init();
+    this.transaction(() => {
+      const n = this.stmt(
+        "select count(*) as n from read_tokens where network = ? and treasury = ? and revoked_at is null and expires_at > ?",
+      ).get(token.network, token.treasury, token.issuedAt) as { n: number };
+      if (Number(n.n) >= cap) throw new ReadCapReached("tokens", cap);
+      this.stmt(
+        "insert into read_tokens (id, network, treasury, kind, hash, issuer, issued_at, expires_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        token.id,
+        token.network,
+        token.treasury,
+        token.kind,
+        token.hash,
+        token.issuer,
+        token.issuedAt,
+        token.expiresAt,
+      );
+    });
+  }
+
+  async getReadToken(id: string): Promise<ReadTokenRow | undefined> {
+    await this.init();
+    const row = this.stmt("select * from read_tokens where id = ?").get(id) as
+      | ReadTokenDbRow
+      | undefined;
+    return row ? readTokenOf(row) : undefined;
+  }
+
+  async readTokensOf(network: NetworkName, treasury: string): Promise<readonly ReadTokenRow[]> {
+    await this.init();
+    const rows = this.stmt(
+      "select * from read_tokens where network = ? and treasury = ? order by issued_at asc, id asc",
+    ).all(network, treasury) as unknown as ReadTokenDbRow[];
+    return rows.map(readTokenOf);
+  }
+
+  async revokeReadToken(id: string, at: number): Promise<boolean> {
+    await this.init();
+    const res = this.stmt(
+      "update read_tokens set revoked_at = ? where id = ? and revoked_at is null",
+    ).run(at, id);
+    return Number(res.changes) === 1;
+  }
+
+  async activeReadTokens(
+    now: number,
+    limit: number,
+    after?: ReadTokenCursor,
+  ): Promise<readonly ReadTokenRow[]> {
+    await this.init();
+    const rows = this.stmt(
+      `select * from read_tokens where revoked_at is null and expires_at > ?
+       ${after ? "and (network, treasury, id) > (?, ?, ?)" : ""}
+       order by network, treasury, id limit ?`,
+    ).all(
+      ...(after ? [now, after.network, after.treasury, after.id, limit] : [now, limit]),
+    ) as unknown as ReadTokenDbRow[];
+    return rows.map(readTokenOf);
+  }
+
+  async purgeReadTokens(time: number): Promise<number> {
+    await this.init();
+    return Number(this.stmt("delete from read_tokens where expires_at < ?").run(time).changes);
   }
 
   async list(q: ListQuery): Promise<ListPage> {

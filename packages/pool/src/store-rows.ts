@@ -6,10 +6,11 @@ import {
   type PoolEvent,
   type Proposal,
   type ProposerProof,
+  type ReadTokenKind,
 } from "@motion-carried/core";
 import type { NewEvent } from "./events.js";
 import { openStored, type SecretBox } from "./secret-box.js";
-import type { StoredProposal, WebhookRow } from "./store.js";
+import type { ReadTokenRow, StoredProposal, WebhookRow } from "./store.js";
 
 /**
  * Row shapes and the functions that turn them into the pool's own types, once for both stores.
@@ -163,4 +164,28 @@ export const movementOf = (r: MovementDbRow): MovementJson => ({
   ...(r.bulk === null || r.bulk === undefined || Number(r.bulk) !== 1
     ? {}
     : { bulk: true as const }),
+});
+
+export interface ReadTokenDbRow {
+  id: string;
+  network: string;
+  treasury: string;
+  kind: string;
+  hash: string;
+  issuer: string;
+  issued_at: Num;
+  expires_at: Num;
+  revoked_at: Num | null;
+}
+
+export const readTokenOf = (r: ReadTokenDbRow): ReadTokenRow => ({
+  id: r.id,
+  network: r.network as NetworkName,
+  treasury: r.treasury,
+  kind: r.kind as ReadTokenKind,
+  hash: r.hash,
+  issuer: r.issuer,
+  issuedAt: Number(r.issued_at),
+  expiresAt: Number(r.expires_at),
+  ...(r.revoked_at === null ? {} : { revokedAt: Number(r.revoked_at) }),
 });

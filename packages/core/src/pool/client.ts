@@ -30,6 +30,12 @@ import {
   PROPOSAL_ID_PATTERN,
   type ProposalDraft,
   type ProposerProof,
+  READ_TOKEN_PATTERN,
+  READ_TOKENS_PER_REQUEST,
+  type ReadAccessChange,
+  type ReadTokenIssued,
+  type ReadTokenIssueRequest,
+  type ReadTokenList,
   type UnverifiedChunk,
   type WebhookList,
   type WebhookRegistered,
@@ -56,6 +62,12 @@ export interface PoolClientOptions {
    * checked for the site it was made on, the same check the pool makes on the way in.
    */
   readonly passkey?: PasskeyOrigins;
+  /**
+   * The read tokens to send with a read: given the treasury the request is about (undefined when it
+   * is not known, as for a proposal read by its id), the tokens this pool issued that the caller
+   * holds. They go in one `Authorization: Bearer` value, at most READ_TOKENS_PER_REQUEST of them.
+   */
+  readonly readTokens?: (treasury: string | undefined) => readonly string[];
   /** How long one request may take, in milliseconds, answer included. Default 20 seconds. */
   readonly timeoutMs?: number;
   /** The most bytes of one answer that are read. Default 16 MiB. */
@@ -92,6 +104,7 @@ export class PoolClient {
   private readonly passkey: PasskeyOrigins | undefined;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
+  private readonly readTokens: PoolClientOptions["readTokens"];
   private readonly defaults = new Map<string, ChainCheck>();
   /** Highest version seen per proposal: a pool that goes backwards is refused. */
   private readonly seen = new Map<string, number>();
@@ -104,7 +117,22 @@ export class PoolClient {
     this.chain = opts.chain;
     this.passkey = opts.passkey;
     this.timeoutMs = opts.timeoutMs ?? POOL_TIMEOUT_MS;
+    this.readTokens = opts.readTokens;
     this.maxBytes = opts.maxResponseBytes ?? POOL_RESPONSE_BYTES;
+  }
+
+  /**
+   * The read tokens for a request: with a read (and a book registration, whose answer for a kept
+   * book is a read), the tokens held for the treasury it names, or all of them when it names none.
+   * Never on the health route.
+   */
+  private authFor(path: string, init: RequestInit): Record<string, string> {
+    if (!this.readTokens || path.startsWith("/v1/health")) return {};
+    const method = init.method ?? "GET";
+    if (method !== "GET" && !(method === "POST" && path === "/v1/treasuries")) return {};
+    const named = /\/treasuries\/([^/?]+)\//.exec(path) ?? /[?&]treasury=([^&]+)/.exec(path);
+    const tokens = this.readTokens(named?.[1]).slice(0, READ_TOKENS_PER_REQUEST);
+    return tokens.length === 0 ? {} : { authorization: `Bearer ${tokens.join(",")}` };
   }
 
   /**
@@ -119,6 +147,10 @@ export class PoolClient {
     try {
       const res = await this.doFetch(`${this.base}${path}`, {
         ...init,
+        headers: {
+          ...(init.headers as Record<string, string> | undefined),
+          ...this.authFor(path, init),
+        },
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       const etag = res.headers.get("etag") ?? undefined;
@@ -504,6 +536,33 @@ export class PoolClient {
 
   async removeWebhook(treasury: string, id: string, body: WebhookRemoveRequest): Promise<void> {
     await this.call("DELETE", `/v1/treasuries/${treasury}/webhooks/${id}`, body);
+  }
+
+  /** Turn private reads on (a current signer's proof). */
+  async setPrivateReads(treasury: string, on: boolean, body: ReadAccessChange): Promise<void> {
+    await this.call(on ? "POST" : "DELETE", `/v1/treasuries/${treasury}/private`, body);
+  }
+
+  /** Issue a read token. The answer carries the token once. */
+  async issueReadToken(treasury: string, body: ReadTokenIssueRequest): Promise<ReadTokenIssued> {
+    const { json } = await this.call("POST", `/v1/treasuries/${treasury}/read-tokens`, body);
+    if (!isRecord(json) || typeof json.token !== "string" || !READ_TOKEN_PATTERN.test(json.token)) {
+      throw new PoolTampered("The pool's read token answer is not in the expected format");
+    }
+    return json as unknown as ReadTokenIssued;
+  }
+
+  /** The read tokens of a treasury (no secrets). Needs a read token itself. */
+  async listReadTokens(treasury: string): Promise<ReadTokenList> {
+    const { json } = await this.call("GET", `/v1/treasuries/${treasury}/read-tokens`);
+    if (!isRecord(json) || !Array.isArray(json.items)) {
+      throw new PoolTampered("The pool's read token list is not in the expected format");
+    }
+    return json as unknown as ReadTokenList;
+  }
+
+  async revokeReadToken(treasury: string, id: string, body: ReadAccessChange): Promise<void> {
+    await this.call("DELETE", `/v1/treasuries/${treasury}/read-tokens/${id}`, body);
   }
 
   /** The treasury's Atom feed as text; 304 (unchanged) gives no text. */

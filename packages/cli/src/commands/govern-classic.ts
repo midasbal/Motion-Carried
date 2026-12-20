@@ -283,10 +283,14 @@ export const governClassic: Command = {
       CHANGE_ID_LENGTH,
     );
     ctx.io.err(previewLines(address, plan, slot, impact, findings, changeId).join("\n"));
+    ctx.io.err(
+      `The change id covers a fee of ${baseFee} stroops per operation: to use this id in a later run, pin the fee with --fee ${baseFee}.\n`,
+    );
 
     const summary = {
       account: address,
       changeId,
+      fee: baseFee,
       operations: plan.steps,
       before: { signers: plan.before.signers, thresholds: plan.before.thresholds },
       after: { signers: plan.after.signers, thresholds: plan.after.thresholds },
@@ -314,7 +318,7 @@ export const governClassic: Command = {
 
     if (o.expect !== undefined && o.expect !== changeId) {
       throw new UsageError(
-        `--expect ${o.expect} does not match: this change is ${changeId}. Nothing was created. --expect names the change id the preview prints (carried govern classic ... --dry-run), not a proposal id.`,
+        `--expect ${o.expect} does not match: this change is ${changeId}, at a fee of ${baseFee} stroops per operation. Nothing was created. --expect names the change id the preview prints (carried govern classic ... --dry-run), not a proposal id, and the id covers the fee: pin --fee N, the fee the dry run printed, to use the dry run's id.`,
       );
     }
     const signer = await loadSigner(o, ctx.network, ctx.io);

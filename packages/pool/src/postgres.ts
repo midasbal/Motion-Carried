@@ -37,6 +37,9 @@ import {
   type NewWebhook,
   type OpenCursor,
   type PoolStore,
+  ReadCapReached,
+  type ReadTokenCursor,
+  type ReadTokenRow,
   StoreConflict,
   type StoredProposal,
   type StoreFootprint,
@@ -56,6 +59,8 @@ import {
   movementOf,
   type ProposalDbRow,
   proposalColumnList,
+  type ReadTokenDbRow,
+  readTokenOf,
   toStored,
   type WebhookDbRow,
   webhookOf,
@@ -482,6 +487,106 @@ export class PostgresStore implements PoolStore {
         await tx`update deliveries set status = 'dead', last_result = 'webhook disabled' where webhook = ${hook} and status = 'pending'`;
       }
     });
+  }
+
+  async isPrivate(network: NetworkName, treasury: string): Promise<boolean> {
+    await this.init();
+    const rows = await this
+      .sql`select 1 from private_treasuries where network = ${network} and treasury = ${treasury}`;
+    return rows.length === 1;
+  }
+
+  async enablePrivate(
+    network: NetworkName,
+    treasury: string,
+    by: string,
+    at: number,
+    cap: number,
+  ): Promise<boolean> {
+    await this.init();
+    return this.sql.begin(async (tx) => {
+      // Counting and inserting happen behind one lock, so two requests cannot both fit under a cap for one.
+      await tx`select pg_advisory_xact_lock(hashtext('motion-carried-private'))`;
+      const res = await tx`
+        insert into private_treasuries (network, treasury, enabled_at, enabled_by)
+        values (${network}, ${treasury}, ${at}, ${by}) on conflict do nothing`;
+      if (res.count === 0) return false;
+      const n = await tx<{ n: string }[]>`select count(*) as n from private_treasuries`;
+      if (Number(n[0]?.n ?? 0) > cap) throw new ReadCapReached("private", cap);
+      return true;
+    });
+  }
+
+  async disablePrivate(network: NetworkName, treasury: string, at: number): Promise<boolean> {
+    await this.init();
+    return this.sql.begin(async (tx) => {
+      await tx`
+        update read_tokens set revoked_at = ${at}
+        where network = ${network} and treasury = ${treasury} and revoked_at is null`;
+      const res = await tx`
+        delete from private_treasuries where network = ${network} and treasury = ${treasury}`;
+      return res.count === 1;
+    });
+  }
+
+  async addReadToken(token: ReadTokenRow, cap: number): Promise<void> {
+    await this.init();
+    await this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${`read-tokens|${token.network}|${token.treasury}`}))`;
+      const n = await tx<{ n: string }[]>`
+        select count(*) as n from read_tokens
+        where network = ${token.network} and treasury = ${token.treasury}
+          and revoked_at is null and expires_at > ${token.issuedAt}`;
+      if (Number(n[0]?.n ?? 0) >= cap) throw new ReadCapReached("tokens", cap);
+      await tx`
+        insert into read_tokens (id, network, treasury, kind, hash, issuer, issued_at, expires_at)
+        values (${token.id}, ${token.network}, ${token.treasury}, ${token.kind}, ${token.hash},
+                ${token.issuer}, ${token.issuedAt}, ${token.expiresAt})`;
+    });
+  }
+
+  async getReadToken(id: string): Promise<ReadTokenRow | undefined> {
+    await this.init();
+    const rows = await this.sql<ReadTokenDbRow[]>`select * from read_tokens where id = ${id}`;
+    return rows[0] ? readTokenOf(rows[0]) : undefined;
+  }
+
+  async readTokensOf(network: NetworkName, treasury: string): Promise<readonly ReadTokenRow[]> {
+    await this.init();
+    const rows = await this.sql<ReadTokenDbRow[]>`
+      select * from read_tokens where network = ${network} and treasury = ${treasury}
+      order by issued_at asc, id asc`;
+    return rows.map(readTokenOf);
+  }
+
+  async revokeReadToken(id: string, at: number): Promise<boolean> {
+    await this.init();
+    const res = await this
+      .sql`update read_tokens set revoked_at = ${at} where id = ${id} and revoked_at is null`;
+    return res.count === 1;
+  }
+
+  async activeReadTokens(
+    now: number,
+    limit: number,
+    after?: ReadTokenCursor,
+  ): Promise<readonly ReadTokenRow[]> {
+    await this.init();
+    const rows = after
+      ? await this.sql<ReadTokenDbRow[]>`
+          select * from read_tokens
+          where revoked_at is null and expires_at > ${now}
+            and (network, treasury, id) > (${after.network}, ${after.treasury}, ${after.id})
+          order by network, treasury, id limit ${limit}`
+      : await this.sql<ReadTokenDbRow[]>`
+          select * from read_tokens where revoked_at is null and expires_at > ${now}
+          order by network, treasury, id limit ${limit}`;
+    return rows.map(readTokenOf);
+  }
+
+  async purgeReadTokens(time: number): Promise<number> {
+    await this.init();
+    return (await this.sql`delete from read_tokens where expires_at < ${time}`).count;
   }
 
   async list(q: ListQuery): Promise<ListPage> {

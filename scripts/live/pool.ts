@@ -10,7 +10,9 @@ import {
   loadClassicAccount,
   PoolClient,
   PoolError,
+  readAccessMessage,
   readSmartState,
+  readTokenTarget,
   type SmartProposal,
   setupSafeTreasury,
   signEd25519,
@@ -742,6 +744,205 @@ await step(
     if (foreign.status !== 400 || !/this pool's own web app only/.test(foreignWhy))
       throw new Error(`foreign origin: HTTP ${foreign.status} "${foreignWhy}"`);
     return `text/plain: HTTP ${plain.status} "${plainWhy}"; origin https://evil.example: HTTP ${foreign.status} "${foreignWhy}"`;
+  },
+);
+
+// ------------------------------------------------------------------ private reads
+
+/** A read as a reader sees it: everything that could tell one treasury from another. */
+interface Answer {
+  readonly status: number;
+  readonly etag: string | null;
+  readonly type: string | null;
+  readonly body: string;
+}
+
+const DAY = 86_400;
+
+/** One read of the pool, with a bearer token when given. The address, whole and as the feed's title shortens it, is written out of the body so two treasuries can be compared. */
+async function readRaw(path: string, treasury: string, token?: string): Promise<Answer> {
+  const res = await fetch(`${pool.url}${path}`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+  return {
+    status: res.status,
+    etag: res.headers.get("etag"),
+    type: res.headers.get("content-type"),
+    body: (await res.text())
+      .replaceAll(treasury, "<treasury>")
+      .replaceAll(`${treasury.slice(0, 4)}...${treasury.slice(-4)}`, "<short>"),
+  };
+}
+
+/** What a signer signs to change private reads, as the request body the pool takes. */
+const signedBy = (
+  action: "on" | "off" | "issue" | "revoke",
+  treasury: string,
+  target: string,
+  who: Keypair,
+): { at: number; proof: ReturnType<typeof signMessage> } => {
+  const at = Math.floor(Date.now() / 1000);
+  return {
+    at,
+    proof: signMessage(
+      readAccessMessage(action, { network: "testnet", treasury, target, at }),
+      who,
+    ),
+  };
+};
+
+const listPath = (t: string): string => `/v1/proposals?treasury=${t}`;
+const readRoutes = (t: string): string[] => [
+  listPath(t),
+  `/v1/treasuries/${t}/events`,
+  `/v1/treasuries/${t}/feed.atom`,
+  `/v1/treasuries/${t}/books`,
+];
+
+/** The reads of a private treasury, with the token given (or none), against the same reads of an address the pool has never seen. */
+async function likeUnknown(treasury: string, token?: string): Promise<boolean> {
+  const stranger = Keypair.random().publicKey();
+  for (const route of readRoutes(treasury)) {
+    const mine = await readRaw(route, treasury, token);
+    const theirs = await readRaw(route.replaceAll(treasury, stranger), stranger);
+    if (JSON.stringify(mine) !== JSON.stringify(theirs)) {
+      throw new Error(
+        `${route.split("?")[0]?.replace(treasury, "<treasury>")} differs: ${JSON.stringify(mine).slice(0, 260)} against ${JSON.stringify(theirs).slice(0, 260)}`,
+      );
+    }
+  }
+  const noSuch = (path: string) => readRaw(path, treasury, token);
+  const real = await noSuch(`/v1/proposals/${privateProposal}`);
+  const made = await noSuch(`/v1/proposals/${"ab".repeat(32)}`);
+  return JSON.stringify(real) === JSON.stringify(made);
+}
+
+const privateClient = new PoolClient({ baseUrl: pool.url, chain: false });
+const readerWith = (token: string): PoolClient =>
+  new PoolClient({ baseUrl: pool.url, chain: false, readTokens: () => [token] });
+let privateProposal = "";
+let proposalsBefore = 0;
+let bearer: { token: string; id: string } = { token: "", id: "" };
+
+await step(
+  "private reads: with them on, a treasury's reads are refused without a token exactly as an address the pool never saw is answered, and served with one",
+  async () => {
+    const before = JSON.parse((await readRaw(listPath(classic), classic)).body) as {
+      items: { id: string }[];
+    };
+    proposalsBefore = before.items.length;
+    privateProposal = before.items[0]?.id ?? "";
+    if (!privateProposal) throw new Error("the classic treasury has no proposal to read");
+    await privateClient.setPrivateReads(classic, true, signedBy("on", classic, "none", a));
+    if (!(await likeUnknown(classic)))
+      throw new Error("a read without a token differs from an unknown address");
+    const junk = `mcr_${"0".repeat(16)}_${"0".repeat(64)}`;
+    if (!(await likeUnknown(classic, junk)))
+      throw new Error("a token the pool does not know is not treated as no token");
+    const target = readTokenTarget("bearer", DAY);
+    const issued = await privateClient.issueReadToken(classic, {
+      kind: "bearer",
+      lifetimeSeconds: DAY,
+      ...signedBy("issue", classic, target, a),
+    });
+    bearer = { token: issued.token, id: issued.info.id };
+    const reader = readerWith(bearer.token);
+    const listed = await reader.list(classic);
+    if (listed.items.length !== proposalsBefore)
+      throw new Error(`${listed.items.length} proposals with the token, ${proposalsBefore} before`);
+    const one = await reader.fetch(privateProposal);
+    const events = await reader.events(classic);
+    if (events.items.length === 0) throw new Error("no events with the token");
+    const tokens = await reader.listReadTokens(classic);
+    if (
+      !tokens.items.some((t) => t.id === bearer.id) ||
+      JSON.stringify(tokens).includes(bearer.token.split("_")[2] ?? "?")
+    )
+      throw new Error("the token list is wrong or shows a secret");
+    return `${classic}: without a token the list, events, feed, books and a proposal read as an unknown address (also with a token the pool does not know); with token ${bearer.id} ${listed.items.length} proposals, proposal ${shortId(one.proposal.id)}, ${events.items.length} events`;
+  },
+);
+
+await step("private reads: a revoked token is refused at once, as no token", async () => {
+  await privateClient.revokeReadToken(
+    classic,
+    bearer.id,
+    signedBy("revoke", classic, bearer.id, b),
+  );
+  if (!(await likeUnknown(classic, bearer.token))) throw new Error("the revoked token still reads");
+  const list = await readerWith(bearer.token).list(classic);
+  if (list.items.length !== 0)
+    throw new Error(`${list.items.length} proposals read with a revoked token`);
+  return `token ${bearer.id} revoked by B: every read answers as an unknown address`;
+});
+
+await step(
+  "private reads: a feed token reads the Atom feed and nothing else, and the feed without it is the empty feed",
+  async () => {
+    const target = readTokenTarget("feed", DAY);
+    const issued = await privateClient.issueReadToken(classic, {
+      kind: "feed",
+      lifetimeSeconds: DAY,
+      ...signedBy("issue", classic, target, a),
+    });
+    const feed = `/v1/treasuries/${classic}/feed.atom`;
+    const withToken = await readRaw(`${feed}?token=${issued.token}`, classic);
+    const entries = withToken.body.split("<entry>").length - 1;
+    if (
+      withToken.status !== 200 ||
+      !withToken.type?.startsWith("application/atom+xml") ||
+      entries === 0
+    )
+      throw new Error(`feed with the token: HTTP ${withToken.status}, ${entries} entries`);
+    const without = await readRaw(feed, classic);
+    const stranger = Keypair.random().publicKey();
+    const unknown = await readRaw(`/v1/treasuries/${stranger}/feed.atom`, stranger);
+    if (without.body.includes("<entry>") || JSON.stringify(without) !== JSON.stringify(unknown))
+      throw new Error("the feed without a token is not the unknown address's empty feed");
+    if (!(await likeUnknown(classic, issued.token)))
+      throw new Error("a feed token opened a route other than the feed");
+    return `${entries} entries with the feed token, ${without.body.includes("<entry>") ? "some" : "none"} without it; as a bearer token it opens nothing`;
+  },
+);
+
+await step(
+  "private reads: a token whose issuer was removed from the treasury stops working",
+  async () => {
+    const target = readTokenTarget("bearer", DAY);
+    const issued = await privateClient.issueReadToken(classic, {
+      kind: "bearer",
+      lifetimeSeconds: DAY,
+      ...signedBy("issue", classic, target, c),
+    });
+    const before = await readerWith(issued.token).list(classic);
+    if (before.items.length !== proposalsBefore) throw new Error("the new token does not read");
+    // A and B (threshold 2) remove C, the issuer, from the account.
+    const horizon = createHorizon(network);
+    const info = await loadClassicAccount(horizon, classic);
+    const tx = new TransactionBuilder(new Account(classic, info.sequence), {
+      fee: "1000",
+      networkPassphrase: network.passphrase,
+    })
+      .addOperation(
+        Operation.setOptions({ signer: { ed25519PublicKey: c.publicKey(), weight: 0 } }),
+      )
+      .setTimeout(120)
+      .build();
+    tx.sign(a);
+    tx.sign(b);
+    const removed = await submitClassic(horizon, tx);
+    // The pool re-checks the issuer on a cache miss and in its sweep, which runs every minute.
+    const started = Date.now();
+    const reader = readerWith(issued.token);
+    for (;;) {
+      if ((await reader.list(classic)).items.length === 0) break;
+      if (Date.now() - started > 180_000)
+        throw new Error("the token still reads three minutes after its issuer was removed");
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    if (!(await likeUnknown(classic, issued.token)))
+      throw new Error("the refused token is not answered as an unknown address");
+    return `C removed ${explorer(removed.hash)}; token ${issued.info.id} refused ${Math.round((Date.now() - started) / 1000)} s later`;
   },
 );
 
