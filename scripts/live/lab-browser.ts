@@ -1,9 +1,10 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readSmartState, TESTNET_POLICIES, TESTNET_READ_SOURCE } from "@motion-carried/core";
 import { findChrome, launchBrowser, serveApp, sleep } from "./browser.js";
 import { decodeEvidence } from "./checks.js";
 import { repoPath } from "./repo.js";
-import { finish, setup, skip, step } from "./support.js";
+import { allOnChain, finish, network, server, setup, skip, step } from "./support.js";
 import { addVirtualAuthenticator } from "./virtual-authenticator.js";
 
 /**
@@ -112,10 +113,11 @@ async function act(
         continue;
       }
     }
-    const now = { pass: await count("pass"), fail: await count("fail") };
+    // Idle is read first: the counts read after it are then the final ones.
     const idle = await evaluate<boolean>(
       `document.querySelector('#log')?.dataset.busy === 'false'`,
     );
+    const now = { pass: await count("pass"), fail: await count("fail") };
     if (now.fail > before.fail) {
       const text = await logText();
       throw new Error(
@@ -132,6 +134,25 @@ async function act(
     await sleep(500);
   }
   throw new Error(`${label}: timed out`);
+}
+
+/** The passkeys the browser has answered with so far, one entry per answer. */
+const answered = (): Promise<string[]> =>
+  evaluate<string[]>(
+    `(window.__captured ?? []).filter((c) => c.kind === "get").map((c) => c.credentialId)`,
+  );
+
+/** Send the drafted payment with two approvals: two passkeys answered, and the chain has it. */
+async function payWithTwo(): Promise<string> {
+  const before = (await answered()).length;
+  const out = await act("#btn-execute", "execute", 2);
+  const hash = /explorer\/testnet\/tx\/([0-9a-f]{64})/.exec(out)?.[1];
+  if (!hash) throw new Error(`no transaction was submitted: ${out.slice(0, 300)}`);
+  const used = (await answered()).slice(before);
+  if (used.length !== 2 || new Set(used).size !== 2)
+    throw new Error(`${used.length} passkey answers from ${new Set(used).size} passkeys`);
+  await allOnChain([hash]);
+  return out.slice(0, 260);
 }
 
 async function openLab(): Promise<void> {
@@ -171,11 +192,14 @@ async function quickRun(): Promise<void> {
   });
   await step(
     "browser: two different passkeys approve, the network accepts, tx submitted",
-    async () => (await act("#btn-execute", "execute", 2)).slice(0, 260),
+    payWithTwo,
   );
-  await step("browser: a single approval is refused with a plain message", async () =>
-    (await act("#btn-one", "one approval", 1)).slice(0, 300),
-  );
+  await step("browser: a single approval is refused with a plain message", async () => {
+    const out = await act("#btn-one", "one approval", 1);
+    if (!/refused as expected: Not enough signers approved\./.test(out))
+      throw new Error(`not refused for the threshold: ${out.slice(0, 300)}`);
+    return out.slice(0, 300);
+  });
 }
 
 async function safeRun(): Promise<void> {
@@ -190,21 +214,46 @@ async function safeRun(): Promise<void> {
   await setup("browser (safe): create and fund the payer", async () =>
     (await act("#btn-payer", "payer")).slice(0, 120),
   );
+  let payoutId: number | undefined;
   await step(
     "browser (safe): safe template setup approved by passkeys, no Default rule left",
-    async () => (await act("#btn-deploy-safe", "safe setup", 3, 600_000)).slice(0, 300),
+    async () => {
+      const before = (await answered()).length;
+      const out = await act("#btn-deploy-safe", "safe setup", 3, 600_000);
+      const account = /\b(C[A-Z2-7]{55}),/.exec(out)?.[1];
+      if (!account) throw new Error(`no treasury: ${out.slice(0, 300)}`);
+      if ((await answered()).length === before) throw new Error("no passkey was asked");
+      // The rules as this check reads them from the chain, not as the page lists them.
+      const state = await readSmartState(
+        server,
+        network,
+        account,
+        TESTNET_READ_SOURCE,
+        TESTNET_POLICIES,
+        {},
+      );
+      const left = state.rules.filter((r) => r.scope.kind === "default" || r.id === 0);
+      if (state.rules.length === 0 || left.length > 0)
+        throw new Error(`rules on chain: ${state.rules.map((r) => `${r.id} ${r.name}`)}`);
+      payoutId = state.rules.find((r) => r.name === "payout XLM")?.id;
+      return out.slice(0, 300);
+    },
   );
   const rules = await evaluate<string>(`document.querySelector('#account')?.innerText ?? ''`);
   await step("browser (safe): the rules on screen are governance and payout only", async () => {
-    if (/Default|rule 0/.test(rules)) throw new Error(`a Default rule is shown: ${rules}`);
+    const names = [...rules.matchAll(/rule \d+ "([^"]*)"/g)].map((m) => m[1]).sort();
+    if (/Default|rule 0/.test(rules) || names.join() !== "governance,payout XLM")
+      throw new Error(`the rules shown are not governance and payout: ${rules}`);
     return rules.replace(/\s+/g, " ").slice(0, 300);
   });
   await step(
     "browser (safe): fund, draft and pay under the payout rule with two passkeys",
     async () => {
       await act("#btn-fund", "fund");
-      await act("#btn-draft", "draft");
-      return (await act("#btn-execute", "execute", 2)).slice(0, 260);
+      const draft = await act("#btn-draft", "draft");
+      if (payoutId === undefined || !new RegExp(`rule ids ${payoutId}\\b`).test(draft))
+        throw new Error(`not drafted under payout rule ${payoutId}: ${draft.slice(0, 200)}`);
+      return payWithTwo();
     },
   );
 }

@@ -1,4 +1,5 @@
 import { Networks, rpc } from "@stellar/stellar-sdk";
+import { holdRpcReads, type ReadPacing } from "./read-after-write.js";
 
 export type NetworkName = "testnet" | "mainnet";
 
@@ -164,7 +165,12 @@ const REPEATABLE = new Set([
 ]);
 
 /** Retry a transient failure of a read a few times with a growing wait, then give up with the original error. */
-export function retryingReads(server: rpc.Server, waitMs = 600): rpc.Server {
+export function retryingReads(
+  server: rpc.Server,
+  waitMs = 600,
+  pacing: ReadPacing = {},
+): rpc.Server {
+  holdRpcReads(server, pacing);
   return new Proxy(server, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);

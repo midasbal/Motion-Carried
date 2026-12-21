@@ -26,7 +26,7 @@ import {
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, type Json } from "./carried-driver.js";
-import { decodeEvidence, shortId, shownDecode } from "./checks.js";
+import { assertDecodeShows, decodeEvidence, shortId, shownDecode } from "./checks.js";
 import {
   children,
   type StartedPool,
@@ -180,6 +180,21 @@ const refused = (r: Result, code: string, pattern: RegExp): string => {
     throw new Error(`refused, but the message is unclear: ${r.error.message}`);
   return `${r.error.code}: ${r.error.message}`;
 };
+/** What the pool itself holds of a proposal, read past the commands under test. */
+const held = async (poolUrl: string, id: string) =>
+  (await new PoolClient({ baseUrl: poolUrl, chain: false }).fetch(id)).proposal;
+/** The signer id of one of this check's keys on a smart treasury. */
+const smartSigner = (k: Keypair): string =>
+  signerId(ed25519Signer(C.ed25519Verifier, k.rawPublicKey()));
+/** Every chunk the pool holds is executed, by exactly the transactions the executor named. */
+const executedAs = async (poolUrl: string, id: string, hashes: readonly string[]) => {
+  const p = await held(poolUrl, id);
+  const theirs = p.chunks.map((x) => x.txHash);
+  if (p.status !== "executed" || hashes.length === 0 || theirs.join() !== hashes.join()) {
+    throw new Error(`the pool holds ${p.status} with ${theirs.join()}, the run ${hashes.join()}`);
+  }
+};
+
 // ------------------------------------------------------------------ setup
 
 const [a, b, c] = [Keypair.random(), Keypair.random(), Keypair.random()] as [
@@ -285,14 +300,18 @@ const db1 = scratch.path("pool-one.sqlite");
 await step(
   hosted
     ? "the hosted pool answers health on testnet"
-    : "the pool starts with no configuration beyond a database file and a port",
+    : "the pool starts from a database and a port, with no other setting but this check's leave to deliver webhooks to this machine",
   async () => {
     if (hosted) {
       const dummy = spawn(process.execPath, ["-e", "setInterval(()=>{},1e6)"], { stdio: "ignore" });
       children.push(dummy);
       pool = { proc: dummy, url: hosted, port: 0 };
     } else {
-      pool = await startPool(scratch.dir, { file: db1, ...(database ? { database } : {}) });
+      pool = await startPool(scratch.dir, {
+        file: db1,
+        bare: true,
+        ...(database ? { database } : {}),
+      });
     }
     const h = await new PoolClient({ baseUrl: pool.url }).health();
     if (!h.ok || h.network !== "testnet") throw new Error("unhealthy");
@@ -369,13 +388,19 @@ if (!hosted) {
         const text = await res.text();
         if (res.status !== 201) throw new Error(`registration answered ${res.status}: ${text}`);
         if (text.includes(url)) throw new Error("the registration answer contains the URL");
-        secrets.set(`/${name}`, (JSON.parse(text) as { secret: string }).secret);
-        const list = await (await fetch(`${pool.url}/v1/treasuries/${treasury}/webhooks`)).text();
-        if (list.includes(url) || list.includes(secrets.get(`/${name}`) ?? "?"))
+        const { secret: once, webhook } = JSON.parse(text) as {
+          secret?: string;
+          webhook: { fingerprint: string };
+        };
+        if (!once || once.length < 16) throw new Error("the registration answer holds no secret");
+        secrets.set(`/${name}`, once);
+        const listed = await fetch(`${pool.url}/v1/treasuries/${treasury}/webhooks`);
+        const list = await listed.text();
+        if (listed.status !== 200 || !list.includes(webhook.fingerprint))
+          throw new Error(`the list route answered ${listed.status} without the webhook`);
+        if (list.includes(url) || list.includes(once))
           throw new Error("the list route shows a URL or a secret");
-        out.push(
-          `${name}: ${(JSON.parse(text) as { webhook: { fingerprint: string } }).webhook.fingerprint}`,
-        );
+        out.push(`${name}: ${webhook.fingerprint}`);
       }
       return out.join("; ");
     },
@@ -403,7 +428,11 @@ await step(
       ),
     );
     id = r.id;
-    return `proposal ${shortId(id)}, ${r.chunkCount} chunks, status ${r.status}`;
+    const p = await held(pool.url, id);
+    if (r.chunkCount !== 3 || p.chunks.length !== 3 || p.creator !== a.publicKey()) {
+      throw new Error(`${p.chunks.length} chunks for 3 transfers, creator ${p.creator}`);
+    }
+    return `proposal ${shortId(id)}, ${r.chunkCount} chunks, creator ${p.creator.slice(0, 6)}..., status ${r.status}`;
   },
 );
 
@@ -427,6 +456,13 @@ await step(
   "B fetches, recomputes and shows the decode, then posts an approval session",
   async () => {
     const r = ok(await agent("approve", { pool: pool.url, id }, secret(b)));
+    assertDecodeShows(
+      r.shown,
+      [2, 3, 4].map((amount, i) => ({ payee: payees[i]?.publicKey() ?? "", amount })),
+    );
+    const posted = (await held(pool.url, id)).approvals;
+    if (posted.length !== 3 || posted.some((x) => x.signer !== smartSigner(b)))
+      throw new Error(`the pool holds ${posted.length} approvals, not B's for 3 chunks`);
     return `status ${r.status}; B saw: ${decodeEvidence(r.shown)}`;
   },
 );
@@ -448,8 +484,12 @@ if (!hosted)
   );
 
 await step("a forged approval is refused at input", async () => {
+  const before = (await held(pool.url, id)).approvals.length;
   const r = await forgedApproval(pool.url, id, c);
-  return refused(r, "invalid_approval", /does not verify/);
+  const why = refused(r, "invalid_approval", /does not verify/);
+  const after = (await held(pool.url, id)).approvals.length;
+  if (after !== before) throw new Error(`the pool held ${before} approvals, now ${after}`);
+  return `${why}; still ${after} approvals`;
 });
 
 await step("C posts a genuine approval and the proposal becomes ready", async () => {
@@ -520,7 +560,15 @@ await step(
   "through an honest path the same proposal is read fine (the proxy changes nothing when off)",
   async () => {
     const r = ok(await agent("inspect", { pool: liar.url, id }));
-    return `status ${r.status}, ready ${r.ready}`;
+    if (r.status !== "ready" || !r.ready) throw new Error(`status ${r.status}, ready ${r.ready}`);
+    const served = async (base: string) =>
+      JSON.stringify(
+        ((await (await fetch(`${base}/v1/proposals/${id}`)).json()) as { proposal: unknown })
+          .proposal,
+      );
+    if ((await served(liar.url)) !== (await served(pool.url)))
+      throw new Error("the proxy changes the proposal with no lie on");
+    return `status ${r.status}, ready ${r.ready}; the proposal served through the proxy is the pool's own`;
   },
 );
 
@@ -536,6 +584,7 @@ await step(
     });
     for (const h of hashes)
       if (!(await onChain(h))) throw new Error(`transaction ${h} is not successful on chain`);
+    await executedAs(pool.url, id, hashes);
     return `status ${r.status}; ${r.recorded.length} records; ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -573,6 +622,7 @@ await step(
       const rec = await createHorizon(network).transactions().transaction(h).call();
       if (!rec.successful) throw new Error(`transaction ${h} failed`);
     }
+    await executedAs(pool.url, made.id, hashes);
     return `${made.chunkCount} chunks, status ${r.status}; ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -612,7 +662,8 @@ await step(
         secret(a),
       ),
     );
-    ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
+    const one = ok(await agent("approve", { pool: pool.url, id: made.id }, secret(b)));
+    if (one.status !== "collecting") throw new Error(`status ${one.status} before the export`);
     const file = scratch.path("proposal.mcproposal.json");
     const ex = ok(await agent("export", { pool: pool.url, id: made.id, out: file }));
     second = await startPool(scratch.dir, { file: scratch.path("pool-two.sqlite") });
@@ -630,6 +681,7 @@ await step(
     const hashes = (r.chunks as { txHash: string }[]).map((x) => x.txHash);
     for (const h of hashes)
       if (!(await onChain(h))) throw new Error(`transaction ${h} is not successful on chain`);
+    await executedAs(second.url, made.id, hashes);
     return `file ${ex.bytes} bytes; imported with ${imp.approvers} approver; finished on pool two; ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -695,6 +747,8 @@ await step(
       "proposal.executed",
     ])
       if (!types.includes(need)) throw new Error(`the feed has no ${need} entry`);
+    if (!body.includes(`Proposal ${id.slice(0, 8)} executed`))
+      throw new Error("the feed does not hold this run's executed payout");
     if (/label|payee|amount/i.test(body.replace(/<id>[^<]*<\/id>/g, "")))
       throw new Error("the feed names something it should not");
     const etag = res.headers.get("etag");
@@ -718,6 +772,12 @@ await step(
       items: { seq: number }[];
     };
     if (second.items.some((e) => seqs.includes(e.seq))) throw new Error("an event came twice");
+    let last = seqs[2] as number;
+    for (const e of second.items) {
+      if (e.seq <= last) throw new Error(`seq ${e.seq} came after ${last}`);
+      last = e.seq;
+    }
+    if (second.items.length === 0) throw new Error("nothing after the first page");
     return `${seqs.length} events, then ${second.items.length} more after seq ${seqs[2]}, none twice`;
   },
 );
@@ -972,6 +1032,10 @@ await step(
     const seen = changes.map((e) => `${e.access?.action} by ${e.access?.by}`);
     if (seen.join(", ") !== wanted.map(([x, k]) => `${x} by ${signerOf(k)}`).join(", "))
       throw new Error(`access events: ${seen.join(", ")}`);
+    const unnamed = changes.filter(
+      (e) => /^(issue|revoke)$/.test(e.access?.action ?? "") && !e.access?.token?.id,
+    );
+    if (unnamed.length > 0) throw new Error(`${unnamed.length} token changes name no token`);
     const named = new Set(changes.flatMap((e) => (e.access?.token ? [e.access.token.id] : [])));
     const kept = new Set((await reader.listReadTokens(classic)).items.map((t) => t.id));
     if (named.size !== kept.size || ![...named].every((id) => kept.has(id)))
@@ -1002,12 +1066,13 @@ await step(
     };
     const open = payer.publicKey();
     const first = await register(open);
-    await register(classic);
+    const privateFirst = await register(classic);
     const [closed, public1] = [await register(classic), await register(open)];
     if (JSON.stringify(closed) !== JSON.stringify(public1))
       throw new Error(`${JSON.stringify(closed)} against ${JSON.stringify(public1)}`);
-    if (JSON.stringify(first) !== JSON.stringify(public1))
-      throw new Error(`first ${JSON.stringify(first)} against kept ${JSON.stringify(public1)}`);
+    for (const other of [first, privateFirst])
+      if (JSON.stringify(other) !== JSON.stringify(public1))
+        throw new Error(`${JSON.stringify(other)} against kept ${JSON.stringify(public1)}`);
     if (closed.status !== 200 || /fromLedger|movements|atCreation/.test(closed.body))
       throw new Error(`HTTP ${closed.status} ${closed.body}`);
     return `HTTP ${closed.status} ${closed.body} for a first registration, a kept book of a private treasury and one of a public treasury alike`;

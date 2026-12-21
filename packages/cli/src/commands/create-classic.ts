@@ -29,7 +29,7 @@ const MAX_FILE_BYTES = 64 * 1024;
 
 /** The one complete example every missing-input error ends with. */
 export const CREATE_CLASSIC_EXAMPLE =
-  "carried treasury create classic --key ops --signer ana:1 --signer GBOB...:1 --signer GCARL...:1 --medium 2 --high 2";
+  "carried treasury create classic --key ops --signer ana --signer GBOB... --signer GCARL... --signer GBACKUP...";
 
 /** The fields a treasury file may hold: the same as the flags, nothing else. */
 const FILE_FIELDS = new Set([
@@ -296,12 +296,12 @@ export const treasuryCreateClassic: Command = {
     medium: {
       type: "number",
       value: "N",
-      help: "medium threshold: payments (default: a strict majority of the total weight)",
+      help: "medium threshold: payments (default: half of four or more equal signers, rounded up; else a strict majority of the total weight)",
     },
     high: {
       type: "number",
       value: "N",
-      help: "high threshold: changing signers and thresholds (default: a strict majority)",
+      help: "high threshold: changing signers and thresholds (default: one more than medium for four or more equal signers, else a strict majority)",
     },
     account: {
       type: "string",

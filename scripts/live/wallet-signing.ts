@@ -63,16 +63,20 @@ await setup("deploy: a wallet G address (delegated) plus an Ed25519 key, 2 appro
 });
 if (!account) finish("wallet signing");
 
-const { proposal } = await draftSmartProposal(server, network, {
-  account,
-  call: {
-    contract: C.nativeAsset,
-    function: "transfer",
-    args: [address(account), address(payee.publicKey()), i128(5n * XLM)],
-  },
-  ruleIds: 0,
-  sourceAccount: funder.publicKey(),
-});
+const draft = async () =>
+  (
+    await draftSmartProposal(server, network, {
+      account,
+      call: {
+        contract: C.nativeAsset,
+        function: "transfer",
+        args: [address(account), address(payee.publicKey()), i128(5n * XLM)],
+      },
+      ruleIds: 0,
+      sourceAccount: funder.publicKey(),
+    })
+  ).proposal;
+const proposal = await draft();
 
 await step("the decode states the payment before anything is signed", async () => {
   const text = describeProposal(proposal)
@@ -108,8 +112,10 @@ await refusal(
 await refusal(
   "the wallet approval alone does not reach the threshold",
   async () => {
-    const delegated = await signDelegatedWithWallet(proposal, walletKey.publicKey(), wallet);
-    return prepareExecution(server, proposal, [delegated], { payer: funder.publicKey() });
+    // A new proposal: the first one has run, and its used nonce would refuse it for that.
+    const fresh = await draft();
+    const delegated = await signDelegatedWithWallet(fresh, walletKey.publicKey(), wallet);
+    return prepareExecution(server, fresh, [delegated], { payer: funder.publicKey() });
   },
   THRESHOLD_REFUSED,
 );

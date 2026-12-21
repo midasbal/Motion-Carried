@@ -69,6 +69,24 @@ const capMessage = (e: { scope: "pool" | "registrant" | "open"; limit: number })
       ? `This pool keeps at most ${e.limit} books whose creation was not shown, and they are taken. Name the transaction that created the treasury (--creation-tx) to use a place kept for those, or try again later.`
       : `One address may have at most ${e.limit} books in use at once on this pool.`;
 
+/** A registration that says its treasury's books start within this many ledgers is of a new one. */
+const JUST_MADE_LEDGERS = 120;
+
+/** Read, and while the answer says "not there" read again after each pause; the last answer counts. */
+async function untilShown<T>(
+  once: () => Promise<T>,
+  missing: (answer: T) => boolean,
+  pausesMs: readonly number[],
+): Promise<T> {
+  let answer = await once();
+  for (const ms of pausesMs) {
+    if (!missing(answer)) break;
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    answer = await once();
+  }
+  return answer;
+}
+
 /** A keyed hash of the address a request came from, to count books per address without keeping addresses. */
 const registrantOf = (ctx: PoolContext, ip: string): string =>
   toHex(sha256(utf8(`${ctx.registrantSalt}|${ip}`))).slice(0, 24);
@@ -127,16 +145,28 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
       return fail("too_large", capMessage({ scope: "registrant", limit: caps.perRegistrant }));
     }
   }
+  const latest = t.kind === "smart" ? await chainCall(() => ctx.chain.ledger()) : 0;
+  // A treasury made moments ago is registered by its creator at once, and the node asked here may
+  // not hold it yet: what it does not show is read again before it is refused. Reads only.
+  const justMade =
+    t.kind === "smart" &&
+    draft.creationTx !== undefined &&
+    fromRaw !== undefined &&
+    latest - fromRaw <= JUST_MADE_LEDGERS;
+  const read = <T>(once: () => Promise<T>, missing: (answer: T) => boolean): Promise<T> =>
+    untilShown(once, missing, justMade ? ctx.newTreasuryPausesMs : []);
   let creation: number | undefined;
   if (draft.creationTx !== undefined) {
     const check = await chainCall(() =>
-      verifyCreation(books.env, t.kind, t.address, draft.creationTx as string),
+      read(
+        () => verifyCreation(books.env, t.kind, t.address, draft.creationTx as string),
+        (c) => !c.ok && c.notShown === true,
+      ),
     );
     if (!check.ok) return fail("invalid_proposal", check.message);
     creation = check.ledger;
   }
   const oldest = t.kind === "smart" ? await chainCall(() => ctx.chain.oldestLedger()) : 0;
-  const latest = t.kind === "smart" ? await chainCall(() => ctx.chain.ledger()) : 0;
   if (t.kind === "smart" && fromRaw !== undefined && fromRaw > latest) {
     return fail("bad_request", `Ledger ${fromRaw} has not closed yet (the latest is ${latest}).`);
   }
@@ -145,7 +175,12 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
     t.kind === "classic" ? 0 : (creation ?? Math.max(oldest, Math.min(fromRaw ?? latest, latest)));
 
   if (!known) {
-    const verdict = await chainCall(() => books.inspect(t.address, t.kind));
+    const verdict = await chainCall(() =>
+      read(
+        () => books.inspect(t.address, t.kind),
+        (v) => !v.ok,
+      ),
+    );
     if (!verdict.ok) return fail("invalid_proposal", verdict.message);
     try {
       await ctx.store.registerBook(

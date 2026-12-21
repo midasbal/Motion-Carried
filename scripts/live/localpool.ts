@@ -26,6 +26,8 @@ export interface StartOptions {
   readonly database?: { readonly url: string; readonly connections: number };
   /** More settings for the pool process (POOL_ALLOWED_ORIGINS for a web app on a known address). */
   readonly env?: NodeJS.ProcessEnv;
+  /** Pass on none of the pool settings of this process's environment, only what is set here. */
+  readonly bare?: boolean;
 }
 
 export function startPool(dir: string, opts: StartOptions = {}): Promise<StartedPool> {
@@ -38,6 +40,11 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
       POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
       ...opts.env,
     };
+    if (opts.bare) {
+      const mine = new Set(["POOL_DB", "POOL_PORT", "POOL_ALLOW_LOOPBACK_WEBHOOKS"]);
+      for (const k of Object.keys(env))
+        if (/^(POOL_|RAILWAY_)|^PORT$/.test(k) && !mine.has(k) && !opts.env?.[k]) delete env[k];
+    }
     delete env.DATABASE_URL;
     if (opts.database) {
       env.DATABASE_URL = opts.database.url;

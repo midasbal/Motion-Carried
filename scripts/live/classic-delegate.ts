@@ -21,7 +21,7 @@ import {
   verifyApproval,
 } from "@motion-carried/core";
 import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { roundTrip, THRESHOLD_REFUSED } from "./checks.js";
+import { CLASSIC_WEIGHT_REFUSED, roundTrip } from "./checks.js";
 import { submitClassic } from "./submit.js";
 import {
   explorer,
@@ -163,7 +163,12 @@ await step(
     const one = await verifyApproval(p, oneKey, opts);
     const two = await verifyApproval(p, twoKeys, opts);
     const bare = await verifyApproval(p, oneKey);
-    if (one.valid || !two.valid || !bare.valid) {
+    if (
+      one.valid ||
+      !/weight of 1, below the medium threshold of 2\b/.test(one.reason ?? "") ||
+      !two.valid ||
+      !bare.valid
+    ) {
       throw new Error(
         `unexpected: one ${JSON.stringify(one)}, two ${JSON.stringify(two)}, without record ${JSON.stringify(bare)}`,
       );
@@ -178,7 +183,7 @@ await step(
 await refusal(
   "the payout with ONE classic key plus one Ed25519 signer is refused by the enforcing simulation",
   () => prepareExecution(server, p, [oneKey, edA], { payer: funder.publicKey() }),
-  THRESHOLD_REFUSED,
+  CLASSIC_WEIGHT_REFUSED,
 );
 
 await step(
@@ -235,11 +240,14 @@ if (probeAccount) {
       prepareExecution(server, q, [await sign([probeMembers[0] as Keypair])], {
         payer: funder.publicKey(),
       }),
-    THRESHOLD_REFUSED,
+    CLASSIC_WEIGHT_REFUSED,
   );
   await step(
     "two keys (weight 2) are accepted, so the HIGH threshold (3) is not what applies: MEDIUM (2) does",
     async () => {
+      const t = (await loadClassicAccount(horizon, probeClassic)).thresholds;
+      if (t.low !== 1 || t.medium !== 2 || t.high !== 3)
+        throw new Error(`the account's thresholds are ${JSON.stringify(t)}, not 1, 2, 3`);
       const ready = await prepareExecution(
         server,
         q,

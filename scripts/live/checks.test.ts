@@ -39,6 +39,11 @@ test("the product's own text is a refusal; another product error is 'other'", ()
   assert.equal(other.kind, "other");
   const detail = Object.assign(new Error("It was refused."), { detail: "Error(Contract, #3202)" });
   assert.equal(judgeRefusal(detail, THRESHOLD_REFUSED).kind, "refused");
+  // The network's catch-all names no cause, so it proves nothing about a threshold.
+  const bare = new Error(
+    "Authorization failed. A required signature or delegated entry is missing.",
+  );
+  assert.equal(judgeRefusal(bare, THRESHOLD_REFUSED).kind, "other");
 });
 
 test("the transient pattern names tokens; a bare status number or the word failed does not match", () => {

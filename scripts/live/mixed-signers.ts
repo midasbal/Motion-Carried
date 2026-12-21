@@ -1,6 +1,7 @@
 import {
   type Approval,
   address,
+  addressCredentials,
   type approvalSigner,
   bytes,
   TESTNET_CONTRACTS as C,
@@ -27,6 +28,7 @@ import {
   authorizeEntry,
   Keypair,
   Operation,
+  type Transaction,
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
@@ -89,6 +91,22 @@ const draft = async () =>
     })
   ).proposal;
 
+/** The kind of each signer in the signature map of a built transaction, in the order it is sent. */
+function signerKinds(tx: Transaction): string[] {
+  const op = tx.operations[0];
+  const entry = op?.type === "invokeHostFunction" ? op.auth?.[0] : undefined;
+  const payload = entry ? addressCredentials(entry)?.signature : undefined;
+  if (payload?.type !== "scvMap") throw new Error("the transaction carries no signature map");
+  const signers = payload.map?.find(
+    (e) => e.key.type === "scvSymbol" && String(e.key.value) === "signers",
+  )?.val;
+  if (signers?.type !== "scvMap") throw new Error("the signature map names no signers");
+  return (signers.map ?? []).map((e) => {
+    const tag = e.key.type === "scvVec" ? e.key.vec?.[0] : undefined;
+    return tag?.type === "scvSymbol" ? String(tag.value) : "?";
+  });
+}
+
 const first = await draft();
 await step("mixed rule: the account's own digest equals the local one", async () => {
   const v = verifySmartProposal(first);
@@ -98,7 +116,8 @@ await step("mixed rule: the account's own digest equals the local one", async ()
     signaturePayload: v.payload,
     sourceAccount: funder.publicKey(),
   });
-  if (!c.matches) throw new Error("digest mismatch");
+  if (c.onChain !== first.digest)
+    throw new Error(`digest mismatch: proposal ${first.digest}, account ${c.onChain}`);
   return "digests equal";
 });
 
@@ -110,9 +129,12 @@ await step(
       await signDelegated(first, delegates[1] as Keypair),
     ];
     const ready = await prepareExecution(server, first, approvals, { payer: funder.publicKey() });
+    // The approvals were given External first; what is sent must be in host order.
+    const order = signerKinds(ready.transaction).join(", ");
+    if (order !== "Delegated, External") throw new Error(`the signature map is in order ${order}`);
     const out = await submitExecution(server, ready, funder);
     if (out.status !== "SUCCESS") throw new Error(`transaction ${out.hash} failed`);
-    return `${explorer(out.hash)} ledger ${out.ledger}`;
+    return `${order}; ${explorer(out.hash)} ledger ${out.ledger}`;
   },
 );
 

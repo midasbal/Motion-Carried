@@ -1,6 +1,7 @@
 import {
   type ApprovalData,
   addApprovalSession,
+  addressCredentials,
   applyRevalidation,
   beginChunk,
   TESTNET_CONTRACTS as C,
@@ -12,10 +13,13 @@ import {
   executeSmartProposal,
   inspectProposal,
   nextChunk,
+  nonceConsumed,
   openProposal,
   type PayoutLine,
   type Proposal,
+  parseAccountEntry,
   policiesMap,
+  readHeadroom,
   readSmartState,
   revalidateProposal,
   type SmartCall,
@@ -26,6 +30,7 @@ import {
   signerId,
   signerScVal,
   TESTNET_POLICIES,
+  TransitionRefused,
   thresholdParams,
   transferCall,
   u32,
@@ -41,6 +46,7 @@ import {
   finish,
   funded,
   network,
+  onChain,
   refusal,
   sendNative,
   server,
@@ -71,6 +77,19 @@ const run = { server, network, directory: TESTNET_POLICIES, payer: funder, units
 
 const live = (account: string) =>
   readSmartState(server, network, account, source, TESTNET_POLICIES, { units });
+
+/** What the payee holds, in stroops, read from the chain. */
+const payeeHolds = async (): Promise<bigint> =>
+  BigInt((await server.getAccountEntry(payee.publicKey())).balance.toString());
+/** What anything sent would move: the paying key's sequence number and what the payee holds. */
+const chainMarks = async (): Promise<string> =>
+  `paying key at ${(await server.getAccount(source)).sequenceNumber()}, payee holds ${await payeeHolds()}`;
+
+/** True when rule 0 of the treasury names this key, as the chain reads now. */
+async function inRuleZero(account: string, k: Keypair): Promise<boolean> {
+  const rule0 = (await live(account)).rules.find((r) => r.id === 0);
+  return rule0?.signers.some((s) => signerId(s) === idOf(k)) === true;
+}
 
 async function approve(p: Proposal, k: Keypair): Promise<Proposal> {
   const state = await live(p.treasury);
@@ -156,6 +175,8 @@ await step("create one proposal with two payout chunks and open it", async () =>
   });
   verifyProposal(p);
   p = openProposal(p, now());
+  if (p.chunks.length !== 2 || p.status !== "collecting")
+    throw new Error(`${p.chunks.length} chunks, status ${p.status}`);
   return `id ${p.id.slice(0, 16)} status ${p.status}, ${p.chunks.length} chunks, digests ${p.chunks.map((x) => (x.signable as SmartProposal).digest.slice(0, 8)).join(" and ")}`;
 });
 
@@ -165,9 +186,11 @@ await step(
     p = await approve(p, c);
     const { p: next, rv } = await refresh(p);
     p = next;
-    if (p.approvals.length !== 2)
-      throw new Error(`expected 2 approval records, found ${p.approvals.length}`);
-    if (rv.ready) throw new Error("one approval should not be enough");
+    const records = p.approvals.map((r) => `${r.signer} ${r.chunk}`).sort();
+    if (records.join() !== [`${idOf(c)} 0`, `${idOf(c)} 1`].join())
+      throw new Error(`expected one approval of C for each chunk, found ${records.join()}`);
+    const short = rv.chunks.every((x) => x.rules[0]?.counted === 1 && x.rules[0]?.required === 2);
+    if (rv.ready || !short) throw new Error("one approval should not be enough");
     return `status ${p.status}; rule 0 has ${rv.chunks[0]?.rules[0]?.counted} of ${rv.chunks[0]?.rules[0]?.required}`;
   },
 );
@@ -192,6 +215,7 @@ await step(
       },
     );
     removedTx = g.chunks[0]?.txHash ?? "";
+    if (await inRuleZero(account, c)) throw new Error("rule 0 still names signer C");
     return `${text} ${explorer(removedTx)}`;
   },
 );
@@ -234,7 +258,11 @@ await step(
     }
     if (!rv.findings.some((f) => f.code === "approval-revived"))
       throw new Error("the proposal does not state the revival");
-    const view = inspectProposal(p, await live(account));
+    const state = await live(account);
+    const rule0 = state.rules.find((r) => r.id === 0);
+    if (!rule0?.signers.some((x) => signerId(x) === idOf(c)))
+      throw new Error("rule 0 does not name signer C again");
+    const view = inspectProposal(p, state);
     if (!view.signers.some((x) => x.revived)) throw new Error("the view does not show the revival");
     return `${standings[0]?.message} ${explorer(g.chunks[0]?.txHash ?? "")}`;
   },
@@ -245,10 +273,16 @@ await step("A approves too; with the revived approval of C the proposal is ready
   const { p: next, rv } = await refresh(p);
   p = next;
   if (!rv.ready || p.status !== "ready") throw new Error(`not ready: ${p.status}`);
+  for (const chunk of rv.chunks) {
+    const by = chunk.usable.map((i) => p.approvals[i]?.signer).sort();
+    if (by.join() !== [idOf(a), idOf(c)].sort().join())
+      throw new Error(`the approvals that count are by ${by.join()}, not by A and C`);
+  }
   return `status ${p.status}; counted ${rv.chunks.map((x) => x.rules[0]?.counted).join(" and ")} of ${rv.chunks[0]?.rules[0]?.required}`;
 });
 
 await step("chunk 1 runs and is recorded; the proposal is executing", async () => {
+  const before = await payeeHolds();
   p = await executeNextSmartChunk(p, run);
   if (
     p.chunks[0]?.state !== "executed" ||
@@ -257,6 +291,9 @@ await step("chunk 1 runs and is recorded; the proposal is executing", async () =
   ) {
     throw new Error(`unexpected state ${p.status} ${p.chunks.map((x) => x.state).join(",")}`);
   }
+  if (!(await onChain(p.chunks[0]?.txHash ?? ""))) throw new Error("chunk 1 is not on the chain");
+  const paid = (await payeeHolds()) - before;
+  if (paid !== 1n * XLM) throw new Error(`the payee received ${paid} stroops, not 1 XLM`);
   return `status ${p.status}, chunk 1 ${explorer(p.chunks[0]?.txHash ?? "")}`;
 });
 
@@ -281,9 +318,12 @@ await step(
     try {
       beginChunk(p, 0, { txHash: "00", at: now(), validUntil: now() });
     } catch (e) {
-      refused = (e as Error).message;
+      if (!(e instanceof TransitionRefused)) throw e;
+      refused = e.message;
     }
-    if (!refused) throw new Error("an executed chunk could be begun again");
+    if (!/^Chunk 1 is executed and cannot become submitted/.test(refused))
+      throw new Error(`an executed chunk was not refused as executed: ${refused}`);
+    const marks = await chainMarks();
     let blocked = "";
     try {
       await executeNextSmartChunk(p, run);
@@ -291,7 +331,10 @@ await step(
       if (!(e instanceof ChunkNotRunnable)) throw e;
       blocked = e.message;
     }
-    if (!blocked) throw new Error("chunk 2 ran without enough approvals");
+    if (!/has 1 of 2 approvals that count/.test(blocked))
+      throw new Error(`chunk 2 was not held for want of approvals: ${blocked || "it ran"}`);
+    const moved = await chainMarks();
+    if (moved !== marks) throw new Error(`something was sent: ${marks}, then ${moved}`);
     return `status ${p.status}; chunk 1 stays executed (${refused}); chunk 2 refused: ${blocked}`;
   },
 );
@@ -314,9 +357,14 @@ await step(
     if (!rv.findings.some((f) => f.code === "approval-revived"))
       throw new Error("A's revival is not stated");
     const before = p.chunks[0]?.txHash;
+    const held = await payeeHolds();
     p = await executeSmartProposal(p, run);
     if (p.status !== "executed") throw new Error(`status is ${p.status}`);
     if (p.chunks[0]?.txHash !== before) throw new Error("chunk 1 was run again");
+    if (!(await onChain(p.chunks[1]?.txHash ?? ""))) throw new Error("chunk 2 is not on the chain");
+    const paid = (await payeeHolds()) - held;
+    if (paid !== 2n * XLM)
+      throw new Error(`the run paid ${paid} stroops, not chunk 2's 2 XLM only`);
     verifyProposal(p);
     return `status ${p.status}; chunk 2 ${explorer(p.chunks[1]?.txHash ?? "")}; history ${p.history.map((h) => h.to).join(" > ")}`;
   },
@@ -372,7 +420,9 @@ await step(
     if (q.status !== "executed" || q.chunks[0]?.txHash !== before)
       throw new Error(`the run ended ${q.status}`);
     verifyProposal(q);
+    if (!(await onChain(q.chunks[1]?.txHash ?? ""))) throw new Error("chunk 2 is not on the chain");
     const mine = q.approvals.filter((r) => r.signer === idOf(c)).map((r) => r.chunk + 1);
+    if (mine.join() !== "2") throw new Error(`C's approvals are for chunk ${mine.join()}`);
     return `C approved chunk ${mine.join(", ")} after chunk 1 ran; chunk 2 ${explorer(q.chunks[1]?.txHash ?? "")}`;
   },
 );
@@ -442,7 +492,15 @@ await step("creation accepts 80 XLM in two chunks and records the headroom it sa
   big = openProposal(await payout(2, 40n, "80 XLM"), now());
   big = await approveWith(big, [keys[0] as Keypair, keys[1] as Keypair]);
   const h = big.headroom?.[0];
-  if (!h || h.total !== (80n * XLM).toString() || big.status !== "ready")
+  const whole = (100n * XLM).toString();
+  if (
+    !h ||
+    h.total !== (80n * XLM).toString() ||
+    h.limit !== whole ||
+    h.remaining !== whole ||
+    big.chunks.length !== 2 ||
+    big.status !== "ready"
+  )
     throw new Error(`unexpected ${JSON.stringify(h)} ${big.status}`);
   return `status ${big.status}, limit ${BigInt(h.limit) / XLM} XLM, free ${BigInt(h.remaining) / XLM} XLM, proposal total ${BigInt(h.total) / XLM} XLM`;
 });
@@ -451,11 +509,20 @@ await step("another 40 XLM payout runs first and uses up headroom", async () => 
   small = await approveWith(small, [keys[0] as Keypair, keys[1] as Keypair]);
   small = await executeSmartProposal(small, run);
   if (small.status !== "executed") throw new Error(`status ${small.status}`);
-  return explorer(small.chunks[0]?.txHash ?? "");
+  const room = await readHeadroom(server, network, {
+    policy: C.spendingLimitPolicy,
+    account: limited,
+    ruleId: payoutRule,
+    source,
+  });
+  if (room.spent !== 40n * XLM || room.remaining !== 60n * XLM)
+    throw new Error(`the policy view has ${room.spent} spent and ${room.remaining} left`);
+  return `${explorer(small.chunks[0]?.txHash ?? "")}; ${room.remaining / XLM} of 100 XLM left`;
 });
 await step(
   "before execution the 80 XLM proposal is checked again and held, nothing is sent",
   async () => {
+    const marks = await chainMarks();
     let held = "";
     try {
       await executeNextSmartChunk(big, run);
@@ -463,7 +530,19 @@ await step(
       if (!(e instanceof ChunkNotRunnable)) throw e;
       held = e.message;
     }
-    if (!held) throw new Error("the proposal ran although the limit no longer fits");
+    if (
+      !held.includes(`The chunks still to run spend 80 XLM under rule ${payoutRule}.`) ||
+      !held.includes("only 60 XLM of the 100 XLM limit is free right now")
+    )
+      throw new Error(`not held for the spending limit: ${held || "it ran"}`);
+    const moved = await chainMarks();
+    if (moved !== marks) throw new Error(`something was sent: ${marks}, then ${moved}`);
+    for (const chunk of big.chunks) {
+      const signable = chunk.signable as SmartProposal;
+      const nonce = addressCredentials(parseAccountEntry(signable))?.nonce.toString();
+      if (nonce === undefined || (await nonceConsumed(server, limited, nonce)))
+        throw new Error("the chain holds an authorization of the held proposal as used");
+    }
     if (!nextChunk(big) || big.chunks.some((x) => x.state !== "pending"))
       throw new Error("a chunk was touched");
     return held.slice(0, 220);
@@ -553,7 +632,8 @@ if (heldAccount) {
         if (!(e instanceof ChunkNotRunnable)) throw e;
         said = e.message;
       }
-      if (!/^Held:/.test(said)) throw new Error(`the run did not say it is held: ${said}`);
+      if (!new RegExp(`^Held: rule 0 "[^"]*" expired at ledger ${ends}\\.`).test(said))
+        throw new Error(`the run did not say it is held by the ended rule: ${said}`);
       const g = await govern(
         heldAccount,
         {
@@ -571,6 +651,8 @@ if (heldAccount) {
       if (!back.rv.ready) throw new Error("extending the rule did not lift the hold");
       h = await executeSmartProposal(h, run);
       if (h.status !== "executed") throw new Error(`the revived proposal ended ${h.status}`);
+      if (!(await onChain(h.chunks[0]?.txHash ?? "")))
+        throw new Error("the revived payout is not on the chain");
       return `held (${said.slice(0, 110)}); extended ${explorer(g.chunks[0]?.txHash ?? "")}; payout ${explorer(h.chunks[0]?.txHash ?? "")}`;
     },
   );

@@ -27,6 +27,7 @@ import {
   THIS_ACCOUNT,
   type TokenPayout,
   templateRules,
+  threeSignerNote,
 } from "./template.js";
 
 /** One day, one week, in ledgers. A ledger closes about every five seconds. */
@@ -342,6 +343,18 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
     if (s.classic) findings.push(...s.classic.findings);
   }
   findings.push(...people.findings);
+  if (n === 3) {
+    findings.push({
+      code: "three-signers",
+      severity: "warning",
+      message: threeSignerNote(
+        payoutThreshold,
+        governanceThreshold,
+        "Make one with `carried key new backup`, add `--signer backup` to this command and leave out the threshold flags.",
+        "`carried govern add-signer TREASURY --signer backup --key NAME`.",
+      ),
+    });
+  }
   if (decision.mode === "handover") {
     findings.push({
       code: "handover",

@@ -1,6 +1,7 @@
 import {
   type Approval,
   address,
+  addressCredentials,
   buildClassicProposal,
   TESTNET_CONTRACTS as C,
   checkClassicThreshold,
@@ -15,7 +16,9 @@ import {
   i128,
   loadClassicAccount,
   mergeClassicSignatures,
+  nonceConsumed,
   type PolicyInstall,
+  parseAccountEntry,
   prepareExecution,
   type SmartProposal,
   signClassic,
@@ -27,7 +30,7 @@ import {
   verifySmartProposal,
 } from "@motion-carried/core";
 import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { roundTrip, THRESHOLD_REFUSED } from "./checks.js";
+import { NONCE_USED_REFUSED, roundTrip, THRESHOLD_REFUSED } from "./checks.js";
 import { submitClassic } from "./submit.js";
 import {
   explorer,
@@ -117,8 +120,9 @@ async function smartScenario(
         signaturePayload: v.payload,
         sourceAccount: funder.publicKey(),
       });
-      if (!check.matches)
-        throw new Error(`digest mismatch: local ${check.local}, account ${check.onChain}`);
+      // Compared here: the digest the signers are asked to sign against the account's own answer.
+      if (check.onChain !== proposal.digest)
+        throw new Error(`digest mismatch: proposal ${proposal.digest}, account ${check.onChain}`);
       return `digest ${digestFingerprint(proposal.digest)} equals the account's own digest`;
     },
     { retry: "read-only" },
@@ -158,12 +162,16 @@ async function smartScenario(
   await refusal(
     claims.replay,
     async () => {
+      // The chain itself has to hold the authorization as used before the replay is tried.
+      const nonce = addressCredentials(parseAccountEntry(p))?.nonce.toString();
+      if (nonce === undefined || !(await nonceConsumed(server, account, nonce)))
+        throw new Error("the chain does not record the authorization of this proposal");
       const ready = await prepareExecution(server, p, [await sign(0), await sign(2)], {
         payer: funder.publicKey(),
       });
       return submitExecution(server, ready, funder);
     },
-    /already used|Existing|Authorization failed/i,
+    NONCE_USED_REFUSED,
   );
 }
 
@@ -235,7 +243,21 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
       verify,
     );
     const two = checkClassicThreshold(mergeClassicSignatures(p, sigs), info, verify);
-    if (one.met || !two.met)
+    // Each signature is verified here, and the weights and threshold are the chain's own.
+    const hash = TransactionBuilder.fromXDR(p.txXdr, network.passphrase).hash();
+    for (const [i, s] of [members[0], members[2]].entries()) {
+      const signature = Buffer.from(sigs[i]?.signature ?? "", "hex");
+      if (sigs[i]?.publicKey !== s?.publicKey() || !s?.verify(hash, signature))
+        throw new Error("a signature does not verify against the transaction hash");
+    }
+    const weight = (k: Keypair | undefined): number =>
+      info.signers.find((x) => x.key === k?.publicKey())?.weight ?? 0;
+    const single = weight(members[0]);
+    const both = single + weight(members[2]);
+    const needed = info.thresholds.medium;
+    if (single !== 1 || both !== 2 || needed !== 2)
+      throw new Error(`the chain has weights ${single} and ${both}, threshold ${needed}`);
+    if (one.met || !two.met || one.collected !== single || two.collected !== both)
       throw new Error(
         `threshold check wrong: one ${one.collected}/${one.required}, two ${two.collected}/${two.required}`,
       );
@@ -246,7 +268,7 @@ async function classicScenario(funder: Keypair, payee: Keypair): Promise<void> {
     async () => {
       await submitClassic(horizon, mergeClassicSignatures(p, [sigs[0] as (typeof sigs)[number]]));
     },
-    /tx_bad_auth/,
+    /tx_bad_auth\b/,
   );
   await step(claims.fee, async () => {
     const inner = mergeClassicSignatures(p, sigs);

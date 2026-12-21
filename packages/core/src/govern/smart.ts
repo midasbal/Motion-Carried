@@ -677,7 +677,7 @@ export function planSmartGovernance(
       f.code === "threshold-not-raised" && rule
         ? {
             ...f,
-            message: `${f.message} Add --threshold ${rule.id}=${rule.signers.length} to keep it strict.`,
+            message: `${f.message} One lost key no longer stops this rule; add --threshold ${rule.id}=${rule.signers.length} if every signer must still agree.`,
           }
         : f,
     );

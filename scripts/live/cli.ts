@@ -8,14 +8,24 @@ import {
   createHorizon,
   ed25519Signer,
   exportBundle,
+  isClassicChunk,
   loadClassicAccount,
+  PoolClient,
   readSmartState,
   setupSafeTreasury,
   signProposer,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  toHex,
 } from "@motion-carried/core";
-import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Asset,
+  Keypair,
+  Operation,
+  type Transaction,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
 import {
   carried,
   carriedOk,
@@ -86,19 +96,20 @@ await step(
       { stdin: [PASS] },
     );
     if (!made.publicKey) throw new Error("no public key");
-    const file = join(keys, "ann.key");
-    const mode = statSync(file).mode & 0o777;
     const dir = statSync(keys).mode & 0o777;
-    if (mode !== 0o600 || dir !== 0o700)
-      throw new Error(`modes ${mode.toString(8)} and ${dir.toString(8)}`);
-    const text = readFileSync(file, "utf8");
-    if (!/scrypt/.test(text) || !/aes-256-gcm/.test(text))
-      throw new Error("the file is not an encrypted key");
-    if (text.includes(signers.ann?.secret() as string))
-      throw new Error("the secret is in the file in the clear");
+    if (dir !== 0o700) throw new Error(`directory mode ${dir.toString(8)}`);
+    for (const name of [...Object.keys(signers), "outsider"]) {
+      const file = join(keys, `${name}.key`);
+      const mode = statSync(file).mode & 0o777;
+      if (mode !== 0o600) throw new Error(`${name}.key has mode ${mode.toString(8)}`);
+      const text = readFileSync(file, "utf8");
+      if (!/scrypt/.test(text) || !/aes-256-gcm/.test(text))
+        throw new Error(`${name}.key is not an encrypted key`);
+      if (/S[A-Z2-7]{55}/.test(text)) throw new Error(`${name}.key holds a secret in the clear`);
+    }
     const list = await carriedOk(["key", "list", "--keys-dir", keys]);
     if (list.keys.length !== 4) throw new Error("the list is wrong");
-    return `4 keys, file mode ${mode.toString(8)} in a directory of mode ${dir.toString(8)}, scrypt and AES-256-GCM`;
+    return `4 keys, each file mode 600 in a directory of mode ${dir.toString(8)}, scrypt and AES-256-GCM, no secret in the clear`;
   },
 );
 
@@ -107,7 +118,7 @@ await step(
   async () => {
     const seed = Keypair.random().secret();
     const a = await carried(["key", "show", "ann", "--keys-dir", keys, "--secret", seed]);
-    if (a.code !== 2 || !/on purpose/.test(a.stderr))
+    if (a.code !== 2 || !/--secret does not exist/.test(a.stderr))
       throw new Error(`--secret was not refused (exit ${a.code})`);
     const b = await carried([
       "propose",
@@ -193,6 +204,8 @@ await setup("a classic 2 of 3 treasury with the same three signers", async () =>
 // ------------------------------------------------------------------ smart payout
 
 let smartId = "";
+/** The transactions that ran the smart payout, for the claim that reads it back later. */
+let smartHashes: string[] = [];
 await step(
   "a smart payout goes from `carried propose` to the chain through four separate processes",
   async () => {
@@ -235,6 +248,7 @@ await step(
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
     await allOnChain(hashes);
+    smartHashes = hashes;
     return `proposal ${smartId.slice(0, 12)}, ${made.chunkCount} chunks, ${hashes.map(explorer).join(" ")}`;
   },
 );
@@ -244,13 +258,23 @@ await step(
   async () => {
     const r = await carriedOk(["verify", smartId, ...where]);
     if (!r.ok) throw new Error("verify did not pass");
-    const ind = r.independent as { available: boolean; checks: unknown[]; failed: number };
-    if (ind.failed !== 0) throw new Error("the independent implementation disagrees");
+    const ind = r.independent as { available: boolean; checks: { ok: boolean }[]; failed: number };
+    if (ind.failed !== 0 || ind.checks.some((c) => !c.ok))
+      throw new Error("the independent implementation disagrees");
+    const lines = (r.chunks as { lines: string[] }[]).flatMap((c) => c.lines).join(" ");
+    if (
+      r.id !== smartId ||
+      r.status !== "executed" ||
+      !lines.includes(payeeA.publicKey()) ||
+      !lines.includes(payeeB.publicKey())
+    )
+      throw new Error(`not the executed proposal: ${r.id} ${r.status} ${lines}`);
     // Without the Rust binary the claim's second half cannot be checked: say so, never PASS.
     if (!digestBuilt() || !ind.available)
       skipForTooling(
         "the independent Rust check is not built here (run npm run digest:build); the recomputation itself verified",
       );
+    if (ind.checks.length === 0) throw new Error("the independent check compared nothing");
     return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
   },
   { retry: "read-only" },
@@ -294,7 +318,11 @@ await step(
     const c = await carriedRefused(["approve", open.id as string, ...where, "--key-stdin"], {
       stdin: [signers.ann?.secret() as string],
     });
-    if (!/terminal/i.test(c.message)) throw new Error(c.message);
+    if (!/There is no terminal to confirm on/.test(c.message)) throw new Error(c.message);
+    const after = await carriedOk(["inspect", open.id as string, ...where]);
+    const sent = (after.chunks as { txHash?: string }[]).filter((x) => x.txHash);
+    if (after.approvers !== 0 || after.status === "executed" || sent.length > 0)
+      throw new Error(`after the refusals: ${after.approvers} approvals, ${after.status}`);
     return "--yes refused for execute; a wrong --expect refused; with no terminal and no flag nothing is signed";
   },
 );
@@ -415,7 +443,31 @@ await step(
     );
     if (rev.revokes !== id || typeof rev.id !== "string" || rev.id === id)
       throw new Error(`the revocation is not a proposal of its own: ${JSON.stringify(rev)}`);
-    return `revocation ${rev.id.slice(0, 12)} of proposal ${id.slice(0, 12)} posted, status ${rev.status}`;
+    // Both as the pool holds them, against the account's sequence number as the chain has it.
+    const client = new PoolClient({ baseUrl: pool.url, chain: false });
+    const only = async (proposal: string) => {
+      const chunk = (await client.fetch(proposal)).proposal.chunks[0]?.signable;
+      if (!chunk || !isClassicChunk(chunk)) throw new Error("not a classic transaction");
+      return chunk;
+    };
+    const original = await only(id);
+    const revocation = await only(rev.id);
+    const next = BigInt((await createHorizon(network).loadAccount(classic)).sequenceNumber()) + 1n;
+    const tx = TransactionBuilder.fromXDR(revocation.txXdr, network.passphrase) as Transaction;
+    const op = tx.operations[0];
+    if (BigInt(original.sequence) !== next || BigInt(tx.sequence) !== next) {
+      throw new Error(
+        `the account's next number is ${next}, the proposal uses ${original.sequence}, the revocation ${tx.sequence}`,
+      );
+    }
+    if (
+      tx.source !== classic ||
+      tx.operations.length !== 1 ||
+      op?.type !== "bumpSequence" ||
+      op.bumpTo !== "0"
+    )
+      throw new Error(`the revocation does more than consume the number: ${op?.type}`);
+    return `revocation ${rev.id.slice(0, 12)} of proposal ${id.slice(0, 12)} posted, status ${rev.status}; both use sequence number ${next}, the account's next`;
   },
 );
 
@@ -457,6 +509,8 @@ await step(
     const hookId = (added.webhook?.id ?? added.id) as string;
     if (!hookId) throw new Error("no webhook id");
     const list = await carried(["webhook", "list", smart, ...where]);
+    if (list.code !== 0 || !list.stdout.includes(hookId))
+      throw new Error(`the list does not show the webhook (exit ${list.code}): ${list.stderr}`);
     if (list.stdout.includes(hookUrl) || list.stdout.includes(new URL(hookUrl).pathname))
       throw new Error("the list shows the URL");
     const before = received.length;
@@ -482,7 +536,10 @@ await step(
     for (let i = 0; i < 20 && received.length === before; i++)
       await new Promise((r) => setTimeout(r, 500));
     if (received.length === before) throw new Error("nothing was delivered");
-    const body = received.at(-1)?.body ?? "";
+    const delivery = received.at(-1);
+    if (delivery?.path !== new URL(hookUrl).pathname)
+      throw new Error("the delivery went to another path than the one in the file");
+    const body = delivery.body;
     if (/triggers a delivery/.test(body)) throw new Error("the delivery names the label");
     const rm = as("cai");
     await carriedOk(["webhook", "remove", smart, hookId, ...where, ...rm.args, "--yes"], {
@@ -507,6 +564,8 @@ await step(
       "proposal.executed",
     ])
       if (!r.stdout.includes(need)) throw new Error(`no ${need} in the output`);
+    if (!r.stdout.includes(`Proposal ${smartId.slice(0, 8)}`))
+      throw new Error("the events do not name this run's smart payout");
     return `${r.stdout.trim().split("\n").length} events printed`;
   },
 );
@@ -550,6 +609,8 @@ await step(
     const wrong = await carriedTyped(base, asked("WRONG123"));
     if (wrong.code === 0) throw new Error("a wrong ending was accepted");
     if (!wrong.screen.includes(payee)) throw new Error("the whole payee address was not on screen");
+    if (!/Type its last 8 characters/.test(wrong.screen))
+      throw new Error(`the ending was never asked for:\n${wrong.screen.slice(-600)}`);
     if (await approvers()) throw new Error("an approval was posted after a wrong ending");
     const right = await carriedTyped(base, asked(typedTail(payee)));
     if (right.code !== 0)
@@ -645,13 +706,15 @@ await step(
     const refused = await carried(["propose", "classic", "--offline"]);
     if (
       refused.code !== 2 ||
-      !/propose needs the network, and --offline forbids that/.test(refused.stderr)
+      !/propose needs the network, and --offline forbids that/.test(refused.stderr) ||
+      refused.stderr.trim().split("\n").length !== 1
     )
       throw new Error(
         `propose --offline was not refused (exit ${refused.code}): ${refused.stderr}`,
       );
     const group = await carried(["key"]);
-    if (group.code !== 2 || !/key new/.test(group.stderr) || !/key remove/.test(group.stderr))
+    const commands = ["key new", "key import", "key list", "key show", "key remove"];
+    if (group.code !== 2 || !commands.every((c) => group.stderr.includes(c)))
       throw new Error(`a group name alone did not list its commands (exit ${group.code})`);
     return "treasury list --offline: exit 0; propose --offline: exit 2 with one sentence; `carried key`: the five key commands";
   },
@@ -690,6 +753,10 @@ await step(
       query.get("xdr") as string,
       query.get("network_passphrase") as string,
     );
+    const held = (await new PoolClient({ baseUrl: pool.url, chain: false }).fetch(id)).proposal;
+    const proposed = held.chunks[0]?.signable;
+    if (!proposed || !isClassicChunk(proposed) || toHex(signed.hash()) !== proposed.txHash)
+      throw new Error("the link carries another transaction than the proposed one");
     signed.sign(signers.ben as Keypair);
     const state = async () => {
       const a = await createHorizon(network).loadAccount(treasury);
@@ -759,7 +826,9 @@ await step(
 await step(
   "`carried execute` on a proposal that has run says nothing is left and opens no key; `carried inspect` says it ran and which approvals its transaction carried",
   async () => {
-    const run = await carried(["execute", smartId, ...where]);
+    // A key that does not exist is named: a command that opened keys would fail on it.
+    const noKey = ["--key", "no-such-key", "--keys-dir", keys];
+    const run = await carried(["execute", smartId, ...where, ...noKey]);
     if (run.code !== 0 || !/nothing left to run/.test(run.stdout))
       throw new Error(`exit ${run.code}: ${run.stdout}${run.stderr}`);
     const next = await carried(["execute", smartId, "--next", ...where]);
@@ -768,9 +837,16 @@ await step(
     const text = shown.stdout;
     if (shown.code !== 0 || !/Executed in transaction [0-9a-f]{64}/.test(text))
       throw new Error(`it is not said to have run: ${shown.stderr || text}`);
+    const unnamed = smartHashes.filter((h) => !text.includes(`Executed in transaction ${h}`));
+    if (smartHashes.length === 0 || unnamed.length > 0)
+      throw new Error(`not the transactions that ran it: ${unnamed.join(", ")}`);
     const carriedLines = text.match(/chunk\(s\), in the transactions? that ran/g) ?? [];
     if (carriedLines.length !== 2)
       throw new Error(`${carriedLines.length} of 2 approvals are said to be in the transaction`);
+    for (const k of [signers.ben, signers.cai] as Keypair[]) {
+      const line = new RegExp(`${k.publicKey()}[^\n]*in the transactions? that ran`);
+      if (!line.test(text)) throw new Error(`no approval of ${k.publicKey()} in the transaction`);
+    }
     const stale = /counts:|Checked against the chain now|Expires at|is free now/.exec(text)?.[0];
     if (stale) throw new Error(`the screen still says "${stale}"`);
     return `exit 0 and 1 (--next) without a key; 2 of 2 approvals found in the transaction`;

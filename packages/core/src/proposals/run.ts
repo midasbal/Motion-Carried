@@ -25,6 +25,7 @@ import { describeResultCodes, type ResultCodes } from "../classic/result.js";
 import { transactionCategory } from "../classic/threshold.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { type ChunkConfirmation, confirmChunk } from "../pool/confirm.js";
+import { noteClassicLanded } from "../read-after-write.js";
 import { NetworkBusy, type SendPacing, SubmissionRefused, submitRetrying } from "../send.js";
 import { asTxSigner, signWith, type TxSigner } from "../signer.js";
 import {
@@ -562,6 +563,7 @@ export async function sendClassicChunk(
       chunkHash,
       pacing,
     ).catch((): ChunkConfirmation => ({ state: "pending" }));
+    if (found.state === "executed") noteClassicLanded(run.horizon, toSend, found.ledger);
     const settled = settleFromConfirmation(p, chunk.index, chunkHash, found, clock());
     if (settled) {
       await publish(settled.proposal);

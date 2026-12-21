@@ -164,6 +164,7 @@ await step(
     const problems = [
       bob.code === 5 ? "" : `exit ${bob.code}`,
       bob.notChecked.length === 0 ? "" : `not checked: ${bob.notChecked.join("; ")}`,
+      waiting?.text.startsWith(`${first.slice(0, 12)} `) ? "" : "not the waiting payout",
       waiting?.yours === true ? "" : "not marked for bob",
       waiting?.text.includes("1 of 2 approvals") ? "" : "no count",
       ["bob", "carol"].every((n) => waiting?.text.includes(addresses[n] as string))
@@ -244,6 +245,9 @@ await step(
     );
     if (run.code !== 1 || run.json.outcome !== "timeout") {
       throw new Error(`exit ${run.code}: ${text(run).slice(-400)}`);
+    }
+    if (!/chunk 1 has 1 of 2 approvals/.test(String(run.json.why))) {
+      throw new Error(`it did not say why: ${run.json.why}`);
     }
     if ((await nativeBalance(payee.publicKey())) !== before) throw new Error("money moved");
     const left = await attentionFor("carol");

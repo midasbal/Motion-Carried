@@ -66,6 +66,7 @@ export * from "./plan-token.js";
 export * from "./pool/index.js";
 export * from "./pool/read-token-store.js";
 export * from "./proposals/index.js";
+export { BEHIND_PAUSES_MS, NodeBehind, type ReadPacing } from "./read-after-write.js";
 export { type Recognised, recognise } from "./recognise.js";
 export { ReadRefused } from "./refused.js";
 export {

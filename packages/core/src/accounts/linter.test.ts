@@ -156,7 +156,7 @@ test("a threshold that is not a whole number from 1 refuses before anything is d
 });
 
 test("templates: defaults, shape and refusals", () => {
-  assert.deepEqual(defaultThresholds(4), { payout: 3, governance: 4 });
+  assert.deepEqual(defaultThresholds(4), { payout: 2, governance: 3 });
   assert.deepEqual(defaultThresholds(1), { payout: 1, governance: 1 });
   const params = {
     signers: team,
@@ -242,15 +242,21 @@ test("the rules on chain are compared with the template", () => {
   assert.match(diffRules(found.slice(1), specs, TESTNET_POLICIES).join(), /was not found/);
 });
 
-test("governance that needs every signer is noted, and 4 signers get 3 and 4 by default", () => {
+test("governance that needs every signer is noted, and 4 signers get 2 and 3 by default", () => {
   const everyone = rule(1, "governance", { kind: "call", contract: ACCOUNT }, [threshold(4)]);
   const f = lintRules([everyone, payout], ctx);
   assert.ok(codes(f, "info").includes("governance-needs-everyone"));
   const everyoneText = f.find((x) => x.code === "governance-needs-everyone")?.message ?? "";
   assert.match(everyoneText, /one key is lost, no signer can be replaced and no rule can change/);
   assert.match(everyoneText, /payouts continue/);
-  assert.deepEqual(defaultThresholds(4), { payout: 3, governance: 4 });
+  assert.deepEqual(defaultThresholds(4), { payout: 2, governance: 3 });
   assert.deepEqual(defaultThresholds(5), { payout: 3, governance: 4 });
+  assert.deepEqual(defaultThresholds(6), { payout: 3, governance: 4 });
+  // From four signers on: changes need more than payments, payments need two, one key can be lost.
+  for (let n = 4; n <= 15; n++) {
+    const { payout: p, governance: g } = defaultThresholds(n);
+    assert.ok(p >= 2 && g > p && g <= n - 1, `${n}: ${p} and ${g}`);
+  }
   assert.deepEqual(defaultThresholds(2), { payout: 2, governance: 2 });
   const two = lintRules(
     [

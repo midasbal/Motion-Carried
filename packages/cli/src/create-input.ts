@@ -65,7 +65,7 @@ export const CREATE_OPTIONS = {
   "payout-threshold": {
     type: "number",
     value: "N",
-    help: "approvals that payouts need (default: a strict majority of the signers)",
+    help: "approvals that payouts need (default: half of four or more signers, rounded up; else a strict majority)",
   },
   token: {
     type: "string",
@@ -367,7 +367,7 @@ export function parsePeriod(text: string | undefined): number {
 
 /** The example every missing-input error ends with: a complete command a first-time user can adapt. */
 export const CREATE_EXAMPLE =
-  "carried treasury create smart --name grants --signer alice --signer bob --signer carol --limit 1000 --key deployer";
+  "carried treasury create smart --name grants --signer alice --signer bob --signer carol --signer backup --limit 1000 --key deployer";
 
 /** What is missing from the description, in plain words; empty when it is complete. */
 export function missingInputs(raw: RawCreate, keyStdin = false): string[] {

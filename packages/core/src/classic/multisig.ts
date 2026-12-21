@@ -4,6 +4,7 @@
 
 import type { Horizon } from "@stellar/stellar-sdk";
 import { Account, Operation, StrKey, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
+import { threeSignerNote } from "../accounts/template.js";
 import type { GovernFinding } from "../govern/types.js";
 import { classicPlanToken } from "../plan-token.js";
 import { loadClassicAccount } from "./account.js";
@@ -118,8 +119,9 @@ export const strictMajority = (total: number): number => Math.floor(total / 2) +
 /**
  * Plan the change. Refuses, with the reason, whatever would leave the account unable to sign a
  * payment or to change its own signers, whatever is out of range, and an account that is not a
- * plain single-key account or cannot pay the reserve. Defaults: medium and high are a strict
- * majority of the total weight; low is the medium threshold, because a low-threshold signer can
+ * plain single-key account or cannot pay the reserve. Defaults: with four or more signers of
+ * weight 1, medium is half of them rounded up and high is one more; otherwise both are a strict
+ * majority of the total weight. low is the medium threshold, because a low-threshold signer can
  * use up the account's next sequence number and so cancel any prepared transaction (give --low 1
  * on purpose to allow that).
  */
@@ -198,15 +200,30 @@ export function planClassicCreate(
     medium: "",
     high: "",
   };
-  const pick = (given: number | undefined): { value: number; basis: string } =>
-    given === undefined
-      ? {
-          value: strictMajority(total),
-          basis: `default: a strict majority of the total weight ${total}`,
-        }
-      : { value: given, basis: "as given" };
-  const medium = pick(input.medium);
-  const high = pick(input.high);
+  // Four or more equal signers can have changes need more than payments and still lose a key.
+  const equal = masterWeight <= 1 && input.signers.every((s) => s.weight === 1);
+  const spare = equal && total >= 4;
+  const medium =
+    input.medium !== undefined
+      ? { value: input.medium, basis: "as given" }
+      : spare
+        ? { value: Math.ceil(total / 2), basis: `default: half of ${total}, rounded up` }
+        : {
+            value: strictMajority(total),
+            basis: `default: a strict majority of the total weight ${total}`,
+          };
+  const high =
+    input.high !== undefined
+      ? { value: input.high, basis: "as given" }
+      : spare
+        ? {
+            value: Math.max(Math.ceil(total / 2) + 1, medium.value),
+            basis: "default: one more than the medium default, and never below medium",
+          }
+        : {
+            value: strictMajority(total),
+            basis: `default: a strict majority of the total weight ${total}`,
+          };
   const low =
     input.low === undefined
       ? {
@@ -302,6 +319,18 @@ export function planClassicCreate(
   }
 
   const findings = createFindings(xr.findings, categories, masterWeight, input.signers.length);
+  if (equal && total === 3) {
+    findings.push({
+      code: "three-signers",
+      severity: "warning",
+      message: threeSignerNote(
+        medium.value,
+        high.value,
+        "Add a fourth `--signer` to this command and leave out the threshold flags.",
+        "`carried govern classic ADDRESS --add-signer G...:1 --medium 2 --high 3 --key NAME`.",
+      ),
+    });
+  }
   const signers = [
     ...(masterWeight > 0
       ? [

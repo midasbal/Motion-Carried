@@ -66,20 +66,39 @@ export class TemplateRefused extends Error {
 }
 
 /**
- * The thresholds the product proposes for a team of N signers.
+ * The thresholds the product proposes for a team of N signers. From four signers on, both hold:
+ * changing the treasury needs more approvals than a payout, and one lost key stops neither.
  *
- * - Payouts: a strict majority, floor(N / 2) + 1.
- * - Governance (rules, signers, upgrades): one more than payouts, never more than N.
+ * - Payouts, N of 4 or more: half the team, rounded up.
+ * - Governance (rules, signers, upgrades): one more than payouts.
  *
- * N: payout / governance. 1: 1/1, 2: 2/2, 3: 2/3, 4: 3/4, 5: 3/4, 6: 4/5, 7: 4/5.
- * With one or two signers the two are equal and the linter warns: the same signers can bypass
- * the spending limit through the account's execute call, so the limit only advises. With three
- * or four, governance needs everyone, so one lost key freezes rule changes while payouts go on;
- * the linter states that trade-off as a note. Callers can set either threshold explicitly.
+ * N: payout / governance. 4: 2/3, 5: 3/4, 6: 3/4, 7: 4/5.
+ * With three signers no pair of thresholds has both properties: the default keeps governance
+ * stricter (2/3), so one lost key freezes rule changes while payouts go on. With one or two the
+ * two are equal (1/1, 2/2) and the spending limit only advises. Callers can set either threshold.
  */
 export function defaultThresholds(signerCount: number): { payout: number; governance: number } {
-  const payout = Math.floor(signerCount / 2) + 1;
+  const payout = signerCount >= 4 ? Math.ceil(signerCount / 2) : Math.floor(signerCount / 2) + 1;
   return { payout: Math.min(payout, signerCount), governance: Math.min(payout + 1, signerCount) };
+}
+
+/**
+ * What a team of three is told when its treasury is created: what the thresholds chosen give up,
+ * and how a fourth key, kept offline, gives up neither. `addNow` and `addLater` are the commands.
+ */
+export function threeSignerNote(
+  payout: number,
+  governance: number,
+  addNow: string,
+  addLater: string,
+): string {
+  const planned =
+    governance <= payout
+      ? `As planned it needs no more than a payment, so those who can pay can also change who signs and what the limits are.`
+      : governance >= 3
+        ? `As planned it needs all 3: if one key is lost, payments go on and nothing about the treasury can be changed again.`
+        : `As planned one key alone can pay.`;
+  return `With three signers, changing the treasury can need more approvals than a payment or can survive a lost key, not both. ${planned} A fourth signer, a backup key kept offline, gives both (payments need 2 of 4, changes need 3 of 4). ${addNow} For a treasury that already exists: ${addLater}`;
 }
 
 /** Stand-in for the account address while linting a template before the account exists. */

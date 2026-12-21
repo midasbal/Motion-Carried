@@ -13,8 +13,9 @@ import {
   readEntries,
   TESTNET_READ_SOURCE,
   u32,
+  waitForTransaction,
 } from "@motion-carried/core";
-import { Asset, Keypair, Networks } from "@stellar/stellar-sdk";
+import { Asset, Keypair, Networks, type rpc, TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   carried,
   carriedOk,
@@ -56,6 +57,18 @@ const as = keystoreAs(keys);
 const sequenceOf = async (account: string): Promise<string> =>
   (await loadClassicAccount(horizon, account)).sequence;
 const days = (n: number | undefined): string => (n === undefined ? "archived" : `${n.toFixed(1)}`);
+
+/** The ledger keys a successful extension named, read from the transaction on the chain. */
+async function extendedKeys(hash: string): Promise<string[]> {
+  const got = await waitForTransaction(server, hash);
+  if (got.status !== "SUCCESS") throw new Error(`transaction ${hash} is ${got.status}`);
+  const raw = got.raw as rpc.Api.GetSuccessfulTransactionResponse;
+  const tx = TransactionBuilder.fromXDR(raw.envelopeXdr.toXDR("base64"), network.passphrase);
+  const env = ("innerTransaction" in tx ? tx.innerTransaction : tx).toEnvelope();
+  if (env.type !== "envelopeTypeTx" || env.v1.tx.ext.type !== "sorobanData")
+    throw new Error(`transaction ${hash} has no footprint`);
+  return env.v1.tx.ext.sorobanData.resources.footprint.readOnly.map((k) => k.toXDR("base64"));
+}
 
 /** The locked token issuer the mainnet set examines (no one can sign for it); a constant here so this set does not import a script. */
 const MAINNET_CLASSIC_ACCOUNT = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH";
@@ -147,8 +160,15 @@ await step(
     const table = t.stdout.indexOf("Entries (");
     if (prices < 0 || table < 0 || prices > table)
       throw new Error("the prices do not come before the entries");
+    if (!/native asset contract \(XLM\)[^\n]*balance entry is in the list above/.test(t.stdout))
+      throw new Error("the output does not say the native asset was checked");
     fresh = await healthOf(treasury);
     const es = entriesOf(fresh);
+    const untimed = es.filter(
+      (e) => typeof e.daysLeft !== "number" || !((e.liveUntil ?? 0) > (fresh.ledger as number)),
+    );
+    if (untimed.length > 0)
+      throw new Error(`no time to live for ${untimed.map((e) => e.label).join(", ")}`);
     const has = (role: string, kind: string, who?: string): boolean =>
       es.some(
         (e) => e.role === role && e.kind === kind && (who === undefined || e.address === who),
@@ -227,6 +247,11 @@ await step(
       throw new Error("the treasury's balance entry was not extended");
     if (alone.some((e) => touched.has(e.keyXdr)))
       throw new Error("an entry that already had the horizon was touched");
+    const keys = (of: readonly string[]): string => [...new Set(of)].sort().join();
+    const onChain = keys((await Promise.all(txs.map(extendedKeys))).flat());
+    const wanted = keys(below.map((e) => e.keyXdr));
+    if (onChain !== wanted)
+      throw new Error("the transactions name other entries than the ones below the horizon");
     const shown = await healthOf(treasury, ["--days", String(horizonDays)]);
     return `the fresh treasury's own entries had ${ownLeast.toFixed(1)} to ${ownMost.toFixed(1)} days left, so the horizon was ${horizonDays}; ${below.length} entries below it extended in ${txs.length} transaction${txs.length === 1 ? "" : "s"} (${links(txs)}); the network charged ${ran.feeCharged} stroops (the plan said ${dry.total}); ${alone.length} shared entries left alone; health now: "${shown.verdict.line}"`;
   },
@@ -275,6 +300,8 @@ await step(
       throw new Error("it does not say there is no rent");
     if (!/^healthy: a classic account has no rent/.test(t.stdout))
       throw new Error(`verdict: ${t.stdout.split("\n")[0]}`);
+    if (!/Reserve \(one unit is/.test(t.stdout) || !/Subentries: \d+ in all/.test(t.stdout))
+      throw new Error("the reserve and subentries are not shown");
     const j = await healthOf(classic);
     if (j.kind !== "classic" || j.minimumBalance !== "10000000" || j.baseReserve !== "5000000")
       throw new Error(`reserve ${j.baseReserve}, minimum ${j.minimumBalance}`);
@@ -374,6 +401,13 @@ await step(
   "`carried restore` on a healthy treasury says nothing is archived and sends nothing: no key, and the payer's sequence is unchanged",
   async () => {
     const before = await sequenceOf(payerAddress);
+    const listed = await listDependencies(server, network, treasury);
+    const read = await readEntries(server, network, [...listed.dependencies]);
+    if (read.entries.some((e) => e.state === "archived"))
+      throw new Error("an entry of this treasury is archived");
+    const said = await carried(["restore", treasury]);
+    if (said.code !== 0 || !/Nothing is archived[^\n]*Nothing was sent\./.test(said.stdout))
+      throw new Error(`exit ${said.code}: ${text(said).slice(-300)}`);
     const r = await carriedOk(["restore", treasury]);
     if (r.restored !== false || r.archived !== 0)
       throw new Error(`restored ${r.restored}, archived ${r.archived}`);

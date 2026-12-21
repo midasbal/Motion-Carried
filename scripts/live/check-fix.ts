@@ -39,6 +39,8 @@ import {
 const scratch = scratchDir("checkfix");
 const keys = scratch.path("keys");
 const PASS = LIVE_PASSPHRASE;
+/** A locked token issuer on mainnet, read only (no one can sign for it); a constant here so this set does not import a script. */
+const LOCKED_ISSUER = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH";
 
 const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
@@ -195,6 +197,10 @@ await step(
     const t = dry.after.thresholds;
     if (t.low !== 1 || t.medium !== 1 || t.high !== 2) throw new Error(JSON.stringify(t));
     if (dry.authorization.required !== 2) throw new Error("the high threshold is not 2");
+    const next = BigInt((await loadClassicAccount(horizon, weakId)).sequence) + 1n;
+    if (String(dry.sequence) !== String(next))
+      throw new Error(`the preview takes sequence ${dry.sequence}, the next one is ${next}`);
+    await nothingOpen(weakId);
     return `change ${dry.changeId} takes sequence ${dry.sequence}, needs weight ${dry.authorization.required}, thresholds stay ${t.low}/${t.medium}/${t.high}`;
   },
   { retry: "read-only" },
@@ -228,6 +234,9 @@ await step(
     const after = await loadClassicAccount(horizon, weakId);
     const t = after.thresholds;
     if (t.low !== 2 || t.medium !== 2 || t.high !== 2) throw new Error(JSON.stringify(t));
+    if (r.txs.length !== 1) throw new Error(`${r.txs.length} transactions`);
+    if (after.signers.some((s) => s.weight >= t.low))
+      throw new Error("a single key still reaches a threshold on the chain");
     const x = await carriedOk(["check", weakId]);
     const findings = x.findings as { code: string; severity: string }[];
     const left = findings.filter(
@@ -248,8 +257,12 @@ await step(
   async () => {
     const lockId = lock.publicKey();
     const list = await carriedOk(["check", lockId, "--fix"]);
-    const own = (list.fixes as { kind: string; status: string }[]).find((f) => f.kind === "master");
+    const own = (list.fixes as { kind: string; status: string; reasons: string[] }[]).find(
+      (f) => f.kind === "master",
+    );
     if (own?.status !== "refused") throw new Error(`the master fix is ${own?.status}`);
+    if (!/nobody could ever sign a payment/.test(own.reasons.join(" ")))
+      throw new Error(`the list gives no reason: ${own.reasons}`);
     const r = await carriedRefused(["check", lockId, "--fix", "1", ...where, "--dry-run"]);
     if (
       !/Refused, nothing was created/.test(r.message) ||
@@ -265,6 +278,9 @@ await step(
 await refusal(
   "`--fix` on mainnet is refused: mainnet is read only (the plain check still works there)",
   async () => {
+    const plain = await carriedOk(["check", LOCKED_ISSUER, "--network", "mainnet"]);
+    if (plain.network !== "mainnet" || plain.account !== LOCKED_ISSUER)
+      throw new Error("the plain check did not read the mainnet account");
     const r = await carried(["check", weakId, "--fix", "--network", "mainnet", "--json"]);
     if (r.code === 0) return;
     throw new Error((r.json.error as { message: string }).message);

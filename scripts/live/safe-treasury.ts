@@ -5,7 +5,9 @@ import {
   batchRuleIds,
   batchTransferCall,
   TESTNET_CONTRACTS as C,
+  CHUNK_SIZE_WITH_LIMIT,
   checkPayoutFits,
+  createSmartPayout,
   deployContract,
   deploySmartAccount,
   describeProposal,
@@ -14,14 +16,19 @@ import {
   draftSmartProposal,
   draftTransferPayout,
   ed25519Signer,
+  evaluatePreflight,
   freshAccount,
+  gatherFacts,
   i128,
+  isKnownBatchWasm,
   lintRules,
   liveLintContext,
+  NATIVE,
+  type PayeeLine,
   type PayoutLine,
+  PayoutRefused,
   PINNED_TESTNET_CONTRACTS,
   parseAccountEntry,
-  pinProblems,
   policiesMap,
   prepareExecution,
   type RuleView,
@@ -92,6 +99,9 @@ await setup("deploy the batch payout contract", async () => {
 
 const template = {
   signers,
+  // The claims below turn on 3 of 4 and 4 of 4, so the thresholds are set rather than defaulted.
+  payoutThreshold: 3,
+  governanceThreshold: 4,
   tokens: [{ contract: C.nativeAsset, label: "XLM", limit: LIMIT }],
   batchContract: batch,
 };
@@ -125,6 +135,21 @@ await step(
     const f = lintRules(rules, await liveLintContext(server, account, rules));
     const bad = f.filter((x) => x.severity !== "info");
     if (bad.length > 0) throw new Error(`linter findings: ${bad.map((x) => x.code).join(", ")}`);
+    // The intended rules, written out: what each may call, its threshold and its limit.
+    const shape = (r: RuleView): string => {
+      const threshold = r.policies.find((p) => p.kind === "threshold");
+      const limit = r.policies.find((p) => p.kind === "spending-limit");
+      const scope = r.scope.kind === "call" ? r.scope.contract : r.scope.kind;
+      return `${r.name} ${scope} ${threshold?.threshold}-of-${r.signers.length} ${limit ? `${limit.limit}/${limit.periodLedgers}` : "no limit"}`;
+    };
+    const intended = [
+      `governance ${account} 4-of-4 no limit`,
+      `payout XLM ${C.nativeAsset} 3-of-4 ${200n * XLM}/17280`,
+      `batch ${batch} 3-of-4 no limit`,
+    ];
+    const found = rules.map(shape);
+    if (JSON.stringify([...found].sort()) !== JSON.stringify([...intended].sort()))
+      throw new Error(`the rules on chain are: ${found.join("; ")}`);
     return rules
       .map(
         (r) =>
@@ -163,6 +188,8 @@ const eightLines = (each: bigint): PayoutLine[] => [
   ...gs.slice(1).map((g) => ({ to: g.publicKey(), amount: each })),
 ];
 const sourceAccount = funder.publicKey();
+/** The ledger in which the first payout used its part of the spending limit. */
+let spentAt = 0;
 
 await step(
   "batch payout of 8 (one M, one W): root under the batch rule, transfers under the payout rule",
@@ -186,6 +213,7 @@ await step(
     });
     const out = await submitExecution(server, ready, funder);
     if (out.status !== "SUCCESS") throw new Error(`failed on chain ${out.hash}`);
+    spentAt = out.ledger;
     return `${contexts.length} contexts, rule ids [${p.ruleIds.join(",")}], ${draft.notes.length} signer notes, ${explorer(out.hash)}`;
   },
 );
@@ -217,13 +245,13 @@ await refusal(
 await refusal(
   "bypass: transfers declared under a nonexistent rule id are refused",
   () => attemptBatch(batchRuleIds(batchId, 99, 8)),
-  /does not exist/,
+  /The chosen context rule does not exist/,
   { retry: "read-only" },
 );
 await refusal(
   "bypass: the removed Default rule (id 0) is gone",
   () => attemptBatch(batchRuleIds(0, 0, 8)),
-  /does not exist/,
+  /The chosen context rule does not exist/,
   { retry: "read-only" },
 );
 await refusal(
@@ -251,13 +279,23 @@ await refusal(
 );
 await refusal(
   "a batch over the spending limit is refused (8 x 30 XLM against 120 XLM left)",
-  () => attemptBatch(batchRuleIds(batchId, payoutId, 8), 30n * XLM),
-  /spending limit/,
+  async () => {
+    const room = await readHeadroom(server, network, {
+      policy: C.spendingLimitPolicy,
+      account,
+      ruleId: payoutId,
+      source: sourceAccount,
+    });
+    if (room.remaining !== 120n * XLM)
+      throw new Error(`the policy view has ${room.remaining} stroops left, not 120 XLM`);
+    return attemptBatch(batchRuleIds(batchId, payoutId, 8), 30n * XLM);
+  },
+  /would exceed the spending limit/,
   { retry: "read-only" },
 );
 
 await step(
-  "linter on this account: no findings; linter on an account with a Default rule: the bypass",
+  "linter on this account: no warning or critical finding; linter on an account with a Default rule: the bypass",
   async () => {
     const liveRules = await readRules();
     const clean = lintRules(liveRules, await liveLintContext(server, account, liveRules)).filter(
@@ -387,21 +425,81 @@ await step("headroom: the policy view counts the 80 XLM spent", async () => {
 await step(
   "headroom: a 3-chunk payout of 150 XLM is refused before any signature, with how much fits and when",
   async () => {
-    const h = await readHeadroom(server, network, {
+    const lines: PayoutLine[] = Array.from({ length: 24 }, (_, i) => ({
+      to: gs[(i % 6) + 1]?.publicKey() as string,
+      amount: 62_500_000n,
+    }));
+    const chunks = splitIntoChunks(lines, CHUNK_SIZE_WITH_LIMIT);
+    const total = lines.reduce((sum, l) => sum + l.amount, 0n);
+    if (chunks.length !== 3 || total !== 150n * XLM)
+      throw new Error(`the payout is ${chunks.length} chunks of ${total} stroops`);
+    // The 80 XLM of the batch payout leave the 17280-ledger window then, and 150 XLM fit again.
+    const fitsAt = spentAt + 17_280;
+    const assertSays = (text: string): void => {
+      const amounts =
+        "This payout is 150 XLM but only 120 XLM of the 200 XLM limit is free right now";
+      if (!text.includes(amounts)) throw new Error(`refused without the amounts: ${text}`);
+      const when = /The rest fits in about [\d.]+ hours \(ledger (\d+)\)/.exec(text)?.[1];
+      if (spentAt === 0 || Number(when) !== fitsAt)
+        throw new Error(`expected the rest to fit at ledger ${fitsAt}: ${text}`);
+    };
+    // What `carried propose` checks before it drafts anything.
+    const payees: PayeeLine[] = lines.map((l, i) => ({
+      line: i + 1,
+      to: l.to,
+      amount: "6.25",
+      asset: NATIVE,
+    }));
+    const facts = await gatherFacts(server, {
+      lines: payees,
+      treasury: account,
+      kind: "smart",
+      network,
+      source: sourceAccount,
+    });
+    const headroom = await readHeadroom(server, network, {
       policy: C.spendingLimitPolicy,
       account,
       ruleId: payoutId,
       source: sourceAccount,
     });
-    const lines: PayoutLine[] = Array.from({ length: 24 }, (_, i) => ({
-      to: gs[(i % 6) + 1]?.publicKey() as string,
-      amount: 62_500_000n,
-    }));
-    const chunks = splitIntoChunks(lines, 8);
-    const total = chunks.flat().reduce((s, l) => s + l.amount, 0n);
-    const fit = checkPayoutFits(h, total, XLM_UNIT);
-    if (fit.fits || chunks.length !== 3) throw new Error("the pre-check let it through");
-    return `${chunks.length} chunks, total ${Number(total) / 1e7} XLM: ${fit.message}`;
+    const report = evaluatePreflight(
+      {
+        kind: "smart",
+        treasury: account,
+        lines: payees,
+        networkPassphrase: network.passphrase,
+        smart: { batchContracts: [batch], headroom: { headroom, token: C.nativeAsset } },
+      },
+      facts,
+    );
+    const blocked = report.treasury.find((f) => f.code === "over-limit");
+    if (report.ok || blocked?.severity !== "fail")
+      throw new Error("the check before drafting did not block the payout");
+    assertSays(blocked.message);
+    // And the drafting itself, for approvals that lapse within the hour: no proposal comes out.
+    let refused = "";
+    try {
+      await createSmartPayout(server, network, {
+        account,
+        creator: sourceAccount,
+        sourceAccount,
+        token: C.nativeAsset,
+        lines,
+        payoutRuleId: payoutId,
+        batch: { contract: batch, ruleId: batchId },
+        now: Math.floor(Date.now() / 1000),
+        expiryAheadLedgers: 720,
+        directory: TESTNET_POLICIES,
+        units: { [C.nativeAsset]: XLM_UNIT },
+      });
+    } catch (e) {
+      if (!(e instanceof PayoutRefused)) throw e;
+      refused = e.message;
+    }
+    if (!refused) throw new Error("the payout was drafted");
+    assertSays(refused);
+    return `${chunks.length} chunks, not drafted: ${blocked.message}`;
   },
 );
 await step(
@@ -441,7 +539,7 @@ await step(
     try {
       await run(exact + 1n);
     } catch (e) {
-      refused = /spending limit/.test((e as Error).message);
+      refused = /would exceed the spending limit/.test((e as Error).message);
     }
     if (!refused) throw new Error("the chain accepted one stroop over the limit");
     return `${Number(exact) / 1e7} XLM passes, ${Number(exact + 1n) / 1e7} XLM is refused by the policy, as the pre-check says`;
@@ -452,19 +550,32 @@ await step(
 const refuseRecipient = (what: string, to: string, re: RegExp) =>
   refusal(
     `recipient guard: ${what} is refused before any simulation`,
-    () =>
-      draftBatchPayout(server, network, {
-        account,
-        token: C.nativeAsset,
-        batch,
-        lines: [
-          { to: gs[1]?.publicKey() as string, amount: XLM },
-          { to, amount: XLM },
-        ],
-        batchRuleId: batchId,
-        payoutRuleId: payoutId,
-        sourceAccount,
-      }),
+    async () => {
+      // The same node, except that it counts a request to simulate and does not answer it.
+      let simulations = 0;
+      const watched = Object.create(server) as typeof server;
+      watched.simulateTransaction = async () => {
+        simulations++;
+        throw new Error("a simulation was asked for");
+      };
+      try {
+        return await draftBatchPayout(watched, network, {
+          account,
+          token: C.nativeAsset,
+          batch,
+          lines: [
+            { to: gs[1]?.publicKey() as string, amount: XLM },
+            { to, amount: XLM },
+          ],
+          batchRuleId: batchId,
+          payoutRuleId: payoutId,
+          sourceAccount,
+        });
+      } catch (e) {
+        if (simulations > 0) throw new Error("a simulation was asked for before the refusal");
+        throw e;
+      }
+    },
     re,
   );
 await refuseRecipient("the batch contract", batch, /lost forever/);
@@ -578,14 +689,13 @@ await step(
       ...PINNED_TESTNET_CONTRACTS.map((c) => c.address),
       batch,
     ]);
-    const problems = pinProblems(
-      [
-        ...PINNED_TESTNET_CONTRACTS.map((c) => ({ address: c.address, role: c.role })),
-        { address: batch, role: "batch" as const },
-      ],
-      hashes,
-    );
-    if (problems.length > 0) throw new Error(problems.map((p) => p.message).join(" "));
+    const other = PINNED_TESTNET_CONTRACTS.filter((c) => hashes[c.address] !== c.wasmHash);
+    if (other.length > 0)
+      throw new Error(
+        `not the pinned code: ${other.map((c) => `${c.name} runs ${hashes[c.address]}`).join(", ")}`,
+      );
+    if (!isKnownBatchWasm(hashes[batch] ?? ""))
+      throw new Error(`the batch contract runs ${hashes[batch]}, which is not a pinned build`);
     return `${PINNED_TESTNET_CONTRACTS.length} shared contracts and the batch contract match their pins`;
   },
 );

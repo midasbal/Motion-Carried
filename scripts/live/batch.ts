@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  address,
   batchRuleIds,
   batchTransferCall,
   TESTNET_CONTRACTS as C,
@@ -17,6 +18,7 @@ import {
   submitExecution,
   TESTNET_POLICIES,
   uploadWasm,
+  vec,
 } from "@motion-carried/core";
 import { Keypair, StrKey, type xdr } from "@stellar/stellar-sdk";
 import { withRetry } from "./checks.js";
@@ -245,7 +247,7 @@ await step(
     const t = treasuries[0] as Treasury;
     const r = await measure(t, 3, false, 400n * XLM);
     if (r.ok) throw new Error("the over-limit batch was accepted");
-    if (!/spending limit/i.test(r.why ?? ""))
+    if (!/would exceed the spending limit/.test(r.why ?? ""))
       throw new Error(`refused for another reason: ${r.why}`);
     return r.why?.slice(0, 120) ?? "";
   },
@@ -254,22 +256,35 @@ await step(
 await step("an empty batch and an oversized batch are refused by the contract", async () => {
   const t = treasuries[0] as Treasury;
   const outcomes: string[] = [];
-  for (const n of [0, 51]) {
+  // The library will not build an empty batch, so that call is written out by hand: the contract has to say no.
+  const empty = {
+    contract: batch,
+    function: "batch_transfer",
+    args: [address(C.nativeAsset), address(t.account), vec([])],
+  };
+  const cases = [
+    { n: 0, call: empty, said: "The batch has no payments." },
+    {
+      n: 51,
+      call: batchTransferCall(batch, C.nativeAsset, t.account, lines(51)),
+      said: "The batch has more payments than one call may carry (50).",
+    },
+  ];
+  for (const { n, call, said } of cases) {
     try {
       const { proposal } = await draftSmartProposal(server, network, {
         account: t.account,
-        call: batchTransferCall(batch, C.nativeAsset, t.account, lines(n)),
+        call,
         ruleIds: batchRuleIds(t.batchRule, t.payoutRule, n),
         sourceAccount,
+        batchContracts: [batch],
       });
       await prepareExecution(server, proposal, await approve2(proposal), { payer: sourceAccount });
       throw new Error(`N=${n} was accepted`);
     } catch (e) {
-      const text = String((e as Error).message);
-      if (/was accepted/.test(text)) throw e;
-      outcomes.push(
-        `N=${n}: refused (${/Contract error (\d+)/.exec(text)?.[0] ?? text.slice(0, 60)})`,
-      );
+      const text = (e as Error).message;
+      if (!text.includes(said)) throw new Error(`N=${n}, refused for another reason: ${text}`);
+      outcomes.push(`N=${n}: refused (${said})`);
     }
   }
   return outcomes.join(", ");

@@ -1,9 +1,8 @@
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_ALLOWED_ORIGINS,
   PoolClient,
-  PoolError,
   parsePasskeySignerText,
   passkeyOriginsWith,
 } from "@motion-carried/core";
@@ -413,6 +412,8 @@ async function compareFacts(t: Tab, proposal: string, payee: string): Promise<st
     throw new Error(`the command line does not print the payee ${payee} in full`);
   if (lines.fingerprints.length !== 1)
     throw new Error(`the command line prints ${lines.fingerprints.length} fingerprint lines`);
+  if (lines.amounts.length !== 1)
+    throw new Error(`the command line prints ${lines.amounts.length} amounts, not 1`);
   // The page words each warning for its own list; the payee, the amount and the fingerprint must be alike.
   // The facts name what is paid, to whom and the fingerprint; the treasury, creator and token addresses are in the decode above them.
   const missing = missingKeyLines({ ...lines, addresses: [payee], warnings: [] }, facts);
@@ -435,17 +436,23 @@ try {
       const t = await proposalPage(proposal);
       await awaitState(t, APPROVE, ["idle"]);
       const compared = await compareFacts(t, proposal, payees.smart.publicKey());
+      const button = `${APPROVE} ${tid("approve-passkey")}`;
+      const locked = await t.evaluate<boolean>(
+        `document.querySelector(${json(button)})?.disabled === true`,
+      );
+      if (!locked) throw new Error("the passkey can be used before anything is typed");
       const typed = await confirmTyped(t, APPROVE, proposal.slice(0, 12), [
         payees.smart.publicKey(),
       ]);
-      const button = `${APPROVE} ${tid("approve-passkey")}`;
+      if (typed.length === 0) throw new Error("the page asks for no typed confirmation");
       await t.waitEnabled(button, 10_000);
       await t.click(button);
       await awaitState(t, APPROVE, ["done"]);
       const said = await wordsOf(t, tid("approve-result"));
       if (!/Approved/.test(said) || !/\b1\b/.test(said))
         throw new Error(`the page does not say one signer approved: ${said.slice(0, 200)}`);
-      if ((await approvalsInPool(proposal)) < 1) throw new Error("the pool holds no approval");
+      const held = await approvalsInPool(proposal);
+      if (held !== 1) throw new Error(`the pool holds ${held} approvals, not 1`);
 
       const bob = as("bob");
       const second = await run(["approve", proposal, ...where, ...bob.args, "--yes"], bob.stdin);
@@ -548,10 +555,10 @@ try {
         await t.click(submit);
         return wordsOf(t, tid("approve-result"));
       };
-      const refused = async (t: Tab, text_: string, what: string): Promise<string> => {
+      const refused = async (t: Tab, text_: string, what: string, why: RegExp) => {
         const said = await paste(t, text_);
-        if (/^Approved/.test(said) || (await t.state(APPROVE)) === "done")
-          throw new Error(`${what} was accepted: ${said.slice(0, 200)}`);
+        if ((await t.state(APPROVE)) !== "error" || !why.test(said))
+          throw new Error(`${what} was not refused for what it is: ${said.slice(0, 300)}`);
         if ((await approvalsInPool(proposal)) !== before)
           throw new Error(`${what} was refused but the pool holds a new approval`);
         return said.slice(0, 160);
@@ -562,6 +569,7 @@ try {
         wrongNetwork.t,
         signedExport(wrongNetwork.exported, network.passphrase, secondSigner, Networks.PUBLIC),
         "a signature for another network",
+        /nothing was posted\..*does not verify against the transaction hash/,
       );
 
       const wrongTransaction = await prepare();
@@ -578,6 +586,7 @@ try {
           secondSigner,
         ),
         "a signature of another transaction",
+        /is not a chunk of this proposal\. It has the same account and sequence number as chunk 1/,
       );
 
       const right = await prepare();
@@ -627,16 +636,12 @@ try {
         if ((await t.state(ACCESS)) === "error") throw new Error(`${button} failed: ${words}`);
         return words;
       };
+      // A pool that hides a treasury answers with an empty list; an error is a failure here.
       const listed = async (token?: string): Promise<number> => {
-        try {
-          const read = await client(token ? [token] : undefined).list(treasury, {
-            status: ["executed"],
-          });
-          return read.items.length;
-        } catch (e) {
-          if (e instanceof PoolError) return 0;
-          throw e;
-        }
+        const read = await client(token ? [token] : undefined).list(treasury, {
+          status: ["executed"],
+        });
+        return read.items.length;
       };
       // The pool keeps a treasury's privacy flag and its tokens for a few seconds.
       const settle = async (token: string | undefined, want: (n: number) => boolean) => {
@@ -661,9 +666,12 @@ try {
       if (token === "" || /\s/.test(token)) throw new Error(`the page shows no token: ${token}`);
       const withToken = await settle(token, (n) => n >= 1);
       if (withToken < 1) throw new Error("the pool does not answer with the token the page issued");
+      if ((await listed()) !== 0) throw new Error("the pool answers without the token");
 
       await t.waitForSelector(`${ACCESS} ${tid("issued")} ${tid("token-revoke")}`, 30_000);
       const revoked = await act("token-revoke");
+      if (await t.evaluate<boolean>(`document.body.textContent.includes(${json(token)})`))
+        throw new Error("the page still shows the token after the next action");
       const afterRevoke = await settle(token, (n) => n === 0);
       if (afterRevoke !== 0)
         throw new Error(`the pool still answers with the revoked token (${afterRevoke})`);
@@ -732,6 +740,15 @@ try {
         !vouched[0].text.startsWith(`passkey ${fingerprint}`)
       )
         throw new Error(JSON.stringify(checked.checks));
+      // The saved file is the uploaded pack with the attestation added, and nothing else changed.
+      const content = (file: string): { digest: string; rest: string } => {
+        const { attestations: _, ...rest } = JSON.parse(readFileSync(file, "utf8"));
+        return { digest: rest.digest, rest: JSON.stringify(rest) };
+      };
+      const uploaded = content(pack);
+      const signedOver = content(join(folder, saved));
+      if (!uploaded.digest || signedOver.rest !== uploaded.rest)
+        throw new Error("the attested file is not the uploaded pack");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       return `attested on the page and saved; the command line: ${vouched[0].text.slice(0, 90)}...`;
     },

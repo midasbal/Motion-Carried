@@ -103,8 +103,16 @@ interface BooksStatement {
   readonly coverage: { readonly throughLedger: number; readonly gaps: readonly unknown[] };
   readonly assets: readonly {
     readonly asset: string;
-    readonly proof: { readonly status: string; readonly text: string };
-    readonly lines: readonly { readonly movement: { readonly kind: string } }[];
+    readonly opening: string;
+    readonly closing: string;
+    readonly proof: {
+      readonly status: string;
+      readonly text: string;
+      readonly chain?: { readonly balance: string; readonly error?: string };
+    };
+    readonly lines: readonly {
+      readonly movement: { readonly kind: string; readonly delta: string };
+    }[];
     readonly dust: { readonly count: number };
   }[];
 }
@@ -135,6 +143,22 @@ async function proveBooks(account: string): Promise<string> {
   const notProved = statement.assets.filter(open);
   if (notProved.length > 0)
     throw new Error(`${notProved.length} assets are not proved: ${notProved[0]?.asset}`);
+  // Added up here, not taken from the statement's own verdict.
+  for (const a of statement.assets) {
+    if (a.proof.status !== "holds") continue;
+    const sum = a.lines.reduce((n, l) => n + BigInt(l.movement.delta), BigInt(a.opening));
+    const chain = a.proof.chain;
+    if (
+      a.opening !== "0" ||
+      sum !== BigInt(a.closing) ||
+      !chain ||
+      chain.error ||
+      BigInt(chain.balance) !== sum
+    )
+      throw new Error(
+        `${a.asset}: opening ${a.opening} plus movements is ${sum}, closing ${a.closing}, Horizon ${chain?.balance}`,
+      );
+  }
   const dust = statement.assets.reduce((n, a) => n + a.dust.count, 0);
   return `${shortAddress(account)}: opening zero at its creation, ${statement.assets.length} asset${statement.assets.length === 1 ? "" : "s"} proved (opening plus movements equals the balance Horizon reports at ledger ${statement.coverage.throughLedger}), ${dust} dust transfer${dust === 1 ? "" : "s"} counted`;
 }

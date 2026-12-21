@@ -1,14 +1,25 @@
 import {
+  type AssetStatement,
+  address,
   TESTNET_CONTRACTS as C,
   createHorizon,
   ed25519Signer,
   loadClassicAccount,
+  PoolClient,
+  readContract,
   readSmartState,
   signerId,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
-import { Account, Keypair, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Keypair,
+  Operation,
+  StrKey,
+  scValToNative,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
 import {
   carried,
   carriedOk,
@@ -31,6 +42,7 @@ import {
   finish,
   funded,
   links,
+  nativeBalance,
   network,
   noteFaucetCall,
   sendNative,
@@ -60,6 +72,32 @@ const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const as = keystoreAs(keys);
 const horizon = createHorizon(network);
+const client = new PoolClient({ baseUrl: pool.url, chain: false });
+
+/** Every proposal the pool holds for a treasury, whatever its status. */
+const inPool = async (treasury: string): Promise<string> =>
+  (await client.listAll(treasury)).items
+    .map((i) => i.id)
+    .sort()
+    .join(" ");
+
+/**
+ * Each asset's opening plus every movement, added up here, must be the statement's closing balance
+ * and the balance its proof read from the chain. Returns that sum per asset.
+ */
+function addedUp(assets: readonly AssetStatement[]): Map<string, bigint> {
+  const out = new Map<string, bigint>();
+  for (const a of assets) {
+    const sum = a.lines.reduce((n, l) => n + BigInt(l.movement.delta), BigInt(a.opening));
+    const chain = a.proof.chain;
+    if (sum !== BigInt(a.closing) || !chain || chain.error || BigInt(chain.balance) !== sum)
+      throw new Error(
+        `${a.asset}: opening plus movements is ${sum}, closing ${a.closing}, chain ${chain?.balance}`,
+      );
+    out.set(a.asset, sum);
+  }
+  return out;
+}
 
 async function newKey(name: string, fund = false, dir = keys): Promise<string> {
   // `key new --fund` is a separate process that asks the faucet itself: the demo counts it.
@@ -257,14 +295,18 @@ await step(
         `mode ${made.mode}, complete ${made.complete}, safeToFund ${made.safeToFund}`,
       );
     if (!made.registered) throw new Error("the books were not registered");
+    const book = await client.bookStatus(T);
+    if (book.kind !== "smart" || !book.atCreation)
+      throw new Error(`registration in the pool: ${JSON.stringify(book)}`);
+    const steps = made.steps as { step: string; txHash: string | null }[];
+    if (!steps.some((s) => s.step === "governance rule authorizes a real call" && s.txHash))
+      throw new Error("no transaction proved the governance rule");
     const rules = await rulesOf(T);
     if (rules.some((r) => r.scope.kind === "default" || r.id === 0))
       throw new Error("a Default rule is still on the treasury");
     const gov = rules.find((r) => r.id === governanceRule);
     if (gov?.signers.length !== 3) throw new Error("the governance rule is not the plan's");
-    const hashes = (made.steps as { txHash: string | null }[])
-      .map((s) => s.txHash)
-      .filter((h): h is string => h !== null);
+    const hashes = steps.map((s) => s.txHash).filter((h): h is string => h !== null);
     const rent = made.rent as { extended: boolean; entries: number; transactions: string[] };
     if (!rent.extended || rent.entries < 5) {
       throw new Error(`the rent was not extended: ${JSON.stringify(rent)}`);
@@ -276,9 +318,10 @@ await step(
       role: string;
       daysLeft?: number;
     }[];
-    const least = Math.min(
-      ...own.filter((e) => e.address === T || e.role === "storage").map((e) => e.daysLeft ?? 0),
-    );
+    const mine = own.filter((e) => e.address === T || e.role === "storage");
+    if (!mine.some((e) => e.address === T))
+      throw new Error("health lists no entry of the treasury");
+    const least = Math.min(...mine.map((e) => e.daysLeft ?? 0));
     if (least < 89) throw new Error(`an own entry has only ${least.toFixed(1)} days left`);
     return `plan run exited 2 and left alice's sequence at ${before}; ${T} created, ${rules.length} rules, governance rule ${governanceRule}, payout rule ${payoutRule}, registered; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; ${links(hashes)}`;
   },
@@ -291,8 +334,12 @@ await step(
     const st = r.json.statement;
     if (r.code !== 0 || !st?.proven)
       throw new Error(`books exit ${r.code}: ${text(r).slice(-300)}`);
-    if (st.opening.kind !== "creation") throw new Error(`the opening is ${st.opening.kind}`);
-    return `opening kind ${st.opening.kind}, proven ${st.proven}, coverage from ledger ${st.opening.ledger}`;
+    if (st.opening.kind !== "creation" || st.opening.fromPool)
+      throw new Error(`the opening was not shown from the creation: ${JSON.stringify(st.opening)}`);
+    const assets = st.assets as AssetStatement[];
+    if (assets.some((a) => a.opening !== "0")) throw new Error("an asset does not open at zero");
+    if (!addedUp(assets).has("native")) throw new Error("the statement has no XLM line");
+    return `opening zero, shown from the creation at ledger ${st.opening.ledger}; ${assets.length} asset(s) add up to the chain's balance`;
   },
   { retry: "read-only" },
 );
@@ -323,8 +370,21 @@ await step(
     const st = b.json.statement;
     if (b.code !== 0 || !st?.proven)
       throw new Error(`books exit ${b.code}: ${text(b).slice(-300)}`);
-    const assets = (st.assets as unknown[]).length;
-    return `proposal ${shortId(id)} executed, ${links(txsOf(run))}; statement proven (${assets} asset${assets === 1 ? "" : "s"})`;
+    const assets = st.assets as AssetStatement[];
+    const closing = addedUp(assets).get("native");
+    const held = scValToNative(
+      await readContract(server, network, TESTNET_READ_SOURCE, C.nativeAsset, "balance", [
+        address(T),
+      ]),
+    ) as bigint;
+    if (closing !== 13n * XLM || held !== closing)
+      throw new Error(`the books close at ${closing}, the chain holds ${held}, expected 13 XLM`);
+    const paid = assets
+      .flatMap((a) => a.lines)
+      .filter((l) => txsOf(run).includes(l.movement.txHash));
+    if (paid.length !== 1 || BigInt(paid[0]?.movement.delta ?? 0) !== -2n * XLM)
+      throw new Error(`the books do not show the 2 XLM payout: ${JSON.stringify(paid)}`);
+    return `proposal ${shortId(id)} executed, ${links(txsOf(run))}; the books add up to the ${held} stroops the chain holds, the payout among them`;
   },
 );
 
@@ -369,7 +429,9 @@ await step(
     const run = await executeAs(p1, "alice");
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
     await allOnChain(txsOf(run));
-    return `proposal ${shortId(p1)} executed ${links(txsOf(run))}`;
+    const got = await nativeBalance((payees[1] as Keypair).publicKey());
+    if (got !== 3n * XLM) throw new Error(`the payee holds ${got} stroops, not its 2 XLM plus 1`);
+    return `proposal ${shortId(p1)} executed, the payee received 1 XLM ${links(txsOf(run))}`;
   },
 );
 
@@ -426,7 +488,11 @@ await step(
         stdin: [PASS],
       },
     );
-    if (!/not a signer/i.test(refused.message)) throw new Error(refused.message);
+    if (!/is not a signer of the rules this proposal uses/.test(refused.message))
+      throw new Error(refused.message);
+    // Without the new signer the chunk that is left is short of an approval.
+    const waiting = await carriedOk(["inspect", p2, ...where]);
+    if (waiting.ready !== false) throw new Error("the last chunk is ready before dave approved");
 
     // The added signer approves the chunk that is left.
     const daved = await approve(p2, "dave");
@@ -609,12 +675,15 @@ await step(
       "--keys-dir",
       keys,
     ];
+    const before = (await loadClassicAccount(horizon, ops)).sequence;
     const plan = await carried([...args, "--json"], { stdin: [PASS] });
     if (plan.code === 0) throw new Error("it ran without a confirmation");
     if (!/--expect/.test(text(plan)))
       throw new Error(`no hint about --expect: ${text(plan).slice(-300)}`);
+    if (!/Signers after the change:/.test(plan.stderr) || !/Thresholds: low 2 /.test(plan.stderr))
+      throw new Error("the plan was not printed");
     const unchanged = await loadClassicAccount(horizon, ops);
-    if (unchanged.signers.filter((s) => s.weight > 0).length !== 1)
+    if (unchanged.sequence !== before || unchanged.signers.filter((s) => s.weight > 0).length !== 1)
       throw new Error("the account changed before it was confirmed");
     const dry = await carriedOk([...args, "--dry-run"], { stdin: [PASS] });
     if (!/^[0-9a-f]{8}$/.test(String(dry.token))) throw new Error("the plan shows no code");
@@ -625,6 +694,8 @@ await step(
     const live = after.signers.filter((s) => s.weight > 0);
     if (live.length !== 3 || after.thresholds.medium !== 2 || after.thresholds.high !== 2)
       throw new Error(`${live.length} signers, thresholds ${JSON.stringify(after.thresholds)}`);
+    if (live.some((s) => s.weight !== 1 || s.key === ops))
+      throw new Error("not three equal signers with the account's own key off");
     await allOnChain([made.transaction as string]);
     return `account ${ops}: signers ${live.length}, low ${after.thresholds.low} medium ${after.thresholds.medium} high ${after.thresholds.high}; the account's own key weight is 0; ${explorer(made.transaction as string)}`;
   },
@@ -716,6 +787,11 @@ await step(
     const change = ["govern", "classic", ops, "--high", "4", "--fee", "100", ...where];
     const dry = await carriedOk([...change, "--dry-run"]);
     if (dry.critical !== true) throw new Error("the preview does not call it critical");
+    const before = await loadClassicAccount(horizon, ops);
+    const live = before.signers.filter((s) => s.weight > 0);
+    if (live.length !== 4 || live.some((s) => s.weight !== 1))
+      throw new Error("a high threshold of 4 would not make every key needed here");
+    const posted = await inPool(ops);
     const a = as("c1");
     const withExpect = await carriedRefused(
       [...change, ...a.args, "--expect", dry.changeId as string],
@@ -726,10 +802,14 @@ await step(
     const withYes = await carriedRefused([...change, ...a.args, "--yes"], { stdin: a.stdin });
     for (const r of [withExpect, withYes])
       if (
-        !/neither --yes nor --expect|--yes and --expect are not accepted/.test(r.message) ||
+        !/one key from loss \([^)]*\), so neither --yes nor --expect is accepted/.test(r.message) ||
         !/Nothing was created/.test(r.message)
       )
         throw new Error(r.message);
+    if ((await inPool(ops)) !== posted) throw new Error("the pool holds a new proposal");
+    const after = await loadClassicAccount(horizon, ops);
+    if (JSON.stringify(after) !== JSON.stringify(before))
+      throw new Error("the account changed on the chain");
     return `refused with --expect: ${withExpect.message.slice(0, 110)}; refused with --yes: ${withYes.message.slice(0, 80)}`;
   },
 );
@@ -823,6 +903,12 @@ await step(
       throw new Error(`mode ${made.mode}, complete ${made.complete}`);
     const B = made.account as string;
     const rule = made.payoutRuleId as number;
+    const member = await loadClassicAccount(horizon, bank);
+    if (member.signers.filter((s) => s.weight === 1).length !== 3 || member.thresholds.medium !== 2)
+      throw new Error("the member is not a 2 of 3 account on the chain");
+    const on = (await rulesOf(B)).find((r) => r.id === rule)?.signers ?? [];
+    if (on.length !== 3 || !on.some((s) => s.kind === "delegated" && s.address === bank))
+      throw new Error("the classic account is not one member of the payout rule on the chain");
     await sendNative(root, B, 3n * XLM);
 
     const proposed = await propose(
@@ -890,15 +976,16 @@ await step(
   async () => {
     await waitForLedgerPast(expiryAt + 1);
     const view = await carried(["inspect", p3, ...where]);
-    if (!/held/i.test(view.stdout))
-      throw new Error(`inspect does not show the hold: ${view.stdout.slice(-500)}`);
+    if (!/Checked against the chain now: not ready\./.test(view.stdout))
+      throw new Error(`inspect does not show it waiting: ${view.stdout.slice(-500)}`);
     const refused = await carriedRefused(
       ["execute", p3, ...where, ...as("alice").args, "--expect", shortId(p3), "--next"],
       {
         stdin: [PASS],
       },
     );
-    if (!/expired at ledger|Held/i.test(refused.message)) throw new Error(refused.message);
+    const hold = new RegExp(`Held: rule ${payoutRule} "[^"]*" expired at ledger ${expiryAt}\\.`);
+    if (!hold.test(refused.message)) throw new Error(refused.message);
     const renew = ["govern", "expiry", T, "--rule", String(payoutRule), "--none"];
     const text1 = await carried([...renew, ...where, "--dry-run"]);
     if (!/RELEASED/.test(text(text1)))
@@ -907,6 +994,8 @@ await step(
     const effect = impactOf(dry, p3);
     if (effect?.effect !== "released") throw new Error(`effect ${effect?.effect}`);
     const res = await govern(renew, { by: "alice", approvers: ["alice", "bob"] });
+    if ((await rulesOf(T)).find((r) => r.id === payoutRule)?.validUntil !== null)
+      throw new Error("the rule still has an end on the chain");
     const run = await executeAs(p3, "alice");
     if (run.status !== "executed") throw new Error(`the held payout ended ${run.status}`);
     await allOnChain([...res.txs, ...txsOf(run)]);

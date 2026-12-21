@@ -27,6 +27,9 @@ import type { PoolStats } from "./stats.js";
 import { type PoolStore, StoreConflict, type StoredProposal } from "./store.js";
 import { TtlMap } from "./ttl-map.js";
 
+/** About eleven seconds: longer than a node is ever late when it is working. */
+const NEW_TREASURY_PAUSES_MS: readonly number[] = [500, 1000, 2000, 3000, 4000];
+
 export interface PoolOptions {
   readonly store: PoolStore;
   readonly chain: PoolChain;
@@ -71,6 +74,8 @@ export interface PoolOptions {
   readonly retentionSeconds?: number;
   /** A book nobody has read, registered again or seen new movements for this long is released. */
   readonly idleBookSeconds?: number;
+  /** How the pool waits for its node to show a treasury made moments ago; a test passes none. */
+  readonly newTreasuryPausesMs?: readonly number[];
   /** The commit the pool was built from, shown by the health route. */
   readonly build?: string;
   /**
@@ -94,6 +99,7 @@ export interface PoolContext {
   readonly lim: RuntimeLimits;
   readonly retention: number;
   readonly idleBookSeconds: number;
+  readonly newTreasuryPausesMs: readonly number[];
   readonly build: string | undefined;
   readonly trustedHops: number;
   readonly clientIpHeader: string | undefined;
@@ -157,6 +163,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
     lim,
     retention: opts.retentionSeconds ?? DEFAULT_RETENTION_SECONDS,
     idleBookSeconds: opts.idleBookSeconds ?? DEFAULT_IDLE_BOOK_SECONDS,
+    newTreasuryPausesMs: opts.newTreasuryPausesMs ?? NEW_TREASURY_PAUSES_MS,
     build: opts.build,
     trustedHops: opts.trustedProxyHops ?? 0,
     clientIpHeader: opts.clientIpHeader?.toLowerCase(),

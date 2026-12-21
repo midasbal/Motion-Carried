@@ -195,7 +195,7 @@ function whyOf(info: ClassicAccountInfo, sel: Selection, change: ClassicGovernCh
   }
   if (change.thresholds && (sel.alone || sel.low || sel.unreachable)) {
     parts.push(
-      `A threshold chosen here is a strict majority of the total weight ${total}, which is ${strictMajority(total)} (more than half, the same rule \`treasury create classic\` uses), so no single key reaches it and every decision needs agreement.`,
+      `A threshold chosen here is a strict majority of the total weight ${total}, which is ${strictMajority(total)} (more than half), so no single key reaches it and every decision needs agreement.`,
     );
   }
   if (sel.order) {

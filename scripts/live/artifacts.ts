@@ -6,6 +6,8 @@ import {
   deployContract,
   fetchContractWasmHash,
   isKnownBatchWasm,
+  lookupWasm,
+  PINNED_TESTNET_CONTRACTS,
   uploadWasm,
 } from "@motion-carried/core";
 import { contractsDir, repoPath } from "./repo.js";
@@ -44,8 +46,9 @@ await step(
     const up = await uploadWasm(server, network, funder, readFileSync(batchFile));
     const dep = await deployContract(server, network, funder, up.wasmHash);
     const onChain = await fetchContractWasmHash(server, dep.contract);
-    if (!isKnownBatchWasm(onChain))
-      throw new Error(`the chain reports ${onChain}, which the registry does not pin`);
+    const file = sha256(readFileSync(batchFile));
+    if (onChain !== file || !BATCH_WASM_HASHES.includes(onChain))
+      throw new Error(`the chain reports ${onChain}, the file is ${file}, which must be pinned`);
     return `contract ${dep.contract} runs wasm ${onChain}, pinned; ${explorer(dep.outcome.hash)}`;
   },
 );
@@ -80,6 +83,8 @@ await step("the test-only fee token is not a contract the registry trusts", asyn
   const hash = sha256(readFileSync(feeFile));
   if (isKnownBatchWasm(hash))
     throw new Error("the test token's hash is pinned as a batch contract");
+  if (lookupWasm(hash) !== undefined || PINNED_TESTNET_CONTRACTS.some((c) => c.wasmHash === hash))
+    throw new Error("the test token's hash is trusted by the registry");
   return `its hash ${hash.slice(0, 16)}... is not pinned; it is labelled test only in its source and only the live checks deploy it`;
 });
 

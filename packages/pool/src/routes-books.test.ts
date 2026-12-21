@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bookMessage, signMessage } from "@motion-carried/core";
+import { xdr } from "@stellar/stellar-sdk";
 import { createPool } from "./handlers.js";
 import { SqliteStore } from "./sqlite.js";
 import { booksPool, idOf } from "./test-support/books-pool.js";
@@ -207,6 +208,72 @@ test("an opening is accepted only with a creation transaction the pool reads, an
   });
   assert.equal(claimed.status, 422);
   assert.equal((await call(pool, "GET", `/v1/treasuries/${treasury}/books`)).status, 404);
+});
+
+test("a treasury made moments ago is read again while the pool's node does not show it yet", async () => {
+  const { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder, hash, Address } =
+    await import("@stellar/stellar-sdk");
+  const deployer = Keypair.random();
+  const salt = Buffer.alloc(32, 7);
+  const tx = new TransactionBuilder(new Account(deployer.publicKey(), "1"), {
+    fee: "100",
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(
+      Operation.createCustomContract({
+        address: Address.fromString(deployer.publicKey()),
+        wasmHash: Buffer.alloc(32, 1),
+        salt,
+      }),
+    )
+    .setTimeout(30)
+    .build();
+  const treasury = StrKey.encodeContract(
+    hash(
+      xdr.HashIdPreimage.envelopeTypeContractId(
+        new xdr.HashIdPreimageContractId({
+          networkId: hash(Buffer.from(Networks.TESTNET)),
+          contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+            new xdr.ContractIdPreimageFromAddress({
+              address: Address.fromString(deployer.publicKey()).toScAddress(),
+              salt,
+            }),
+          ),
+        }),
+      ).toXDR(),
+    ),
+  );
+  let asked = 0;
+  let inspected = 0;
+  // The node is one ask behind for the transaction and one for the contract's code.
+  const { pool, world } = booksPool(
+    { registrationsPerIpPerHour: 100 },
+    async () => (++inspected < 2 ? { ok: false, message: "not found" } : { ok: true }),
+    {
+      url: "stand-in",
+      call: async <T>() =>
+        (++asked < 2
+          ? { status: "NOT_FOUND" }
+          : { status: "SUCCESS", ledger: 900, envelopeXdr: tx.toXDR() }) as T,
+    },
+  );
+  const latest = await world.chain.ledger();
+  const made = await call(pool, "POST", "/v1/treasuries", {
+    treasury,
+    fromLedger: latest,
+    creationTx: "ab".repeat(32),
+  });
+  assert.equal(made.status, 200, JSON.stringify(made.json));
+  assert.deepEqual([asked, inspected], [2, 2]);
+  // One that claims to be old is asked about once: an old transaction does not appear later.
+  asked = 0;
+  const old = await call(pool, "POST", "/v1/treasuries", {
+    treasury: StrKey.encodeContract(Buffer.alloc(32, 9)),
+    fromLedger: Math.max(0, latest - 1000),
+    creationTx: "cd".repeat(32),
+  });
+  assert.equal(old.status, 422);
+  assert.equal(asked, 1);
 });
 
 test("one address cannot keep more books than its share", async () => {

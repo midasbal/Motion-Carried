@@ -1,15 +1,18 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
   TESTNET_CONTRACTS as C,
-  CSV_COLUMNS,
   checkSimulatedBalances,
   createHorizon,
+  DEFAULT_TESTNET_SECOND_RPC,
   digestOf,
   ed25519Signer,
+  jsonRpc,
   loadClassicAccount,
   PoolClient,
+  readSmartBalances,
   readSmartState,
   registerOnCreation,
+  scanTreasuryEvents,
   setupSafeTreasury,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
@@ -30,10 +33,12 @@ import { settleBooks, startPool, stopPools } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
 import { submitClassic } from "./submit.js";
 import {
+  allOnChain,
   ed25519Approver,
   explorer,
   finish,
   funded,
+  nativeBalance,
   network,
   sendNative,
   server,
@@ -65,7 +70,6 @@ const signers: Record<string, Keypair> = {
   ben: Keypair.random(),
   cai: Keypair.random(),
 };
-const signerKeys = new Set(Object.values(signers).map((k) => k.publicKey()));
 for (const [name, kp] of Object.entries(signers)) {
   await carriedOk(
     ["key", "import", name, "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
@@ -87,6 +91,36 @@ const outgoing = (st: St): St[] =>
     a.lines.filter((l: St) => BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee"),
   );
 
+/** The XLM balance of a contract as this check reads it from one RPC, in stroops. */
+async function xlmOnChain(url: string, treasury: string): Promise<bigint> {
+  const read = await readSmartBalances(jsonRpc(url), network.passphrase, treasury, ["native"]);
+  const b = read.balances[0];
+  if (!b || b.error) throw new Error(`no balance from ${url}: ${b?.error}`);
+  return BigInt(b.balance);
+}
+
+/** The XLM opening plus every line, added up here, must be the closing figure and the chain's balance. */
+function addsUp(st: St, chain: bigint): St {
+  const xlm = assetOf(st, "native");
+  const sum = (xlm.lines as St[]).reduce(
+    (n, l) => n + BigInt(l.movement.delta),
+    BigInt(xlm.opening),
+  );
+  if (sum !== chain || BigInt(xlm.closing) !== sum) {
+    throw new Error(
+      `opening ${xlm.opening} and ${xlm.lines.length} movements make ${sum}, the statement closes at ${xlm.closing}, the chain holds ${chain}; ${st.notes.join(" | ")}`,
+    );
+  }
+  return xlm;
+}
+
+/** The opening is the creation, with nothing in it. */
+function opensAtZero(st: St): void {
+  if (st.opening.kind !== "creation" || assetOf(st, "native").opening !== "0") {
+    throw new Error(`opening ${JSON.stringify(st.opening)} ${st.notes.join(" | ")}`);
+  }
+}
+
 // ------------------------------------------------------------------ smart treasury, registered at creation
 
 const funder = await funded("standard");
@@ -97,6 +131,8 @@ let smart = "";
 let startLedger = 0;
 let payoutRule = 0;
 let deployTx = "";
+/** A real transaction of the smart treasury's setup that is not the one that created it. */
+let notCreationTx = "";
 const smartTxs: string[] = [];
 
 await step(
@@ -125,6 +161,21 @@ await step(
       status.fromLedger <= startLedger
     ) {
       throw new Error(`registration: ${JSON.stringify(status)} deploy ${deployTx}`);
+    }
+    notCreationTx = r.steps.find((s) => s.txHash && s.txHash !== deployTx)?.txHash ?? "";
+    const made = await server.getTransaction(deployTx);
+    if (made.status !== "SUCCESS" || made.ledger !== status.fromLedger) {
+      throw new Error(`the books start at ${status.fromLedger}, not where the deploy closed`);
+    }
+    const shown = (await (
+      await fetch(`${pool.url}/v1/treasuries/${smart}/statement`)
+    ).json()) as St;
+    if (
+      shown.opening?.kind !== "creation" ||
+      shown.opening.ledger !== made.ledger - 1 ||
+      Object.values(shown.opening.balances).some((v) => v !== "0")
+    ) {
+      throw new Error(`the books do not open at zero: ${JSON.stringify(shown.opening)}`);
     }
     const state = await readSmartState(
       server,
@@ -158,12 +209,11 @@ await step(
       throw new Error(`${attack.status} ${JSON.stringify(body)}`);
     }
     // A real transaction that is not this treasury's creation does not pass as one.
-    const notCreation = await post(pool.url, {
-      treasury: smart,
-      creationTx: smartTxs[0] ?? "ab".repeat(32),
-    });
-    if (notCreation.status !== 422)
-      throw new Error(`a payment passed as a creation: ${notCreation.status}`);
+    const notCreation = await post(pool.url, { treasury: smart, creationTx: notCreationTx });
+    const why = ((await notCreation.json()) as { error?: { message?: string } }).error?.message;
+    if (notCreation.status !== 422 || !/does not deploy a contract/.test(why ?? "")) {
+      throw new Error(`another transaction as the creation: ${notCreation.status} ${why}`);
+    }
     const after = await client.bookStatus(smart);
     // Indexing moves on between the two reads (throughLedger, lastSyncAt); the registration must not.
     const registration = (b: typeof before) =>
@@ -175,7 +225,7 @@ await step(
         b.startsAtCreation,
       ]);
     if (registration(after) !== registration(before)) throw new Error("the registration changed");
-    return `a stranger's request to start at ledger 0 and open at creation: HTTP ${attack.status} ${body.error?.code}; a payment passed as the creation: HTTP ${notCreation.status}; the registration is unchanged (from ledger ${after.fromLedger}, creation ${after.creationTx?.slice(0, 12)})`;
+    return `a stranger's request to start at ledger 0 and open at creation: HTTP ${attack.status} ${body.error?.code}; a call to the treasury passed as the creation: HTTP ${notCreation.status} "${why}"; the registration is unchanged (from ledger ${after.fromLedger}, creation ${after.creationTx?.slice(0, 12)})`;
   },
 );
 
@@ -223,12 +273,10 @@ async function payoutSmart(
     stdin: [executor.secret()],
   });
   if (run.status !== "executed") throw new Error(`status ${run.status}`);
+  const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
+  await allOnChain(hashes);
   const view = await new PoolClient({ baseUrl: poolUrl, chain: false }).fetch(id);
-  return {
-    id,
-    hashes: (run.chunks as { txHash: string }[]).map((c) => c.txHash),
-    number: view.number ?? 0,
-  };
+  return { id, hashes, number: view.number ?? 0 };
 }
 
 const first = { id: "", hashes: [] as string[], number: 0 };
@@ -258,12 +306,19 @@ await step(
     await settleBooks(pool.url, smart);
     const r = await carriedOk(["books", smart, ...where, "--all"]);
     smartStatement = r.statement;
-    const xlm = assetOf(smartStatement, "native");
+    opensAtZero(smartStatement);
+    // Nothing moves the treasury between the statement and this read.
+    const xlm = addsUp(smartStatement, await xlmOnChain(network.rpcUrl as string, smart));
     if (!smartStatement.proven || xlm.proof.status !== "holds") {
       throw new Error(`${JSON.stringify(xlm.proof)} ${smartStatement.notes.join(" | ")}`);
     }
+    const seen = new Set((xlm.lines as St[]).map((l) => l.movement.txHash));
+    const absent = smartTxs.filter((h) => !seen.has(h));
+    if (smartTxs.length < 4 || absent.length > 0) {
+      throw new Error(`transactions not in the books: ${absent.join(", ") || smartTxs.length}`);
+    }
     const into = xlm.lines.filter((l: St) => BigInt(l.movement.delta) > 0n).length;
-    return `ledger ${xlm.proof.chain.ledger}: opening 0, ${xlm.lines.length} movements (${into} in, ${outgoing(smartStatement).length} out), closing ${xlm.closing} equals the chain; ${smartTxs.slice(0, 3).map(explorer).join(" ")}`;
+    return `ledger ${xlm.proof.chain.ledger}: opening 0, ${xlm.lines.length} movements (${into} in, ${outgoing(smartStatement).length} out), closing ${xlm.closing}, added up here, equals the balance read from the chain; ${smartTxs.slice(0, 3).map(explorer).join(" ")}`;
   },
   { retry: "read-only" },
 );
@@ -283,10 +338,15 @@ await step(
       const link = l.proposal;
       if (!link || ![first.id, second.id].includes(link.id))
         throw new Error(`unlinked: ${JSON.stringify(l.movement)}`);
-      const want = link.id === first.id ? first.number : second.number;
-      if (link.number !== want) throw new Error(`number ${link.number}, wanted ${want}`);
-      const who = (l.approvers ?? []).map((a: St) => a.signer);
-      if (who.length < 2 || !who.every((w: string) => signerKeys.has(w))) {
+      const linked = link.id === first.id ? first : second;
+      if (link.number !== linked.number)
+        throw new Error(`number ${link.number}, wanted ${linked.number}`);
+      if (!linked.hashes.includes(l.movement.txHash))
+        throw new Error(`${l.movement.txHash} is not a transaction of proposal ${link.id}`);
+      // ben and cai approved; ann proposed and did not approve.
+      const who = (l.approvers ?? []).map((a: St) => a.signer).sort();
+      const approved = [signers.ben?.publicKey(), signers.cai?.publicKey()].sort();
+      if (JSON.stringify(who) !== JSON.stringify(approved)) {
         throw new Error(`approvers ${JSON.stringify(l.approvers)}`);
       }
     }
@@ -296,7 +356,7 @@ await step(
     if (incoming.some((l: St) => l.proposal || l.approvers))
       throw new Error("incoming money was linked");
     const sample = out[0];
-    return `3 payments: #${first.number} and #${second.number}; approvers of the first: ${(sample.approvers as St[]).map((a) => `${a.signer.slice(0, 6)}...`).join(", ")} (all current signers); ${first.hashes.map(explorer).join(" ")}`;
+    return `3 payments: #${first.number} and #${second.number}; approvers of the first: ${(sample.approvers as St[]).map((a) => `${a.signer.slice(0, 6)}...`).join(", ")} (the two who approved); ${first.hashes.map(explorer).join(" ")}`;
   },
 );
 
@@ -311,9 +371,16 @@ await step(
     ) {
       throw new Error(JSON.stringify(xlm.dust));
     }
-    const flagged = xlm.lines.filter((l: St) => l.dust).length;
-    if (flagged !== 1 || !smartStatement.proven)
-      throw new Error("dust was dropped or broke the proof");
+    const flagged = xlm.lines.filter((l: St) => l.dust);
+    const incoming = (xlm.lines as St[])
+      .map((l) => BigInt(l.movement.delta))
+      .filter((d) => d > 0n)
+      .reduce((n, d) => n + d, 0n);
+    if (flagged.length !== 1 || flagged[0].movement.delta !== "1")
+      throw new Error(`flagged lines: ${JSON.stringify(flagged)}`);
+    if (BigInt(xlm.totals.received) !== incoming)
+      throw new Error(`received ${xlm.totals.received}, the lines make ${incoming}`);
+    addsUp(smartStatement, BigInt(xlm.closing));
     return `1 transfer of 1 stroop from ${dustSmart.publicKey()}, flagged on its line and inside the closing balance ${xlm.closing}; ${smartTxs[1] ? explorer(smartTxs[1]) : ""}`;
   },
 );
@@ -321,22 +388,50 @@ await step(
 await step(
   "a second, separately run RPC returned the same movements and the same balance",
   async () => {
+    const xlm = assetOf(smartStatement, "native");
+    const lines = (smartStatement.assets as St[]).flatMap((a) => a.lines as St[]);
+    const last = Math.max(...lines.map((l) => l.movement.ledger));
+    const scan = await scanTreasuryEvents(
+      jsonRpc(DEFAULT_TESTNET_SECOND_RPC),
+      smart,
+      network.passphrase,
+      startLedger,
+    );
+    if (scan.gaps.length > 0 || scan.throughLedger < last) {
+      throw new Error(
+        `the second RPC read through ${scan.throughLedger} of ${last}, gaps ${JSON.stringify(scan.gaps)}`,
+      );
+    }
+    const mine = lines.map((l) => `${l.movement.id} ${l.movement.delta}`).sort();
+    const theirs = scan.movements
+      .filter((m) => m.ledger <= xlm.proof.chain.ledger)
+      .map((m) => `${m.id} ${m.delta}`)
+      .sort();
+    if (mine.length === 0 || JSON.stringify(mine) !== JSON.stringify(theirs)) {
+      throw new Error(`the statement has ${mine.join("; ")}; the second RPC ${theirs.join("; ")}`);
+    }
+    const balance = await xlmOnChain(DEFAULT_TESTNET_SECOND_RPC, smart);
+    if (balance !== BigInt(xlm.closing))
+      throw new Error(`the second RPC holds ${balance}, the statement closes at ${xlm.closing}`);
     const s = await client.bookStatus(smart);
     const c = s.crossChecks.find((x) => x.id === "second-rpc");
     if (!c?.ok) throw new Error(c ? c.text : "no second RPC check was recorded");
-    const note = (smartStatement.notes as string[]).find((n) => /second RPC/.test(n)) ?? "";
-    return `${c.text} ${note}`;
+    return `${DEFAULT_TESTNET_SECOND_RPC}: the same ${theirs.length} movements by id and amount and the same balance ${balance}; the pool recorded: ${c.text}`;
   },
+  { retry: "read-only" },
 );
 
 await step("the statement exports as CSV with the stable columns", async () => {
   const out = scratch.path("smart.csv");
   await carriedOk(["books", "export", smart, ...where, "--out", out]);
   const lines = readFileSync(out, "utf8").trim().split("\n");
-  if (lines[0] !== CSV_COLUMNS.join(",")) throw new Error(`header: ${lines[0]}`);
+  // Written out here: a column renamed or moved in the product must fail.
+  const columns =
+    "date_utc,ledger,transaction,asset,kind,received,sent,balance_after,counterparty,muxed_id,dust,proposal_number,proposal_id,approvers,note";
+  if (lines[0] !== columns) throw new Error(`header: ${lines[0]}`);
   const total = (smartStatement.assets as St[]).reduce((n, a) => n + a.lines.length, 0);
   if (lines.length - 1 !== total) throw new Error(`${lines.length - 1} rows, ${total} movements`);
-  return `${total} rows under ${CSV_COLUMNS.length} columns: ${CSV_COLUMNS.join(", ")}`;
+  return `${total} rows under the columns ${columns}`;
 });
 
 let smartPack = "";
@@ -401,10 +496,13 @@ await step(
     await new Promise((r) => setTimeout(r, 1500));
     const r = await carried(["books", smart, ...where2, "--json"]);
     const st = r.json.statement as St;
-    if (r.code !== 3 || st.proven || !(st.notes as string[]).some((n) => /checkpoint/.test(n))) {
-      throw new Error(`exit ${r.code} proven ${st?.proven}`);
+    const asks =
+      /creation was not shown to the pool.*State the balances at a ledger \(a checkpoint\)/;
+    const note = (st?.notes as string[] | undefined)?.find((n) => asks.test(n));
+    if (r.code !== 3 || st.proven || st.opening.kind !== "unknown" || !note) {
+      throw new Error(`exit ${r.code} proven ${st?.proven} opening ${st?.opening.kind}`);
     }
-    return `exit ${r.code}, not proven: ${(st.notes as string[]).find((n) => /checkpoint/.test(n))}`;
+    return `exit ${r.code}, not proven: ${note}`;
   },
 );
 
@@ -430,9 +528,20 @@ await step(
       "--all",
     ]);
     const st = r.statement as St;
-    const xlm = assetOf(st, "native");
+    const stated = JSON.parse(readFileSync(checkpointFile, "utf8"));
+    const xlm = addsUp(st, await xlmOnChain(network.rpcUrl as string, smart));
     if (!st.proven || st.opening.kind !== "stated" || xlm.lines.length < 1) {
       throw new Error(`${JSON.stringify(xlm.proof)}; ${st.notes.join(" | ")}`);
+    }
+    const early = (xlm.lines as St[]).filter((l) => l.movement.ledger <= stated.ledger);
+    if (
+      st.opening.ledger !== stated.ledger ||
+      xlm.opening !== stated.balances.native ||
+      early.length > 0
+    ) {
+      throw new Error(
+        `checkpoint ${JSON.stringify(stated)}, opening ${JSON.stringify(st.opening)}, ${early.length} lines from before it`,
+      );
     }
     if (!(st.notes as string[]).some((n) => /Nothing before that ledger is proven/.test(n)))
       throw new Error("the limit was not stated");
@@ -446,9 +555,10 @@ await step(
 await step(
   "adding the creation transaction to a book registered late gives it a verified opening, and its statement proves from zero without a checkpoint",
   async () => {
-    // A bogus claim first: a stranger's atCreation with no transaction changes nothing.
-    const claim = await post(pool2.url, { treasury: smart, atCreation: true });
-    const claimed = (await claim.json()) as { atCreation?: boolean };
+    // A bogus claim first: a stranger's atCreation with no transaction changes nothing. Every
+    // accepted registration is answered alike, so the book itself is read.
+    await post(pool2.url, { treasury: smart, atCreation: true });
+    const claimed = await new PoolClient({ baseUrl: pool2.url, chain: false }).bookStatus(smart);
     if (claimed.atCreation) throw new Error("an opening was granted on word");
     const reg = await carriedOk([
       "treasury",
@@ -468,9 +578,9 @@ await step(
     }
     const r = await carriedOk(["books", smart, ...where2, "--all"]);
     const st = r.statement as St;
-    if (!st.proven || st.opening.kind !== "creation") {
-      throw new Error(`${st.opening.kind} ${st.notes.join(" | ")}`);
-    }
+    opensAtZero(st);
+    addsUp(st, await xlmOnChain(network.rpcUrl as string, smart));
+    if (!st.proven) throw new Error(`not proven: ${st.notes.join(" | ")}`);
     return `creation ${explorer(deployTx)} read by the pool; ledger ${reg.status.fromLedger}; the statement is proven from a verified opening at zero`;
   },
 );
@@ -496,7 +606,9 @@ await step(
       String(from),
     ]);
     const s = await new PoolClient({ baseUrl: pool3.url, chain: false }).bookStatus(smart);
-    if (s.atCreation || s.fromLedger < oldest || s.fromLedger <= from) {
+    // The window moves while this runs, and a public RPC's nodes differ by a few ledgers.
+    const newest = (await server.getHealth()).oldestLedger + 120;
+    if (s.atCreation || s.fromLedger < oldest || s.fromLedger > newest || s.fromLedger <= from) {
       throw new Error(
         `asked ${from}, kept from ${s.fromLedger}, oldest ${oldest}, ${s.atCreation}`,
       );
@@ -505,7 +617,8 @@ await step(
     await new Promise((r) => setTimeout(r, 1500));
     const r = await carried(["books", smart, "--pool", pool3.url, "--json"]);
     const st = r.json.statement as St;
-    if (st.proven || st.opening.kind !== "unknown") throw new Error(`proven ${st?.proven}`);
+    if (r.code !== 3 || st.proven || st.opening.kind !== "unknown")
+      throw new Error(`exit ${r.code}, proven ${st?.proven}`);
     return `asked from ledger ${from}; the RPC's oldest is ${oldest}; the books start at ${s.fromLedger}, the opening is not verified, so the statement is not proven (exit ${r.code})`;
   },
 );
@@ -607,7 +720,9 @@ await step(
       { stdin: [payer.secret()] },
     );
     if (run.status !== "executed") throw new Error(`status ${run.status}`);
-    classicTxs.push(...(run.chunks as { txHash: string }[]).map((c) => c.txHash));
+    const hashes = (run.chunks as { txHash: string }[]).map((c) => c.txHash);
+    await allOnChain(hashes);
+    classicTxs.push(...hashes);
     const view = await client.get(classicId);
     classicNumber = view.unchanged ? 0 : (view.view.number ?? 0);
     const outside = await classicTx(
@@ -632,12 +747,16 @@ await step(
     await settleBooks(pool.url, classic);
     const r = await carriedOk(["books", classic, ...where, "--all"]);
     classicStatement = r.statement;
-    const xlm = assetOf(classicStatement, "native");
+    opensAtZero(classicStatement);
+    // The balance Horizon holds, read here; with a movement or a fee left out the sum differs.
+    const xlm = addsUp(classicStatement, await nativeBalance(classic));
     if (!classicStatement.proven || xlm.proof.status !== "holds") {
       throw new Error(`${JSON.stringify(xlm.proof)} ${classicStatement.notes.join(" | ")}`);
     }
+    if (!(xlm.lines as St[]).some((l) => l.movement.kind === "fee"))
+      throw new Error("no fee is in the books, though the treasury paid fees");
     const kinds = [...new Set(xlm.lines.map((l: St) => l.movement.kind))].join(", ");
-    return `opening 0 at creation, ${xlm.lines.length} movements (${kinds}), closing ${xlm.closing} equals Horizon's balance; ${classicTxs.slice(0, 3).map(explorer).join(" ")}`;
+    return `opening 0 at creation, ${xlm.lines.length} movements (${kinds}), closing ${xlm.closing}, added up here, equals Horizon's balance; ${classicTxs.slice(0, 3).map(explorer).join(" ")}`;
   },
 );
 
@@ -651,7 +770,11 @@ await step(
       throw new Error(`${linked.length} linked, ${outside.length} outside of ${out.length}`);
     for (const l of linked) {
       const who = (l.approvers ?? []) as St[];
-      if (who.length < 2 || !who.every((a) => signerKeys.has(a.signer) && a.weight === 1))
+      const approved = [signers.ben?.publicKey(), signers.cai?.publicKey()].sort();
+      if (
+        JSON.stringify(who.map((a) => a.signer).sort()) !== JSON.stringify(approved) ||
+        !who.every((a) => a.weight === 1)
+      )
         throw new Error(JSON.stringify(l.approvers));
       if (l.proposal.number !== classicNumber) throw new Error(`number ${l.proposal.number}`);
     }
@@ -677,6 +800,10 @@ await step(
     const s = await client.bookStatus(classic);
     const c = s.crossChecks.find((x) => x.id === "effects-vs-events");
     if (!c?.ok) throw new Error(c ? c.text : "no cross-check was recorded");
+    // Two empty lists also agree: money in, dust, the payout and the outside payment must be in it.
+    const pairs = Number(/agree on (\d+) transaction-asset pair/.exec(c.text)?.[1] ?? 0);
+    if (pairs < 4) throw new Error(`the cross-check compared too little: ${c.text}`);
+    if (xlm.dust.total !== "1") throw new Error(`dust total ${xlm.dust.total}`);
     return `${c.text} Dust: 1 stroop from ${dustClassic.publicKey()} ${explorer(classicTxs[2] as string)}`;
   },
 );
@@ -686,6 +813,8 @@ await step(
   async () => {
     const pack = scratch.path("classic-audit.json");
     await carriedOk(["audit", "pack", classic, ...where, "--out", pack]);
+    const before = await carriedOk(["audit", "verify", pack]);
+    if (!before.ok) throw new Error(`before the treasury moved: ${JSON.stringify(before.checks)}`);
     const sent = await classicTx(
       classicKey,
       [
@@ -716,7 +845,9 @@ await step(
     const creationHash = (first.records[0] as unknown as { transaction_hash: string })
       .transaction_hash;
     const wrong = await post(pool.url, { treasury: classic, creationTx: classicTxs[1] });
-    if (wrong.status !== 422) throw new Error(`a payment passed as a creation: ${wrong.status}`);
+    const why = ((await wrong.json()) as { error?: { message?: string } }).error?.message;
+    if (wrong.status !== 422 || !/did not create this account/.test(why ?? ""))
+      throw new Error(`a payment as the creation: ${wrong.status} ${why}`);
     const reg = await carriedOk([
       "treasury",
       "register",
@@ -782,15 +913,21 @@ await step(
     const report = r.report as St;
     if (!report.proven) throw new Error("the report is not proven");
     const paid = (report.rows as St[]).filter((x) => x.kind === "paid");
-    if (!smartRecipients.every((k) => paid.some((x) => x.payee === k.publicKey()))) {
-      throw new Error(`payees missing: ${JSON.stringify(report.rows)}`);
-    }
     const units = (t: string): bigint => {
       const [whole, part = ""] = t.split(".");
       return BigInt(`${whole}${part.padEnd(7, "0")}`);
     };
+    // The two payroll proposals paid these three payees 2, 3 and 4 XLM.
+    smartRecipients.forEach((k, i) => {
+      const got = paid
+        .filter((x) => x.payee === k.publicKey())
+        .reduce((n, x) => n + units(x.amount), 0n);
+      if (got !== BigInt(i + 2) * XLM) throw new Error(`payee ${i + 1}: ${got} stroops`);
+    });
     // The treasury has moved since the earlier claims, so the report is compared with a new read.
-    const now = (await carriedOk(["books", smart, ...where])).statement as St;
+    const now = (await carriedOk(["books", smart, ...where, "--all"])).statement as St;
+    opensAtZero(now);
+    addsUp(now, await xlmOnChain(network.rpcUrl as string, smart));
     for (const a of now.assets as St[]) {
       const inReport = (report.rows as St[])
         .filter((x) => x.asset === a.asset)
@@ -801,7 +938,18 @@ await step(
         .reduce((n, d) => n - d, 0n);
       if (inReport !== inStatement) throw new Error(`${a.asset}: ${inReport} and ${inStatement}`);
     }
-    return `${paid.length} lines of payments across ${(report.assets as St[]).length} assets, equal to the statement's outgoing movements`;
+    // By payee and by month, summed here from the statement's own lines.
+    const byHand = new Map<string, bigint>();
+    for (const l of outgoing(now)) {
+      const month = new Date(l.movement.closedAt * 1000).toISOString().slice(0, 7);
+      const key = `${month} ${l.movement.counterparty}`;
+      byHand.set(key, (byHand.get(key) ?? 0n) - BigInt(l.movement.delta));
+    }
+    const said = paid.map((x) => `${x.period} ${x.payee} ${units(x.amount)}`).sort();
+    const want = [...byHand].map(([key, sum]) => `${key} ${sum}`).sort();
+    if (JSON.stringify(said) !== JSON.stringify(want))
+      throw new Error(`the report pays ${said.join("; ")}; the statement ${want.join("; ")}`);
+    return `${paid.length} lines of payments across ${(report.assets as St[]).length} assets, equal by payee and month to the statement's outgoing movements`;
   },
 );
 

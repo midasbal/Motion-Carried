@@ -46,6 +46,7 @@ export function booksPool(
     now: () => clock.t,
     limits,
     autoDeliver: false,
+    newTreasuryPausesMs: [0, 0],
   });
   return { pool, store, clock, world, books };
 }

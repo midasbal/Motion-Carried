@@ -242,7 +242,17 @@ test("keeping the account's own key counts toward the total and the signer limit
   const account = G();
   const plan = planClassicCreate({ ...three(account), masterWeight: 1 }, current(account));
   assert.equal(plan.totalWeight, 4);
-  assert.deepEqual(plan.thresholds, { low: 3, medium: 3, high: 3 });
+  // Four equal keys: changes need more than payments, and one lost key stops neither.
+  assert.deepEqual(plan.thresholds, { low: 2, medium: 2, high: 3 });
+  assert.ok(plan.categories.every((c) => c.lossBreaks.length === 0));
+  assert.ok(!plan.findings.some((f) => f.code === "three-signers"));
+  const three3 = planClassicCreate(three(account), current(account));
+  const note = three3.findings.find((f) => f.code === "three-signers")?.message ?? "";
+  assert.match(note, /not both\. As planned it needs no more than a payment/);
+  assert.match(
+    note,
+    /A fourth signer, a backup key kept offline.*govern classic ADDRESS --add-signer/,
+  );
   assert.ok(plan.signers.some((s) => s.master && s.weight === 1));
   assert.ok(plan.findings.some((f) => f.code === "master-key-active"));
 });

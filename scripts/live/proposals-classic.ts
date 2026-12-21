@@ -71,6 +71,14 @@ const balanceOf = async (id: string): Promise<bigint> => {
 
 const sequence = async (): Promise<string> => (await loadClassicAccount(horizon, account)).sequence;
 
+/** A transaction as Horizon records it. */
+const recorded = async (hash: string) =>
+  (await horizon.transactions().transaction(hash).call()) as unknown as {
+    successful: boolean;
+    ledger_attr: number;
+    source_account_sequence: string;
+  };
+
 async function approve(p: Proposal, k: Keypair): Promise<Proposal> {
   const approvals: ApprovalData[] = p.chunks.map((c) => ({
     scheme: "classic",
@@ -130,10 +138,13 @@ await setup(
 );
 
 let p!: Proposal;
+/** The treasury's sequence number before the two-chunk proposal was made. */
+let start = 0n;
 await step(
   "one proposal, two chunks on consecutive sequence numbers, approved in one session each",
   async () => {
     const seq = await sequence();
+    start = BigInt(seq);
     p = openProposal(
       createClassicProposal({
         account,
@@ -151,6 +162,9 @@ await step(
       now(),
     );
     verifyProposal(p);
+    const numbers = p.chunks.map((c) => (c.signable as ClassicProposal).sequence);
+    if (numbers.join() !== `${start + 1n},${start + 2n}`)
+      throw new Error(`the chunks use sequence numbers ${numbers.join()} after ${start}`);
     p = await approve(p, treasury);
     const { p: one, rv } = await refresh(p);
     if (rv.ready) throw new Error("weight 1 of 2 must not be ready");
@@ -159,6 +173,10 @@ await step(
     const { p: ready } = await refresh(p);
     p = ready;
     if (p.status !== "ready") throw new Error(`status ${p.status}`);
+    const sessions = p.approvals.map((r) => `${r.signer} ${r.chunk}`).sort();
+    const expected = [treasury, keyC].flatMap((k) => [`${k.publicKey()} 0`, `${k.publicKey()} 1`]);
+    if (sessions.join() !== expected.sort().join())
+      throw new Error(`the approvals on record are ${sessions.join()}`);
     const first = decodeEvidence((view.chunks[0]?.decode.lines ?? []).map((l) => l.text));
     const second = decodeEvidence((view.chunks[1]?.decode.lines ?? []).map((l) => l.text));
     return `status ${p.status}; ${first} then ${second}; ${view.chunks[0]?.decode.warnings.length} warnings`;
@@ -168,6 +186,20 @@ await step(
 await step("the chunks run in order, each once, and the proposal ends executed", async () => {
   p = await runAll(p);
   if (p.status !== "executed") throw new Error(`status ${p.status}`);
+  const [one, two] = [
+    await recorded(p.chunks[0]?.txHash ?? ""),
+    await recorded(p.chunks[1]?.txHash ?? ""),
+  ];
+  if (
+    !one.successful ||
+    !two.successful ||
+    one.source_account_sequence !== `${start + 1n}` ||
+    two.source_account_sequence !== `${start + 2n}` ||
+    one.ledger_attr > two.ledger_attr
+  )
+    throw new Error("the chain does not show the two chunks in order");
+  const end = BigInt(await sequence());
+  if (end !== start + 2n) throw new Error(`the sequence number went from ${start} to ${end}`);
   return `${p.chunks.map((c) => explorer(c.txHash ?? "")).join(" and ")}; history ${p.history.map((h) => h.to).join(" > ")}`;
 });
 
@@ -201,6 +233,11 @@ await step(
     second = after;
     if (second.status !== "invalidated" || !rv.invalid)
       throw new Error(`second is ${second.status}`);
+    if (!rv.chunks[0]?.findings.some((f) => f.code === "sequence-moved"))
+      throw new Error("the second was not invalidated for the used sequence number");
+    const used = second.chunks[0]?.signable as ClassicProposal | undefined;
+    if ((await sequence()) !== used?.sequence)
+      throw new Error("the chain does not show the shared sequence number as used");
     return `${rv.chunks[0]?.findings[0]?.message} (status ${second.status})`;
   },
 );
@@ -269,6 +306,8 @@ await step(
     if (!/included in a ledger and failed/.test(landed)) throw new Error(`unexpected: ${landed}`);
     const chunk = kept.chunks[0];
     if (chunk?.state !== "failed" || !chunk.txHash) throw new Error(`chunk is ${chunk?.state}`);
+    if ((await recorded(chunk.txHash)).successful !== false)
+      throw new Error("the chain does not record the transaction as failed");
     const ended = await refresh(kept);
     if (ended.p.status !== "invalidated")
       throw new Error(`a landed failure left the proposal ${ended.p.status}`);
@@ -314,6 +353,9 @@ await step(
       const at = now();
       const proof = signAction("withdraw", target(at), keyC);
       await client.withdraw(q.id, keyC.publicKey(), proof, at);
+      const holds = async (): Promise<boolean> =>
+        (await client.fetch(q.id)).proposal.approvals.some((a) => a.signer === keyC.publicKey());
+      if (await holds()) throw new Error("the withdraw did not remove the approval");
       await client.postApprovals(q.id, session(keyC));
       let replay = "";
       try {
@@ -322,20 +364,22 @@ await step(
         replay = (e as Error).message;
       }
       if (!/already used/.test(replay)) throw new Error(`the replay was not refused: ${replay}`);
-      const held = (await client.fetch(q.id)).proposal.approvals.some(
-        (a) => a.signer === keyC.publicKey(),
-      );
-      if (!held) throw new Error("the replayed proof removed the approval again");
+      if (!(await holds())) throw new Error("the replayed proof removed the approval again");
       const cancelAt = now();
       const cancelProof = signAction("cancel", target(cancelAt), treasury);
       await client.cancel(q.id, cancelProof, cancelAt, "live check");
+      // The pool keeps a cancelled proposal as invalidated, with the cancel in its history.
+      const ended = (await client.fetch(q.id)).proposal;
+      if (ended.status !== "invalidated" || ended.history.at(-1)?.code !== "cancelled")
+        throw new Error(`after the cancel the proposal is ${ended.status}`);
       let second = "";
       try {
         await client.cancel(q.id, cancelProof, cancelAt);
       } catch (e) {
         second = (e as Error).message;
       }
-      if (!second) throw new Error("a cancel proof was accepted twice");
+      if (!/is invalidated, so there is nothing to cancel/.test(second))
+        throw new Error(`the replayed cancel was not refused as such: ${second || "accepted"}`);
       const old = await fetch(`${pool.url}/v1/proposals/${q.id}/cancel`, {
         method: "POST",
         headers: { "content-type": "application/json" },

@@ -53,9 +53,17 @@ export async function withRetry<T>(
   }
 }
 
-/** The product's own words for an approval set below the rule's threshold (error #3202), the host's authorization failure, or its refusal of a classic account used as a signer. */
-export const THRESHOLD_REFUSED =
-  /Not enough signers approved|Authorization failed|#3202|do not reach its medium threshold/i;
+/**
+ * The threshold policy's own refusal (contract error #3202): approvals below the rule's threshold.
+ * A bare authorization failure does not match: the network gives it for many other causes.
+ */
+export const THRESHOLD_REFUSED = /Not enough signers approved|#3202\b/;
+
+/** The network's refusal of a classic account used as a signer whose keys are too light. */
+export const CLASSIC_WEIGHT_REFUSED = /do not reach its medium threshold/;
+
+/** The network's refusal of an authorization that has already been used. */
+export const NONCE_USED_REFUSED = /already used \(its nonce is consumed\)/;
 
 export type RefusalVerdict =
   | { readonly kind: "refused"; readonly text: string }

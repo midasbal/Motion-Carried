@@ -1,5 +1,6 @@
 import { Horizon, Keypair } from "@stellar/stellar-sdk";
 import { assertSigningAllowed, type NetworkConfig } from "./network.js";
+import { holdHorizonReads } from "./read-after-write.js";
 
 /** What the faucet is asked: how long one request may take, how often it is asked and how long it waits between tries. */
 export interface FaucetOptions {
@@ -65,7 +66,7 @@ export async function newFundedKeypair(
 }
 
 export function createHorizon(network: NetworkConfig): Horizon.Server {
-  return new Horizon.Server(network.horizonUrl);
+  return holdHorizonReads(new Horizon.Server(network.horizonUrl));
 }
 
 /**

@@ -228,6 +228,10 @@ async function compareDecode(shown: string): Promise<string> {
       throw new Error(`the command line does not print the payee ${p.publicKey()} in full`);
   if (lines.amounts.length !== 2)
     throw new Error(`the command line prints ${lines.amounts.length} amounts, not 2`);
+  if (lines.fingerprints.length !== 1)
+    throw new Error(
+      `the command line prints ${lines.fingerprints.length} fingerprint lines, not 1`,
+    );
   const missing = missingKeyLines(lines, shown);
   if (missing.length > 0) throw new Error(`the page lacks: ${missing.join(" | ")}`);
   const diff = firstDifference(cli, decodeBlock(shown));
@@ -313,8 +317,7 @@ try {
         states.push(`${name} ${state}`);
         const words = (await t.text(section(name))).trim();
         if (words === "") throw new Error(`the ${name} section is empty (${state})`);
-        // The books and the events may say plainly why there is nothing to show; the rest must load.
-        if (state !== "ready" && name !== "books" && name !== "events")
+        if (state !== "ready")
           throw new Error(`the ${name} section ended in ${state}: ${words.slice(0, 300)}`);
       }
       const id = need(proposalId, "the proposal");
@@ -327,8 +330,12 @@ try {
       const waiting = await t.text(section("attention"));
       if (!waiting.includes(`${id.slice(0, 12)} has 0 of 2 approvals`))
         throw new Error(`attention does not list the payout: ${waiting.slice(0, 300)}`);
+      const events = await t.text(section("events"));
+      if (!events.includes("proposal.created"))
+        throw new Error(`the events do not show the proposal: ${events.slice(0, 300)}`);
       const spending = await t.text(section("spending-text"));
-      if (!spending.includes("PROVEN") || !spending.includes(payees[0].publicKey()))
+      // A line of its own: "NOT PROVEN" must not count.
+      if (!/^PROVEN: /m.test(spending) || !spending.includes(payees[0].publicKey()))
         throw new Error(
           `the spending report does not show the payee: ${spending.slice(0, 300)} | ${states.join(", ")} | ${(await t.text(section("books"))).slice(0, 600)}`,
         );
@@ -353,7 +360,8 @@ try {
       const treasuryPage = `/treasury/${treasury}`;
       const listed = async (): Promise<number> => {
         await open(treasuryPage);
-        await t.waitSettled(section("open-proposals"), 90_000);
+        const state = await t.waitSettled(section("open-proposals"), 90_000);
+        if (state !== "ready") throw new Error(`the open proposals ended in ${state}`);
         return t.evaluate<number>(
           `document.querySelectorAll('${section("open-proposals")} a[href^="/proposal/"]').length`,
         );
@@ -377,7 +385,8 @@ try {
       }
       if (count !== 0) throw new Error(`${count} proposals are listed without a token`);
       const hint = await t.text(section("open-proposals"));
-      if (!/token/i.test(hint)) throw new Error(`the page does not say to save a token: ${hint}`);
+      if (!/save the token on the Read tokens page/.test(hint))
+        throw new Error(`the page does not say to save a token: ${hint}`);
 
       await open("/tokens");
       await t.waitForSelector('input[name="treasury"]');
@@ -430,6 +439,7 @@ try {
     "no page the browser opened, with the hosted site's policy, raised a policy violation, a console error or an uncaught exception",
     async () => {
       const t = need(tab, "the browser tab");
+      if (visited.size === 0) throw new Error("the claims before it opened no page");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       const status = t.statusErrors.length;
       return `${visited.size} pages opened (${[...visited].map((p) => p.replace(/[GC][A-Z2-7]{55}|[0-9a-f]{64}/g, "ID")).join(", ")}); ${status} failed load${status === 1 ? "" : "s"} with an HTTP status, which are answers the app handles`;
