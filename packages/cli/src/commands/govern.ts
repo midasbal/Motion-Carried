@@ -9,6 +9,7 @@ import {
   liveLintContext,
   type PlanTextOptions,
   type Proposal,
+  passkeyFingerprint,
   plain,
   planSmartGovernance,
   type RuleView,
@@ -167,7 +168,7 @@ export function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
       return `${name ? `${name} ` : ""}${address} (Ed25519 key)`;
     }
     return s.verifier === TESTNET_CONTRACTS.webauthnVerifier
-      ? `passkey ${hex}`
+      ? `passkey ${passkeyFingerprint(s.keyData)} (${hex})`
       : `key ${hex} held by verifier ${s.verifier}`;
   };
 }
@@ -358,7 +359,7 @@ const SIGNER_OPTIONS = {
   signer: {
     type: "list",
     value: "SIGNER",
-    help: "the signer: a key in your keystore, someone else's key (ed25519:G...) or an account that authorizes for itself (delegated:G...); repeat for several",
+    help: "the signer: a key in your keystore, someone else's key (ed25519:G...), an account that authorizes for itself (delegated:G...) or a passkey (the passkey:... line of the web app's passkey page); repeat for several",
   },
   "signer-classic": {
     type: "list",
@@ -377,7 +378,7 @@ export const governAddSigner: Command = {
   name: "govern add-signer",
   summary: "Add a signer to a smart treasury's rules, with a preview of what it does",
   usage:
-    "carried govern add-signer <treasury> --signer NAME|ed25519:G...|delegated:G... [--rule RULE ...] [--threshold RULE=N ...] --key NAME",
+    "carried govern add-signer <treasury> --signer NAME|passkey:...|ed25519:G...|delegated:G... [--rule RULE ...] [--threshold RULE=N ...] --key NAME",
   description: `Builds one proposal that adds the signer to rules of the treasury. Without --rule it adds the signer to every rule that carries the whole team (the rules are listed in the plan). A rule's threshold is not raised by the account when a signer is added (a strict 3 of 3 becomes 3 of 4), so name the new threshold in the same change with --threshold RULE=N: it is raised after the signer is added. ${NOTE}`,
   positionals: TREASURY,
   options: { ...SIGNER_OPTIONS, ...COMMON },
@@ -423,7 +424,7 @@ export const governRemoveSigner: Command = {
   name: "govern remove-signer",
   summary: "Remove a signer from a smart treasury's rules (offboarding), with a preview",
   usage:
-    "carried govern remove-signer <treasury> --signer NAME|ed25519:G... [--rule RULE ...] [--threshold RULE=N ...] --key NAME",
+    "carried govern remove-signer <treasury> --signer NAME|passkey:...|ed25519:G... [--rule RULE ...] [--threshold RULE=N ...] --key NAME",
   description: `Builds one proposal that removes the signer. Without --rule it removes the signer from every rule that has it. A rule that needs more approvals than it would have signers is refused: lower what it needs in the same change with --threshold RULE=N, and the threshold is lowered before the signer goes. The approvals the signer already gave to open proposals stop counting; the plan lists them. ${NOTE}`,
   positionals: TREASURY,
   options: { ...SIGNER_OPTIONS, ...COMMON },

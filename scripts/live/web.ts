@@ -1,3 +1,6 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createHorizon } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
@@ -19,6 +22,7 @@ import {
   explorer,
   finish,
   funded,
+  network,
   setup,
   skip,
   step,
@@ -116,11 +120,31 @@ await setup(
       "--passphrase-stdin",
       "--keys-dir",
       keys,
+      ...where,
     ];
     const dry = await carriedOk([...args, "--dry-run"], { stdin: [PASS] });
     const made = await carriedOk([...args, "--expect", String(dry.token)], { stdin: [PASS] });
     await allOnChain([made.transaction as string]);
-    return `treasury ${treasury}, ${explorer(made.transaction as string)}`;
+    // Books open at the account's creation, which is the first transaction Horizon has for it.
+    const born = await createHorizon(network)
+      .transactions()
+      .forAccount(treasury)
+      .order("asc")
+      .limit(1)
+      .call();
+    await carriedOk(
+      [
+        "treasury",
+        "register",
+        treasury,
+        "--creation-tx",
+        born.records[0]?.hash ?? "",
+        ...as("t1").args,
+        ...where,
+      ],
+      { stdin: as("t1").stdin },
+    );
+    return `treasury ${treasury}, books registered, ${explorer(made.transaction as string)}`;
   },
 );
 
@@ -211,6 +235,16 @@ async function compareDecode(shown: string): Promise<string> {
   return `${lines.addresses.length} addresses in full, amounts ${lines.amounts.join(", ")}, ${lines.fingerprints.length} fingerprint line, ${lines.warnings.length} warning line${lines.warnings.length === 1 ? "" : "s"}; ${cli.split("\n").length} lines equal`;
 }
 
+/** The CSV the browser saved into the folder, once it is there. */
+async function downloaded(folder: string): Promise<string> {
+  for (let i = 0; i < 50; i++) {
+    const name = existsSync(folder) ? readdirSync(folder).find((f) => f.endsWith(".csv")) : "";
+    if (name) return readFileSync(join(folder, name), "utf8");
+    await sleep(200);
+  }
+  throw new Error("no file was saved");
+}
+
 // ------------------------------------------------------------------ the claims
 
 try {
@@ -261,9 +295,16 @@ try {
     },
   );
 
-  const SECTIONS = ["open-proposals", "authority", "health", "books", "events"] as const;
+  const SECTIONS = [
+    "attention",
+    "open-proposals",
+    "authority",
+    "health",
+    "books",
+    "events",
+  ] as const;
   await step(
-    "the treasury page loads its sections: the open proposal with a link, the authority map naming the signers, a classic account with no rent, the books and the events",
+    "the treasury page loads its sections: what needs attention, the open proposal with a link, the authority map naming the signers, a classic account with no rent, the books with a spending report it hands over as a file, and the events",
     async () => {
       const t = await open(`/treasury/${treasury}`);
       const states: string[] = [];
@@ -283,6 +324,23 @@ try {
         if (!map.includes(address)) throw new Error(`the authority map does not name ${name}`);
       if (!/A classic account has no rent/.test(await t.text(section("health"))))
         throw new Error("the health section does not say a classic account has no rent");
+      const waiting = await t.text(section("attention"));
+      if (!waiting.includes(`${id.slice(0, 12)} has 0 of 2 approvals`))
+        throw new Error(`attention does not list the payout: ${waiting.slice(0, 300)}`);
+      const spending = await t.text(section("spending-text"));
+      if (!spending.includes("PROVEN") || !spending.includes(payees[0].publicKey()))
+        throw new Error(
+          `the spending report does not show the payee: ${spending.slice(0, 300)} | ${states.join(", ")} | ${(await t.text(section("books"))).slice(0, 600)}`,
+        );
+      const folder = scratch.path("downloads");
+      await need(browser, "the browser").cdp.send("Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: folder,
+      });
+      if (!(await t.click(section("spending-csv")))) throw new Error("there is no CSV button");
+      const csv = await downloaded(folder);
+      if (!csv.startsWith("period,asset,kind,payee,") || !csv.includes(payees[0].publicKey()))
+        throw new Error(`the downloaded file is not the report: ${csv.slice(0, 200)}`);
       return states.join(", ");
     },
   );

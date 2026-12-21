@@ -50,7 +50,8 @@ function notFound(argv: readonly string[], io: Io): number {
 /**
  * Run one command line. Returns the exit status: 0 done, 1 failed or declined (also `execute
  * --next` when nothing ran), 2 misuse, 3 the books or an audit pack could not be proved or
- * checked against the chain, which is neither a pass nor a failure.
+ * checked against the chain, which is neither a pass nor a failure; `attention --exit-code` answers
+ * 5 when something needs attention.
  */
 export async function run(
   argv: readonly string[],

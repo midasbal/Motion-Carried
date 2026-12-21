@@ -11,5 +11,6 @@ export * from "./provenance.js";
 export * from "./read.js";
 export { renderAuditVerification, renderStatement } from "./render.js";
 export * from "./replay.js";
+export * from "./spending-report.js";
 export * from "./statement.js";
 export * from "./types.js";

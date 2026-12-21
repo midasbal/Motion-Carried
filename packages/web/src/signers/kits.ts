@@ -1,6 +1,7 @@
-import { fromHex, type NetworkConfig, toBase64 } from "@motion-carried/core";
+import { assertSigningAllowed, fromHex, type NetworkConfig, toBase64 } from "@motion-carried/core";
+import type { PasskeyMaker } from "../data/passkey.js";
 import type { PasskeyKit, WalletKit } from "../data/signers.js";
-import { askPasskey, askPasskeyMessage, relyingPartyId } from "./passkeys.js";
+import { askPasskey, askPasskeyMessage, registerPasskey, relyingPartyId } from "./passkeys.js";
 import {
   connectVarial,
   varialAuthEntrySigner,
@@ -14,6 +15,16 @@ export const passkeyKit = (network: NetworkConfig): PasskeyKit => ({
   origin: window.location.origin,
   forProposal: (proposal, only) => askPasskey(network, proposal, only),
   forMessage: (message, only) => askPasskeyMessage(network, message, only),
+});
+
+/** Making a new passkey for the page's own site. */
+export const passkeyMaker = (network: NetworkConfig): PasskeyMaker => ({
+  rpId: relyingPartyId(),
+  origin: window.location.origin,
+  create: async (name) => {
+    assertSigningAllowed(network);
+    return registerPasskey(name);
+  },
 });
 
 /** The Varial extension, the one wallet the page talks to directly (any other wallet goes through the paste path). */

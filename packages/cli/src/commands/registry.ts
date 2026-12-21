@@ -1,5 +1,6 @@
 import { adopt } from "./adopt.js";
 import { approve, sign } from "./approve.js";
+import { attention } from "./attention.js";
 import { authority } from "./authority.js";
 import {
   auditPack,
@@ -7,6 +8,7 @@ import {
   books,
   booksCheckpoint,
   booksExport,
+  booksReport,
   treasuryRegister,
 } from "./books.js";
 import { cancel, withdraw } from "./cancel.js";
@@ -41,6 +43,7 @@ import {
   treasuryPrivateOn,
 } from "./read-access.js";
 import { restore } from "./restore.js";
+import { run } from "./run.js";
 import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
 import { watch } from "./watch.js";
@@ -50,6 +53,7 @@ export const COMMANDS: readonly Command[] = [
   verify,
   inspect,
   check,
+  attention,
   authority,
   drill,
   health,
@@ -67,6 +71,7 @@ export const COMMANDS: readonly Command[] = [
   treasuryCarryover,
   books,
   booksExport,
+  booksReport,
   booksCheckpoint,
   auditPack,
   auditVerify,
@@ -77,6 +82,7 @@ export const COMMANDS: readonly Command[] = [
   approve,
   sign,
   execute,
+  run,
   exportCommand,
   importCommand,
   cancel,

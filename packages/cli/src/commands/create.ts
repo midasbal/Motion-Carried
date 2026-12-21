@@ -134,7 +134,7 @@ async function resolveInput(
     return {
       ref: spec.ref,
       label: spec.label,
-      address: spec.address,
+      ...(spec.address ? { address: spec.address } : {}),
       ...(spec.keyName ? { keyName: spec.keyName } : {}),
     };
   });
@@ -412,7 +412,7 @@ export const treasuryCreateSmart: Command = {
   description:
     "Plans a smart treasury and shows the whole plan before anything is sent: every signer (the name and the whole address), every rule (who must approve, the spending limit in token units), the linter's findings, what each step costs (the deployments from a simulation, the later calls estimated from fees measured on testnet), and whether this machine can finish the setup. You confirm by typing the plan's code (a hash of the plan text; --yes is refused; --expect CODE is the unattended way, refused when a finding is critical). The setup then deploys the account, adds the governance, payout (and batch) rules, reads them back and compares them with the plan, proves the governance rule with a real call, and removes the bootstrap rule 0, so no Default rule is left, then extends the treasury's own entries (the account, its stored data and a batch contract it deployed) to --days from now (default 90; --no-extend skips it), because a new account's instance lives only 7 days; the shared policy, verifier and token contracts are shown with their days left and not paid for, and a failed extension leaves the treasury complete and prints the command that finishes it. If the deployment is not confirmed in time, the command prints the contract address it was deploying to and how to continue: the same command run again (same plan, same name) continues on that account if it holds only the setup rule, and never creates a second treasury; a different name or plan makes another. The creation is registered with the pool so the books open at zero from the creation transaction (--no-register skips it; if the registration fails the treasury is kept and the output says how to register later). " +
     "FULL mode: the keystore keys on this machine meet the governance threshold (for a delegated or classic signer, name its keys with --member-key), so every step runs here. HANDOVER mode: they do not, so rule 0 is held by the creator's key alone, the team's rules are added, and the command STOPS with the treasury NOT safe to fund; the team's governance signers finish it with carried govern remove-rule. A classic multisig account becomes one signer with --signer-classic G...: its own keys, weights and medium threshold decide, and nothing moves. " +
-    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, days, no-extend, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). A token flag given with a file that lists several tokens is refused. The file of carried treasury create classic spells its fields differently (signers, masterWeight). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused.",
+    "Inputs come from flags or a JSON file with the same fields (--file; flags win): name, signer, signer-classic, member-key, governance-threshold, payout-threshold, token, token-label, limit, no-limit, period, batch, batch-contract, days, no-extend, key, and tokens (a list of {token, label, limit, period, threshold} for several tokens). A token flag given with a file that lists several tokens is refused. The file of carried treasury create classic spells its fields differently (signers, masterWeight). Passphrases: each key asks in turn; with --passphrase-stdin one line per distinct key is read in this order: the deployer key (after the secret key line, with --key-stdin), then the signing keys in the order the signers are listed, then the member keys; --same-passphrase reads one and uses it for every key. Testnet only: mainnet is refused. A passkey is a signer too: register it on the web app's passkey page and give the whole passkey:... line it shows as --signer. It approves on the web app, so this machine never signs for it: in FULL mode the keys here still have to meet the governance threshold (--governance-threshold).",
   positionals: [],
   options: {
     ...CREATE_OPTIONS,
@@ -642,6 +642,7 @@ export const treasuryCreateSmart: Command = {
     const next = complete
       ? [
           `carried propose smart --treasury ${result.account} --rule ${payoutRule?.id ?? "RULE"} --payee ADDRESS:AMOUNT --key ${signerName}`,
+          `fund it on the test network: https://friendbot.stellar.org/?addr=${result.account}   (open the address, or curl it)`,
           `carried books ${result.account}`,
           ...(registered || o["no-register"] === true
             ? []

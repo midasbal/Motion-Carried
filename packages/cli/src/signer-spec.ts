@@ -2,6 +2,9 @@
 import {
   delegatedSigner,
   ed25519Signer,
+  externalSigner,
+  isPasskeySignerText,
+  parsePasskeySignerText,
   type SignerRef,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
@@ -15,19 +18,32 @@ export interface SignerSpec {
   readonly label: string;
   /** Set when the signer is a key in the local keystore, so this machine can sign for it. */
   readonly keyName?: string;
-  /** The G address behind an Ed25519 or delegated signer. */
-  readonly address: string;
+  /** The G address behind an Ed25519 or delegated signer; a passkey has none. */
+  readonly address?: string;
 }
 
 /**
- * One signer, in one of three forms:
+ * One signer, in one of four forms:
  *   NAME              a key in the local keystore (an Ed25519 signer of the shared verifier)
  *   ed25519:G...      someone else's public key (an Ed25519 signer; this machine cannot sign for it)
  *   delegated:G...    a G account that authorizes for itself (a Delegated signer)
+ *   passkey:...         a passkey, as the web app's passkey page writes it (its device signs for it)
  * A classic multisig account is a delegated signer too; `--signer-classic G...` says so on purpose.
  */
 export function parseSignerSpec(text: string, keysDir: string): SignerSpec {
   const t = text.trim();
+  if (isPasskeySignerText(t)) {
+    let passkey: ReturnType<typeof parsePasskeySignerText>;
+    try {
+      passkey = parsePasskeySignerText(t);
+    } catch (e) {
+      throw new UsageError(e instanceof Error ? e.message : String(e));
+    }
+    return {
+      ref: externalSigner(TESTNET_CONTRACTS.webauthnVerifier, passkey.keyData),
+      label: `passkey ${passkey.fingerprint}`,
+    };
+  }
   const prefixed = /^(ed25519|delegated):(.+)$/.exec(t);
   if (prefixed) {
     const address = (prefixed[2] as string).trim();
@@ -55,7 +71,7 @@ export function parseSignerSpec(text: string, keysDir: string): SignerSpec {
     name = validName(t);
   } catch {
     throw new UsageError(
-      `"${t}" is not a signer. Give a key name from carried key list, ed25519:G... or delegated:G....`,
+      `"${t}" is not a signer. Give a key name from carried key list, ed25519:G..., delegated:G... or passkey:... (from the web app's passkey page).`,
     );
   }
   let info: ReturnType<typeof describeKey>;

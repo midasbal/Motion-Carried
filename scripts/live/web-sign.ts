@@ -1,22 +1,11 @@
 import {
-  TESTNET_CONTRACTS as C,
   DEFAULT_ALLOWED_ORIGINS,
-  deploySmartAccount,
-  ed25519Signer,
-  externalSigner,
   PoolClient,
   PoolError,
+  parsePasskeySignerText,
   passkeyOriginsWith,
-  thresholdParams,
-  webAuthnKeyData,
 } from "@motion-carried/core";
-import {
-  Keypair,
-  Networks,
-  StrKey,
-  type Transaction,
-  TransactionBuilder,
-} from "@stellar/stellar-sdk";
+import { Keypair, Networks, type Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
   type AppServer,
@@ -46,14 +35,12 @@ import {
   funded,
   nativeBalance,
   network,
-  sendNative,
-  server,
   setup,
   skip,
   step,
   XLM,
 } from "./support.js";
-import { addVirtualAuthenticator, registerPasskey } from "./virtual-authenticator.js";
+import { addVirtualAuthenticator } from "./virtual-authenticator.js";
 import { buildWebApp } from "./web-app.js";
 
 /**
@@ -111,8 +98,8 @@ const classicAccount = Keypair.random();
 const secondSigner = Keypair.random();
 const payees = { smart: Keypair.random(), classic: Keypair.random() } as const;
 
-let bobAddress: string | undefined;
 let smartTreasury: string | undefined;
+let payoutRule: number | undefined;
 let smartId: string | undefined;
 let classicId: string | undefined;
 let app: AppServer | undefined;
@@ -133,17 +120,16 @@ const client = (tokens?: readonly string[]): PoolClient =>
 await setup(
   "keystore keys: the command line's signer of the smart treasury, one of the classic treasury's and the classic account itself",
   async () => {
-    for (const n of ["bob", "c1"]) {
-      const made = await carriedOk(["key", "new", n, "--keys-dir", keys, "--passphrase-stdin"], {
+    for (const n of ["bob", "carol", "c1"]) {
+      await carriedOk(["key", "new", n, "--keys-dir", keys, "--passphrase-stdin"], {
         stdin: [PASS],
       });
-      if (n === "bob") bobAddress = made.publicKey as string;
     }
     await carriedOk(
       ["key", "import", "bank", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
       { stdin: [classicAccount.secret(), PASS] },
     );
-    return "3 keys in a throwaway keystore";
+    return "4 keys in a throwaway keystore";
   },
 );
 
@@ -170,13 +156,23 @@ await setup(
   },
 );
 
-let passkey: Awaited<ReturnType<typeof registerPasskey>> | undefined;
-await setup("a passkey is made for localhost in the virtual authenticator", async () => {
-  const t = need(tab, "the browser tab");
-  await t.goto(`${origin}/`);
-  passkey = await registerPasskey(t, "ana");
-  return `credential id of ${passkey.credentialId.length} bytes`;
-});
+let passkeyLine: string | undefined;
+await setup(
+  "a passkey is registered on the app's own passkey page, which shows the signer line",
+  async () => {
+    const t = need(tab, "the browser tab");
+    await t.goto(`${origin}/passkey`);
+    await t.waitForSelector('[data-testid="passkey-register"]');
+    await t.fill('input[name="name"]', "ana");
+    if (!(await t.click('[data-testid="passkey-register"]')))
+      throw new Error("there is no register button");
+    if (!(await t.waitForSelector('[data-testid="signer-line"]', 30_000)))
+      throw new Error(await t.text('[data-testid="passkey-result"]'));
+    passkeyLine = await t.value('[data-testid="signer-line"]');
+    visited.add("/passkey");
+    return `signer line of ${passkeyLine.length} characters, check ${parsePasskeySignerText(passkeyLine).fingerprint}`;
+  },
+);
 
 await setup(
   "the payees' accounts and the classic treasury's account are created",
@@ -186,26 +182,52 @@ await setup(
 );
 
 await setup(
-  "a smart treasury of the passkey and bob needs both approvals, and is funded with 10 XLM",
+  "`carried treasury create smart` takes the signer line with two keys of this machine, and the faucet funds the treasury at its address",
   async () => {
-    const credential = need(passkey, "the passkey");
-    const made = await deploySmartAccount(server, network, funder, {
-      wasmHash: C.accountWasmHash,
-      signers: [
-        externalSigner(
-          C.webauthnVerifier,
-          webAuthnKeyData(credential.publicKey65, credential.credentialId),
-        ),
-        ed25519Signer(
-          C.ed25519Verifier,
-          StrKey.decodeEd25519PublicKey(need(bobAddress, "bob's key")),
-        ),
-      ],
-      policies: [{ policy: C.thresholdPolicy, params: thresholdParams(2) }],
-    });
-    smartTreasury = made.account;
-    await sendNative(funder, made.account, 10n * XLM);
-    return `${made.account} ${explorer(made.outcome.hash)}`;
+    const deployer = Keypair.random();
+    await createAccounts(funder, [deployer], "30");
+    await carriedOk(
+      ["key", "import", "deployer", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+      { stdin: [deployer.secret(), PASS] },
+    );
+    const args = [
+      "treasury",
+      "create",
+      "smart",
+      ...where,
+      "--name",
+      "signing pages",
+      "--signer",
+      need(passkeyLine, "the passkey's signer line"),
+      "--signer",
+      "bob",
+      "--signer",
+      "carol",
+      "--governance-threshold",
+      "2",
+      "--payout-threshold",
+      "2",
+      "--limit",
+      "10",
+      "--key",
+      "deployer",
+      "--passphrase-stdin",
+      "--keys-dir",
+      keys,
+    ];
+    const plan = await carried([...args, "--json"], { env: cliEnv, stdin: [PASS] });
+    const code = /--expect (\S+)/.exec(`${plan.stdout}${plan.stderr}`)?.[1];
+    if (plan.code !== 2 || !code) throw new Error(`the plan run exited ${plan.code}`);
+    if (!plan.stderr.includes("passkey, approves on the web app"))
+      throw new Error("the plan does not name the passkey signer");
+    const made = await run([...args, "--expect", code], [PASS, PASS, PASS]);
+    if (made.mode !== "full" || !made.safeToFund)
+      throw new Error(`mode ${made.mode}, safe to fund ${made.safeToFund}`);
+    smartTreasury = made.account as string;
+    payoutRule = made.payoutRuleId as number;
+    const faucet = await fetch(`https://friendbot.stellar.org/?addr=${smartTreasury}`);
+    if (!faucet.ok) throw new Error(`the faucet answered ${faucet.status} for the treasury`);
+    return `${smartTreasury}, funded by the faucet`;
   },
 );
 
@@ -256,7 +278,7 @@ await setup(
         "--treasury",
         treasury,
         "--rule",
-        "0",
+        String(need(payoutRule, "the payout rule")),
         "--payee",
         `${payees.smart.publicKey()}:1`,
         "--label",

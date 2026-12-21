@@ -1,6 +1,7 @@
 import { type ComponentType, lazy, Suspense } from "react";
 import { app } from "./data/app.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
+import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import type { PageProps } from "./pages/props.js";
 import { TokensPage } from "./pages/tokens.js";
@@ -21,6 +22,7 @@ const routes: Route[] = [
   { path: "/treasury/:address", Page: TreasuryPage },
   { path: "/proposal/:id", Page: ProposalPageView },
   { path: "/tokens", Page: TokensPage },
+  { path: "/passkey", Page: PasskeyPage },
 ];
 if (LAB_ENABLED) {
   routes.push(
@@ -45,7 +47,7 @@ function Header() {
     <header>
       <nav>
         <strong>Motion Carried</strong> <Link href="/">Verify</Link>{" "}
-        <Link href="/tokens">Read tokens</Link>
+        <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>
         {LAB_ENABLED && (
           <>
             {" "}

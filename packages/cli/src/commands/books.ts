@@ -7,9 +7,15 @@ import {
   type PoolClient,
   PoolError,
   parseAuditPack,
+  REPORT_PERIODS,
+  type ReportPeriod,
   renderAuditVerification,
+  renderSpendingReport,
   renderStatement,
+  reportDate,
   signMessage,
+  spendingCsv,
+  spendingReport,
   statementCsv,
 } from "@motion-carried/core";
 import { verifyPack } from "@motion-carried/indexer";
@@ -17,7 +23,9 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { BOOKS_OPTIONS, booksEnv, checkpointFromChain, loadBooks } from "../books.js";
 import { writeOutput } from "../files.js";
+import { knownFromBook, loadBook, payeesDirectory } from "../payees.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
+import { READ_OPTIONS } from "./authority.js";
 import type { Command } from "./command.js";
 import { emit, treasuryAddress } from "./shared.js";
 
@@ -82,6 +90,77 @@ export const booksExport: Command = {
       ctx.io.out(csv);
     }
     return 0;
+  },
+};
+
+export const booksReport: Command = {
+  name: "books report",
+  summary: "What a treasury paid, by payee and by period, from the books with their proof status",
+  usage:
+    "carried books report <treasury> [--by month|quarter|year] [--since DATE] [--until DATE] [--csv] [--out FILE] [--direct] [--rpc URL]",
+  description:
+    "Reads and proves the statement as carried books does, then sums what left the treasury: per period (UTC) and asset, each payee with the number of payments and the total, network fees on their own line, and anything that lowered a balance without paying someone (a trade, a pool, a clawback) marked as not a payment. Every line carries the proof status of its asset, and a report from books that are not proved says so first and exits 3. Payee names come only from the payee book on this machine (carried payee add), never from the pool. It covers what the statement covers: with a checkpoint, nothing before it. --csv writes CSV, --json the same as JSON.",
+  positionals: [{ name: "treasury", help: "the treasury address (C or G)" }],
+  options: {
+    ...BOOKS_OPTIONS,
+    by: { type: "string", value: "PERIOD", help: "month (default), quarter or year" },
+    since: { type: "string", value: "DATE", help: "from this UTC date, YYYY-MM-DD" },
+    until: { type: "string", value: "DATE", help: "through this UTC date, YYYY-MM-DD" },
+    csv: { type: "boolean", help: "CSV instead of text" },
+    out: { type: "string", value: "FILE", help: "write to this new file instead of printing" },
+    "payees-dir": READ_OPTIONS["payees-dir"],
+  },
+  examples: [
+    "carried books report CABC...",
+    "carried books report CABC... --by quarter --csv --out spending.csv",
+  ],
+  async run(args, ctx) {
+    const treasury = treasuryAddress(args.positionals[0]);
+    const by = (args.options.by as string | undefined) ?? "month";
+    if (!(REPORT_PERIODS as readonly string[]).includes(by)) {
+      throw new UsageError("--by is month, quarter or year.");
+    }
+    let since: string | undefined;
+    let until: string | undefined;
+    try {
+      const date = (v: unknown) => (v === undefined ? undefined : reportDate(v as string));
+      since = date(args.options.since);
+      until = date(args.options.until);
+    } catch (e) {
+      throw new UsageError(e instanceof Error ? e.message : String(e));
+    }
+    const loaded = await loadBooks(ctx, treasury, args.options);
+    const dir = payeesDirectory(args.options["payees-dir"] as string | undefined);
+    const names = Object.fromEntries(
+      knownFromBook(loadBook(dir, ctx.network.name, treasury)).flatMap((p) =>
+        p.name ? [[p.address, p.name]] : [],
+      ),
+    );
+    const report = spendingReport(loaded.statement, {
+      by: by as ReportPeriod,
+      names,
+      ...(since !== undefined ? { since } : {}),
+      ...(until !== undefined ? { until } : {}),
+    });
+    const status = report.proven ? 0 : 3;
+    const asked =
+      args.options.csv === true
+        ? spendingCsv(report)
+        : ctx.json
+          ? `${JSON.stringify({ report, source: loaded.source })}\n`
+          : `${renderSpendingReport(report)}\n`;
+    const out = args.options.out as string | undefined;
+    if (out) {
+      writeOutput(out, asked);
+      emit(ctx, `Wrote ${out}. ${report.proven ? "PROVEN." : "NOT PROVEN."}`, {
+        out,
+        proven: report.proven,
+        rows: report.rows.length,
+      });
+    } else {
+      ctx.io.out(asked);
+    }
+    return status;
   },
 };
 

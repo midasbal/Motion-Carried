@@ -15,6 +15,7 @@ import { assembleProposal, type SmartCall, type SmartProposal } from "../account
 import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { ed25519Signer, type SignerRef } from "../accounts/signers.js";
+import { attentionOf, needsAttention, renderAttention } from "../attention/attention.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
 import { TESTNET } from "../network.js";
@@ -965,4 +966,47 @@ test("a chunk that follows a rule change is said to be judged against the rules 
   // Nothing follows the rule change, or the chunks only pay: nothing to say.
   assert.equal(note([addSigner(42)]), undefined);
   assert.equal(note([chunkFor(43, 10_000_000n), chunkFor(44, 10_000_000n)]), undefined);
+});
+
+test("attention names who has not approved, marks the signer asking, and says when it can run", async () => {
+  const [a, b, c] = keys as [Keypair, Keypair, Keypair];
+  let p = await smartProposal(1);
+  p = await addApprovalSession(p, session(p, a), { now: NOW });
+  const read = (proposal: Proposal, ledger: number) =>
+    attentionOf({
+      treasury: ACCOUNT,
+      proposals: { proposals: [proposal], cut: false },
+      state: state([rule(keys)], { ledger }),
+      me: b.publicKey(),
+      notChecked: [],
+    });
+  const waiting = read(p, 6_000_000 - 17_280);
+  const approve = waiting.items.find((i) => i.kind === "approve");
+  assert.equal(approve?.yours, true);
+  assert.match(approve?.text ?? "", /1 of 2 approvals/);
+  assert.ok(approve?.text.includes(b.publicKey()) && approve.text.includes(c.publicKey()));
+  assert.ok(!approve?.text.includes(a.publicKey()));
+  assert.ok(!waiting.items.some((i) => i.kind === "expiring"));
+  const late = read(p, 5_999_000);
+  assert.ok(late.items.some((i) => i.kind === "expiring"));
+  p = await addApprovalSession(p, session(p, b), { now: NOW });
+  assert.deepEqual(
+    read(p, 5_000_000).items.map((i) => i.kind),
+    ["run"],
+  );
+});
+
+test("a check that could not run is never read as nothing to do", () => {
+  const unread = attentionOf({ treasury: ACCOUNT, notChecked: ["rent: the RPC did not answer"] });
+  assert.equal(needsAttention(unread), true);
+  assert.match(renderAttention(unread), /NOT CHECKED/);
+  assert.doesNotMatch(renderAttention(unread), /Nothing needs attention/);
+  const clear = attentionOf({
+    treasury: ACCOUNT,
+    proposals: { proposals: [], cut: false },
+    notChecked: [],
+  });
+  assert.equal(needsAttention(clear), false);
+  assert.match(renderAttention(clear), /Nothing needs attention in what was checked/);
+  assert.match(renderAttention(clear), /private treasury lists nothing/);
 });

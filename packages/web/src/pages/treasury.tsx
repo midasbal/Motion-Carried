@@ -1,10 +1,13 @@
 import { recognise } from "@motion-carried/core";
+import { useState } from "react";
 import {
+  loadAttention,
   loadAuthority,
   loadBooksSection,
   loadEvents,
   loadHealth,
   loadOpenProposals,
+  type SpendingFiles,
 } from "../data/treasury.js";
 import { Link } from "../router.js";
 import { Screen, Section } from "./parts.js";
@@ -24,17 +27,72 @@ export function TreasuryPage({ app, params }: PageProps) {
   return <Treasury app={app} address={named.address} />;
 }
 
+/** Hand the text to the browser as a file; nothing is sent anywhere. */
+function download(name: string, type: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function Spending({ files, treasury }: { files: readonly SpendingFiles[]; treasury: string }) {
+  const [by, setBy] = useState("month");
+  const shown = files.find((f) => f.by === by);
+  if (!shown) return null;
+  const name = `spending-${treasury.slice(0, 8)}-by-${shown.by}`;
+  return (
+    <section data-testid="spending">
+      <h3>Spending by payee</h3>
+      <p>
+        <label>
+          Period{" "}
+          <select name="period" value={by} onChange={(e) => setBy(e.currentTarget.value)}>
+            {files.map((f) => (
+              <option key={f.by} value={f.by}>
+                {f.by}
+              </option>
+            ))}
+          </select>
+        </label>{" "}
+        <button
+          type="button"
+          data-testid="spending-csv"
+          onClick={() => download(`${name}.csv`, "text/csv", shown.csv)}
+        >
+          Download CSV
+        </button>{" "}
+        <button
+          type="button"
+          data-testid="spending-json"
+          onClick={() => download(`${name}.json`, "application/json", shown.json)}
+        >
+          Download JSON
+        </button>
+      </p>
+      <Screen testid="spending-text" text={shown.text} />
+    </section>
+  );
+}
+
 function Treasury({ app, address }: { app: PageProps["app"]; address: string }) {
+  const attention = useAsync(`attention:${address}`, () => loadAttention(app, address));
   const open = useAsync(`open:${address}`, () => loadOpenProposals(app, address));
   const authority = useAsync(`authority:${address}`, () => loadAuthority(app, address));
   const health = useAsync(`health:${address}`, () => loadHealth(app, address));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
   // The page is done when every section has answered; a section that could not be read says so itself.
-  const settled = [open, authority, health, books, events].every((s) => s.phase !== "loading");
+  const settled = [attention, open, authority, health, books, events].every(
+    (s) => s.phase !== "loading",
+  );
   return (
     <main data-state={settled ? "ready" : "loading"}>
       <h1>Treasury {address}</h1>
+      <Section title="Needs attention" testid="attention" load={attention}>
+        {(text) => <Screen text={text} />}
+      </Section>
       <Section title="Open proposals" testid="open-proposals" load={open}>
         {(v) =>
           v.rows.length === 0 ? (
@@ -82,6 +140,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             </ul>
             <p>Read from {books.value.source}.</p>
             <Screen testid="statement" text={books.value.statement} />
+            <Spending files={books.value.spending} treasury={address} />
           </>
         )}
       </section>

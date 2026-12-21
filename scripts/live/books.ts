@@ -774,6 +774,36 @@ await step(
   },
 );
 
+await step(
+  "the spending report sums what the treasury paid by payee and month, proved, and agrees with the statement",
+  async () => {
+    const r = await carriedOk(["books", "report", smart, ...where, ...book]);
+    const report = r.report as St;
+    if (!report.proven) throw new Error("the report is not proven");
+    const paid = (report.rows as St[]).filter((x) => x.kind === "paid");
+    if (!smartRecipients.every((k) => paid.some((x) => x.payee === k.publicKey()))) {
+      throw new Error(`payees missing: ${JSON.stringify(report.rows)}`);
+    }
+    const units = (t: string): bigint => {
+      const [whole, part = ""] = t.split(".");
+      return BigInt(`${whole}${part.padEnd(7, "0")}`);
+    };
+    // The treasury has moved since the earlier claims, so the report is compared with a new read.
+    const now = (await carriedOk(["books", smart, ...where])).statement as St;
+    for (const a of now.assets as St[]) {
+      const inReport = (report.rows as St[])
+        .filter((x) => x.asset === a.asset)
+        .reduce((n, x) => n + units(x.amount), 0n);
+      const inStatement = (a.lines as St[])
+        .map((l) => BigInt(l.movement.delta))
+        .filter((d) => d < 0n)
+        .reduce((n, d) => n - d, 0n);
+      if (inReport !== inStatement) throw new Error(`${a.asset}: ${inReport} and ${inStatement}`);
+    }
+    return `${paid.length} lines of payments across ${(report.assets as St[]).length} assets, equal to the statement's outgoing movements`;
+  },
+);
+
 stopPools();
 scratch.remove();
 finish("Books");

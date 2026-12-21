@@ -56,7 +56,7 @@ export async function stateOf(ctx: Ctx, p: Proposal): Promise<RevalidationState 
   return read.state;
 }
 
-async function screenOf(ctx: Ctx, p: Proposal): Promise<ProposalScreen> {
+export async function screenOf(ctx: Ctx, p: Proposal): Promise<ProposalScreen> {
   const screen = await screenOfProposal(readersOf(ctx), ctx.network, p, OFFLINE);
   sayNotes(ctx, screen.notes);
   return screen;

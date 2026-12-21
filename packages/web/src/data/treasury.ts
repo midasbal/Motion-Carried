@@ -4,12 +4,20 @@ import {
   type PoolEvent,
   plain,
   poolKey,
+  REPORT_PERIODS,
+  type ReportPeriod,
+  readAttention,
   readAuthorityInput,
   readOpenProposals,
   readTreasuryHealth,
+  renderAttention,
   renderAuthorityMap,
+  renderSpendingReport,
   renderStatement,
   renderTreasuryHealth,
+  type Statement,
+  spendingCsv,
+  spendingReport,
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import type { AppEnv } from "./env.js";
@@ -74,6 +82,12 @@ export async function loadOpenProposals(
 }
 
 /** The authority map in the words of `carried authority`. */
+export async function loadAttention(app: AppEnv, treasury: string): Promise<string> {
+  return renderAttention(
+    await readAttention(app.readers, app.network, () => app.client(), treasury),
+  );
+}
+
 export async function loadAuthority(app: AppEnv, treasury: string): Promise<string> {
   const input = await readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury));
   return renderAuthorityMap(buildAuthorityMap(input), app.network.name);
@@ -104,7 +118,27 @@ export interface BooksSection {
   /** The statement in the words of `carried books`. */
   readonly statement: string;
   readonly source: string;
+  /** What was paid, by payee, for each way of cutting time: text to read and files to take away. */
+  readonly spending: readonly SpendingFiles[];
 }
+
+export interface SpendingFiles {
+  readonly by: ReportPeriod;
+  readonly text: string;
+  readonly csv: string;
+  readonly json: string;
+}
+
+const spendingOf = (statement: Statement): SpendingFiles[] =>
+  REPORT_PERIODS.map((by) => {
+    const report = spendingReport(statement, { by });
+    return {
+      by,
+      text: renderSpendingReport(report),
+      csv: spendingCsv(report),
+      json: `${JSON.stringify(report, null, 2)}\n`,
+    };
+  });
 
 export async function loadBooksSection(
   app: AppEnv,
@@ -137,6 +171,7 @@ export async function loadBooksSection(
       : "Not proved: see what each asset says below.",
     proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
     statement: renderStatement(statement, 15),
+    spending: spendingOf(statement),
     source: plain(loaded.source),
   };
 }

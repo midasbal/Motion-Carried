@@ -21,9 +21,9 @@ import {
   syncSentNotes,
   TESTNET_POLICIES,
 } from "@motion-carried/core";
-import { UsageError } from "../args.js";
+import { type Parsed, UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { NATIVE_UNITS } from "../context.js";
+import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { assertFree, writeOutput } from "../files.js";
 import { preflightOpenPayments, rememberPaid } from "../payout.js";
 import { fetchProposal } from "../private-hint.js";
@@ -60,6 +60,12 @@ export function describeNextRun(
 /** The whole run, or with --next exactly one chunk (a chunk that cannot run is reported as the error it is). */
 function executeSmartRunner(nextOnly: boolean): typeof executeSmartProposal {
   return nextOnly ? executeNextSmartChunk : executeSmartProposal;
+}
+
+/** What execute asks before it sends, and how it opens keys: `run --when-ready` answers both ahead of time. */
+export interface ExecuteHooks {
+  readonly confirm: typeof showAndConfirm;
+  readonly load: typeof loadSigner;
 }
 
 export const execute: Command = {
@@ -109,235 +115,240 @@ export const execute: Command = {
     "carried execute 3f9a...e1c0 --key ops --next  # smart: run only the next chunk",
     "carried execute 3f9a...e1c0 --key-stdin --expect 3f9a1b2c3d4e < payer.txt",
   ],
-  async run(args, ctx) {
-    const id = args.positionals[0];
-    if (!id || !PROPOSAL_ID_PATTERN.test(id))
-      throw new UsageError("Give the proposal id (64 hex characters).");
-    const client = ctx.client(true);
-    let p: Proposal = (await fetchProposal(ctx, client, id)).proposal;
-    const nextOnly = args.options.next === true;
-    if (nextOnly && p.kind !== "smart") {
-      throw new UsageError(
-        "--next is for a smart treasury's proposal, whose chunks are separate transactions that can be run one at a time. A classic proposal is one transaction per chunk, run in order by carried execute.",
-      );
-    }
-    const feePayerName = args.options["fee-payer"] as string | undefined;
-    const feeText = args.options.fee as string | undefined;
-    const noBump = args.options["no-bump"] === true;
-    if (p.kind === "smart" && (feePayerName || feeText || noBump)) {
-      throw new UsageError(
-        "--fee-payer, --fee and --no-bump are for a classic treasury. A smart treasury is paid for by the key given with --key.",
-      );
-    }
-    if (noBump && (feePayerName || feeText !== undefined)) {
-      throw new UsageError(
-        "--no-bump sends the transaction as it was signed, with the treasury paying the fee it carries; --fee-payer and --fee belong to a fee-bump. Use one or the other.",
-      );
-    }
-    let baseFee: string | undefined;
-    try {
-      baseFee = feeText === undefined ? undefined : parseBaseFee(feeText);
-    } catch (e) {
-      throw new UsageError(e instanceof Error ? e.message : String(e));
-    }
-    // A smart payout is paid by the key that runs it. A classic one is sent inside a fee-bump paid by that key
-    // (or by --fee-payer): the signed fee is only a floor and the key that runs it pays the market rate.
-    const keyGiven = args.options.key !== undefined || args.options["key-stdin"] === true;
-    if (p.kind === "classic" && !noBump && !feePayerName && !keyGiven) {
-      throw new UsageError(
-        "A classic payout is sent inside a fee-bump that the key running execute pays at the market rate, so execute needs a funded key: --key NAME (carried key list), --key-stdin for a testnet throwaway key, or --fee-payer NAME for a different one. To send the transaction as it was signed instead, with the treasury paying the fee it carries, give --no-bump.",
-      );
-    }
-    const payer =
-      p.kind === "smart" ? await loadSigner(args.options, ctx.network, ctx.io) : undefined;
-    const feePayer =
-      p.kind === "classic" && !noBump
-        ? await loadSigner(
-            feePayerName
-              ? { ...args.options, key: feePayerName, "key-stdin": false }
-              : args.options,
-            ctx.network,
-            ctx.io,
-          )
-        : undefined;
-    if (feePayer) {
-      const problem = await feePayerProblem(
-        ctx.horizon(),
-        ctx.network,
-        p,
-        feePayer.keypair.publicKey(),
-        baseFee,
-      );
-      if (problem) throw new UsageError(problem);
-    }
-    // What the pool already shows as paid is not reported to it again.
-    const reporter = executionReporter(client, p, ctx.pause, (chunk, tx) =>
-      ctx.io.err(`chunk ${chunk + 1} executed: ${tx}\n`),
+  run: (args, ctx) => executeProposal(args, ctx, { confirm: showAndConfirm, load: loadSigner }),
+};
+
+/** Everything execute does, with the confirmation and the keys supplied. */
+export async function executeProposal(
+  args: Parsed,
+  ctx: Ctx,
+  hooks: ExecuteHooks,
+): Promise<number> {
+  const id = args.positionals[0];
+  if (!id || !PROPOSAL_ID_PATTERN.test(id))
+    throw new UsageError("Give the proposal id (64 hex characters).");
+  const client = ctx.client(true);
+  let p: Proposal = (await fetchProposal(ctx, client, id)).proposal;
+  const nextOnly = args.options.next === true;
+  if (nextOnly && p.kind !== "smart") {
+    throw new UsageError(
+      "--next is for a smart treasury's proposal, whose chunks are separate transactions that can be run one at a time. A classic proposal is one transaction per chunk, run in order by carried execute.",
     );
-    const stateDir = sentDirectory(args.options["state-dir"] as string | undefined);
-    const notes = fileSentNotes(stateDir);
-    // Anything this machine sent earlier is settled from the chain first, before the payout is
-    // checked again: after a crash or a timeout the transaction may have landed, and a check that
-    // ran first would call its payments failures. Nothing is sent until that is known.
-    const lookup = { ...DEFAULT_LOOKUP, pause: ctx.pause };
-    const earlier = await settleEarlier(
-      notes,
-      p,
-      p.kind === "smart" ? { rpc: ctx.rpc() } : { horizon: ctx.horizon() },
+  }
+  const feePayerName = args.options["fee-payer"] as string | undefined;
+  const feeText = args.options.fee as string | undefined;
+  const noBump = args.options["no-bump"] === true;
+  if (p.kind === "smart" && (feePayerName || feeText || noBump)) {
+    throw new UsageError(
+      "--fee-payer, --fee and --no-bump are for a classic treasury. A smart treasury is paid for by the key given with --key.",
+    );
+  }
+  if (noBump && (feePayerName || feeText !== undefined)) {
+    throw new UsageError(
+      "--no-bump sends the transaction as it was signed, with the treasury paying the fee it carries; --fee-payer and --fee belong to a fee-bump. Use one or the other.",
+    );
+  }
+  let baseFee: string | undefined;
+  try {
+    baseFee = feeText === undefined ? undefined : parseBaseFee(feeText);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
+  // A smart payout is paid by the key that runs it. A classic one is sent inside a fee-bump paid by that key
+  // (or by --fee-payer): the signed fee is only a floor and the key that runs it pays the market rate.
+  const keyGiven = args.options.key !== undefined || args.options["key-stdin"] === true;
+  if (p.kind === "classic" && !noBump && !feePayerName && !keyGiven) {
+    throw new UsageError(
+      "A classic payout is sent inside a fee-bump that the key running execute pays at the market rate, so execute needs a funded key: --key NAME (carried key list), --key-stdin for a testnet throwaway key, or --fee-payer NAME for a different one. To send the transaction as it was signed instead, with the treasury paying the fee it carries, give --no-bump.",
+    );
+  }
+  const payer =
+    p.kind === "smart" ? await hooks.load(args.options, ctx.network, ctx.io) : undefined;
+  const feePayer =
+    p.kind === "classic" && !noBump
+      ? await hooks.load(
+          feePayerName ? { ...args.options, key: feePayerName, "key-stdin": false } : args.options,
+          ctx.network,
+          ctx.io,
+        )
+      : undefined;
+  if (feePayer) {
+    const problem = await feePayerProblem(
+      ctx.horizon(),
       ctx.network,
-      ctx.now(),
-      lookup,
-    );
-    for (const name of earlier.unreadable) {
-      ctx.io.err(`Could not read the note ${name} in ${stateDir}; it was left alone.\n`);
-    }
-    const started = p;
-    for (const r of earlier.results) {
-      ctx.io.err(
-        `Earlier transaction for chunk ${r.chunk + 1} (${r.txHash}): ${r.outcome}${r.detail ? `. ${r.detail}` : ""}\n`,
-      );
-    }
-    if (earlier.results.length > 0) {
-      p = earlier.proposal;
-      reporter.note(p);
-    }
-    if (earlier.stop) {
-      await reporter.finish();
-      throw new Error(
-        `${earlier.stop} Nothing was sent. A transaction sent from this machine earlier may still land or needs checking; run this command again after it has settled.`,
-      );
-    }
-    // What the treasury itself would pay: nothing under a fee-bump, the fee the transactions carry without one.
-    let treasuryFee = 0n;
-    if (p.kind === "classic" && noBump) {
-      for (const c of p.chunks) {
-        if (c.state !== "executed" && isClassicChunk(c.signable)) {
-          treasuryFee += carriedFee(c.signable.txXdr, ctx.network.passphrase).total;
-        }
-      }
-    }
-    // The chain has moved since the proposal was made: the payout is checked again before anything is sent.
-    const run =
-      args.options["skip-preflight"] === true
-        ? undefined
-        : await preflightOpenPayments(ctx, p, p.kind === "classic" ? { treasuryFee } : {});
-    if (run) {
-      ctx.io.err(`${run.text}\n`);
-      if (!run.report.ok) {
-        throw new Error(
-          `${run.report.failures} payment${run.report.failures === 1 ? "" : "s"} would fail now: nothing was sent. A classic transaction with one failing payment fails as a whole and still costs its fee. Cancel this proposal and draft it again (carried rerun), or pass --skip-preflight if you have checked the finding is wrong.`,
-        );
-      }
-    }
-    if (feePayer) {
-      ctx.io.err(
-        `${await describeFeeBump(ctx.horizon(), ctx.network, p, feePayer.keypair.publicKey(), baseFee)}\n`,
-      );
-    } else if (p.kind === "classic") {
-      ctx.io.err(
-        `Fee: ${stroopsAsXlm(treasuryFee)} XLM, the fee the signed transactions carry, paid by the treasury (--no-bump): it is the only fee the signers approved, so a rise in fees since signing can make the network refuse it.\n`,
-      );
-    }
-    await showAndConfirm(
-      ctx,
       p,
-      {
-        verb: "execute",
-        question: `Send this proposal's transactions to the ${ctx.network.name}${payer ? `, paying fees as ${payer.keypair.publicKey()}` : ""}${feePayer ? `, with the fee-bump paid by ${feePayer.keypair.publicKey()}` : ""}?`,
-        alwaysGovernance: true,
-        reasons: ["execute sends transactions that move funds"],
-      },
-      args.options,
+      feePayer.keypair.publicKey(),
+      baseFee,
     );
-    const onUpdate = async (q: Proposal): Promise<void> => {
-      p = q;
-      // The note of a sent transaction is on disk before the transaction is sent.
-      syncSentNotes(notes, q);
-      reporter.note(q);
-    };
-    try {
-      if (p.kind === "smart") {
-        const run = executeSmartRunner(nextOnly);
-        p = await run(
-          p,
-          {
-            server: ctx.rpc(),
-            network: ctx.network,
-            directory: TESTNET_POLICIES,
-            payer: (payer as NonNullable<typeof payer>).keypair,
-            units: NATIVE_UNITS,
-            horizon: ctx.horizon(),
-          },
-          {
-            onUpdate,
-            onBalances: (chunk, balances) => {
-              for (const line of describeBalanceCheck(balances)) {
-                ctx.io.err(`chunk ${chunk + 1}: ${line}\n`);
-              }
-            },
-          },
-        );
-      } else {
-        while (nextChunk(p)) {
-          p = await executeNextClassicChunk(
-            p,
-            {
-              horizon: ctx.horizon(),
-              network: ctx.network,
-              ...(feePayer ? { feePayer: feePayer.keypair } : {}),
-              ...(baseFee ? { baseFee } : {}),
-            },
-            { onUpdate, lookup },
-          );
-        }
+    if (problem) throw new UsageError(problem);
+  }
+  // What the pool already shows as paid is not reported to it again.
+  const reporter = executionReporter(client, p, ctx.pause, (chunk, tx) =>
+    ctx.io.err(`chunk ${chunk + 1} executed: ${tx}\n`),
+  );
+  const stateDir = sentDirectory(args.options["state-dir"] as string | undefined);
+  const notes = fileSentNotes(stateDir);
+  // Anything this machine sent earlier is settled from the chain first, before the payout is
+  // checked again: after a crash or a timeout the transaction may have landed, and a check that
+  // ran first would call its payments failures. Nothing is sent until that is known.
+  const lookup = { ...DEFAULT_LOOKUP, pause: ctx.pause };
+  const earlier = await settleEarlier(
+    notes,
+    p,
+    p.kind === "smart" ? { rpc: ctx.rpc() } : { horizon: ctx.horizon() },
+    ctx.network,
+    ctx.now(),
+    lookup,
+  );
+  for (const name of earlier.unreadable) {
+    ctx.io.err(`Could not read the note ${name} in ${stateDir}; it was left alone.\n`);
+  }
+  const started = p;
+  for (const r of earlier.results) {
+    ctx.io.err(
+      `Earlier transaction for chunk ${r.chunk + 1} (${r.txHash}): ${r.outcome}${r.detail ? `. ${r.detail}` : ""}\n`,
+    );
+  }
+  if (earlier.results.length > 0) {
+    p = earlier.proposal;
+    reporter.note(p);
+  }
+  if (earlier.stop) {
+    await reporter.finish();
+    throw new Error(
+      `${earlier.stop} Nothing was sent. A transaction sent from this machine earlier may still land or needs checking; run this command again after it has settled.`,
+    );
+  }
+  // What the treasury itself would pay: nothing under a fee-bump, the fee the transactions carry without one.
+  let treasuryFee = 0n;
+  if (p.kind === "classic" && noBump) {
+    for (const c of p.chunks) {
+      if (c.state !== "executed" && isClassicChunk(c.signable)) {
+        treasuryFee += carriedFee(c.signable.txXdr, ctx.network.passphrase).total;
       }
-    } catch (e) {
-      const left = notes.load(ctx.network.name, id).records;
-      if (left.length > 0) {
-        ctx.io.err(
-          `A transaction sent from this machine is noted in ${stateDir} and may still land. Run this command again later: it is settled from the chain before anything is sent.\n`,
-        );
-      }
-      await reporter.finish();
-      throw e;
     }
-    const { recorded, errors: recordErrors } = await reporter.finish();
-    const final = (await client.fetch(id)).proposal;
-    try {
-      rememberPaid(ctx, final);
-    } catch {
-      // The book is a convenience on this machine; a failure to write it never changes the outcome.
+  }
+  // The chain has moved since the proposal was made: the payout is checked again before anything is sent.
+  const run =
+    args.options["skip-preflight"] === true
+      ? undefined
+      : await preflightOpenPayments(ctx, p, p.kind === "classic" ? { treasuryFee } : {});
+  if (run) {
+    ctx.io.err(`${run.text}\n`);
+    if (!run.report.ok) {
+      throw new Error(
+        `${run.report.failures} payment${run.report.failures === 1 ? "" : "s"} would fail now: nothing was sent. A classic transaction with one failing payment fails as a whole and still costs its fee. Cancel this proposal and draft it again (carried rerun), or pass --skip-preflight if you have checked the finding is wrong.`,
+      );
     }
-    const chunks = final.chunks.map((c) => ({
-      state: c.state,
-      txHash: c.txHash,
-      ledger: c.ledger,
-    }));
-    if (nextOnly) {
-      const d = describeNextRun(started, p);
-      emit(
-        ctx,
-        `${d.text}\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+  }
+  if (feePayer) {
+    ctx.io.err(
+      `${await describeFeeBump(ctx.horizon(), ctx.network, p, feePayer.keypair.publicKey(), baseFee)}\n`,
+    );
+  } else if (p.kind === "classic") {
+    ctx.io.err(
+      `Fee: ${stroopsAsXlm(treasuryFee)} XLM, the fee the signed transactions carry, paid by the treasury (--no-bump): it is the only fee the signers approved, so a rise in fees since signing can make the network refuse it.\n`,
+    );
+  }
+  await hooks.confirm(
+    ctx,
+    p,
+    {
+      verb: "execute",
+      question: `Send this proposal's transactions to the ${ctx.network.name}${payer ? `, paying fees as ${payer.keypair.publicKey()}` : ""}${feePayer ? `, with the fee-bump paid by ${feePayer.keypair.publicKey()}` : ""}?`,
+      alwaysGovernance: true,
+      reasons: ["execute sends transactions that move funds"],
+    },
+    args.options,
+  );
+  const onUpdate = async (q: Proposal): Promise<void> => {
+    p = q;
+    // The note of a sent transaction is on disk before the transaction is sent.
+    syncSentNotes(notes, q);
+    reporter.note(q);
+  };
+  try {
+    if (p.kind === "smart") {
+      const run = executeSmartRunner(nextOnly);
+      p = await run(
+        p,
         {
-          local: p.status,
-          status: final.status,
-          ran: d.ran === undefined ? null : d.ran + 1,
-          left: d.left,
-          recorded,
-          recordErrors,
-          chunks,
+          server: ctx.rpc(),
+          network: ctx.network,
+          directory: TESTNET_POLICIES,
+          payer: (payer as NonNullable<typeof payer>).keypair,
+          units: NATIVE_UNITS,
+          horizon: ctx.horizon(),
+        },
+        {
+          onUpdate,
+          onBalances: (chunk, balances) => {
+            for (const line of describeBalanceCheck(balances)) {
+              ctx.io.err(`chunk ${chunk + 1}: ${line}\n`);
+            }
+          },
         },
       );
-      return d.ran === undefined ? 1 : 0;
+    } else {
+      while (nextChunk(p)) {
+        p = await executeNextClassicChunk(
+          p,
+          {
+            horizon: ctx.horizon(),
+            network: ctx.network,
+            ...(feePayer ? { feePayer: feePayer.keypair } : {}),
+            ...(baseFee ? { baseFee } : {}),
+          },
+          { onUpdate, lookup },
+        );
+      }
     }
+  } catch (e) {
+    const left = notes.load(ctx.network.name, id).records;
+    if (left.length > 0) {
+      ctx.io.err(
+        `A transaction sent from this machine is noted in ${stateDir} and may still land. Run this command again later: it is settled from the chain before anything is sent.\n`,
+      );
+    }
+    await reporter.finish();
+    throw e;
+  }
+  const { recorded, errors: recordErrors } = await reporter.finish();
+  const final = (await client.fetch(id)).proposal;
+  try {
+    rememberPaid(ctx, final);
+  } catch {
+    // The book is a convenience on this machine; a failure to write it never changes the outcome.
+  }
+  const chunks = final.chunks.map((c) => ({
+    state: c.state,
+    txHash: c.txHash,
+    ledger: c.ledger,
+  }));
+  if (nextOnly) {
+    const d = describeNextRun(started, p);
     emit(
       ctx,
-      `The pool shows the proposal ${final.status} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
-      { local: p.status, status: final.status, recorded, recordErrors, chunks },
+      `${d.text}\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+      {
+        local: p.status,
+        status: final.status,
+        ran: d.ran === undefined ? null : d.ran + 1,
+        left: d.left,
+        recorded,
+        recordErrors,
+        chunks,
+      },
     );
-    return final.status === "executed" ? 0 : 1;
-  },
-};
+    return d.ran === undefined ? 1 : 0;
+  }
+  emit(
+    ctx,
+    `The pool shows the proposal ${final.status} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+    { local: p.status, status: final.status, recorded, recordErrors, chunks },
+  );
+  return final.status === "executed" ? 0 : 1;
+}
 
 export const exportCommand: Command = {
   name: "export",

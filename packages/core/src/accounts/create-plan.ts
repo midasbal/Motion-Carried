@@ -402,6 +402,8 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
 const signerKind = (s: PlanSigner): string => {
   if (s.classic) return "classic multisig, one signer";
   if (s.ref.kind === "delegated") return "delegated account";
+  if (s.ref.verifier === TESTNET_CONTRACTS.webauthnVerifier)
+    return "passkey, approves on the web app";
   return s.keyName ? `Ed25519 key, in the keystore as ${s.keyName}` : "Ed25519 key";
 };
 

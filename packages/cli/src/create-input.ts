@@ -45,7 +45,7 @@ export const CREATE_OPTIONS = {
   signer: {
     type: "list",
     value: "SIGNER",
-    help: "a signer, repeatable: a key name from carried key list, ed25519:G... (someone else's key) or delegated:G... (an account that authorizes for itself)",
+    help: "a signer, repeatable: a key name from carried key list, ed25519:G... (someone else's key), delegated:G... (an account that authorizes for itself) or the passkey:... line of the web app's passkey page",
   },
   "signer-classic": {
     type: "list",
