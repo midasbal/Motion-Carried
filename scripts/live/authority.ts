@@ -10,6 +10,7 @@ import {
   txsOf,
 } from "./carried-driver.js";
 import { shortId } from "./checks.js";
+import { retireId } from "./claims.js";
 import { startPool, stopPools } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
 import {
@@ -46,9 +47,6 @@ const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const as = keystoreAs(keys);
 const horizon = createHorizon(network);
-
-/** A real mainnet multisig, read only; the same account the mainnet set examines. */
-const MAINNET_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
 
 const bank = await funded("small");
 const payer = Keypair.random();
@@ -289,18 +287,8 @@ await step(
   { retry: "read-only" },
 );
 
-await step(
-  "`carried authority` reads a real mainnet multisig: read only, no key and no pool",
-  async () => {
-    const j = await carriedOk(["authority", MAINNET_ACCOUNT, "--network", "mainnet"]);
-    if (j.network !== "mainnet" || j.kind !== "classic") throw new Error(`${j.network} ${j.kind}`);
-    const approving = (j.signers as Json[]).filter((s) => s.canApprove).length;
-    if (approving < 2 || (j.capabilities as unknown[]).length !== 3)
-      throw new Error(`${approving} signers that can approve`);
-    return `${MAINNET_ACCOUNT}: ${approving} signers that can approve, ${(j.capabilities as unknown[]).length} capabilities mapped, thresholds ${(j.thresholds as Json[]).map((t) => t.required).join("/")}`;
-  },
-  { retry: "read-only" },
-);
+// The number of the removed read of a mainnet account is not reused.
+retireId();
 
 stopPools();
 scratch.remove();

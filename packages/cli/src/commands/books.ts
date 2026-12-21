@@ -302,21 +302,20 @@ export const treasuryRegister: Command = {
       );
     }
     const client = ctx.client(false);
-    const answer = await client.registerBook({
+    await client.registerBook({
       treasury: address,
       ...(from === undefined ? {} : { fromLedger: from }),
       ...(creationTx ? { creationTx } : {}),
       ...(proof ? { proof, at } : {}),
     });
-    const created = answer.created;
-    // A book the pool already keeps is answered without its status (the same answer whether its
-    // reads are private or not), so the status comes from the normal read, which sends any token held.
-    const status = answer.status ?? (await readStatus(client, address));
+    // The pool answers a registration without a status, new book or old and private or not, so the
+    // status comes from the normal read, which sends any token held.
+    const status = await readStatus(client, address);
     if (!status) {
       emit(
         ctx,
-        `Already registered: the pool keeps books for ${address}, but shows no status without a read token for it. If its reads are private, keep a colleague's token (carried treasury read-token save ${address}) and read them with: carried books ${address}`,
-        { created },
+        `Registered: the pool keeps books for ${address}, but shows no status without a read token for it. If its reads are private, keep a colleague's token (carried treasury read-token save ${address}) and read them with: carried books ${address}`,
+        {},
       );
       return 0;
     }
@@ -325,8 +324,8 @@ export const treasuryRegister: Command = {
       : "no verified opening yet (a statement will ask for a checkpoint)";
     emit(
       ctx,
-      `${created ? "Registered" : "Already registered"}: the pool keeps books for ${address} (${status.kind}) from ledger ${status.fromLedger || "the start of its history"}, ${opening}. It has read through ledger ${status.throughLedger || "none yet"} and holds ${status.movements} movements.\nRead them with: carried books ${address}`,
-      { status, created },
+      `Registered: the pool keeps books for ${address} (${status.kind}) from ledger ${status.fromLedger || "the start of its history"}, ${opening}. It has read through ledger ${status.throughLedger || "none yet"} and holds ${status.movements} movements.\nRead them with: carried books ${address}`,
+      { status },
     );
     return 0;
   },

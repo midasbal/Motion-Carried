@@ -986,7 +986,7 @@ await step(
 );
 
 await step(
-  "a stranger's registration of an address whose book already exists is answered the same for a private and a public treasury, with no book status",
+  "a stranger's registration is answered the same, with no book status, whether the book is new or already kept and whether the treasury is private or public",
   async () => {
     const register = async (treasury: string) => {
       const res = await fetch(`${pool.url}/v1/treasuries`, {
@@ -1001,13 +1001,16 @@ await step(
       };
     };
     const open = payer.publicKey();
-    for (const t of [classic, open]) await register(t);
+    const first = await register(open);
+    await register(classic);
     const [closed, public1] = [await register(classic), await register(open)];
     if (JSON.stringify(closed) !== JSON.stringify(public1))
       throw new Error(`${JSON.stringify(closed)} against ${JSON.stringify(public1)}`);
+    if (JSON.stringify(first) !== JSON.stringify(public1))
+      throw new Error(`first ${JSON.stringify(first)} against kept ${JSON.stringify(public1)}`);
     if (closed.status !== 200 || /fromLedger|movements|atCreation/.test(closed.body))
       throw new Error(`HTTP ${closed.status} ${closed.body}`);
-    return `a kept book answers HTTP ${closed.status} ${closed.body} for the private treasury and for a public one alike`;
+    return `HTTP ${closed.status} ${closed.body} for a first registration, a kept book of a private treasury and one of a public treasury alike`;
   },
 );
 

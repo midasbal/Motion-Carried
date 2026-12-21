@@ -28,40 +28,34 @@ function run(client: Record<string, unknown>) {
   return { out, done: treasuryRegister.run(args, ctx) };
 }
 
-test("a first registration prints the status the pool answered with, without reading it again", async () => {
+test("a registration is answered without a status, so the status is read the normal way", async () => {
   const r = run({
-    registerBook: async () => ({ created: true, status }),
-    bookStatus: async () => assert.fail("the status came with the answer"),
-  });
-  assert.equal(await r.done, 0);
-  assert.match(r.out.join(""), /Registered: the pool keeps books for .* from ledger 120/);
-});
-
-test("a book the pool already keeps is answered without a status, so the status is read the normal way", async () => {
-  const r = run({
-    registerBook: async () => ({ created: false }),
+    registerBook: async () => undefined,
     bookStatus: async () => status,
   });
   assert.equal(await r.done, 0);
-  assert.match(r.out.join(""), /Already registered: .* holds 4 movements/);
+  assert.match(
+    r.out.join(""),
+    /Registered: the pool keeps books for .* from ledger 120.* holds 4 movements/,
+  );
 });
 
 test("when that read comes back empty a plain line says a read token may be needed", async () => {
   const r = run({
-    registerBook: async () => ({ created: false }),
+    registerBook: async () => undefined,
     bookStatus: async () => {
       throw new PoolError("not_found", "The pool keeps no books for this treasury.");
     },
   });
   assert.equal(await r.done, 0);
   const text = r.out.join("");
-  assert.match(text, /Already registered: the pool keeps books for .* but shows no status/);
+  assert.match(text, /Registered: the pool keeps books for .* but shows no status/);
   assert.match(text, new RegExp(`carried treasury read-token save ${treasury}`));
 });
 
 test("a failure other than an empty answer is not hidden", async () => {
   const r = run({
-    registerBook: async () => ({ created: false }),
+    registerBook: async () => undefined,
     bookStatus: async () => {
       throw new PoolError("chain_unavailable", "down");
     },

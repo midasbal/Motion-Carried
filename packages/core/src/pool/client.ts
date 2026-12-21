@@ -581,20 +581,14 @@ export class PoolClient {
 
   /**
    * Ask the pool to keep a treasury's books. Open to anyone for a new treasury; a change to one it
-   * keeps needs the creation transaction or a signer's proof. Only a first registration comes back
-   * with the status; for a book the pool already keeps the answer has none, and `bookStatus` reads it.
+   * keeps needs the creation transaction or a signer's proof. The answer never carries the status, new
+   * book or old: `bookStatus` reads it.
    */
-  async registerBook(
-    body: BookRegisterRequest,
-  ): Promise<{ created: boolean; status?: BookStatus }> {
-    const { json, status } = await this.call("POST", "/v1/treasuries", body);
-    if (!isRecord(json) || typeof json.treasury !== "string") {
+  async registerBook(body: BookRegisterRequest): Promise<void> {
+    const { json } = await this.call("POST", "/v1/treasuries", body);
+    if (!isRecord(json) || typeof json.treasury !== "string" || json.kept !== true) {
       throw new PoolTampered("The pool's books answer is not in the expected format");
     }
-    return {
-      created: status === 201,
-      ...(json.kept === true ? {} : { status: json as unknown as BookStatus }),
-    };
   }
 
   /** Where the pool's books of a treasury stand: position, gaps, cross-checks. */

@@ -11,9 +11,11 @@ test("registering a classic treasury keeps its books, and a second registration 
   const { pool, clock } = booksPool();
   const id = idOf("B");
   const first = await call(pool, "POST", "/v1/treasuries", { treasury: id });
-  assert.equal(first.status, 201);
-  assert.equal(first.json.kind, "classic");
-  assert.equal(first.json.throughLedger, 0);
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.json, { treasury: id, kept: true });
+  const books = await call(pool, "GET", `/v1/treasuries/${id}/books`);
+  assert.equal(books.json.kind, "classic");
+  assert.equal(books.json.throughLedger, 0);
   const again = await call(pool, "POST", "/v1/treasuries", { treasury: id, fromLedger: 5 });
   assert.equal(again.status, 200);
   assert.deepEqual(
@@ -93,13 +95,13 @@ test("registration refuses what it should: bad addresses, unknown accounts, a fu
     treasury: "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR",
   });
   assert.equal(unknown.status, 422);
-  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 201);
+  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 200);
   const full = await call(pool, "POST", "/v1/treasuries", { treasury: idOf("B") });
   assert.equal(full.status, 413);
   assert.match(full.json.error.message, /full/);
 
   const { pool: p2 } = booksPool({ registrationsPerIpPerHour: 1, maxTreasuries: 100 });
-  assert.equal((await call(p2, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 201);
+  assert.equal((await call(p2, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 200);
   assert.equal((await call(p2, "POST", "/v1/treasuries", { treasury: idOf("B") })).status, 429);
 });
 
@@ -111,7 +113,7 @@ test("a fifth of the places is kept for treasuries whose creation was shown: bar
   });
   for (const label of ["A", "B", "C2", "PAYER"]) {
     const ok = await call(pool, "POST", "/v1/treasuries", { treasury: idOf(label) });
-    assert.equal(ok.status, 201, label);
+    assert.equal(ok.status, 200, label);
   }
   const refused = await call(pool, "POST", "/v1/treasuries", { treasury: idOf("ISS") });
   assert.equal(refused.status, 413);
@@ -143,9 +145,10 @@ test("a stranger cannot claim an opening for a smart treasury, rewrite how it is
     fromLedger: 0,
     atCreation: true,
   });
-  assert.equal(first.status, 201);
-  assert.equal(first.json.atCreation, false, "an opening claimed without proof is not taken");
-  assert.equal(first.json.fromLedger, 500, "the start is never earlier than the RPC keeps");
+  assert.equal(first.status, 200);
+  const status = (await call(pool, "GET", `/v1/treasuries/${treasury}/books`)).json;
+  assert.equal(status.atCreation, false, "an opening claimed without proof is not taken");
+  assert.equal(status.fromLedger, 500, "the start is never earlier than the RPC keeps");
   // Asking again for an earlier start, as a stranger, is refused and changes nothing.
   world.chain.oldest = 100;
   const widen = await call(pool, "POST", "/v1/treasuries", { treasury, fromLedger: 150 });
@@ -208,7 +211,7 @@ test("an opening is accepted only with a creation transaction the pool reads, an
 
 test("one address cannot keep more books than its share", async () => {
   const { pool } = booksPool({ registrationsPerIpPerHour: 100, booksPerAddress: 1 });
-  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 201);
+  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury: idOf("A") })).status, 200);
   const second = await call(pool, "POST", "/v1/treasuries", { treasury: idOf("B") });
   assert.equal(second.status, 413);
   assert.match(second.json.error.message, /at most 1 books/);

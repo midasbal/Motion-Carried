@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  beginSet,
   countStatuses,
   exitCode,
   record,
   recordSetup,
+  retireId,
   setupResults,
   summaryLine,
 } from "./claims.js";
@@ -34,4 +36,12 @@ test("a setup step is not a claim but keeps the numbering of the claims after it
   assert.equal(before.id, "numbering.01");
   assert.equal(after.id, "numbering.03");
   assert.ok(setupResults().includes(s));
+});
+
+test("a retired id is burned, so the next claim of the set does not take it", () => {
+  beginSet("retired-unit");
+  const first = record("retired-unit", "one", "PASS", "ledger 1", 1);
+  retireId();
+  const next = record("retired-unit", "two", "PASS", "ledger 2", 1);
+  assert.deepEqual([first.id, next.id], ["retired-unit.01", "retired-unit.03"]);
 });

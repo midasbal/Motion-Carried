@@ -17,7 +17,7 @@
  *   GET  /v1/treasuries/{address}/webhooks   -> WebhookList       (never a URL or a secret)
  *   POST /v1/treasuries/{address}/webhooks   WebhookRegisterRequest -> WebhookRegistered (201; the secret once)
  *   DELETE /v1/treasuries/{address}/webhooks/{id}   WebhookRemoveRequest -> {removed}
- *   POST /v1/treasuries                      BookRegisterRequest -> BookStatus (201, a first registration) or BookKept (200, a book already kept)
+ *   POST /v1/treasuries                      BookRegisterRequest -> BookKept (200, whether the book is new or already kept; the status is read from the books route)
  *   GET  /v1/treasuries/{address}/books      -> BookStatus        (ETag; where the pool's books of the treasury stand)
  *   GET  /v1/treasuries/{address}/movements?asset=&after=&limit=  -> MovementPage  (ETag)
  *   GET  /v1/treasuries/{address}/statement  -> Statement         (proved against the chain at the moment of the request)
@@ -555,9 +555,10 @@ export interface BookRegisterRequest {
 }
 
 /**
- * The answer to a registration of a treasury whose book the pool already keeps. It carries no
- * status, so a stranger gets the same answer whether or not the treasury's reads are private; the
- * status is read from the books route, which asks for a read token when there is one.
+ * The answer to every accepted registration, a first one and one for a book the pool already keeps.
+ * It carries no status, so a stranger learns neither that the book was new nor whether the
+ * treasury's reads are private; the status is read from the books route, which asks for a read
+ * token when there is one.
  */
 export interface BookKept {
   readonly treasury: string;

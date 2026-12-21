@@ -5,7 +5,7 @@ import { extname, join, normalize } from "node:path";
 import { decodeEvidence } from "./checks.js";
 import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
-import { finish, setup, step } from "./support.js";
+import { finish, setup, skip, step } from "./support.js";
 
 /**
  * Drives the built web app in a real Chromium with a virtual authenticator (the
@@ -19,8 +19,12 @@ import { finish, setup, step } from "./support.js";
 
 const chrome = process.env.CHROME_PATH;
 if (!chrome || !existsSync(chrome)) {
-  console.error("Set CHROME_PATH to a Chrome or Chromium binary.");
-  process.exit(2);
+  // Without a browser the check cannot run: it says so as a skipped claim, never as a pass or a failure.
+  skip(
+    "the web app's passkey lab runs in a real Chromium with a virtual authenticator: registration, a treasury of three passkeys, a payment approved by two, a single approval refused, and the safe template",
+    "no Chrome or Chromium binary: set CHROME_PATH to one and run it again",
+  );
+  finish("browser lab");
 }
 const distDir = repoPath("packages", "web", "dist");
 if (!existsSync(join(distDir, "index.html"))) {

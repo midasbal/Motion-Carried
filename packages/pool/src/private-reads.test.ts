@@ -62,7 +62,7 @@ async function privateTreasury(h: Harness) {
     proof: h.world.proof(proposal, h.world.keys[0] as Keypair),
   });
   assert.equal(made.status, 201, JSON.stringify(made.json));
-  assert.equal((await call(h.pool, "POST", "/v1/treasuries", { treasury })).status, 201);
+  assert.equal((await call(h.pool, "POST", "/v1/treasuries", { treasury })).status, 200);
   await h.store.upsertWebhook(
     {
       id: "1".repeat(32),
@@ -378,7 +378,7 @@ test("a stranger's registration of a kept book is answered the same for a privat
   const h = open();
   const p = await privateTreasury(h);
   const publicId = idOf("B");
-  assert.equal((await call(h.pool, "POST", "/v1/treasuries", { treasury: publicId })).status, 201);
+  assert.equal((await call(h.pool, "POST", "/v1/treasuries", { treasury: publicId })).status, 200);
   const ask = async (treasury: string, headers: Record<string, string> = {}) =>
     call(h.pool, "POST", "/v1/treasuries", { treasury }, headers);
   const open1 = await ask(publicId);

@@ -15,6 +15,7 @@ import {
   inspectProposal,
   loadClassicAccount,
   MAX_BASE_FEE,
+  mergeClassicSignatures,
   nextChunk,
   openProposal,
   PoolClient,
@@ -25,6 +26,7 @@ import {
   signAction,
   signClassic,
   signProposer,
+  toHex,
   verifyProposal,
 } from "@motion-carried/core";
 import {
@@ -38,7 +40,17 @@ import { decodeEvidence } from "./checks.js";
 import { startPool, stopPool } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
 import { submitClassic } from "./submit.js";
-import { explorer, finish, funded, network, refusal, setup, step } from "./support.js";
+import {
+  describeError,
+  explorer,
+  finish,
+  funded,
+  network,
+  observed,
+  refusal,
+  setup,
+  step,
+} from "./support.js";
 
 /**
  * The same proposal model on a classic multisig account: payments in chunks on consecutive
@@ -473,6 +485,89 @@ await step(
         `the treasury balance fell by ${before - after} stroops, not only the payment`,
       );
     return `inner fee ${perOp} per operation (${chosen.basis}); fee-bump ${explorer(tx.hash)} paid by the executor (charged ${tx.fee_charged} stroops); treasury fell by exactly 2 XLM`;
+  },
+);
+
+// Anyone who holds the signed pieces can send the chunk as signed, and the executor wraps the same
+// transaction in a fee-bump. The two are sent together: which one the network takes first is not
+// decided here, so the claim asserts only what must hold in either order.
+await observed(
+  "a chunk's signed transaction sent at its signed fee while the executor's fee-bump races it: the money moves once, the chunk settles or the refusal is named, nothing is paid twice",
+  async () => {
+    const executor = await funded();
+    const to = payees[1]?.publicKey() as string;
+    const chosen = await chooseInnerFee(horizon);
+    let q = openProposal(
+      createClassicProposal({
+        account,
+        creator: account,
+        accountSequence: await sequence(),
+        groups: [payment(to, "1")],
+        networkPassphrase: network.passphrase,
+        network: network.name,
+        now: now(),
+        baseFee: chosen.baseFee,
+        label: "race",
+      }),
+      now(),
+    );
+    q = (await refresh(await approve(await approve(q, treasury), keyC))).p;
+    const chunk = q.chunks[0]?.signable as ClassicProposal;
+    const signatures = q.approvals.flatMap((a) =>
+      a.data.scheme === "classic" ? [a.data.signature] : [],
+    );
+    const signed = mergeClassicSignatures(chunk, signatures);
+    const [payeeBefore, treasuryBefore, seqBefore] = [
+      await balanceOf(to),
+      await balanceOf(account),
+      BigInt(await sequence()),
+    ];
+    const [raw, bumped] = await Promise.all([
+      horizon.submitTransaction(signed).then(
+        () => "accepted",
+        (e: unknown) => describeError(e),
+      ),
+      executeNextClassicChunk(
+        q,
+        { horizon, network, feePayer: executor },
+        {
+          onUpdate: (x) => {
+            q = x;
+          },
+        },
+      ).then(
+        () => "executed",
+        (e: unknown) => (e as Error).message,
+      ),
+    ]);
+    const onChain = (await horizon
+      .transactions()
+      .transaction(toHex(signed.hash()))
+      .call()) as unknown as {
+      successful: boolean;
+      fee_bump_transaction?: unknown;
+    };
+    const payeeGain = (await balanceOf(to)) - payeeBefore;
+    const treasuryLoss = treasuryBefore - (await balanceOf(account));
+    const seqMoved = BigInt(await sequence()) - seqBefore;
+    if (!onChain.successful) throw new Error("the transaction on the chain did not succeed");
+    if (payeeGain !== 10_000_000n)
+      throw new Error(`the payee received ${payeeGain} stroops, not 1 XLM once`);
+    if (seqMoved !== 1n) throw new Error(`the sequence number moved by ${seqMoved}, not once`);
+    const fee = BigInt(signed.fee);
+    if (treasuryLoss !== 10_000_000n && treasuryLoss !== 10_000_000n + fee)
+      throw new Error(`the treasury lost ${treasuryLoss} stroops: paid twice`);
+    const settled = q.chunks[0]?.state === "executed";
+    const named =
+      /^(The network refused the transaction before it entered a ledger|The transaction was included in a ledger|Submission got no answer|The chain shows something else)/.test(
+        bumped,
+      );
+    if (bumped === "executed" ? !settled : !named)
+      throw new Error(`the run neither settled the chunk nor named a refusal: ${bumped}`);
+    const order = onChain.fee_bump_transaction
+      ? "the executor's fee-bump landed first"
+      : "the transaction as signed landed first";
+    return `${order}; the executor's run: ${bumped === "executed" ? "chunk executed" : bumped}; the signed copy: ${raw}; the payee received 1 XLM once, the sequence moved once, the treasury lost ${treasuryLoss} stroops (the payment${treasuryLoss === 10_000_000n ? " only" : " and the signed fee"}); ${explorer(toHex(signed.hash()))}`;
   },
 );
 finish("classic proposals");

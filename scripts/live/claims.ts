@@ -85,6 +85,11 @@ function nextId(set: string): string {
   return `${set}.${String(n).padStart(2, "0")}`;
 }
 
+/** Burn the next id of the active set: a claim that was removed keeps its number, so no later claim takes it. */
+export function retireId(): void {
+  nextId(currentSet);
+}
+
 export function record(
   set: string,
   sentence: string,

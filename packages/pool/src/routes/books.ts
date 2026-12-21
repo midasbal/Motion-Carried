@@ -74,8 +74,8 @@ const registrantOf = (ctx: PoolContext, ip: string): string =>
   toHex(sha256(utf8(`${ctx.registrantSalt}|${ip}`))).slice(0, 24);
 
 /**
- * Ask the pool to keep a treasury's books. A first registration answers 201 with the status; a book
- * the pool already keeps answers 200 without one (see `kept`). Anyone may ask for a treasury the pool does not keep yet:
+ * Ask the pool to keep a treasury's books. A first registration and a book the pool already keeps
+ * are answered alike, 200 without a status (see `kept`). Anyone may ask for a treasury the pool does not keep yet:
  * it only asks the pool to read public data. What stops abuse is the checks: the address must be a
  * real account or a smart account the product knows, the pool and each address have a ceiling on
  * the books they keep, and the opening is verified rather than claimed.
@@ -145,7 +145,7 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
     const verdict = await chainCall(() => books.inspect(t.address, t.kind));
     if (!verdict.ok) return fail("invalid_proposal", verdict.message);
     try {
-      const { state, created } = await ctx.store.registerBook(
+      await ctx.store.registerBook(
         {
           network,
           treasury: t.address,
@@ -159,7 +159,7 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
         caps,
       );
       ctx.wake();
-      return created ? reply(201, statusOf(ctx, state), { etag: etagOf(state.version) }) : kept(t);
+      return kept(t);
     } catch (e) {
       if (e instanceof BookCapReached) return fail("too_large", capMessage(e));
       throw e;
@@ -183,8 +183,9 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
 }
 
 /**
- * The answer for a book the pool already keeps. It carries no status, so it is the same whether or
- * not the treasury's reads are private; the status comes from the (gated) books read.
+ * The answer to every registration that is accepted, a first one and one for a book the pool already
+ * keeps alike. It carries no status and no sign of whether the book was new or whether the treasury's
+ * reads are private; the status comes from the (gated) books read.
  */
 const kept = (t: { address: string }): Response => reply(200, { treasury: t.address, kept: true });
 
