@@ -1,0 +1,653 @@
+import {
+  TESTNET_CONTRACTS as C,
+  DEFAULT_ALLOWED_ORIGINS,
+  deploySmartAccount,
+  ed25519Signer,
+  externalSigner,
+  PoolClient,
+  PoolError,
+  passkeyOriginsWith,
+  thresholdParams,
+  webAuthnKeyData,
+} from "@motion-carried/core";
+import {
+  Keypair,
+  Networks,
+  StrKey,
+  type Transaction,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import { contentSecurityPolicy, webOrigins } from "../web-config.js";
+import {
+  type AppServer,
+  type Browser,
+  findChrome,
+  freePort,
+  launchBrowser,
+  serveApp,
+  sleep,
+  type Tab,
+} from "./browser.js";
+import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
+import { decodeBlock, keyLines, missingKeyLines } from "./decode-compare.js";
+import { startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import {
+  confirmationAnswers,
+  exportedTransactions,
+  otherTransaction,
+  signedExport,
+} from "./signing-pages.js";
+import {
+  allOnChain,
+  createAccounts,
+  explorer,
+  finish,
+  funded,
+  nativeBalance,
+  network,
+  sendNative,
+  server,
+  setup,
+  skip,
+  step,
+  XLM,
+} from "./support.js";
+import { addVirtualAuthenticator, registerPasskey } from "./virtual-authenticator.js";
+import { buildWebApp } from "./web-app.js";
+
+/**
+ * The web app's signing pages in a real headless Chrome with a virtual passkey authenticator, on
+ * the test network, against a local pool. A smart treasury is made with a passkey signer and a
+ * command line key, and a classic 2 of 3 treasury with a key held here. The app is built into a
+ * scratch folder for that pool (VITE_LAB=off, as the hosted site is) and served on localhost with
+ * the Content-Security-Policy the hosted site sends. Then:
+ *   - the passkey approves a payout from its page, the command line key approves the second
+ *     approval, and the page executes it with a fee payer whose signature is pasted back;
+ *   - a classic payout is approved from a pasted result, and wrong pastes are refused;
+ *   - the tokens page turns private reads on, issues a read token and revokes it, with the passkey.
+ *
+ * The wallet extension cannot run headless: the paste path stands for it here (a wallet is a
+ * program that signs the text the page shows), and the extension is a manual check.
+ *
+ * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
+ * set is a single SKIP with the reason.
+ */
+const TITLE = "the web app's signing pages";
+
+const chrome = findChrome();
+if (!chrome) {
+  skip(
+    "the web app's signing pages work in a real browser: a passkey approval, an execution with a pasted signature, a classic approval pasted back with wrong pastes refused, and read access with a passkey, with no policy violation",
+    "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
+  );
+  finish(TITLE);
+}
+
+const need = <T>(value: T | undefined, what: string): T => {
+  if (value === undefined) throw new Error(`${what} is missing: an earlier setup failed`);
+  return value;
+};
+
+const scratch = scratchDir("web-sign");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
+const as = keystoreAs(keys);
+
+// A passkey belongs to a host name: the app is served on localhost, at an address the pool and the
+// command line must be told before it exists, because they accept passkey approvals from it.
+const appPort = await freePort();
+const origin = `http://localhost:${appPort}`;
+const pool = await startPool(scratch.dir, {
+  env: { POOL_ALLOWED_ORIGINS: [...DEFAULT_ALLOWED_ORIGINS, origin].join(",") },
+});
+const where = ["--pool", pool.url];
+const cliEnv = { MOTION_CARRIED_PASSKEY_ORIGINS: origin };
+const run = (args: readonly string[], stdin?: readonly string[]) =>
+  carriedOk(args, { env: cliEnv, ...(stdin ? { stdin } : {}) });
+
+const funder = await funded("small");
+const classicAccount = Keypair.random();
+const secondSigner = Keypair.random();
+const payees = { smart: Keypair.random(), classic: Keypair.random() } as const;
+
+let bobAddress: string | undefined;
+let smartTreasury: string | undefined;
+let smartId: string | undefined;
+let classicId: string | undefined;
+let app: AppServer | undefined;
+let browser: Browser | undefined;
+let tab: Tab | undefined;
+const visited = new Set<string>();
+
+const client = (tokens?: readonly string[]): PoolClient =>
+  new PoolClient({
+    baseUrl: pool.url,
+    chain: false,
+    passkey: passkeyOriginsWith([origin]),
+    ...(tokens ? { readTokens: () => tokens } : {}),
+  });
+
+// ------------------------------------------------------------------ the world
+
+await setup(
+  "keystore keys: the command line's signer of the smart treasury, one of the classic treasury's and the classic account itself",
+  async () => {
+    for (const n of ["bob", "c1"]) {
+      const made = await carriedOk(["key", "new", n, "--keys-dir", keys, "--passphrase-stdin"], {
+        stdin: [PASS],
+      });
+      if (n === "bob") bobAddress = made.publicKey as string;
+    }
+    await carriedOk(
+      ["key", "import", "bank", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+      { stdin: [classicAccount.secret(), PASS] },
+    );
+    return "3 keys in a throwaway keystore";
+  },
+);
+
+await setup(
+  "the web app is built for the local pool (lab off), served on localhost with the hosted site's policy, and Chrome starts with a virtual passkey authenticator",
+  async () => {
+    const env = {
+      ...process.env,
+      VITE_POOL_URL: pool.url,
+      VITE_NETWORK: "testnet",
+      VITE_LAB: "off",
+    };
+    const dist = scratch.path("app");
+    await buildWebApp(dist, env);
+    const policy = contentSecurityPolicy(webOrigins(env));
+    app = await serveApp(dist, policy, appPort);
+    browser = await launchBrowser(chrome);
+    tab = await browser.newTab();
+    await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await tab.send("Page.bringToFront");
+    await addVirtualAuthenticator(tab);
+    const version = await browser.cdp.send<{ product: string }>("Browser.getVersion");
+    return `${version.product} at ${origin}; policy: ${policy}`;
+  },
+);
+
+let passkey: Awaited<ReturnType<typeof registerPasskey>> | undefined;
+await setup("a passkey is made for localhost in the virtual authenticator", async () => {
+  const t = need(tab, "the browser tab");
+  await t.goto(`${origin}/`);
+  passkey = await registerPasskey(t, "ana");
+  return `credential id of ${passkey.credentialId.length} bytes`;
+});
+
+await setup(
+  "the payees' accounts and the classic treasury's account are created",
+  async () =>
+    explorer(await createAccounts(funder, [payees.smart, payees.classic])) +
+    ` ${explorer(await createAccounts(funder, [classicAccount], "5"))}`,
+);
+
+await setup(
+  "a smart treasury of the passkey and bob needs both approvals, and is funded with 10 XLM",
+  async () => {
+    const credential = need(passkey, "the passkey");
+    const made = await deploySmartAccount(server, network, funder, {
+      wasmHash: C.accountWasmHash,
+      signers: [
+        externalSigner(
+          C.webauthnVerifier,
+          webAuthnKeyData(credential.publicKey65, credential.credentialId),
+        ),
+        ed25519Signer(
+          C.ed25519Verifier,
+          StrKey.decodeEd25519PublicKey(need(bobAddress, "bob's key")),
+        ),
+      ],
+      policies: [{ policy: C.thresholdPolicy, params: thresholdParams(2) }],
+    });
+    smartTreasury = made.account;
+    await sendNative(funder, made.account, 10n * XLM);
+    return `${made.account} ${explorer(made.outcome.hash)}`;
+  },
+);
+
+await setup(
+  "`carried treasury create classic` makes a 2 of 3 treasury of c1, a key held by this check and a third signer",
+  async () => {
+    const args = [
+      "treasury",
+      "create",
+      "classic",
+      "--key",
+      "bank",
+      "--signer",
+      "c1",
+      "--signer",
+      `${secondSigner.publicKey()}:1`,
+      "--signer",
+      `${Keypair.random().publicKey()}:1`,
+      "--medium",
+      "2",
+      "--high",
+      "2",
+      "--name",
+      "signing pages",
+      "--fee",
+      "100",
+      "--passphrase-stdin",
+      "--keys-dir",
+      keys,
+    ];
+    const dry = await run([...args, "--dry-run"], [PASS]);
+    const made = await run([...args, "--expect", String(dry.token)], [PASS]);
+    await allOnChain([made.transaction as string]);
+    return `treasury ${classicAccount.publicKey()}, ${explorer(made.transaction as string)}`;
+  },
+);
+
+await setup(
+  "one payout of 1 XLM is proposed for each treasury through `carried propose`",
+  async () => {
+    const treasury = need(smartTreasury, "the smart treasury");
+    const bob = as("bob");
+    const smart = await run(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        treasury,
+        "--rule",
+        "0",
+        "--payee",
+        `${payees.smart.publicKey()}:1`,
+        "--label",
+        "signing pages",
+        ...bob.args,
+        "--yes",
+      ],
+      bob.stdin,
+    );
+    smartId = smart.id as string;
+    const c1 = as("c1");
+    const classic = await run(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        classicAccount.publicKey(),
+        "--payee",
+        `${payees.classic.publicKey()}:1`,
+        "--label",
+        "signing pages classic",
+        ...c1.args,
+        "--yes",
+      ],
+      c1.stdin,
+    );
+    classicId = classic.id as string;
+    return `smart proposal ${smartId.slice(0, 12)}, classic proposal ${classicId.slice(0, 12)}`;
+  },
+);
+
+// ------------------------------------------------------------------ helpers of the claims
+
+const APPROVE = '[data-testid="approve"]';
+const EXECUTE = '[data-testid="execute"]';
+const ACCESS = '[data-testid="access"]';
+const tid = (name: string): string => `[data-testid="${name}"]`;
+const json = JSON.stringify;
+
+/** Open a page of the app. */
+async function open(path: string): Promise<Tab> {
+  const t = need(tab, "the browser tab");
+  visited.add(path);
+  await t.goto(`${origin}${path}`);
+  return t;
+}
+
+async function proposalPage(proposal: string): Promise<Tab> {
+  const t = await open(`/proposal/${proposal}`);
+  await t.waitReady();
+  return t;
+}
+
+/**
+ * Wait until a section is in one of the states wanted. A section that says it is in error, or
+ * unavailable, when that is not what was wanted fails the claim with the words it shows.
+ */
+async function awaitState(
+  t: Tab,
+  selector: string,
+  wanted: readonly string[],
+  timeoutMs = 90_000,
+): Promise<string> {
+  const answer = await t.waitFor<string>(
+    `(() => {
+      const e = document.querySelector(${json(selector)});
+      const s = e?.dataset.state;
+      if (!s) return false;
+      if (${json(wanted)}.includes(s)) return s;
+      if (s === 'error' || s === 'unavailable')
+        return 'STOP:' + s + ': ' + (e.textContent ?? '').trim().slice(0, 300);
+      return false;
+    })()`,
+    `${selector} to be ${wanted.join(" or ")}`,
+    timeoutMs,
+  );
+  if (answer.startsWith("STOP:")) throw new Error(`${selector} is in the state ${answer.slice(5)}`);
+  return answer;
+}
+
+/** Wait until an element shows some words and return them. */
+const wordsOf = (t: Tab, selector: string, timeoutMs = 90_000): Promise<string> =>
+  t.waitFor<string>(
+    `(() => { const w = (document.querySelector(${json(selector)})?.textContent ?? '').trim(); return w === '' ? false : w; })()`,
+    `${selector} to say something`,
+    timeoutMs,
+  );
+
+/** The items of a list, one per line. */
+const linesOf = (t: Tab, selector: string): Promise<string> =>
+  t.evaluate<string>(
+    `[...document.querySelectorAll(${json(`${selector} li`)})].map((li) => li.textContent ?? '').join('\\n')`,
+  );
+
+/** Type what the section's typed confirmation asks for, by the page contract, and say which inputs it showed. */
+async function confirmTyped(
+  t: Tab,
+  section: string,
+  code: string,
+  payees: readonly string[],
+): Promise<string[]> {
+  const names = await t.evaluate<string[]>(
+    `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,
+  );
+  for (const a of confirmationAnswers(names, code, payees)) {
+    const selector = `${section} input[name="${a.name}"]`;
+    if ("check" in a) {
+      if (!(await t.click(selector))) throw new Error(`${a.name} cannot be ticked`);
+    } else await t.fill(selector, a.type);
+  }
+  return names;
+}
+
+const approvalsInPool = async (proposal: string): Promise<number> =>
+  (await client().fetch(proposal)).proposal.approvals.length;
+
+/** What `carried verify --full` prints for the proposal, from its proposal line to the closing rule. */
+async function cliDecode(proposal: string): Promise<string> {
+  const r = await carried(["verify", proposal, "--full", ...where], { env: cliEnv });
+  if (r.code !== 0) throw new Error(`carried verify exited ${r.code}: ${text(r).slice(-300)}`);
+  return decodeBlock(r.stdout);
+}
+
+/** The facts the approve section shows before any signature, against the key lines of the command line's decode. */
+async function compareFacts(t: Tab, proposal: string, payee: string): Promise<string> {
+  const facts = await linesOf(t, tid("confirm-facts"));
+  const lines = keyLines(await cliDecode(proposal));
+  if (!lines.addresses.includes(payee))
+    throw new Error(`the command line does not print the payee ${payee} in full`);
+  if (lines.fingerprints.length !== 1)
+    throw new Error(`the command line prints ${lines.fingerprints.length} fingerprint lines`);
+  // The page words each warning for its own list; the payee, the amount and the fingerprint must be alike.
+  // The facts name what is paid, to whom and the fingerprint; the treasury, creator and token addresses are in the decode above them.
+  const missing = missingKeyLines({ ...lines, addresses: [payee], warnings: [] }, facts);
+  if (missing.length > 0)
+    throw new Error(
+      `the page's facts lack: ${missing.join(" | ")}; the page showed: ${facts.slice(0, 1500)}`,
+    );
+  return `the payee in full, amount ${lines.amounts.join(", ")}, ${lines.fingerprints[0]}`;
+}
+
+// ------------------------------------------------------------------ the claims
+
+try {
+  const smartPayeeBefore = await nativeBalance(payees.smart.publicKey());
+
+  await step(
+    "a passkey approves a payout from its page: the facts equal the command line's, the typed confirmation is asked, the virtual authenticator answers, and a second approval from the command line makes it ready",
+    async () => {
+      const proposal = need(smartId, "the smart proposal");
+      const t = await proposalPage(proposal);
+      await awaitState(t, APPROVE, ["idle"]);
+      const compared = await compareFacts(t, proposal, payees.smart.publicKey());
+      const typed = await confirmTyped(t, APPROVE, proposal.slice(0, 12), [
+        payees.smart.publicKey(),
+      ]);
+      const button = `${APPROVE} ${tid("approve-passkey")}`;
+      await t.waitEnabled(button, 10_000);
+      await t.click(button);
+      await awaitState(t, APPROVE, ["done"]);
+      const said = await wordsOf(t, tid("approve-result"));
+      if (!/Approved/.test(said) || !/\b1\b/.test(said))
+        throw new Error(`the page does not say one signer approved: ${said.slice(0, 200)}`);
+      if ((await approvalsInPool(proposal)) < 1) throw new Error("the pool holds no approval");
+
+      const bob = as("bob");
+      const second = await run(["approve", proposal, ...where, ...bob.args, "--yes"], bob.stdin);
+      if (second.status !== "ready") throw new Error(`status ${second.status} after two approvals`);
+
+      const after = await proposalPage(proposal);
+      const status = (await wordsOf(after, tid("status"))).toLowerCase();
+      const approvers = await after.evaluate<number>(
+        `document.querySelectorAll(${json(`${tid("approvals")} li`)}).length`,
+      );
+      if (!status.includes("ready") || approvers !== 2)
+        throw new Error(`the page shows "${status}" with ${approvers} approvals, not ready with 2`);
+      return `facts: ${compared}; typed ${typed.join(", ") || "nothing"}; page said "${said.slice(0, 80)}"; after the command line's approval the page shows ready with 2 approvals`;
+    },
+  );
+
+  await step(
+    "the page executes the ready payout with a fee payer whose signature is pasted back: the chunk lands with its hash, the payee gets exactly 1 XLM and the pool says executed",
+    async () => {
+      const proposal = need(smartId, "the smart proposal");
+      const t = await proposalPage(proposal);
+      await awaitState(t, EXECUTE, ["idle"]);
+      await t.fill(`${EXECUTE} input[name="executor"]`, funder.publicKey());
+      // The page asks for the short id before anything is sent, as the command line does; the id it
+      // prints is the one to type (and it must be a prefix of this proposal's id).
+      const asked = /\b([0-9a-f]{8,12})\b/.exec(await t.text(EXECUTE))?.[1];
+      if (!asked || !proposal.startsWith(asked))
+        throw new Error("the execute section does not print the short id it asks for");
+      await confirmTyped(t, EXECUTE, asked, []);
+      const prepare = `${EXECUTE} ${tid("execute-paste")}`;
+      await t.waitEnabled(prepare, 10_000);
+      await t.click(prepare);
+      const exported = await t.waitFor<string>(
+        `document.querySelector(${json(`${EXECUTE} ${tid("paste-export")}`)})?.value || false`,
+        "the transaction to sign",
+      );
+      const signed = signedExport(exported, network.passphrase, funder);
+      await t.fill(`${EXECUTE} textarea[name="paste-signed"]`, signed);
+      const submit = `${EXECUTE} ${tid("paste-submit")}`;
+      await t.waitEnabled(submit, 10_000);
+      await t.click(submit);
+      await awaitState(t, EXECUTE, ["done"], 240_000);
+      const said = await wordsOf(t, tid("execute-result"));
+      // The page reads the proposal again after the send: give the list a moment to show the landed chunk.
+      for (let i = 0; i < 30 && !/landed|executed/.test(await linesOf(t, tid("chunks"))); i++)
+        await sleep(2000);
+      const chunks = await linesOf(t, tid("chunks"));
+      const hash = /\b[0-9a-f]{64}\b/.exec(chunks)?.[0];
+      if (!/landed|executed/.test(chunks) || !hash)
+        throw new Error(
+          `the chunk list does not show a landed chunk with its hash: ${chunks}; the page said: ${said.slice(0, 600)}`,
+        );
+      await allOnChain([hash]);
+      const got = (await nativeBalance(payees.smart.publicKey())) - smartPayeeBefore;
+      if (got !== XLM) throw new Error(`the payee received ${got} stroops, not 1 XLM`);
+      const view = await client().fetch(proposal);
+      if (view.proposal.status !== "executed")
+        throw new Error(`the pool says ${view.proposal.status}`);
+      return `${said.slice(0, 120)}; ${explorer(hash)}; the payee's balance rose by exactly 1 XLM; the pool says executed`;
+    },
+  );
+
+  await step(
+    "a classic approval is pasted back: wrong pastes (another network, another transaction) are refused in words and post nothing, and the right one is accepted",
+    async () => {
+      const proposal = need(classicId, "the classic proposal");
+      const payee = payees.classic.publicKey();
+      const before = await approvalsInPool(proposal);
+
+      /** The page's paste area, opened afresh, and the text it asks to have signed. */
+      const prepare = async (): Promise<{ t: Tab; exported: string }> => {
+        const t = await proposalPage(proposal);
+        await awaitState(t, APPROVE, ["idle"]);
+        await confirmTyped(t, APPROVE, proposal.slice(0, 12), [payee]);
+        const choose = `${APPROVE} ${tid("approve-paste")}`;
+        await t.waitEnabled(choose, 10_000);
+        await t.click(choose);
+        const exported = await t.waitFor<string>(
+          `document.querySelector(${json(`${APPROVE} ${tid("paste-export")}`)})?.value || false`,
+          "the transaction to sign",
+        );
+        return { t, exported };
+      };
+      const paste = async (t: Tab, text_: string): Promise<string> => {
+        await t.fill(`${APPROVE} textarea[name="paste-signed"]`, text_);
+        const submit = `${APPROVE} ${tid("paste-submit")}`;
+        await t.waitEnabled(submit, 10_000);
+        await t.click(submit);
+        return wordsOf(t, tid("approve-result"));
+      };
+      const refused = async (t: Tab, text_: string, what: string): Promise<string> => {
+        const said = await paste(t, text_);
+        if (/^Approved/.test(said) || (await t.state(APPROVE)) === "done")
+          throw new Error(`${what} was accepted: ${said.slice(0, 200)}`);
+        if ((await approvalsInPool(proposal)) !== before)
+          throw new Error(`${what} was refused but the pool holds a new approval`);
+        return said.slice(0, 160);
+      };
+
+      const wrongNetwork = await prepare();
+      const sentence1 = await refused(
+        wrongNetwork.t,
+        signedExport(wrongNetwork.exported, network.passphrase, secondSigner, Networks.PUBLIC),
+        "a signature for another network",
+      );
+
+      const wrongTransaction = await prepare();
+      const [first] = exportedTransactions(wrongTransaction.exported, network.passphrase);
+      const tx = TransactionBuilder.fromXDR(
+        need(first, "the exported transaction"),
+        network.passphrase,
+      );
+      const sentence2 = await refused(
+        wrongTransaction.t,
+        signedExport(
+          otherTransaction(tx as Transaction, Keypair.random().publicKey(), network.passphrase),
+          network.passphrase,
+          secondSigner,
+        ),
+        "a signature of another transaction",
+      );
+
+      const right = await prepare();
+      const said = await paste(
+        right.t,
+        signedExport(right.exported, network.passphrase, secondSigner),
+      );
+      await awaitState(right.t, APPROVE, ["done"]);
+      if (!/Approved/.test(said))
+        throw new Error(`the right paste was not accepted: ${said.slice(0, 200)}`);
+      const after = await approvalsInPool(proposal);
+      if (after <= before) throw new Error("the pool holds no new approval");
+      return `another network refused: "${sentence1}"; another transaction refused: "${sentence2}"; both left the pool at ${before} approvals; the right paste was accepted: "${said.slice(0, 100)}" (${after})`;
+    },
+  );
+
+  await step(
+    "read access from the tokens page with the passkey: private reads on, a token issued and shown once, the pool answers with it and not without, and a revoked token is refused",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const t = await open("/tokens");
+      await t.waitForSelector(`${ACCESS} input[name="access-treasury"]`);
+      await t.fill(`${ACCESS} input[name="access-treasury"]`, treasury);
+      if (!(await t.click(`${ACCESS} input[name="proof"][value="passkey"]`)))
+        throw new Error("there is no passkey proof to choose");
+
+      /** Run one action of the access section and return the words it ends with. */
+      const act = async (button: string): Promise<string> => {
+        const before = (await t.text(tid("access-result"))).trim();
+        await confirmTyped(t, ACCESS, treasury.slice(-8), []);
+        const box = `${ACCESS} input[name="access-confirm"]`;
+        await t.waitForSelector(box, 30_000);
+        if (!(await t.evaluate<boolean>(`document.querySelector(${json(box)})?.checked === true`)))
+          if (!(await t.click(box))) throw new Error("there is no confirmation box to tick");
+        const selector = `${ACCESS} ${tid(button)}`;
+        await t.waitEnabled(selector, 15_000);
+        await t.click(selector);
+        const words = await t.waitFor<string>(
+          `(() => {
+            const w = (document.querySelector(${json(tid("access-result"))})?.textContent ?? '').trim();
+            const s = document.querySelector(${json(ACCESS)})?.dataset.state;
+            return w !== '' && w !== ${json(before)} && s !== 'working' ? w : false;
+          })()`,
+          `${button} to answer`,
+          90_000,
+        );
+        if ((await t.state(ACCESS)) === "error") throw new Error(`${button} failed: ${words}`);
+        return words;
+      };
+      const listed = async (token?: string): Promise<number> => {
+        try {
+          const read = await client(token ? [token] : undefined).list(treasury, {
+            status: ["executed"],
+          });
+          return read.items.length;
+        } catch (e) {
+          if (e instanceof PoolError) return 0;
+          throw e;
+        }
+      };
+      // The pool keeps a treasury's privacy flag and its tokens for a few seconds.
+      const settle = async (token: string | undefined, want: (n: number) => boolean) => {
+        let n = await listed(token);
+        for (let i = 0; i < 6 && !want(n); i++) {
+          await sleep(2500);
+          n = await listed(token);
+        }
+        return n;
+      };
+
+      if ((await listed()) < 1)
+        throw new Error("the executed payout is not listed before private reads");
+      const on = await act("private-on");
+      const hidden = await settle(undefined, (n) => n === 0);
+      if (hidden !== 0)
+        throw new Error(`${hidden} proposals are listed without a token after: ${on}`);
+
+      await t.fill(`${ACCESS} input[name="token-days"]`, "7");
+      const issuedWords = await act("token-issue");
+      const token = (await wordsOf(t, tid("issued-token"))).trim();
+      if (token === "" || /\s/.test(token)) throw new Error(`the page shows no token: ${token}`);
+      const withToken = await settle(token, (n) => n >= 1);
+      if (withToken < 1) throw new Error("the pool does not answer with the token the page issued");
+
+      await t.waitForSelector(`${ACCESS} ${tid("issued")} ${tid("token-revoke")}`, 30_000);
+      const revoked = await act("token-revoke");
+      const afterRevoke = await settle(token, (n) => n === 0);
+      if (afterRevoke !== 0)
+        throw new Error(`the pool still answers with the revoked token (${afterRevoke})`);
+      return `private on ("${on.slice(0, 60)}"), nothing listed without a token; issued ("${issuedWords.slice(0, 60)}"), ${withToken} listed with it; revoked ("${revoked.slice(0, 60)}"), the token is refused`;
+    },
+  );
+
+  await step(
+    "no page the browser opened, with the hosted site's policy, raised a policy violation, a console error or an uncaught exception",
+    async () => {
+      const t = need(tab, "the browser tab");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+      return `${visited.size} pages opened (${[...visited].map((p) => p.replace(/[GC][A-Z2-7]{55}|[0-9a-f]{64}/g, "ID")).join(", ")}); ${t.statusErrors.length} failed loads with an HTTP status, which are answers the app handles`;
+    },
+  );
+} finally {
+  await browser?.close();
+  await app?.close();
+}
+
+stopPools();
+scratch.remove();
+finish(TITLE);

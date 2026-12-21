@@ -1,4 +1,10 @@
-import { authorizeEntry, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import {
+  authorizeEntry,
+  buildAuthorizationEntryPreimage,
+  Keypair,
+  StrKey,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { fromBase64, fromHex, fromUtf8, toHex } from "../bytes.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { networkByName, signingNetwork } from "../network.js";
@@ -6,6 +12,7 @@ import { compareBytes } from "../scval.js";
 import { sha256, signaturePayload } from "./digest.js";
 import {
   buildNestedEntry,
+  derivedNonce,
   nestedEntryMatches,
   signNestedAsClassicAccount,
   signNestedWithKeypair,
@@ -162,6 +169,50 @@ export interface WalletSignature {
 export type WalletAuthEntrySigner = (preimageXdr: string) => Promise<WalletSignature>;
 
 /**
+ * The entry a delegate signs when the key lives somewhere else (a wallet, another device): its
+ * nonce is derived (see `derivedNonce`) so the same entry is rebuilt whenever it is needed.
+ */
+function delegateEntry(
+  p: SmartProposal,
+  delegate: string,
+  expiryLedger: number,
+): xdr.SorobanAuthorizationEntry {
+  const v = verifySmartProposal(p);
+  return buildNestedEntry({
+    delegate,
+    account: p.account,
+    preimage: v.preimage,
+    expiryLedger,
+    nonce: derivedNonce(v.digest, delegate),
+  });
+}
+
+/** What a wallet is shown to approve one chunk as a delegate: the exact preimage, and what it is for in a line. */
+export interface DelegatePreimage {
+  /** Base64 XDR of the authorization preimage, the text a wallet's signAuthEntry takes. */
+  readonly preimageXdr: string;
+  readonly description: string;
+}
+
+export function delegatePreimage(
+  p: SmartProposal,
+  delegate: string,
+  opts: DelegateOptions = {},
+): DelegatePreimage {
+  const network = signingNetwork(p.network);
+  const expiry = opts.expiryLedger ?? p.expiryLedger;
+  const preimage = buildAuthorizationEntryPreimage(
+    delegateEntry(p, delegate, expiry),
+    expiry,
+    network.passphrase,
+  );
+  return {
+    preimageXdr: preimage.toXDR("base64"),
+    description: `Approve a payout of treasury ${p.account} as ${delegate} (valid until ledger ${expiry})`,
+  };
+}
+
+/**
  * Sign as a Delegated G signer whose key lives in a wallet. The nested entry is built
  * here, the wallet signs its preimage, and the answer is checked against the
  * delegate's own public key before it is accepted, so a wallet that signed with
@@ -174,16 +225,9 @@ export async function signDelegatedWithWallet(
   opts: DelegateOptions = {},
 ): Promise<DelegatedApproval> {
   const network = signingNetwork(p.network);
-  const v = verifySmartProposal(p);
   const expiry = opts.expiryLedger ?? p.expiryLedger;
-  const entry = buildNestedEntry({
-    delegate,
-    account: p.account,
-    preimage: v.preimage,
-    expiryLedger: expiry,
-  });
   const signed = await authorizeEntry(
-    entry,
+    delegateEntry(p, delegate, expiry),
     async (preimage, payload) => {
       const answer = await wallet(preimage.toXDR("base64"));
       if (answer.signerAddress !== delegate) {
@@ -203,6 +247,41 @@ export async function signDelegatedWithWallet(
     delegate,
   );
   return { kind: "delegated", address: delegate, entry: signed.toXDR("base64") };
+}
+
+/**
+ * The approval a delegate's signature makes when it was made elsewhere on the preimage
+ * `delegatePreimage` gave: the entry is rebuilt, the signature (base64, 64 bytes, the shape a
+ * wallet's signAuthEntry returns) is checked against the delegate's key and that entry, and the
+ * whole approval passes the same check every approval does.
+ */
+export async function delegatedApprovalFromSignature(
+  p: SmartProposal,
+  delegate: string,
+  signature: string,
+  opts: DelegateOptions = {},
+): Promise<DelegatedApproval> {
+  let bytes: Uint8Array;
+  try {
+    bytes = fromBase64(signature.trim());
+  } catch {
+    throw new Error("That is not a base64 signature.");
+  }
+  if (bytes.length !== 64) {
+    throw new Error(`A signature is 64 bytes; this one is ${bytes.length}.`);
+  }
+  const approval = await signDelegatedWithWallet(
+    p,
+    delegate,
+    async () => ({
+      signature: bytes,
+      signerAddress: delegate,
+    }),
+    opts,
+  );
+  const check = await verifyApproval(p, approval);
+  if (!check.valid) throw new Error(check.reason ?? "The approval is invalid");
+  return approval;
 }
 
 export interface ApprovalCheck {

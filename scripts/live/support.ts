@@ -412,10 +412,19 @@ export function ed25519Approver(
     keys.slice(0, count).map((k) => signEd25519(JSON.parse(JSON.stringify(proposal)), k, verifier));
 }
 
+/** The native balance of an account, in stroops. */
+export async function nativeBalance(id: string): Promise<bigint> {
+  const account = await createHorizon(network).loadAccount(id);
+  const native = account.balances.find((b) => b.asset_type === "native");
+  return BigInt((native?.balance ?? "0").replace(".", ""));
+}
+
 /** Create plain accounts in one classic transaction so they can receive native tokens. */
 export async function createAccounts(
   funder: Keypair,
   accounts: readonly Keypair[],
+  /** XLM each account starts with: 2 covers its reserve only; more is what it can spend. */
+  startingBalance = "2",
 ): Promise<string> {
   const horizon = createHorizon(network);
   const info = await loadClassicAccount(horizon, funder.publicKey());
@@ -424,7 +433,7 @@ export async function createAccounts(
     networkPassphrase: network.passphrase,
   });
   for (const a of accounts) {
-    b.addOperation(Operation.createAccount({ destination: a.publicKey(), startingBalance: "2" }));
+    b.addOperation(Operation.createAccount({ destination: a.publicKey(), startingBalance }));
   }
   const tx = b.setTimeout(120).build();
   tx.sign(funder);

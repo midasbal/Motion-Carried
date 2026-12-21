@@ -4,6 +4,7 @@ import { findChrome, launchBrowser, serveApp, sleep } from "./browser.js";
 import { decodeEvidence } from "./checks.js";
 import { repoPath } from "./repo.js";
 import { finish, setup, skip, step } from "./support.js";
+import { addVirtualAuthenticator } from "./virtual-authenticator.js";
 
 /**
  * Drives the built web app in a real Chromium with a virtual authenticator (the
@@ -143,18 +144,7 @@ async function openLab(): Promise<void> {
 
 await page("Emulation.setFocusEmulationEnabled", { enabled: true });
 await page("Page.addScriptToEvaluateOnNewDocument", { source: CAPTURE });
-await page("WebAuthn.enable");
-const authenticator = await page<{ authenticatorId: string }>("WebAuthn.addVirtualAuthenticator", {
-  options: {
-    protocol: "ctap2",
-    ctap2Version: "ctap2_1",
-    transport: "internal",
-    hasResidentKey: true,
-    hasUserVerification: true,
-    isUserVerified: true,
-    automaticPresenceSimulation: true,
-  },
-});
+const authenticatorId = await addVirtualAuthenticator(tab);
 
 async function quickRun(): Promise<void> {
   await openLab();
@@ -190,7 +180,7 @@ async function quickRun(): Promise<void> {
 
 async function safeRun(): Promise<void> {
   // The virtual authenticator stores at most three discoverable credentials, so start it empty.
-  await page("WebAuthn.clearCredentials", { authenticatorId: authenticator.authenticatorId });
+  await page("WebAuthn.clearCredentials", { authenticatorId });
   await openLab();
   for (let i = 1; i <= 3; i++) {
     await setup(`browser (safe): register passkey signer-${i}`, async () =>

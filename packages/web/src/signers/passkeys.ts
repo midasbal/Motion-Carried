@@ -1,14 +1,18 @@
 import {
+  type AssertionRequest,
   type AssertionResponse,
   assertionRequest,
+  assertSigningAllowed,
   creationRequest,
+  messageAssertionRequest,
+  type NetworkConfig,
   type ParsedRegistration,
   parseRegistration,
   type SmartProposal,
 } from "@motion-carried/core";
 
 /**
- * The only two calls into the browser's WebAuthn API. Everything before and after
+ * The only calls into the browser's WebAuthn API. Everything before and after
  * them (requests, parsing, checks, approvals) is the core library.
  */
 
@@ -59,12 +63,10 @@ const buf = (u: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(u);
 const equalIds = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Ask for one approval. With no `only` list the browser shows its own picker of this site's passkeys. */
-export async function askPasskey(
-  proposal: SmartProposal,
-  only?: Parameters<typeof assertionRequest>[1]["only"],
-): Promise<AssertionResponse> {
-  const req = assertionRequest(proposal, { rpId: relyingPartyId(), ...(only ? { only } : {}) });
+type Only = Parameters<typeof assertionRequest>[1]["only"];
+
+/** Ask the browser for one assertion over the request's challenge. */
+async function ask(req: AssertionRequest): Promise<AssertionResponse> {
   const credential = await navigator.credentials.get({
     publicKey: {
       challenge: buf(req.challenge),
@@ -87,4 +89,26 @@ export async function askPasskey(
     authenticatorData: new Uint8Array(r.authenticatorData),
     clientDataJson: new Uint8Array(r.clientDataJSON),
   };
+}
+
+/** Ask for one approval. With no `only` list the browser shows its own picker of this site's passkeys. */
+export async function askPasskey(
+  network: NetworkConfig,
+  proposal: SmartProposal,
+  only?: Only,
+): Promise<AssertionResponse> {
+  assertSigningAllowed(network);
+  return ask(assertionRequest(proposal, { rpId: relyingPartyId(), ...(only ? { only } : {}) }));
+}
+
+/** Ask for a passkey's proof over a message (a read access action). */
+export async function askPasskeyMessage(
+  network: NetworkConfig,
+  message: string,
+  only?: Only,
+): Promise<AssertionResponse> {
+  assertSigningAllowed(network);
+  return ask(
+    messageAssertionRequest(message, { rpId: relyingPartyId(), ...(only ? { only } : {}) }),
+  );
 }

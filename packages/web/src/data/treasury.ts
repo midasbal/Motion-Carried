@@ -111,7 +111,12 @@ export async function loadBooksSection(
   treasury: string,
   control: { readonly signal: AbortSignal; readonly report: (text: string) => void },
 ): Promise<BooksSection> {
-  const env = await openBooksEnv(app.network, app.now, app.network.rpcUrl);
+  const env = await openBooksEnv(
+    app.network,
+    app.now,
+    app.network.rpcUrl,
+    app.secondRpcUrl ?? false,
+  );
   const pool = app.poolUrl === undefined ? undefined : { client: app.client(), url: app.poolUrl };
   const loaded = await loadBooks(env, treasury, {
     readers: app.readers,

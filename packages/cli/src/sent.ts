@@ -11,12 +11,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+  type LoadedSent,
   networkByName,
   PROPOSAL_ID_PATTERN,
-  type Proposal,
   parseSentRecord,
+  type SentNotes,
   type SentRecord,
-  sentRecordOf,
 } from "@motion-carried/core";
 import { ensurePrivateDirectory, stateDirectory } from "./files.js";
 
@@ -64,12 +64,6 @@ export function removeSent(
   rmSync(fileOf(dir, r), { force: true });
 }
 
-export interface LoadedSent {
-  readonly records: readonly SentRecord[];
-  /** Files that look like records of this proposal but could not be read; they are left alone. */
-  readonly unreadable: readonly string[];
-}
-
 /** The records of one proposal on one network. A file that cannot be read never hides the others. */
 export function loadSent(dir: string, network: string, proposal: string): LoadedSent {
   if (!PROPOSAL_ID_PATTERN.test(proposal) || !existsSync(dir)) {
@@ -90,18 +84,9 @@ export function loadSent(dir: string, network: string, proposal: string): Loaded
   return { records, unreadable };
 }
 
-/**
- * Make the files match a proposal as the run now sees it: every chunk in the sent state has its
- * record on disk (replaced when the transaction was sent again), and every other chunk has none.
- * Called, and awaited, before each step of a run, so the record exists before the transaction does.
- */
-export function syncSent(dir: string, p: Proposal): void {
-  for (const c of p.chunks) {
-    const r = sentRecordOf(p, c.index);
-    if (r) {
-      saveSent(dir, r);
-    } else {
-      removeSent(dir, { network: p.network, proposal: p.id, chunk: c.index });
-    }
-  }
-}
+/** The notes as files in a directory, for the core functions that keep them (`syncSentNotes`, `settleEarlier`). */
+export const fileSentNotes = (dir: string): SentNotes => ({
+  load: (network, proposal) => loadSent(dir, network, proposal),
+  save: (record) => saveSent(dir, record),
+  remove: (key) => removeSent(dir, key),
+});

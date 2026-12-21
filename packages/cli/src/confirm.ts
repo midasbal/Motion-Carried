@@ -1,4 +1,4 @@
-import type { DecodedClassic, DecodedProposal } from "@motion-carried/core";
+import { checkTypedId, checkTypedTail, TYPED_TAIL } from "@motion-carried/core";
 import { UsageError } from "./args.js";
 import type { Io } from "./io.js";
 
@@ -61,9 +61,6 @@ export interface ActionSummary {
   readonly payeeNames?: Readonly<Record<string, string>>;
 }
 
-/** How many characters of a never-paid payee a person types. */
-const TYPED_TAIL = 8;
-
 /**
  * Ask for the last characters of each address, one at a time. A person who types them has looked
  * at the end of the address, which is where a look-alike differs. A wrong answer stops everything.
@@ -75,13 +72,10 @@ export async function requireTypedTail(io: Io, addresses: readonly string[]): Pr
         "There is no terminal to type the end of a first-time payee's address on. Run it on a terminal, or name the proposal with --expect.",
       );
     }
-    const tail = address.slice(-TYPED_TAIL);
-    const typed = (
-      await io.terminal.ask(
-        `${address}\nThis treasury has never paid this address. Type its last ${TYPED_TAIL} characters to go on, anything else stops: `,
-      )
-    ).trim();
-    if (typed !== tail) throw new Declined();
+    const typed = await io.terminal.ask(
+      `${address}\nThis treasury has never paid this address. Type its last ${TYPED_TAIL} characters to go on, anything else stops: `,
+    );
+    if (!checkTypedTail(address, typed)) throw new Declined();
   }
 }
 
@@ -130,34 +124,13 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
     );
   }
   if (a.governance) {
-    const typed = (
-      await io.terminal.ask(`${a.question}\nType ${a.token} to ${a.verb}, anything else stops: `)
-    ).trim();
-    if (typed !== a.token) throw new Declined();
+    const typed = await io.terminal.ask(
+      `${a.question}\nType ${a.token} to ${a.verb}, anything else stops: `,
+    );
+    if (!checkTypedId(a, typed)) throw new Declined();
   } else {
     const answer = (await io.terminal.ask(`${a.question} [y/N] `)).trim().toLowerCase();
     if (answer !== "y" && answer !== "yes") throw new Declined();
   }
   await requireTypedTail(io, a.firstPayees ?? []);
-}
-
-type Decoded = DecodedProposal | DecodedClassic;
-
-/** Why a decode must be treated as governance: lines that change rules, power or carry a critical warning. */
-export function governanceReasons(decodes: readonly Decoded[]): string[] {
-  const reasons = new Set<string>();
-  for (const d of decodes) {
-    for (const l of d.lines) {
-      if (l.kind === "governance") reasons.add("it changes rules, signers or policies");
-      if (l.kind === "power") reasons.add("it can move any amount or replace code");
-    }
-    for (const w of d.warnings)
-      if (w.severity === "critical") reasons.add(`critical warning: ${w.code}`);
-  }
-  return [...reasons];
-}
-
-/** The decode's warnings as text, any severity. */
-export function warningTexts(decodes: readonly Decoded[]): string[] {
-  return decodes.flatMap((d) => d.warnings.map((w) => w.code));
 }

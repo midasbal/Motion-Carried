@@ -35,7 +35,8 @@ export class Scratch {
 
   remove(): void {
     open.delete(this);
-    rmSync(this.dir, { recursive: true, force: true });
+    // A browser that has just been stopped may still be writing into its profile for a moment.
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 }
 

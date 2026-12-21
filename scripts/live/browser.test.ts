@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { creationRequest } from "@motion-carried/core";
 import { findChrome, isStatusNoise, launchBrowser, serveApp } from "./browser.js";
+import {
+  addVirtualAuthenticator,
+  creationRequestJson,
+  registerPasskey,
+} from "./virtual-authenticator.js";
 
 function cacheWith(...files: string[]): string {
   const home = mkdtempSync(join(tmpdir(), "browser-test-"));
@@ -113,6 +119,44 @@ test("a real browser fills, clicks, waits for a state and reports what the polic
       tab.problems.some((p) => /CSP violation: connect-src/.test(p)),
       `the blocked fetch was not reported: ${tab.problems.join(" | ")}`,
     );
+  } finally {
+    await browser.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a request for a passkey travels to the page as text and keeps its bytes", () => {
+  const req = creationRequest({ rpId: "localhost", rpName: "Motion Carried", name: "ana" });
+  const sent = JSON.parse(creationRequestJson(req)) as {
+    challenge: string;
+    user: { id: string; name: string };
+    rp: { id: string };
+  };
+  assert.deepEqual(new Uint8Array(Buffer.from(sent.challenge, "base64")), req.challenge);
+  assert.deepEqual(new Uint8Array(Buffer.from(sent.user.id, "base64")), req.user.id);
+  assert.equal(sent.rp.id, "localhost");
+  assert.equal(sent.user.name, "ana");
+});
+
+test("a virtual authenticator makes a passkey for the page's host that the product parses", {
+  skip: findChrome() === undefined && "no Chrome: set CHROME_PATH",
+  timeout: 60_000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-app-"));
+  writeFileSync(join(dir, "index.html"), "<!doctype html><main>a page of a site</main>");
+  const app = await serveApp(dir);
+  const browser = await launchBrowser();
+  try {
+    const tab = await browser.newTab();
+    await addVirtualAuthenticator(tab);
+    await tab.goto(`http://localhost:${app.port}/`);
+    const first = await registerPasskey(tab, "ana");
+    const second = await registerPasskey(tab, "bob");
+    assert.equal(first.publicKey65.length, 65);
+    assert.equal(first.publicKey65[0], 4);
+    assert.notDeepEqual(first.credentialId, second.credentialId);
+    assert.equal(tab.problems.length, 0, tab.problems.join(" | "));
   } finally {
     await browser.close();
     await app.close();

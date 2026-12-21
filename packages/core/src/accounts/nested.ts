@@ -1,8 +1,8 @@
 import { Address, authorizeEntry, type Keypair, xdr } from "@stellar/stellar-sdk";
-import { equalBytes, fromUtf8, randomBytes, toHex } from "../bytes.js";
+import { concatBytes, equalBytes, fromUtf8, randomBytes, toHex, utf8 } from "../bytes.js";
 import { assertSigningPassphrase } from "../network.js";
 import { bytes, compareBytes, scStruct, vec } from "../scval.js";
-import { signaturePayload } from "./digest.js";
+import { sha256, signaturePayload } from "./digest.js";
 
 /**
  * Delegated signers of an OpenZeppelin 0.8.0 account authorize through a nested
@@ -17,6 +17,17 @@ import { signaturePayload } from "./digest.js";
 export function randomNonce(): bigint {
   const raw = BigInt(`0x${toHex(randomBytes(8))}`);
   return BigInt.asUintN(63, raw);
+}
+
+/**
+ * The nonce of a delegate's entry when the key signs somewhere this program cannot see (a wallet, a
+ * signature pasted back): derived from the proposal's digest and the delegate, so the entry the
+ * wallet was shown can be rebuilt exactly when its signature arrives, with nothing kept in between.
+ * The signature binds the digest, so a nonce that anyone can compute lets no one sign for the key.
+ */
+export function derivedNonce(digest: Uint8Array, delegate: string): bigint {
+  const h = sha256(concatBytes(utf8("motion-carried delegated entry"), digest, utf8(delegate)));
+  return BigInt.asUintN(63, BigInt(`0x${toHex(h.subarray(0, 8))}`));
 }
 
 export interface NestedEntryParams {

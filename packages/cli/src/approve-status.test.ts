@@ -11,12 +11,15 @@ import {
   revalidateProposal,
   settleChunk,
   signClassic,
+  nextChunkStanding as standingOf,
   TESTNET,
 } from "@motion-carried/core";
 import { Asset, Keypair, Operation } from "@stellar/stellar-sdk";
-import { nextChunkStanding } from "./commands/approve.js";
 
 const NOW = 1_800_000_000;
+
+const nextChunkStanding = (p: Proposal, state: RevalidationState | undefined) =>
+  standingOf(p, state, "carried execute");
 
 /** Two chunks, signed by `approvals` of two signers (weight 1 each, medium threshold 2). */
 async function twoChunks(approvals: number): Promise<{

@@ -1,4 +1,9 @@
-import { chooseMarketFee } from "@motion-carried/core";
+import {
+  chooseMarketFee,
+  NetworkBusy,
+  type SendPacing,
+  submitRetrying,
+} from "@motion-carried/core";
 
 /**
  * Sending a classic transaction from a live script, and being honest about what happened to it.
@@ -41,6 +46,8 @@ export interface LandingOptions {
   /** How long to look for the transaction after an answer without result codes (default 120 s: as long as it can still land). */
   readonly waitSeconds?: number;
   readonly pollMs?: number;
+  /** The pauses between sends of a transaction the network answered "busy, not accepted" (see `submitRetrying`). */
+  readonly pacing?: SendPacing;
 }
 
 const LAND_WAIT_SECONDS = 120;
@@ -66,8 +73,10 @@ export async function submitClassic(
 ): Promise<{ hash: string; ledger: number }> {
   const hash = Buffer.from(tx.hash()).toString("hex");
   try {
-    return await horizon.submitTransaction(tx as never);
+    return await submitRetrying(horizon as never, tx as never, opts.pacing);
   } catch (e) {
+    // Still busy after every try: the network took nothing, so nothing is open and nothing landed.
+    if (e instanceof NetworkBusy) throw new ClassicRejected(e.message);
     const codes = resultCodes(e);
     if (codes) throw new ClassicRejected(JSON.stringify(codes));
     // A 4xx without codes is a malformed request, not an open outcome.

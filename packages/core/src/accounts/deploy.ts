@@ -21,6 +21,8 @@ import {
 } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { address, i128, scMap, scStruct, u32, vec } from "../scval.js";
+import { sendRetrying } from "../send.js";
+import { asTxSigner, signWith, type TxSigner } from "../signer.js";
 import { assertPinned, chainReader, type PinTarget, type WasmHashReader } from "./pins.js";
 import { requireSupportedWasm } from "./registry.js";
 import { type SignerRef, signerScVal } from "./signers.js";
@@ -45,11 +47,12 @@ export const policiesMap = (policies: readonly PolicyInstall[]): xdr.ScVal =>
 async function sendPrepared(
   server: rpc.Server,
   network: NetworkConfig,
-  source: Keypair,
+  who: Keypair | TxSigner,
   operation: xdr.Operation,
 ): Promise<TxOutcome> {
   assertSigningAllowed(network);
-  const account = await freshAccount(server, source.publicKey());
+  const source = asTxSigner(who);
+  const account = await freshAccount(server, source.publicKey);
   const tx = new TransactionBuilder(account, {
     fee: (await inclusionFee(server)).toString(),
     networkPassphrase: network.passphrase,
@@ -57,9 +60,8 @@ async function sendPrepared(
     .addOperation(operation)
     .setTimeout(120)
     .build();
-  const prepared = await server.prepareTransaction(tx);
-  prepared.sign(source);
-  const sent = await server.sendTransaction(prepared);
+  const prepared = await signWith(source, await server.prepareTransaction(tx), network.passphrase);
+  const sent = await sendRetrying(server, prepared);
   refuseUnlessAccepted(sent);
   const out = await waitForTransaction(server, sent.hash);
   if (out.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} failed`);
@@ -108,7 +110,7 @@ export class DeploymentUnknown extends TransactionUnknown {
 async function sendDeployment(
   server: rpc.Server,
   network: NetworkConfig,
-  funder: Keypair,
+  funder: Keypair | TxSigner,
   operation: xdr.Operation,
   salt: Uint8Array,
 ): Promise<TxOutcome> {
@@ -118,7 +120,7 @@ async function sendDeployment(
     if (e instanceof TransactionUnknown) {
       throw new DeploymentUnknown(
         e,
-        contractIdFromSalt(network.passphrase, funder.publicKey(), salt),
+        contractIdFromSalt(network.passphrase, asTxSigner(funder).publicKey, salt),
       );
     }
     throw e;
@@ -160,7 +162,7 @@ export function reliedOn(
 export async function deploySmartAccount(
   server: rpc.Server,
   network: NetworkConfig,
-  funder: Keypair,
+  funder: Keypair | TxSigner,
   params: DeployAccountParams,
 ): Promise<{ account: string; outcome: TxOutcome }> {
   requireSupportedWasm(params.wasmHash);
@@ -170,7 +172,7 @@ export async function deploySmartAccount(
   );
   const salt = params.salt ?? randomBytes(32);
   const op = Operation.createCustomContract({
-    address: new Address(funder.publicKey()),
+    address: new Address(asTxSigner(funder).publicKey),
     wasmHash: fromHex(params.wasmHash),
     salt,
     constructorArgs: [vec(params.signers.map(signerScVal)), policiesMap(params.policies)],
@@ -184,7 +186,7 @@ export async function deploySmartAccount(
 export async function uploadWasm(
   server: rpc.Server,
   network: NetworkConfig,
-  funder: Keypair,
+  funder: Keypair | TxSigner,
   wasm: Uint8Array,
 ): Promise<{ wasmHash: string; outcome: TxOutcome }> {
   const outcome = await sendPrepared(
@@ -203,13 +205,13 @@ export async function uploadWasm(
 export async function deployContract(
   server: rpc.Server,
   network: NetworkConfig,
-  funder: Keypair,
+  funder: Keypair | TxSigner,
   wasmHash: string,
   constructorArgs: readonly xdr.ScVal[] = [],
 ): Promise<{ contract: string; outcome: TxOutcome }> {
   const salt = randomBytes(32);
   const op = Operation.createCustomContract({
-    address: new Address(funder.publicKey()),
+    address: new Address(asTxSigner(funder).publicKey),
     wasmHash: fromHex(wasmHash),
     salt,
     constructorArgs: [...constructorArgs],

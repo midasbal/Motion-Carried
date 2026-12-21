@@ -7,6 +7,7 @@ import {
   PoolClient,
   passkeyOriginsWith,
   poolKey,
+  type SentNotes,
   type WebSettings,
 } from "@motion-carried/core";
 import type { TokenStore } from "./tokens.js";
@@ -15,10 +16,14 @@ import type { TokenStore } from "./tokens.js";
 export interface AppEnv {
   readonly network: NetworkConfig;
   readonly poolUrl: string | undefined;
+  /** The RPC the books are compared with; absent where the network has none. */
+  readonly secondRpcUrl: string | undefined;
   /** Made on first use, so a read that needs only Horizon never opens an RPC. Without an RPC address the RPC is absent. */
   readonly readers: ChainReaders;
   readonly passkey: PasskeyOrigins;
   readonly tokens: TokenStore;
+  /** Where the notes of transactions this browser sent are kept, so a reload settles them from the chain first. */
+  readonly notes: SentNotes;
   /** Unix seconds. */
   readonly now: () => number;
   /**
@@ -30,6 +35,7 @@ export interface AppEnv {
 }
 
 export interface AppEnvOptions {
+  readonly notes: SentNotes;
   /** The page's own origin, accepted for passkey approvals next to the product's. */
   readonly origin?: string;
   readonly now?: () => number;
@@ -39,9 +45,9 @@ export interface AppEnvOptions {
 export function makeAppEnv(
   settings: WebSettings,
   tokens: TokenStore,
-  options: AppEnvOptions = {},
+  options: AppEnvOptions,
 ): AppEnv {
-  const { network, poolUrl } = settings;
+  const { network, poolUrl, secondRpcUrl } = settings;
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   let rpc: ChainReaders["rpc"];
   let horizon: ChainReaders["horizon"];
@@ -60,9 +66,11 @@ export function makeAppEnv(
   return {
     network,
     poolUrl,
+    secondRpcUrl,
     readers,
     passkey,
     tokens,
+    notes: options.notes,
     now,
     client(check = true, only) {
       if (poolUrl === undefined) {

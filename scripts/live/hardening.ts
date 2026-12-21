@@ -18,6 +18,7 @@ import {
   prepareExecution,
   readAccountRules,
   scopeScVal,
+  sendRetrying,
   signClassic,
   signerScVal,
   spendingLimitParams,
@@ -116,7 +117,7 @@ await observed(
       sim.transactionData.setResourceFee(BigInt(sim.minResourceFee) * 2n).build(),
     );
     tx.sign(payer);
-    const sent = await server.sendTransaction(tx);
+    const sent = await sendRetrying(server, tx);
     if (sent.status === "ERROR")
       return `RESULT submission refused: ${sent.errorResult?.toXDR("base64")}`;
     const out = await waitForTransaction(server, sent.hash);

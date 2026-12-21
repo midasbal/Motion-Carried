@@ -2,9 +2,11 @@ export * from "./bundle.js";
 export * from "./client.js";
 export * from "./confirm.js";
 export * from "./membership.js";
+export * from "./message-request.js";
 export { type OpenProposals, readOpenProposals } from "./open-proposals.js";
 export * from "./origins.js";
 export * from "./proof.js";
+export * from "./read-access.js";
 export {
   proposalOfTransaction,
   readTransaction,

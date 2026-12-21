@@ -6,27 +6,31 @@ export interface WebOrigins {
   readonly pool?: string;
   /** Absent when the network has no default Soroban RPC and none is configured. */
   readonly rpc?: string;
+  /** The second RPC the books are compared with; absent on the main network. */
+  readonly rpc2?: string;
   readonly horizon: string;
 }
 
 const originOf = (url: string): string => new URL(url).origin;
 
 export function webOrigins(env: Readonly<Record<string, string | undefined>>): WebOrigins {
-  const { network, poolUrl } = webSettings(env);
+  const { network, poolUrl, secondRpcUrl } = webSettings(env);
   return {
     ...(poolUrl ? { pool: originOf(poolUrl) } : {}),
     ...(network.rpcUrl ? { rpc: originOf(network.rpcUrl) } : {}),
+    ...(secondRpcUrl ? { rpc2: originOf(secondRpcUrl) } : {}),
     horizon: originOf(network.horizonUrl),
   };
 }
 
 /**
  * The Content-Security-Policy of the deployed app: scripts, styles and images only from its own
- * origin, connections only to the pool, the Soroban RPC and Horizon, and no framing. Nothing is
- * inline, and nothing funds an account (the developer lab is not part of the deployed app).
+ * origin, connections only to the pool, the Soroban RPC, the second RPC of the books proof and
+ * Horizon, and no framing. Nothing is inline, and nothing funds an account (the developer lab is
+ * not part of the deployed app). The wallet extension and the pasted results call no address.
  */
 export function contentSecurityPolicy(o: WebOrigins): string {
-  const connect = [...new Set(["'self'", o.pool, o.rpc, o.horizon])].filter(
+  const connect = [...new Set(["'self'", o.pool, o.rpc, o.rpc2, o.horizon])].filter(
     (x): x is string => x !== undefined,
   );
   return [

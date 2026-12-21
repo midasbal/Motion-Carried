@@ -13,7 +13,11 @@ export type Settled<T> =
   | { readonly phase: "ready"; readonly value: T }
   | { readonly phase: "error"; readonly error: string };
 
-export type Loaded<T> = Settled<T> & { readonly stop: () => void };
+export type Loaded<T> = Settled<T> & {
+  readonly stop: () => void;
+  /** Read again without going back to loading: what is shown stays until the new answer arrives. */
+  readonly reload: () => void;
+};
 
 /**
  * The one state machine of the pages: loading, then ready with the value or error with a sentence.
@@ -25,7 +29,9 @@ export function useAsync<T>(key: string, load: (control: Control) => Promise<T>)
   latest.current = load;
   const stopper = useRef<() => void>(() => undefined);
   const [state, setState] = useState<Settled<T>>({ phase: "loading" });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the load is read through a ref; `key` is what names it.
+  const [round, setRound] = useState(0);
+  const quiet = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the load is read through a ref; `key` and `round` are what name it.
   useEffect(() => {
     const controller = new AbortController();
     let current = true;
@@ -37,7 +43,8 @@ export function useAsync<T>(key: string, load: (control: Control) => Promise<T>)
       current = false;
       controller.abort();
     };
-    setState({ phase: "loading" });
+    if (!quiet.current) setState({ phase: "loading" });
+    quiet.current = false;
     latest
       .current({
         signal: controller.signal,
@@ -51,6 +58,13 @@ export function useAsync<T>(key: string, load: (control: Control) => Promise<T>)
       current = false;
       controller.abort();
     };
-  }, [key]);
-  return { ...state, stop: () => stopper.current() };
+  }, [key, round]);
+  return {
+    ...state,
+    stop: () => stopper.current(),
+    reload: () => {
+      quiet.current = true;
+      setRound((r) => r + 1);
+    },
+  };
 }

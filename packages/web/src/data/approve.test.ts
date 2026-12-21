@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { classicSigningText, confirmScreen, TESTNET } from "@motion-carried/core";
+import { TransactionBuilder } from "@stellar/stellar-sdk";
+import {
+  type ApproveView,
+  approveWithPaste,
+  confirmed,
+  confirmFacts,
+  loadApprove,
+  signingExport,
+} from "./approve.js";
+import { classicTreasury, fakePool, ID, testApp } from "./test-support.js";
+
+const plan = (over: Partial<ApproveView["plan"]> = {}): ApproveView["plan"] => ({
+  kind: "yes-no",
+  token: "ab12cd34",
+  reasons: [],
+  warnings: [],
+  firstPayees: [],
+  typedTail: 8,
+  ...over,
+});
+
+test("the buttons wait for what the plan asks: a yes, or the id, and the end of each first-time payee", () => {
+  assert.equal(confirmed(plan(), { id: "", tails: [], yes: false }), false);
+  assert.equal(confirmed(plan(), { id: "", tails: [], yes: true }), true);
+  const typed = plan({ kind: "type-id" });
+  assert.equal(confirmed(typed, { id: "ab12cd3", tails: [], yes: true }), false);
+  assert.equal(confirmed(typed, { id: " ab12cd34 ", tails: [], yes: false }), true);
+  const first = plan({
+    firstPayees: ["GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB12345678"],
+  });
+  assert.equal(confirmed(first, { id: "", tails: [], yes: true }), false);
+  assert.equal(confirmed(first, { id: "", tails: ["12345678"], yes: true }), true);
+  assert.equal(confirmed(first, { id: "", tails: ["1234567x"], yes: true }), false);
+});
+
+test("the facts a signer confirms on name the payee in full, the amount, the fingerprint and what was not run", async () => {
+  const { proposal, payee } = classicTreasury();
+  const screen = await confirmScreen(undefined, () => fakePool({}) as never, TESTNET, proposal, {
+    notRead: "this test reads nothing",
+  });
+  const facts = confirmFacts(screen);
+  assert.ok(
+    facts.some((f) => f.includes(payee) && f.includes("5")),
+    "payee in full with the amount",
+  );
+  assert.ok(facts.some((f) => /^Fingerprint to compare on another device: [0-9a-f ]+$/.test(f)));
+  assert.ok(
+    facts.some(
+      (f) => f.includes(`carried verify ${proposal.id}`) && /not run in the browser/.test(f),
+    ),
+  );
+});
+
+test("on the main network nothing is signed and the section says why, before the pool is asked", async () => {
+  const pool = fakePool({});
+  const app = testApp(pool, undefined, {
+    VITE_NETWORK: "mainnet",
+    VITE_POOL_URL: "https://pool.test",
+  });
+  const out = await loadApprove(app, ID);
+  assert.equal(out.kind, "unavailable");
+  assert.match(out.kind === "unavailable" ? out.why : "", /only reads from mainnet/);
+  assert.deepEqual(pool.calls, []);
+});
+
+test("what a wallet is asked to sign is the network and each chunk's unsigned transaction", () => {
+  const { proposal } = classicTreasury();
+  const app = testApp(fakePool({}));
+  const lines = signingExport(app, { proposal } as ApproveView);
+  assert.equal(lines[0], `Network passphrase: ${TESTNET.passphrase}`);
+  assert.deepEqual(
+    lines.slice(1),
+    classicSigningText(proposal).map((t) => t.txXdr),
+  );
+  assert.throws(
+    () => signingExport(app, { proposal: { ...proposal, kind: "smart" } } as ApproveView),
+    /address of the delegated signer/,
+  );
+});
+
+test("a pasted result is verified: the right signature is taken in, any other text is refused and nothing is made of it", async () => {
+  const { proposal, signers, horizon } = classicTreasury();
+  const app = testApp(fakePool({}), { horizon });
+  const view = { proposal } as ApproveView;
+  const [text] = classicSigningText(proposal);
+  const tx = TransactionBuilder.fromXDR(text?.txXdr ?? "", TESTNET.passphrase);
+  tx.sign(signers[1] as never);
+  const taken = await approveWithPaste(app, view, `\n${tx.toXDR()}\n`);
+  assert.equal(taken.sessions[0]?.signer, signers[1]?.publicKey());
+  await assert.rejects(approveWithPaste(app, view, "   "), /Paste the signed result/);
+  await assert.rejects(
+    approveWithPaste(app, view, "AAAA"),
+    /not a transaction|No complete approval/,
+  );
+  const unsigned = await approveWithPaste(app, view, text?.txXdr ?? "").catch((e: Error) => e);
+  assert.match(String(unsigned), /No complete approval was found/);
+});

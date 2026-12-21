@@ -260,6 +260,16 @@ export function sufficientSignatures(
   return chosen;
 }
 
+/** The unsigned wrapper of a signed transaction, so the account named as `feeSource` can pay its fee. */
+export function buildFeeBump(
+  inner: Transaction,
+  feeSource: string,
+  baseFee: string,
+  networkPassphrase: string,
+): FeeBumpTransaction {
+  return TransactionBuilder.buildFeeBumpTransaction(feeSource, baseFee, inner, networkPassphrase);
+}
+
 /** Wrap a signed transaction so another account pays the fee. The payer signs only the wrapper. */
 export function feeBump(
   inner: Transaction,
@@ -267,7 +277,7 @@ export function feeBump(
   baseFee: string,
   networkPassphrase: string,
 ): FeeBumpTransaction {
-  const bump = TransactionBuilder.buildFeeBumpTransaction(payer, baseFee, inner, networkPassphrase);
+  const bump = buildFeeBump(inner, payer.publicKey(), baseFee, networkPassphrase);
   bump.sign(payer);
   return bump;
 }

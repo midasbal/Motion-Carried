@@ -22,7 +22,7 @@ import {
 import { Keypair } from "@stellar/stellar-sdk";
 import { useState } from "react";
 import { explorerContract, explorerTx, network, parseXlm, server, XLM } from "../lib/network.js";
-import { connectVarial, varialAuthEntrySigner, varialSignMessage } from "../lib/varial.js";
+import { connectVarial, varialAuthEntrySigner, varialSignMessage } from "../signers/varial.js";
 import { Decode, LabBanner, Log, useLog } from "./shared.js";
 
 /**
@@ -49,7 +49,7 @@ export default function WalletLab() {
 
   const connect = () =>
     run("Connect Varial", async () => {
-      const c = await connectVarial();
+      const c = await connectVarial(network);
       setVarial(c.address);
       return { value: c, detail: `${c.address} on the test network` };
     });
@@ -74,7 +74,7 @@ export default function WalletLab() {
       };
       const message = proposerMessage(target);
       add(`Varial should show this text: ${message}`);
-      const signature = await varialSignMessage(varial, message);
+      const signature = await varialSignMessage(network, varial, message);
       const check = checkProposerProof(target, { kind: "ed25519", publicKey: varial, signature });
       if (!check.ok)
         throw new Error(`The signature does not verify as a proposer proof: ${check.reason}`);
@@ -148,7 +148,7 @@ export default function WalletLab() {
       const delegated = await signDelegatedWithWallet(
         proposal,
         varial,
-        varialAuthEntrySigner(varial),
+        varialAuthEntrySigner(network, varial),
       );
       add("Varial signed, and its signature verifies against its own key", true);
       const ready = await prepareExecution(server, proposal, [edApproval, delegated], {

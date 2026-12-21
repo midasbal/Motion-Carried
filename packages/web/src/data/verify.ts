@@ -178,8 +178,13 @@ export async function loadVerify(app: AppEnv, r: Recognised): Promise<VerifyResu
           `This pack is for the ${network} and this app reads the ${app.network.name}, so its facts cannot be checked here.`,
         );
       }
-      // The app's own RPC is named, which also leaves out the books' second RPC (it is not in the page's policy).
-      const env = await openBooksEnv(app.network, app.now, app.network.rpcUrl);
+      // The books are compared with the second RPC the build's policy names, as the command line does.
+      const env = await openBooksEnv(
+        app.network,
+        app.now,
+        app.network.rpcUrl,
+        app.secondRpcUrl ?? false,
+      );
       return {
         kind: "audit",
         text: renderAuditVerification(r.pack, await verifyPack(env, r.pack)),

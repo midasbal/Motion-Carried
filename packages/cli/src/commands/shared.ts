@@ -1,5 +1,6 @@
 import {
   type ChainReaders,
+  confirmationPlan,
   type Proposal,
   type ProposalScreen,
   type ProposalView,
@@ -11,7 +12,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
-import { type ConfirmOptions, confirmAction, governanceReasons, warningTexts } from "../confirm.js";
+import { type ConfirmOptions, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
 import { loadBook, payeesDirectory } from "../payees.js";
 
@@ -110,30 +111,30 @@ export async function showAndConfirm(
   opts: ConfirmOptions,
 ): Promise<ProposalView> {
   const { view, stateFailed } = await screenOf(ctx, p);
-  const reasons = [
-    ...governanceReasons(view.chunks.map((c) => c.decode)),
-    ...(stateFailed
-      ? ["the treasury's live state could not be read, so nothing here was checked against it"]
-      : []),
-    ...(action.reasons ?? []),
-  ];
-  const decodes = view.chunks.map((c) => c.decode);
+  const plan = confirmationPlan({
+    token: action.token ?? view.shortId,
+    decodes: view.chunks.map((c) => c.decode),
+    stateFailed,
+    ...(action.reasons ? { reasons: action.reasons } : {}),
+    alwaysTyped: action.alwaysGovernance === true,
+    ...(action.firstPayees ? { firstPayees: action.firstPayees } : {}),
+  });
   ctx.io.err(renderView(view, { full: true }));
   await confirmAction(
     {
       verb: action.verb,
-      token: action.token ?? view.shortId,
-      governance: action.alwaysGovernance === true || reasons.length > 0,
+      token: plan.token,
+      governance: plan.kind === "type-id",
       question: action.question,
-      reasons,
-      warnings: warningTexts(decodes),
-      ...(action.firstPayees && action.firstPayees.length > 0
+      reasons: [...plan.reasons],
+      warnings: [...plan.warnings],
+      ...(plan.firstPayees.length > 0
         ? {
-            firstPayees: action.firstPayees,
+            firstPayees: plan.firstPayees,
             payeeNames: namesFor(
               ctx,
               p.treasury,
-              action.firstPayees,
+              plan.firstPayees,
               (opts as Record<string, unknown>)["payees-dir"],
             ),
           }

@@ -7,7 +7,8 @@ import {
   toHex,
 } from "@motion-carried/core";
 import { useCallback, useRef, useState } from "react";
-import { askPasskey, relyingPartyId } from "../lib/passkeys.js";
+import { network } from "../lib/network.js";
+import { askPasskey, relyingPartyId } from "../signers/passkeys.js";
 import { Decode } from "./shared.js";
 
 /** DEVELOPER LAB: collects passkey approvals one browser prompt at a time. */
@@ -53,7 +54,7 @@ export function useApprovalHost(
       try {
         const only =
           index === undefined ? undefined : [signersRef.current[index] as PasskeyCredential];
-        const response = await askPasskey(p.proposal, only);
+        const response = await askPasskey(network, p.proposal, only);
         const approval = await approvalFromAssertion(
           p.proposal,
           signersRef.current,

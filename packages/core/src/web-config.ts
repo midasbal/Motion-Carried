@@ -3,12 +3,20 @@ import { type NetworkConfig, networkByName } from "./network.js";
 /** The pool the deployed web app and the command line use on the test network when none is named. */
 export const DEFAULT_TESTNET_POOL = "https://motion-carried-production.up.railway.app";
 
+/**
+ * The second Soroban RPC the books of the test network are compared with, next to the first. It
+ * answers browser requests from other origins, so the web app calls it too (see the policy).
+ */
+export const DEFAULT_TESTNET_SECOND_RPC = "https://soroban-rpc.testnet.stellar.gateway.fm";
+
 /** What the web app is built to talk to. */
 export interface WebSettings {
   /** The network, with the Soroban RPC and Horizon the build names in place of the public ones. */
   readonly network: NetworkConfig;
   /** The pool to ask. The test network has a default; the main network has none, so books and proposals say so. */
   readonly poolUrl?: string;
+  /** The RPC the books are compared with. The main network has none, and the same node as the first RPC proves nothing, so it is left out then. */
+  readonly secondRpcUrl?: string;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -50,8 +58,10 @@ export function webSettings(env: Env): WebSettings {
   const horizonUrl = given(env, "VITE_HORIZON_URL") ?? base.horizonUrl;
   const poolUrl =
     given(env, "VITE_POOL_URL") ?? (base.name === "testnet" ? DEFAULT_TESTNET_POOL : undefined);
+  const secondRpcUrl = base.name === "testnet" ? DEFAULT_TESTNET_SECOND_RPC : undefined;
   return {
     network: { ...base, ...(rpcUrl ? { rpcUrl } : {}), horizonUrl },
     ...(poolUrl ? { poolUrl } : {}),
+    ...(secondRpcUrl && secondRpcUrl !== rpcUrl ? { secondRpcUrl } : {}),
   };
 }

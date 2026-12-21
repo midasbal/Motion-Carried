@@ -1,6 +1,11 @@
-import { fromBase64, toHex, type WalletAuthEntrySigner } from "@motion-carried/core";
+import {
+  assertSigningAllowed,
+  fromBase64,
+  type NetworkConfig,
+  toHex,
+  type WalletAuthEntrySigner,
+} from "@motion-carried/core";
 import * as varialModule from "@stellar/varial-sdk";
-import { network } from "./network.js";
 
 /**
  * The only code that talks to the Varial extension (the official SDF wallet SDK,
@@ -17,7 +22,8 @@ export interface VarialConnection {
 }
 
 /** Connect and refuse anything but testnet: the wallet must be on the test network. */
-export async function connectVarial(): Promise<VarialConnection> {
+export async function connectVarial(network: NetworkConfig): Promise<VarialConnection> {
+  assertSigningAllowed(network);
   const present = await api.isConnected();
   if (!present.isConnected) {
     throw new Error(
@@ -43,8 +49,9 @@ export async function connectVarial(): Promise<VarialConnection> {
 
 /** Ask Varial to sign an authorization entry preimage for the given address. */
 export const varialAuthEntrySigner =
-  (address: string): WalletAuthEntrySigner =>
+  (network: NetworkConfig, address: string): WalletAuthEntrySigner =>
   async (preimageXdr) => {
+    assertSigningAllowed(network);
     const r = await api.signAuthEntry(preimageXdr, {
       networkPassphrase: network.passphrase,
       address,
@@ -60,7 +67,12 @@ export const varialAuthEntrySigner =
  * hex. The wallet shows the message text to the person. Used to prove, as a proposal's creator, that
  * a wallet-held key made the proposal.
  */
-export async function varialSignMessage(address: string, message: string): Promise<string> {
+export async function varialSignMessage(
+  network: NetworkConfig,
+  address: string,
+  message: string,
+): Promise<string> {
+  assertSigningAllowed(network);
   const r = await api.signMessage(message, { networkPassphrase: network.passphrase, address });
   if (r.error || !r.signedMessage) {
     throw new Error(`Varial did not sign the message: ${r.error?.message ?? "request declined"}`);
@@ -70,4 +82,21 @@ export async function varialSignMessage(address: string, message: string): Promi
       ? fromBase64(r.signedMessage)
       : new Uint8Array(r.signedMessage as ArrayLike<number>);
   return toHex(bytes);
+}
+
+/** Ask Varial to sign a whole transaction or fee-bump envelope; the signed envelope comes back. */
+export async function varialSignTransaction(
+  network: NetworkConfig,
+  address: string,
+  envelopeXdr: string,
+): Promise<string> {
+  assertSigningAllowed(network);
+  const r = await api.signTransaction(envelopeXdr, {
+    networkPassphrase: network.passphrase,
+    address,
+  });
+  if (r.error || !r.signedTxXdr) {
+    throw new Error(`Varial did not sign: ${r.error?.message ?? "request declined"}`);
+  }
+  return r.signedTxXdr;
 }

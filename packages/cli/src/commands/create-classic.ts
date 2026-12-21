@@ -13,6 +13,7 @@ import {
   readBaseReserve,
   readClassicCreateCurrent,
   renderCheck,
+  submitRetrying,
 } from "@motion-carried/core";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
@@ -476,7 +477,7 @@ export const treasuryCreateClassic: Command = {
     tx.sign(signer.keypair);
     let hash: string;
     try {
-      hash = (await ctx.horizon().submitTransaction(tx)).hash;
+      hash = (await submitRetrying(ctx.horizon(), tx)).hash;
     } catch (e) {
       throw submitError(e);
     }

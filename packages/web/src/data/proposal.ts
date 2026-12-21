@@ -47,7 +47,7 @@ export interface ProposalPage {
 export const INDEPENDENT_NOT_RUN = (id: string): string =>
   `Independent check (second implementation in Rust): not run in the browser; run carried verify ${id} to run it.`;
 
-const STATE_TEXT = {
+export const STATE_TEXT = {
   pending: "not sent",
   submitted: "sent, outcome not known",
   executed: "landed",

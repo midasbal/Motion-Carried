@@ -55,6 +55,8 @@ export * from "./payout/known.js";
 export * from "./payout/list.js";
 export * from "./payout/payments.js";
 export * from "./payout/preflight.js";
+export * from "./payout/proposal-check.js";
+export * from "./payout/proposal-preflight.js";
 export * from "./plan-token.js";
 export * from "./pool/index.js";
 export * from "./pool/read-token-store.js";
@@ -71,7 +73,14 @@ export {
 } from "./render/proposal.js";
 export * from "./rent/index.js";
 export * from "./scval.js";
+export * from "./send.js";
+export * from "./signer.js";
 export * from "./testnet.js";
 export * from "./testnet-contracts.js";
 export * from "./text.js";
-export { DEFAULT_TESTNET_POOL, type WebSettings, webSettings } from "./web-config.js";
+export {
+  DEFAULT_TESTNET_POOL,
+  DEFAULT_TESTNET_SECOND_RPC,
+  type WebSettings,
+  webSettings,
+} from "./web-config.js";

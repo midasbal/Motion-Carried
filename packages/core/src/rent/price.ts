@@ -16,6 +16,7 @@ import {
   waitForTransaction,
 } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
+import { type SendPacing, sendRetrying } from "../send.js";
 import { firstLine, simulationAccount } from "./ttl.js";
 import { BASE_FEE_STROOPS } from "./types.js";
 
@@ -169,6 +170,7 @@ export async function sendPriced(
   network: NetworkConfig,
   payer: Keypair,
   priced: PricedTx,
+  pacing?: SendPacing,
 ): Promise<SentRentTx> {
   assertSigningAllowed(network);
   const resource = declaredResourceFee(priced);
@@ -183,7 +185,7 @@ export async function sendPriced(
     .setTimeout(TRANSACTION_WAIT_SECONDS)
     .build();
   tx.sign(payer);
-  const sent = await server.sendTransaction(tx);
+  const sent = await sendRetrying(server, tx, pacing);
   refuseUnlessAccepted(sent);
   const outcome = await waitForTransaction(server, sent.hash);
   const charged = (outcome.raw as { resultXdr?: { feeCharged?: bigint | number | string } })

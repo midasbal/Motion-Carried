@@ -4,18 +4,19 @@ import type { BalanceCheckSummary } from "../accounts/balances.js";
 import {
   ExecutionRefused,
   prepareExecution,
-  SubmissionRefused,
+  type ReadyToSubmit,
   submitExecution,
 } from "../accounts/execute.js";
 import { nonceConsumed } from "../accounts/nonce.js";
 import { addressCredentials, parseAccountEntry } from "../accounts/proposal.js";
 import type { PolicyDirectory } from "../accounts/rules.js";
 import { toHex } from "../bytes.js";
+import type { TxOutcome } from "../chain.js";
 import { loadClassicAccount } from "../classic/account.js";
 import { chooseMarketFee } from "../classic/fee.js";
 import {
+  buildFeeBump,
   type ClassicSignature,
-  feeBump,
   mergeClassicSignatures,
   parseClassicProposal,
   sufficientSignatures,
@@ -24,6 +25,8 @@ import { describeResultCodes, type ResultCodes } from "../classic/result.js";
 import { transactionCategory } from "../classic/threshold.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { type ChunkConfirmation, confirmChunk } from "../pool/confirm.js";
+import { NetworkBusy, type SendPacing, SubmissionRefused, submitRetrying } from "../send.js";
+import { asTxSigner, signWith, type TxSigner } from "../signer.js";
 import {
   applyRevalidation,
   beginChunk,
@@ -55,10 +58,14 @@ export interface RunOptions {
    */
   readonly onUpdate?: (p: Proposal) => void | Promise<void>;
   readonly now?: () => number;
+  /** How long a built smart transaction stays valid, in seconds (default 120): one that is signed elsewhere and pasted back needs longer. */
+  readonly timeoutSeconds?: number;
   /** Called once per smart chunk with the balance layer's result, before the chunk is sent. */
   readonly onBalances?: (chunk: number, balances: BalanceCheckSummary) => void;
   /** How a classic transaction that got no answer is looked up. Defaults to `DEFAULT_LOOKUP`. */
   readonly lookup?: LookupPacing;
+  /** The pauses between sends of a transaction the network answered "try again later" (see `sendRetrying`). */
+  readonly sendPacing?: SendPacing;
 }
 
 /**
@@ -113,18 +120,22 @@ function explainNotRunnable(rv: Revalidation, index: number): string {
   return "The chunk cannot run right now.";
 }
 
-export interface SmartRunParams {
+/** What a smart chunk is read, checked and prepared with: the chain readers and the treasury's contracts. */
+export interface SmartContext {
   readonly server: rpc.Server;
   readonly network: NetworkConfig;
   readonly directory: PolicyDirectory;
-  /** Funded key that pays the fee and submits. It does not have to be a signer. */
-  readonly payer: Keypair;
   /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
   readonly batchContracts?: readonly string[];
   /** With Horizon, a classic account used as a delegated signer is re-read so its threshold is rechecked. */
   readonly horizon?: Horizon.Server;
   /** Token units for amounts in messages; without them amounts show as base units. */
   readonly units?: Readonly<Record<string, { symbol?: string; decimals?: number }>>;
+}
+
+export interface SmartRunParams extends SmartContext {
+  /** Funded key (or signer) that pays the fee and submits. It does not have to be a signer of the treasury. */
+  readonly payer: Keypair | TxSigner;
 }
 
 function stuckChunkMessage(p: Proposal): string {
@@ -135,20 +146,26 @@ function stuckChunkMessage(p: Proposal): string {
   return "There is no chunk left to run, or one is still in flight";
 }
 
+/** A smart chunk that was revalidated against the chain and prepared: its transaction is ready for the payer's signature. */
+export interface PlannedSmartChunk {
+  /** The proposal after the revalidation was applied. */
+  readonly proposal: Proposal;
+  readonly chunk: number;
+  readonly ready: ReadyToSubmit;
+}
+
 /**
- * Run the next chunk of a smart proposal: read the live state, revalidate (leaving out any
- * approval that no longer counts), re-check the spending limit for every chunk still to run,
- * simulate with enforcement, record the transaction hash, send, and settle. Returns the updated
- * proposal; the original is never changed.
- *
- * A refusal before anything is sent (revalidation, simulation) changes nothing: the chunk is not
- * runnable right now and the reason is thrown. Only a sent transaction moves the chunk.
+ * The part of running a smart chunk that sends nothing: read the live state, revalidate (leaving
+ * out any approval that no longer counts), re-check that the authorization is unused, and simulate
+ * with enforcement. A refusal changes nothing: the chunk is not runnable right now and the reason
+ * is thrown.
  */
-export async function executeNextSmartChunk(
+export async function planSmartChunk(
   p0: Proposal,
-  run: SmartRunParams,
+  run: SmartContext,
+  payer: string,
   opts: RunOptions = {},
-): Promise<Proposal> {
+): Promise<PlannedSmartChunk> {
   assertSigningAllowed(run.network);
   const clock = opts.now ?? nowSeconds;
   let p = p0;
@@ -158,17 +175,10 @@ export async function executeNextSmartChunk(
   };
   const chunk = nextChunk(p);
   if (!chunk) throw new TransitionRefused(stuckChunkMessage(p));
-  const state = await readSmartState(
-    run.server,
-    run.network,
-    p.treasury,
-    run.payer.publicKey(),
-    run.directory,
-    {
-      ...(run.units ? { units: run.units } : {}),
-      ...(run.horizon ? { horizon: run.horizon } : {}),
-    },
-  );
+  const state = await readSmartState(run.server, run.network, p.treasury, payer, run.directory, {
+    ...(run.units ? { units: run.units } : {}),
+    ...(run.horizon ? { horizon: run.horizon } : {}),
+  });
   const rv = revalidateProposal(p, state);
   if (p.status !== "draft") await publish(applyRevalidation(p, rv, clock()));
   const standing = rv.chunks[chunk.index];
@@ -193,33 +203,53 @@ export async function executeNextSmartChunk(
     throw new TransitionRefused(stuckChunkMessage(p));
   }
   const ready = await prepareExecution(run.server, signable, approvals, {
-    payer: run.payer.publicKey(),
+    payer,
     ...(run.batchContracts ? { batchContracts: run.batchContracts } : {}),
     // The classic accounts behind delegated signers, read just now, so their thresholds are checked
     // before the transaction is built and not only by the enforcing simulation.
     ...(state.delegateAccounts ? { delegateAccounts: state.delegateAccounts } : {}),
+    ...(opts.timeoutSeconds ? { timeoutSeconds: opts.timeoutSeconds } : {}),
   });
-  opts.onBalances?.(chunk.index, ready.balances);
+  return { proposal: p, chunk: chunk.index, ready };
+}
+
+/**
+ * Record the transaction hash, send, and settle a planned smart chunk. `send` signs and sends the
+ * prepared transaction (by a key, a wallet or pasted text) and calls the function it is given with
+ * the hash after signing and before sending, so the hash is recorded first. Returns the updated
+ * proposal; the original is never changed.
+ */
+export async function sendSmartChunk(
+  planned: PlannedSmartChunk,
+  send: (beforeSend: (hash: string) => Promise<void>) => Promise<TxOutcome>,
+  opts: RunOptions = {},
+): Promise<Proposal> {
+  const clock = opts.now ?? nowSeconds;
+  let p = planned.proposal;
+  const index = planned.chunk;
+  const publish = async (next: Proposal): Promise<void> => {
+    p = next;
+    await opts.onUpdate?.(p);
+  };
+  opts.onBalances?.(index, planned.ready.balances);
   try {
-    const out = await submitExecution(run.server, ready, run.payer, async (hash) => {
+    const out = await send(async (hash) => {
       const at = clock();
       const sent = { txHash: hash, at, validUntil: at + SMART_LANDING_SECONDS };
-      const current = p.chunks[chunk.index];
+      const current = p.chunks[index];
       await publish(
-        current?.state === "submitted"
-          ? rehashChunk(p, chunk.index, sent)
-          : beginChunk(p, chunk.index, sent),
+        current?.state === "submitted" ? rehashChunk(p, index, sent) : beginChunk(p, index, sent),
       );
     });
     if (out.status === "SUCCESS") {
       await publish(
-        settleChunk(p, chunk.index, { ok: true, txHash: out.hash, ledger: out.ledger }, clock()),
+        settleChunk(p, index, { ok: true, txHash: out.hash, ledger: out.ledger }, clock()),
       );
     } else {
       await publish(
         settleChunk(
           p,
-          chunk.index,
+          index,
           { ok: false, reason: "The transaction failed on the network", txHash: out.hash },
           clock(),
         ),
@@ -228,8 +258,8 @@ export async function executeNextSmartChunk(
   } catch (e) {
     // Refused before it entered the network: nothing landed, so the chunk can be tried again.
     if (e instanceof SubmissionRefused) {
-      const sent = p.chunks[chunk.index];
-      if (sent?.state === "submitted") await publish(releaseChunk(p, chunk.index, clock(), true));
+      const sent = p.chunks[index];
+      if (sent?.state === "submitted") await publish(releaseChunk(p, index, clock(), true));
     }
     // A TransactionUnknown leaves the chunk marked as sent on purpose: the transaction may still
     // land, so it is settled later from the chain by its recorded hash (reconcileSent) before
@@ -238,6 +268,28 @@ export async function executeNextSmartChunk(
     throw e;
   }
   return p;
+}
+
+/**
+ * Run the next chunk of a smart proposal: plan it (`planSmartChunk`), then sign with the payer,
+ * record the transaction hash, send, and settle. Returns the updated proposal; the original is
+ * never changed. Only a sent transaction moves the chunk.
+ */
+export async function executeNextSmartChunk(
+  p0: Proposal,
+  run: SmartRunParams,
+  opts: RunOptions = {},
+): Promise<Proposal> {
+  const payer = asTxSigner(run.payer);
+  const planned = await planSmartChunk(p0, run, payer.publicKey, opts);
+  return sendSmartChunk(
+    planned,
+    (beforeSend) =>
+      submitExecution(run.server, planned.ready, payer, beforeSend, {
+        ...(opts.sendPacing ? { pacing: opts.sendPacing } : {}),
+      }),
+    opts,
+  );
 }
 
 /** Run chunks in order until one is not runnable, one fails, or all are done. */
@@ -359,37 +411,50 @@ export async function reconcileSmartChunk(
   return { proposal: p, outcome: "waiting" };
 }
 
-export interface ClassicRunParams {
+export interface ClassicContext {
   readonly horizon: Horizon.Server;
   readonly network: NetworkConfig;
-  /**
-   * The key that pays the fee: the signed transaction is sent inside a fee-bump this key signs (and
-   * nothing else). Without it the transaction is sent as it is signed and the treasury pays its own
-   * inner fee, the one the signers approved.
-   */
-  readonly feePayer?: Keypair;
   /** Stroops per operation the fee-bump offers. Without it the network's recent fees decide (see chooseMarketFee). */
   readonly baseFee?: string;
 }
 
-/** Run the next chunk of a classic proposal. */
-export async function executeNextClassicChunk(
+export interface ClassicRunParams extends ClassicContext {
+  /**
+   * The account that pays the fee: the signed transaction is sent inside a fee-bump this account
+   * signs (and nothing else). Without it the transaction is sent as it is signed and the treasury
+   * pays its own inner fee, the one the signers approved.
+   */
+  readonly feePayer?: Keypair | TxSigner;
+}
+
+/** The next classic chunk, revalidated against the chain and merged with the signatures that count. */
+export interface PlannedClassicChunk {
+  /** The proposal after the revalidation was applied. */
+  readonly proposal: Proposal;
+  readonly chunk: ChunkRecord;
+  /** The chunk's own signed transaction. Its hash is what is recorded and what the chain reports as the inner transaction. */
+  readonly transaction: Transaction;
+  readonly hash: string;
+}
+
+/**
+ * The part of running a classic chunk that sends nothing: read the account, revalidate, and merge
+ * the signatures that count into the chunk's transaction. A chunk that cannot run is thrown as
+ * `ChunkNotRunnable`.
+ */
+export async function planClassicChunk(
   p0: Proposal,
-  run: ClassicRunParams,
+  run: ClassicContext,
   opts: RunOptions = {},
-): Promise<Proposal> {
+): Promise<PlannedClassicChunk> {
   assertSigningAllowed(run.network);
   const clock = opts.now ?? nowSeconds;
-  let p = p0;
-  const publish = async (next: Proposal): Promise<void> => {
-    p = next;
-    await opts.onUpdate?.(p);
-  };
-  const chunk = nextChunk(p);
-  if (!chunk) throw new TransitionRefused(stuckChunkMessage(p));
-  const state = await readClassicState(run.horizon, p.treasury, clock());
-  const rv = revalidateProposal(p, state);
-  await publish(applyRevalidation(p, rv, clock()));
+  const chunk = nextChunk(p0);
+  if (!chunk) throw new TransitionRefused(stuckChunkMessage(p0));
+  const state = await readClassicState(run.horizon, p0.treasury, clock());
+  const rv = revalidateProposal(p0, state);
+  const p = applyRevalidation(p0, rv, clock());
+  await opts.onUpdate?.(p);
   const standing = rv.chunks[chunk.index];
   const runnable =
     standing !== undefined &&
@@ -409,23 +474,51 @@ export async function executeNextClassicChunk(
     (key) => state.account.signers.find((x) => x.key === key)?.weight ?? 0,
     state.account.thresholds[transactionCategory(parseClassicProposal(signable))],
   );
-  const tx = mergeClassicSignatures(signable, needed);
-  let toSend: Transaction | FeeBumpTransaction = tx;
-  if (run.feePayer) {
-    // The wrapper pays the fee at today's market rate and never below what the inner transaction already offers.
-    const innerRate = Math.ceil(Number(tx.fee) / Math.max(1, tx.operations.length));
-    const chosen = await chooseMarketFee(run.horizon, run.baseFee);
-    toSend = feeBump(
-      tx,
-      run.feePayer,
-      String(Math.max(innerRate, Number(chosen.baseFee))),
-      run.network.passphrase,
-    );
-  }
+  const transaction = mergeClassicSignatures(signable, needed);
+  return { proposal: p, chunk, transaction, hash: toHex(transaction.hash()) };
+}
+
+/**
+ * The unsigned fee-bump around a planned chunk, offered at today's market rate and never below
+ * what the inner transaction already offers.
+ */
+export async function feeBumpOf(
+  planned: PlannedClassicChunk,
+  feeSource: string,
+  run: ClassicContext,
+): Promise<FeeBumpTransaction> {
+  const tx = planned.transaction;
+  const innerRate = Math.ceil(Number(tx.fee) / Math.max(1, tx.operations.length));
+  const chosen = await chooseMarketFee(run.horizon, run.baseFee);
+  return buildFeeBump(
+    tx,
+    feeSource,
+    String(Math.max(innerRate, Number(chosen.baseFee))),
+    run.network.passphrase,
+  );
+}
+
+/**
+ * Record the chunk as sent, submit it and settle it from the answer. The chunk's own hash is what is
+ * recorded, also when a fee-bump wraps it: it is the hash every signer approved. "Busy" answers are
+ * retried; every other failure is looked up on the chain before anything is concluded.
+ */
+export async function sendClassicChunk(
+  planned: PlannedClassicChunk,
+  toSend: Transaction | FeeBumpTransaction,
+  run: ClassicContext,
+  opts: RunOptions = {},
+): Promise<Proposal> {
+  const clock = opts.now ?? nowSeconds;
+  let p = planned.proposal;
+  const { chunk, hash: chunkHash } = planned;
+  const publish = async (next: Proposal): Promise<void> => {
+    p = next;
+    await opts.onUpdate?.(p);
+  };
+  const signable = chunk.signable;
+  if (!isClassicChunk(signable)) throw new Error("Not a classic chunk");
   const at = clock();
-  // The chunk's own hash is what is recorded, also when a fee bump wraps it: it is the hash every
-  // signer approved and the one the chain reports as the inner transaction.
-  const chunkHash = toHex(tx.hash());
   await publish(
     beginChunk(p, chunk.index, {
       txHash: chunkHash,
@@ -434,7 +527,7 @@ export async function executeNextClassicChunk(
     }),
   );
   try {
-    const sent = await run.horizon.submitTransaction(toSend);
+    const sent = await submitRetrying(run.horizon, toSend, opts.sendPacing);
     await publish(
       settleChunk(p, chunk.index, { ok: true, txHash: chunkHash, ledger: sent.ledger }, clock()),
     );
@@ -493,8 +586,28 @@ export async function executeNextClassicChunk(
   return p;
 }
 
+/** Run the next chunk of a classic proposal: plan it, wrap it in a fee-bump signed by the fee payer when there is one, and send it. */
+export async function executeNextClassicChunk(
+  p0: Proposal,
+  run: ClassicRunParams,
+  opts: RunOptions = {},
+): Promise<Proposal> {
+  const planned = await planClassicChunk(p0, run, opts);
+  let toSend: Transaction | FeeBumpTransaction = planned.transaction;
+  if (run.feePayer) {
+    const payer = asTxSigner(run.feePayer);
+    toSend = await signWith(
+      payer,
+      await feeBumpOf(planned, payer.publicKey, run),
+      run.network.passphrase,
+    );
+  }
+  return sendClassicChunk(planned, toSend, run, opts);
+}
+
 /** What a refusal before any ledger means for the operator, in plain words. */
 function rejectedMessage(outcome: { readonly reason: string; readonly code?: string }): string {
+  if (outcome.code === "busy") return outcome.reason;
   const refused = `The network refused the transaction before it entered a ledger (${outcome.reason})`;
   if (outcome.code === "tx_bad_seq") {
     return `${refused}. The account's sequence number was used by another transaction, and that one is not this chunk's: this proposal can no longer run. Check carried slots and the pool for what took the number before drafting the payout again.`;
@@ -519,9 +632,10 @@ const resultCodes = (e: unknown): ResultCodes | undefined =>
 export function classifyClassicSubmitError(e: unknown): {
   readonly kind: "landed-failed" | "rejected" | "no-answer";
   readonly reason: string;
-  /** The code that decided: the inner transaction's under a fee-bump. */
+  /** The code that decided: the inner transaction's under a fee-bump, or "busy" when the network never took it. */
   readonly code?: string;
 } {
+  if (e instanceof NetworkBusy) return { kind: "rejected", reason: e.message, code: "busy" };
   const codes = resultCodes(e);
   if (!codes) return { kind: "no-answer", reason: e instanceof Error ? e.message : String(e) };
   const reason = describeResultCodes(codes);

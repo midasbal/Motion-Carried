@@ -21,6 +21,8 @@ import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
 import { ExecutionRefused } from "../refused.js";
+import { type SendPacing, SubmissionRefused, sendRetrying } from "../send.js";
+import { acceptSigned, asTxSigner, signWith, type TxSigner } from "../signer.js";
 import {
   type Approval,
   approvalSigner,
@@ -182,6 +184,8 @@ export interface PrepareOptions {
   readonly readWasmHashes?: WasmHashReader;
   /** The policy contracts of the rules the proposal uses; the default reads the rules from the account. */
   readonly readRulePolicies?: (ruleIds: readonly number[]) => Promise<readonly string[]>;
+  /** How long the transaction stays valid once built, in seconds (default 120). A transaction signed elsewhere and pasted back needs longer. */
+  readonly timeoutSeconds?: number;
 }
 
 /** The contracts an execution trusts: the account, the batch contracts it calls, the verifiers and the rules' policies. */
@@ -272,7 +276,7 @@ export async function prepareExecution(
       networkPassphrase: network.passphrase,
     })
       .addOperation(Operation.invokeHostFunction({ func, auth }))
-      .setTimeout(120);
+      .setTimeout(options.timeoutSeconds ?? 120);
     if (data) b.setSorobanData(data);
     return b.build();
   };
@@ -344,63 +348,95 @@ export async function prepareExecution(
   });
 }
 
-/** The network did not accept the transaction, so nothing was sent and sending again is safe. */
-export class SubmissionRefused extends Error {
-  constructor(detail: string) {
-    super(`Submission refused: ${detail}`);
-    this.name = "SubmissionRefused";
-  }
+export interface SubmitTiming {
+  /** The pauses between the tries when the network says "try again later" (see `sendRetrying`). */
+  readonly pacing?: SendPacing;
+  readonly pollAttempts?: number;
+  readonly pollIntervalMs?: number;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const TRY_AGAIN_ATTEMPTS = 4;
+/** The network refused the transaction because its sequence number moved: it has to be built and signed again. */
+interface Stale {
+  readonly refusal: string;
+}
 
 /**
- * Sign with the fee payer and submit. The prepared transaction is never changed: every attempt signs
- * a fresh copy. One retry on a stale sequence number, and a few on "try again later" (the network
- * did not take the transaction, so it is safe to send it again). If the network takes it but no
- * result shows up in time, throws TransactionUnknown: look the hash up before sending anything again.
+ * Send a signed transaction and wait for its result. "Try again later" is retried with the same
+ * signed transaction (`sendRetrying`), a stale sequence number is reported to the caller as `STALE`,
+ * and every other refusal throws. If the network takes it but no result shows up in time, throws
+ * TransactionUnknown: look the hash up before sending anything again.
+ */
+async function sendSigned(
+  server: rpc.Server,
+  signed: Transaction,
+  beforeSend: ((hash: string) => void | Promise<void>) | undefined,
+  timing: SubmitTiming,
+): Promise<TxOutcome | Stale> {
+  await beforeSend?.(toHex(signed.hash()));
+  const sent = await sendRetrying(server, signed, timing.pacing);
+  if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
+    return waitForTransaction(server, sent.hash, timing.pollAttempts, timing.pollIntervalMs);
+  }
+  const refusal = sent.errorResult ? submissionRefusal(sent.errorResult) : "unknown error";
+  if (sent.errorResult?.result.type === "txBadSeq") return { refusal };
+  throw new SubmissionRefused(refusal);
+}
+
+/**
+ * Send a transaction the executor signed outside this program (a wallet, pasted text). `expected`
+ * is the unsigned transaction that was exported: what comes back must be that transaction, signed
+ * by its source (see `acceptSigned`), and is sent as it is. A sequence number that moved since it
+ * was exported cannot be mended here, so it is refused in words.
+ */
+export async function submitSignedExecution(
+  server: rpc.Server,
+  network: NetworkConfig,
+  expected: Transaction,
+  signedXdr: string,
+  beforeSend?: (hash: string) => void | Promise<void>,
+  timing: SubmitTiming = {},
+): Promise<TxOutcome> {
+  assertSigningAllowed(network);
+  const signed = acceptSigned(expected, signedXdr, expected.source, network.passphrase);
+  const out = await sendSigned(server, signed, beforeSend, timing);
+  if ("refusal" in out) {
+    throw new SubmissionRefused(
+      "the executor account's sequence number moved after the transaction was exported, so the network would not take it. Nothing was sent: export it again",
+    );
+  }
+  return out;
+}
+
+/**
+ * Sign with the fee payer and submit. The prepared transaction is never changed: a stale sequence
+ * number gets one retry on a rebuilt copy, and "try again later" is retried with the same signed
+ * bytes. If the network takes it but no result shows up in time, throws TransactionUnknown: look
+ * the hash up before sending anything again.
  */
 export async function submitExecution(
   server: rpc.Server,
   ready: ReadyToSubmit,
-  payer: Keypair,
+  payer: Keypair | TxSigner,
   /** Called with the transaction hash after signing and before sending, so it can be recorded first. */
   beforeSend?: (hash: string) => void | Promise<void>,
-  timing: { retryDelayMs?: number; pollAttempts?: number; pollIntervalMs?: number } = {},
+  timing: SubmitTiming = {},
 ): Promise<TxOutcome> {
   if (!isReadyToSubmit(ready)) throw new Error("Only a prepared execution can be submitted");
   assertSigningAllowed(ready.network);
-  if (payer.publicKey() !== ready.transaction.source) {
+  const signer = asTxSigner(payer);
+  if (signer.publicKey !== ready.transaction.source) {
     throw new Error("The key that pays is not the account this transaction was prepared for");
   }
-  const copy = (t: Transaction): Transaction =>
-    TransactionBuilder.fromXDR(t.toXDR(), ready.network.passphrase) as Transaction;
-  let tx = copy(ready.transaction);
-  let staleRetried = false;
-  for (let tries = 0; tries < TRY_AGAIN_ATTEMPTS + 1; tries++) {
-    tx.sign(payer);
-    await beforeSend?.(toHex(tx.hash()));
-    const sent = await server.sendTransaction(tx);
-    if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
-      return waitForTransaction(server, sent.hash, timing.pollAttempts, timing.pollIntervalMs);
-    }
-    if (sent.status === "TRY_AGAIN_LATER") {
-      if (tries === TRY_AGAIN_ATTEMPTS) {
-        throw new SubmissionRefused("the network asked to try again later and did not take it");
-      }
-      await sleep(timing.retryDelayMs ?? 2000);
-      tx = copy(ready.transaction);
-      continue;
-    }
-    if (!staleRetried && sent.errorResult?.result.type === "txBadSeq") {
-      staleRetried = true;
-      tx = ready.withAccount(await freshAccount(server, ready.transaction.source));
-      continue;
-    }
-    throw new SubmissionRefused(
-      sent.errorResult ? submissionRefusal(sent.errorResult) : "unknown error",
+  let tx = ready.transaction;
+  for (let rebuilt = 0; ; rebuilt++) {
+    const out = await sendSigned(
+      server,
+      await signWith(signer, tx, ready.network.passphrase),
+      beforeSend,
+      timing,
     );
+    if (!("refusal" in out)) return out;
+    if (rebuilt === 1) throw new SubmissionRefused(out.refusal);
+    tx = ready.withAccount(await freshAccount(server, ready.transaction.source));
   }
-  throw new SubmissionRefused("the network did not take the transaction");
 }

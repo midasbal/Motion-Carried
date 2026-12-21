@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { webSettings } from "@motion-carried/core";
 import { makeAppEnv } from "./env.js";
+import { browserSentNotes } from "./sent-notes.js";
 import { fakePool, memoryStore, TOKEN, testApp } from "./test-support.js";
 import { TokenStore } from "./tokens.js";
 
@@ -38,6 +39,7 @@ test("a main network build with no pool says so instead of asking a pool", () =>
   const app = makeAppEnv(
     webSettings({ VITE_NETWORK: "mainnet" }),
     new TokenStore(memoryStore(), memoryStore()),
+    { notes: browserSentNotes(memoryStore()) },
   );
   assert.throws(() => app.client(), /no pool configured for the mainnet/);
   assert.equal(app.readers.rpc, undefined);

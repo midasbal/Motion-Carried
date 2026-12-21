@@ -87,7 +87,7 @@ test("result codes are a rejection and the transaction is not looked up", async 
   assert.equal(h.lookups, 0);
 });
 
-test("a request Horizon calls malformed is a rejection too, but a rate limit is an open outcome", async () => {
+test("a request Horizon calls malformed is a rejection too, but a timeout is an open outcome", async () => {
   const bad = horizon(
     async () => {
       throw error(400);
@@ -98,7 +98,7 @@ test("a request Horizon calls malformed is a rejection too, but a rate limit is 
   assert.equal(bad.lookups, 0);
   const limited = horizon(
     async () => {
-      throw error(429);
+      throw error(408);
     },
     async () => ({ successful: true, ledger_attr: 7 }),
   );
@@ -132,4 +132,30 @@ test("the fee per operation follows the network's busy-time rate and never falls
   assert.equal(await setupFee(stats("100")), "1000");
   assert.equal(await setupFee(stats("4000")), "6000");
   assert.equal(await setupFee({ feeStats: async () => Promise.reject(new Error("down")) }), "1000");
+});
+
+test("a busy answer is sent again as it was, then lands; one that stays busy is a refusal, never an open outcome", async () => {
+  let sends = 0;
+  const busy = Object.assign(new Error("busy"), { response: { status: 429, data: {} } });
+  const pacing = { pausesMs: [1, 1], pause: async () => {} };
+  const h = horizon(
+    async () => {
+      sends++;
+      if (sends < 3) throw busy;
+      return { hash: HASH, ledger: 7 };
+    },
+    async () => ({ successful: true }),
+  );
+  assert.deepEqual(await submitClassic(h, tx, { ...quick, pacing }), { hash: HASH, ledger: 7 });
+  assert.equal(sends, 3);
+  assert.equal(h.lookups, 0, "a busy answer is not looked up as if it might have landed");
+
+  const stuck = horizon(
+    async () => {
+      throw busy;
+    },
+    async () => ({ successful: true }),
+  );
+  await assert.rejects(submitClassic(stuck, tx, { ...quick, pacing }), ClassicRejected);
+  assert.equal(stuck.lookups, 0);
 });

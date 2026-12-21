@@ -12,7 +12,9 @@ export function ProposalPageView({ app, params }: PageProps) {
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "error" && <p role="alert">{load.error}</p>}
       {load.phase === "ready" && !load.value.found && <p role="alert">{load.value.message}</p>}
-      {load.phase === "ready" && load.value.found && <ProposalDetail page={load.value.page} />}
+      {load.phase === "ready" && load.value.found && (
+        <ProposalDetail page={load.value.page} signing={{ app, onChanged: load.reload }} />
+      )}
     </main>
   );
 }

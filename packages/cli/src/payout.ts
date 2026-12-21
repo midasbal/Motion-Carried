@@ -2,41 +2,40 @@ import { readFileSync, statSync } from "node:fs";
 import {
   TESTNET_CONTRACTS as C,
   type ChainFacts,
-  checkPayees,
-  type DustSuspect,
+  checkProposalPayees as checkPayeesOfProposal,
+  knownPayeesRead as coreKnownPayeesRead,
   describeRecipient,
-  dustSendersOfMovements,
+  dustCheck,
   evaluatePreflight,
-  formatAmount,
   gatherFacts,
   hasLimit,
   isClassicChunk,
   type KnownPayee,
   type KnownPayeeRead,
   loadClassicAccount,
-  movementFromJson,
   NATIVE,
   type ParsedPayees,
   type PayeeAsset,
-  type PayeeFinding,
+  type PayeeBook,
   type PayeeLine,
   type PreflightInput,
   type PreflightReport,
   type Proposal,
+  type ProposalPayeeCheck,
   type ProposalStatus,
   parseAsset,
+  parseLookalikeWindow,
   parsePayeeArgs,
   parsePayeeCsv,
+  preflightProposal,
   proposalPayments,
   readBaseReserve,
-  readKnownPayees,
   readSmartState,
   renderPreflight,
   type SlotChunk,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
   tokenContractOf,
-  uniquePayees,
   whyText,
 } from "@motion-carried/core";
 import { UsageError } from "./args.js";
@@ -95,17 +94,15 @@ type PayeeOptions = {
   readonly lookalike?: string | undefined;
 };
 
-/** "HEAD,TAIL" as numbers, or undefined for the default window. */
+/** "HEAD,TAIL" as numbers, or undefined for the default window; a bad value is a usage error. */
 export function lookalikeWindow(
   text: string | undefined,
 ): { head: number; tail: number } | undefined {
-  if (text === undefined) return undefined;
-  const m = /^(\d+),(\d+)$/.exec(text);
-  const head = Number(m?.[1]);
-  const tail = Number(m?.[2]);
-  if (!m || head < 1 || tail < 1 || head + tail > 40)
-    throw new UsageError(`"${text}" is not HEAD,TAIL: two whole numbers such as 5,4.`);
-  return { head, tail };
+  try {
+    return parseLookalikeWindow(text);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
 }
 
 /** The largest payee file read, in bytes: a list is a few hundred bytes a line, so this is far above any real one. */
@@ -182,65 +179,46 @@ export function listWarnings(o: PayeeOptions, kind: "classic" | "smart"): string
   return readLists(o, kind).warnings;
 }
 
-export interface DustCheck {
-  readonly suspects: readonly DustSuspect[];
-  /** Why the guard could not run (no books at the pool, or the read failed); undefined when it ran. */
-  readonly unavailable?: string;
-}
-
-/**
- * Addresses that look like address poisoning in this treasury's books at the pool: they sent dust
- * and little else and were never paid (see DUST_SENDER_ALLOWANCE). When the pool has no books for
- * the treasury, or the read fails, the guard did not run and the answer says why: a missing guard is
- * not a clean result.
- */
-export async function dustCheck(ctx: Ctx, treasury: string): Promise<DustCheck> {
-  try {
-    const client = ctx.client(false);
-    await client.bookStatus(treasury);
-    const moves = (await client.movements(treasury)).map(movementFromJson);
-    return { suspects: dustSendersOfMovements(moves) };
-  } catch (e) {
-    return { suspects: [], unavailable: whyText(e) };
-  }
-}
-
 /**
  * The same, as bare addresses, for callers that only compare. A guard that could not run says so on
  * the error stream ("dust guard unavailable: <why>"): it never returns an empty list silently.
  */
 export async function dustSendersOf(ctx: Ctx, treasury: string): Promise<string[]> {
-  const r = await dustCheck(ctx, treasury);
+  const r = await dustCheck(() => ctx.client(false), treasury);
   if (r.unavailable) ctx.io.err(`NOTE  dust guard unavailable: ${r.unavailable}\n`);
   return r.suspects.map((s) => s.address);
 }
 
-/**
- * Addresses this treasury has paid, from the pool's executed proposals, the chain (classic) and the
- * local book, with how far back the first two reach: an address paid earlier than that counts as new.
- */
-export async function knownPayeesRead(
+/** The person's payee book on this machine, as the guard reads it; a damaged book is reported by the payee commands too, here it only means fewer known payees. */
+function bookOf(ctx: Ctx, treasury: string, payeesDir?: string): PayeeBook {
+  try {
+    return {
+      label: "your payee book here",
+      known: knownFromBook(loadBook(payeesDirectory(payeesDir), ctx.network.name, treasury)),
+    };
+  } catch (e) {
+    return {
+      label: "your payee book here",
+      known: [],
+      unavailable: [`the payee book on this machine (${whyText(e)})`],
+    };
+  }
+}
+
+/** The addresses this treasury has paid, read through core and joined with this machine's payee book. */
+export function knownPayeesRead(
   ctx: Ctx,
   treasury: string,
   kind: "classic" | "smart",
   payeesDir?: string,
 ): Promise<KnownPayeeRead> {
-  const read = await readKnownPayees(
+  return coreKnownPayeesRead(
     () => ctx.client(false),
     chainReaders(ctx),
     treasury,
     kind,
-    "your payee book here",
+    bookOf(ctx, treasury, payeesDir),
   );
-  const known = [...read.known];
-  const unavailable = [...read.unavailable];
-  try {
-    known.push(...knownFromBook(loadBook(payeesDirectory(payeesDir), ctx.network.name, treasury)));
-  } catch (e) {
-    // A damaged book is reported by the payee commands too; here it only means fewer known payees.
-    unavailable.push(`the payee book on this machine (${whyText(e)})`);
-  }
-  return { known: uniquePayees(known), notes: read.notes, unavailable };
 }
 
 /** The known payees alone (see knownPayeesRead for how far back they reach). */
@@ -296,7 +274,7 @@ export async function preflightPayout(
     source: TESTNET_READ_SOURCE,
   });
   const known = await knownPayeesRead(ctx, p.treasury, p.kind, p.payeesDir);
-  const dust = await dustCheck(ctx, p.treasury);
+  const dust = await dustCheck(() => ctx.client(false), p.treasury);
   const notes = [...known.notes];
   for (const u of known.unavailable)
     notes.push(
@@ -368,59 +346,29 @@ export async function preflightPayout(
   };
 }
 
-export interface ProposalPayeeFinding extends PayeeFinding {
-  /** True for a look-alike of a known payee and for an address that only ever sent dust: the signer must confirm it. */
-  readonly critical: boolean;
+/** The payments a proposal still has to make, checked against the chain now (core's `preflightProposal`), with this machine's payee book on top. Undefined when none is left. */
+export function preflightOpenPayments(
+  ctx: Ctx,
+  p: Proposal,
+  opts: { readonly treasuryFee?: bigint } = {},
+): ReturnType<typeof preflightProposal> {
+  return preflightProposal(chainReaders(ctx), () => ctx.client(false), ctx.network, p, {
+    book: bookOf(ctx, p.treasury),
+    ...opts,
+  });
 }
 
-export interface ProposalPayeeCheck {
-  /** Every finding, critical ones included, with the full address and the line (the payment's position among the unexecuted payments). */
-  readonly findings: readonly ProposalPayeeFinding[];
-  /** Full addresses this treasury has never paid: the signer types their last characters. */
-  readonly firstPayees: readonly string[];
-  readonly critical: readonly ProposalPayeeFinding[];
-  /** Plain reasons a source could not be read; the check ran on less, and the screen must say so. */
-  readonly unavailable: readonly string[];
-  /** How far back the known-payee list reaches, when it does not reach the beginning. */
-  readonly notes: readonly string[];
-}
-
-/**
- * The payee guard for an existing proposal, as the signer who approves it needs it: the same
- * checks the creator saw (look-alike of a known payee, first payment, address that only sent dust,
- * the person's payee book), run on the payments the proposal's signed material makes and have not
- * run yet. Nothing is refused here; the caller requires the typed confirmation.
- */
-export async function checkProposalPayees(
+/** The payee guard for a proposal a signer approves (see core's `checkProposalPayees`), with this machine's payee book on top. */
+export function checkProposalPayees(
   ctx: Ctx,
   p: Proposal,
   opts: { readonly payeesDir?: string; readonly lookalike?: string } = {},
 ): Promise<ProposalPayeeCheck> {
-  const { lines } = openPayments(p);
-  if (lines.length === 0) {
-    return { findings: [], firstPayees: [], critical: [], unavailable: [], notes: [] };
-  }
-  const known = await knownPayeesRead(ctx, p.treasury, p.kind, opts.payeesDir);
-  const dust = await dustCheck(ctx, p.treasury);
-  const dustMap = new Map(dust.suspects.map((d) => [d.address, d.reason] as const));
-  const window = lookalikeWindow(opts.lookalike);
-  const findings = checkPayees(lines, known.known, window, dustMap).map((f) => ({
-    ...f,
-    critical: f.severity === "critical",
-  }));
-  const unavailable = [
-    ...known.unavailable.map((u) => `known payees: ${u}`),
-    ...(dust.unavailable ? [`dust guard unavailable: ${dust.unavailable}`] : []),
-  ];
-  return {
-    findings,
-    firstPayees: [
-      ...new Set(findings.filter((f) => f.code === "first-payment").map((f) => f.address)),
-    ],
-    critical: findings.filter((f) => f.critical),
-    unavailable,
-    notes: known.notes,
-  };
+  const lookalike = lookalikeWindow(opts.lookalike);
+  return checkPayeesOfProposal(() => ctx.client(false), chainReaders(ctx), p, {
+    book: bookOf(ctx, p.treasury, opts.payeesDir),
+    ...(lookalike ? { lookalike } : {}),
+  });
 }
 
 /** The open classic proposals of a treasury as slot chunks, with the account's current sequence number. */
@@ -468,31 +416,6 @@ export async function openSlots(
   await read("open", false);
   if (opts.withClosed) await read(["invalidated"], true);
   return { chunks, accountSequence, truncated };
-}
-
-/**
- * The payments of a proposal that have not run yet, as payee lines, with the destinations its
- * transactions create. Each line carries the exact base units the transactions move (`units`) and
- * whether its operation creates the account (`creates`); `amount` is only a rendering with seven
- * places, so a token with another scale is judged by what it will really move.
- */
-export function openPayments(p: Proposal): { lines: PayeeLine[]; creates: Set<string> } {
-  const lines: PayeeLine[] = [];
-  const creates = new Set<string>();
-  for (const x of proposalPayments(p)) {
-    if (p.chunks[x.chunk]?.state === "executed") continue;
-    if (x.createsAccount) creates.add(x.to);
-    lines.push({
-      line: lines.length + 1,
-      to: x.to,
-      amount: formatAmount(x.units),
-      units: x.units,
-      creates: x.createsAccount,
-      asset: x.asset,
-      ...(x.memo ? { memo: x.memo } : {}),
-    });
-  }
-  return { lines, creates };
 }
 
 /** After a payout has run, the addresses it paid go into this machine's book, so the next list knows them. Names are kept. */

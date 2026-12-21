@@ -1,5 +1,13 @@
-import { type ChainReaders, webSettings } from "@motion-carried/core";
+import {
+  type ChainReaders,
+  createClassicProposal,
+  type Proposal,
+  TESTNET,
+  webSettings,
+} from "@motion-carried/core";
+import { Asset, Keypair, Operation } from "@stellar/stellar-sdk";
 import { type AppEnv, makeAppEnv } from "./env.js";
+import { browserSentNotes } from "./sent-notes.js";
 import { type KeyValueStore, TokenStore } from "./tokens.js";
 
 /** A storage that lives in memory, as a test double for the browser's. */
@@ -55,6 +63,7 @@ export function testApp(
 ): AppEnv {
   const tokens = new TokenStore(memoryStore(), memoryStore());
   const app = makeAppEnv(webSettings({ VITE_POOL_URL: "https://pool.test", ...env }), tokens, {
+    notes: browserSentNotes(memoryStore()),
     fetch: pool.fetch,
     now: () => 1000,
   });
@@ -76,3 +85,34 @@ export const TOKEN = `mcr_${"1".repeat(16)}_${"a".repeat(64)}`;
 export const FEED_TOKEN = `mcf_${"1".repeat(16)}_${"a".repeat(64)}`;
 export const ACCOUNT = "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR";
 export const ID = "ab".repeat(32);
+
+/** A classic treasury with two signers, its open payout of 5 XLM to a fresh address, and a Horizon that knows the account. */
+export function classicTreasury(): {
+  readonly treasury: Keypair;
+  readonly signers: readonly Keypair[];
+  readonly payee: string;
+  readonly proposal: Proposal;
+  readonly horizon: ChainReaders["horizon"];
+} {
+  const treasury = Keypair.random();
+  const signers = [Keypair.random(), Keypair.random()];
+  const payee = Keypair.random().publicKey();
+  const proposal = createClassicProposal({
+    account: treasury.publicKey(),
+    creator: signers[0]?.publicKey() as string,
+    accountSequence: "100",
+    groups: [[Operation.payment({ destination: payee, asset: Asset.native(), amount: "5" })]],
+    networkPassphrase: TESTNET.passphrase,
+    network: "testnet",
+    now: 1000,
+  });
+  const horizon = {
+    loadAccount: async () => ({
+      accountId: () => treasury.publicKey(),
+      sequenceNumber: () => "100",
+      signers: signers.map((k) => ({ key: k.publicKey(), weight: 1, type: "ed25519_public_key" })),
+      thresholds: { low_threshold: 1, med_threshold: 2, high_threshold: 2 },
+    }),
+  } as unknown as ChainReaders["horizon"];
+  return { treasury, signers, payee, proposal, horizon };
+}

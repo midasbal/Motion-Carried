@@ -1,0 +1,293 @@
+import {
+  type ApprovalData,
+  type ApprovalSession,
+  approvalFromAssertion,
+  approvedText,
+  type ConfirmationPlan,
+  type ConfirmScreen,
+  checkTypedId,
+  checkTypedTail,
+  classicSigningText,
+  confirmScreen,
+  delegatedPreimages,
+  delegateIsSigner,
+  IntakeRefused,
+  type IntakeResult,
+  intakeDelegatedSignatures,
+  intakeSignedXdrs,
+  loadClassicAccount,
+  nextChunkStanding,
+  type PasskeySigner,
+  type PoolProposal,
+  type Proposal,
+  passkeyCredentialsOf,
+  plain,
+  type RevalidationState,
+  readTreasuryState,
+  type SmartProposal,
+  sessionOf,
+  whyText,
+} from "@motion-carried/core";
+import type { AppEnv } from "./env.js";
+import { INDEPENDENT_NOT_RUN } from "./proposal.js";
+import type { PasskeyKit, WalletKit } from "./signers.js";
+import { linesOf, passkeyHostSentence, passphraseLine, signingRefusal } from "./signing.js";
+
+/** What the approve section needs to show before anything is signed, and to sign. */
+export interface ApproveView {
+  readonly proposal: Proposal;
+  /** The facts a signer confirms on, one line each: payees in full with amounts, fingerprints, warnings, what was not checked. */
+  readonly facts: readonly string[];
+  /** What must be typed before the approve buttons work, and why. */
+  readonly plan: ConfirmationPlan;
+  /** The passkeys of the rules this proposal uses; empty for a classic treasury. */
+  readonly passkeys: readonly PasskeySigner[];
+  readonly state: RevalidationState | undefined;
+}
+
+export type ApproveLoad =
+  | { readonly kind: "unavailable"; readonly why: string }
+  | { readonly kind: "ready"; readonly view: ApproveView };
+
+/** Proposals that still take approvals: a payout executed, expired or invalidated does not. */
+const OPEN = new Set(["draft", "collecting", "ready", "partially-executed"]);
+
+/**
+ * The lines a signer confirms on, in the words of the command line's screen: every payee address in
+ * full with its amount, the warnings, the fingerprint to compare on another device, what could not
+ * be read, and the plain statement that the independent check does not run in a browser.
+ */
+export function confirmFacts(screen: ConfirmScreen): string[] {
+  const facts: string[] = [];
+  const many = screen.view.chunks.length > 1;
+  for (const c of screen.view.chunks) {
+    if (c.state === "executed") continue;
+    const at = many ? `Chunk ${c.index + 1}: ` : "";
+    for (const l of c.decode.lines) {
+      if (l.kind !== "other") facts.push(`${at}${l.text}`);
+    }
+    for (const w of c.decode.warnings) {
+      facts.push(`${at}${w.severity === "critical" ? "CRITICAL" : "Warning"}: ${w.message}`);
+    }
+    facts.push(
+      `Fingerprint to compare on another device: ${c.decode.fingerprint}${many ? ` (chunk ${c.index + 1})` : ""}`,
+    );
+  }
+  for (const f of screen.payeeCheck?.findings ?? []) {
+    facts.push(`${f.critical ? "CRITICAL" : "Warning"}: ${f.message}`);
+  }
+  for (const u of screen.payeeCheck?.unavailable ?? []) facts.push(`Not checked: ${u}`);
+  for (const n of [...(screen.payeeCheck?.notes ?? []), ...screen.notes]) facts.push(`Note: ${n}`);
+  facts.push(INDEPENDENT_NOT_RUN(screen.view.id));
+  return facts.map((f) => plain(f));
+}
+
+/** What a person typed into the confirmation fields. */
+export interface Typed {
+  readonly id: string;
+  /** The last characters typed for each first-time payee, in the plan's order. */
+  readonly tails: readonly string[];
+  readonly yes: boolean;
+}
+
+/** Whether the typed text satisfies the plan: the id (or a yes), and the end of every first-time payee's address. */
+export function confirmed(plan: ConfirmationPlan, typed: Typed): boolean {
+  const first = plan.kind === "type-id" ? checkTypedId(plan, typed.id) : typed.yes;
+  return first && plan.firstPayees.every((a, i) => checkTypedTail(a, typed.tails[i] ?? ""));
+}
+
+const unavailable = (why: string): ApproveLoad => ({ kind: "unavailable", why: plain(why) });
+
+/** The proposal, its confirm screen and its passkeys, or the sentence that says why it cannot be approved here. */
+export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad> {
+  const refusal = signingRefusal(app);
+  if (refusal) return unavailable(refusal);
+  const { proposal: p } = await app.client().fetch(id);
+  if (p.network !== app.network.name) {
+    return unavailable(
+      `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so it is not signed here.`,
+    );
+  }
+  if (!OPEN.has(p.status)) {
+    return unavailable(`This proposal is ${p.status}; it takes no more approvals.`);
+  }
+  const state = (await readTreasuryState(app.readers, app.network, p)).state;
+  const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
+    payees: {},
+  });
+  return {
+    kind: "ready",
+    view: {
+      proposal: p,
+      facts: confirmFacts(screen),
+      plan: screen.plan,
+      passkeys: passkeyCredentialsOf(state, p),
+      state,
+    },
+  };
+}
+
+// ---------------------------------------------------------------- passkey
+
+/** One approval of every chunk by a passkey: one browser prompt per chunk, each answer checked here before anything is posted. */
+export async function approveWithPasskey(
+  app: AppEnv,
+  view: ApproveView,
+  kit: PasskeyKit,
+): Promise<ApprovalSession> {
+  const p = view.proposal;
+  const signers = view.passkeys;
+  const first = signers[0];
+  if (p.kind !== "smart" || !first) {
+    throw new Error(
+      "No passkey is a signer of the rules this proposal uses, as the treasury has them now, so there is nothing to ask the browser for.",
+    );
+  }
+  const approvals: ApprovalData[] = [];
+  let only: readonly PasskeySigner[] = signers;
+  for (const c of p.chunks) {
+    const chunk = c.signable as SmartProposal;
+    let response: Awaited<ReturnType<PasskeyKit["forProposal"]>>;
+    try {
+      response = await kit.forProposal(chunk, only);
+    } catch (e) {
+      throw new Error(passkeyHostSentence(app, kit.rpId, whyText(e)));
+    }
+    approvals.push({
+      scheme: "smart",
+      approval: await approvalFromAssertion(chunk, signers, first.verifier, response, {
+        rpId: kit.rpId,
+        origin: kit.origin,
+      }),
+    });
+    // The passkey that answered signs the other chunks too: the same person is not asked to pick again.
+    only = signers.filter(
+      (s) =>
+        s.credentialId.length === response.credentialId.length &&
+        s.credentialId.every((b, i) => b === response.credentialId[i]),
+    );
+  }
+  return sessionOf(approvals);
+}
+
+// ---------------------------------------------------------------- a wallet, or text signed anywhere
+
+/** What a signer outside the page is asked to sign, as the lines the paste area shows. */
+export function signingExport(app: AppEnv, view: ApproveView, address?: string): string[] {
+  const p = view.proposal;
+  const lines = [passphraseLine(app.network.passphrase)];
+  if (p.kind === "classic") {
+    return [...lines, ...classicSigningText(p).map((t) => t.txXdr)];
+  }
+  if (address === undefined) {
+    throw new Error(
+      "Give the G address of the delegated signer that will sign: its signature depends on the address.",
+    );
+  }
+  return [...lines, ...delegatedPreimages(p, address).map((x) => x.preimageXdr)];
+}
+
+/** The approvals taken in from a signer, ready to post, and what was set aside on the way. */
+export interface Taken {
+  readonly sessions: readonly ApprovalSession[];
+  readonly notes: readonly string[];
+}
+
+/** Signed transactions of a classic treasury (from a wallet or pasted), taken in by the one intake the command line uses. */
+async function classicSessions(app: AppEnv, p: Proposal, texts: readonly string[]): Promise<Taken> {
+  const horizon = app.readers.horizon;
+  if (!horizon)
+    throw new Error("No Horizon reader is configured, so the signatures cannot be checked.");
+  let found: IntakeResult;
+  try {
+    found = intakeSignedXdrs(p, texts, await loadClassicAccount(horizon, p.treasury));
+  } catch (e) {
+    if (e instanceof IntakeRefused) throw new Error(e.message);
+    throw e;
+  }
+  const partial = found.partial.map(
+    (x) =>
+      `${x.signer} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.map((c) => c + 1).join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
+  );
+  if (found.sessions.length === 0) {
+    throw new Error(
+      `No complete approval was found in what was given; nothing was posted. ${[...found.notes, ...partial].join(" ")}`.trim(),
+    );
+  }
+  return { sessions: found.sessions, notes: [...found.notes, ...partial] };
+}
+
+/** Whether a delegated G address is a signer of the rules, said in words before anything is signed. */
+function assertDelegate(view: ApproveView, address: string): void {
+  if (!delegateIsSigner(view.proposal, view.state, address)) {
+    throw new Error(
+      `${address} is not a delegated signer of the rules this proposal uses, as the treasury has them now. Nothing was signed.`,
+    );
+  }
+}
+
+/** The signatures a connected wallet makes for `address`, for every chunk, as sessions ready to post. */
+export async function approveWithWallet(
+  app: AppEnv,
+  view: ApproveView,
+  wallet: WalletKit,
+  address: string,
+): Promise<Taken> {
+  const p = view.proposal;
+  if (p.kind === "classic") {
+    const signed: string[] = [];
+    for (const t of classicSigningText(p)) {
+      signed.push(await wallet.signTransaction(t.txXdr, address));
+    }
+    return classicSessions(app, p, signed);
+  }
+  assertDelegate(view, address);
+  const signatures: string[] = [];
+  for (const x of delegatedPreimages(p, address)) {
+    signatures.push(await wallet.signAuthEntry(x.preimageXdr, address));
+  }
+  return { sessions: [await intakeDelegatedSignatures(p, address, signatures)], notes: [] };
+}
+
+/** The result pasted back from any wallet or tool, verified here before it is accepted. */
+export async function approveWithPaste(
+  app: AppEnv,
+  view: ApproveView,
+  pasted: string,
+  address?: string,
+): Promise<Taken> {
+  const p = view.proposal;
+  const lines = linesOf(pasted);
+  if (lines.length === 0) throw new Error("Paste the signed result first: one line per chunk.");
+  if (p.kind === "classic") return classicSessions(app, p, lines);
+  if (address === undefined)
+    throw new Error("Give the G address of the delegated signer that signed.");
+  assertDelegate(view, address);
+  return { sessions: [await intakeDelegatedSignatures(p, address, lines)], notes: [] };
+}
+
+// ---------------------------------------------------------------- posting
+
+/** Post the approvals to the pool (which checks each again) and say what stands now, in the command line's words. */
+export async function postApprovals(app: AppEnv, view: ApproveView, taken: Taken): Promise<string> {
+  const client = app.client();
+  let after: PoolProposal | undefined;
+  for (const session of taken.sessions)
+    after = await client.postApprovals(view.proposal.id, session);
+  if (!after) throw new Error("There was nothing to post.");
+  const q = after.proposal;
+  const standing = nextChunkStanding(
+    q,
+    (await readTreasuryState(app.readers, app.network, q)).state,
+    "the Execute section below",
+  );
+  const took =
+    view.proposal.kind === "classic"
+      ? [
+          `Took in ${taken.sessions.length} approval${taken.sessions.length === 1 ? "" : "s"} from signed transactions.`,
+        ]
+      : [];
+  return plain(
+    [approvedText(q, standing, "the Execute section below"), ...took, ...taken.notes].join(" "),
+  );
+}

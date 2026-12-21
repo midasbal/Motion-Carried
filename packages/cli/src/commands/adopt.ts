@@ -6,13 +6,14 @@ import {
   draftOf,
   IntakeRefused,
   loadClassicAccount,
+  openPayments,
   parseClassicProposal,
   signProposer,
   slotCollision,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { openPayments, openSlots, preflightPayout } from "../payout.js";
+import { openSlots, preflightPayout } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, showAndConfirm } from "./shared.js";

@@ -18,7 +18,7 @@ export const EXPLAINED_ORIGINS: Readonly<Record<string, string>> = {
   "https://stellar.expert": "explorer links shown as text and anchors, never fetched",
   "https://treasury.example": "an example address inside a help sentence of core, never fetched",
   "https://soroban-rpc.testnet.stellar.gateway.fm":
-    "the second RPC of the books cross-check; the web app names its own RPC, which switches the cross-check off",
+    "the second RPC of the books proof: the test network build calls it (it is in the policy then), and every build carries its address in the indexer's code",
 };
 
 /**

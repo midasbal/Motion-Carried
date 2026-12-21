@@ -15,6 +15,8 @@ import { contractErrorFromEvents, type ExplainedError, explainError } from "./er
 import type { NetworkConfig } from "./network.js";
 import { assertSigningAllowed, isTransient } from "./network.js";
 import { archivedReadError } from "./rent/archived.js";
+import { NetworkBusy, sendRetrying } from "./send.js";
+import { asTxSigner, signWith, type TxSigner } from "./signer.js";
 
 /** A source account that can be cloned, so building a transaction never advances a shared sequence number. */
 export async function freshAccount(server: rpc.Server, publicKey: string): Promise<Account> {
@@ -126,11 +128,12 @@ export interface InvokeParams {
 export async function invokeAsSource(
   server: rpc.Server,
   network: NetworkConfig,
-  source: Keypair,
+  who: Keypair | TxSigner,
   params: InvokeParams,
 ): Promise<TxOutcome> {
   assertSigningAllowed(network);
-  const account = await freshAccount(server, source.publicKey());
+  const source = asTxSigner(who);
+  const account = await freshAccount(server, source.publicKey);
   const built = new TransactionBuilder(account, {
     fee: (await inclusionFee(server)).toString(),
     networkPassphrase: network.passphrase,
@@ -144,9 +147,12 @@ export async function invokeAsSource(
     )
     .setTimeout(120)
     .build();
-  const prepared = await server.prepareTransaction(built);
-  prepared.sign(source);
-  const sent = await server.sendTransaction(prepared);
+  const prepared = await signWith(
+    source,
+    await server.prepareTransaction(built),
+    network.passphrase,
+  );
+  const sent = await sendRetrying(server, prepared);
   refuseUnlessAccepted(sent);
   return waitForTransaction(server, sent.hash);
 }
@@ -183,11 +189,7 @@ export function refuseUnlessAccepted(sent: {
   readonly errorResult?: xdr.TransactionResult;
 }): void {
   if (sent.status === "PENDING" || sent.status === "DUPLICATE") return;
-  if (sent.status === "TRY_AGAIN_LATER") {
-    throw new Error(
-      "Submission refused: the network is busy and did not take it. Nothing was sent; try again shortly.",
-    );
-  }
+  if (sent.status === "TRY_AGAIN_LATER") throw new NetworkBusy(1);
   throw new Error(
     `Submission refused: ${sent.errorResult ? submissionRefusal(sent.errorResult) : `status ${sent.status}`}`,
   );

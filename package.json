@@ -55,6 +55,7 @@
     "live:checkfix": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/check-fix.js",
     "live:authority": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/authority.js",
     "live:web": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web.js",
+    "live:web-sign": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-sign.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },
   "devDependencies": {

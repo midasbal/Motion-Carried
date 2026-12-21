@@ -1,5 +1,6 @@
 import {
   createRpc,
+  DEFAULT_TESTNET_SECOND_RPC,
   fetchContractWasmHash,
   type JsonGet,
   type JsonRpc,
@@ -36,7 +37,7 @@ export interface RpcBooksOptions {
 
 /** The testnet RPC the second reading defaults to; it is run by a different operator than the first. */
 export const DEFAULT_SECOND_RPC: Readonly<Record<string, string>> = {
-  testnet: "https://soroban-rpc.testnet.stellar.gateway.fm",
+  testnet: DEFAULT_TESTNET_SECOND_RPC,
 };
 
 export function rpcBooks(opts: RpcBooksOptions): PoolBooks {

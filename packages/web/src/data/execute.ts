@@ -1,0 +1,374 @@
+import {
+  type ChunkRecord,
+  type ConfirmationPlan,
+  checkTypedId,
+  confirmScreen,
+  DEFAULT_LOOKUP,
+  describeBalanceCheck,
+  describeFeeBump,
+  type ExecutionReporter,
+  executeNextClassicChunk,
+  executeNextSmartChunk,
+  executionReporter,
+  feePayerProblem,
+  finishClassicExecution,
+  finishSmartExecution,
+  NATIVE_UNITS,
+  nextChunk,
+  type PoolClient,
+  type PreparedClassicExecution,
+  type PreparedSmartExecution,
+  type Proposal,
+  plain,
+  preflightProposal,
+  prepareClassicExecution,
+  prepareSmartExecution,
+  type RunOptions,
+  type SmartContext,
+  settleEarlier,
+  syncSentNotes,
+  TESTNET_POLICIES,
+  type TxSigner,
+} from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
+import type { AppEnv } from "./env.js";
+import { explorerTx } from "./links.js";
+import { STATE_TEXT } from "./proposal.js";
+import { signingRefusal } from "./signing.js";
+import { failureText, utcMinute } from "./text.js";
+
+/** Proposals a chunk of which may run: approved and ready, or with a chunk to settle. */
+const RUNNING = new Set(["ready", "executing", "partially-executed"]);
+
+export type ExecuteLoad =
+  | { readonly kind: "unavailable"; readonly why: string }
+  | { readonly kind: "ready"; readonly proposal: Proposal; readonly plan: ConfirmationPlan };
+
+/** Every execute types the short id, as the command line asks: it sends transactions that move funds. */
+const MOVES_FUNDS = "execute sends transactions that move funds";
+
+async function executePlan(app: AppEnv, p: Proposal): Promise<ConfirmationPlan> {
+  const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
+    alwaysTyped: true,
+    reasons: [MOVES_FUNDS],
+  });
+  return screen.plan;
+}
+
+/** Refuses, in a sentence, unless the typed text is the plan's short id. */
+export function requireTypedId(plan: ConfirmationPlan, typed: string): void {
+  if (!checkTypedId(plan, typed)) {
+    throw new Error(
+      `Type the proposal's short id (${plan.token}) to confirm; what was typed is not it. Nothing was sent.`,
+    );
+  }
+}
+
+/** The proposal as the execute section sees it, or the sentence that says why nothing can be sent for it here. */
+export async function loadExecute(app: AppEnv, id: string): Promise<ExecuteLoad> {
+  const why = (text: string): ExecuteLoad => ({ kind: "unavailable", why: plain(text) });
+  const refusal = signingRefusal(app);
+  if (refusal) return why(refusal);
+  const { proposal: p } = await app.client().fetch(id);
+  if (p.network !== app.network.name) {
+    return why(
+      `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so nothing is sent for it here.`,
+    );
+  }
+  if (!RUNNING.has(p.status)) {
+    return why(
+      p.status === "executed"
+        ? "Every chunk of this proposal has run."
+        : `This proposal is ${p.status}: it is not ready to execute.`,
+    );
+  }
+  return { kind: "ready", proposal: p, plan: await executePlan(app, p) };
+}
+
+/** What happened to one chunk, in the command line's words, with the transaction's explorer link. */
+export interface ChunkOutcome {
+  readonly number: number;
+  readonly state: string;
+  readonly txHash?: string;
+  readonly ledger?: number;
+  readonly explorer?: string;
+}
+
+export interface ExecuteOutcome {
+  /** The pool's view of the proposal and how this run went, in a sentence. */
+  readonly summary: string;
+  readonly chunks: readonly ChunkOutcome[];
+  /** What the run said on the way: the checks, the fee, the earlier transactions settled. */
+  readonly notes: readonly string[];
+  /** True when every chunk has landed. */
+  readonly done: boolean;
+  /** True when the run ended on a refusal or an error: the summary says which. */
+  readonly stopped: boolean;
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const outcomeOf = (app: AppEnv, c: ChunkRecord): ChunkOutcome => ({
+  number: c.index + 1,
+  state: plain(
+    c.state === "failed" && c.failure ? `${STATE_TEXT.failed} (${c.failure})` : STATE_TEXT[c.state],
+  ),
+  ...(c.txHash
+    ? {
+        txHash: plain(c.txHash),
+        explorer: explorerTx(app.network.name, c.txHash),
+        ...(c.ledger !== undefined ? { ledger: c.ledger } : {}),
+      }
+    : {}),
+});
+
+/** A run in progress: the proposal as it stands, what is said about it and who tells the pool. */
+interface Run {
+  p: Proposal;
+  readonly client: PoolClient;
+  readonly reporter: ExecutionReporter;
+  readonly notes: string[];
+  readonly options: RunOptions;
+}
+
+function smartContext(app: AppEnv): SmartContext {
+  const server = app.readers.rpc;
+  if (!server) throw new Error("No Soroban RPC is configured, so nothing can be sent here.");
+  return {
+    server,
+    network: app.network,
+    directory: TESTNET_POLICIES,
+    units: NATIVE_UNITS,
+    ...(app.readers.horizon ? { horizon: app.readers.horizon } : {}),
+  };
+}
+
+function classicContext(app: AppEnv) {
+  const horizon = app.readers.horizon;
+  if (!horizon) throw new Error("No Horizon reader is configured, so nothing can be sent here.");
+  return { horizon, network: app.network };
+}
+
+/**
+ * What comes before anything is sent, in the command line's order: the proposal as the pool shows
+ * it, what this browser sent earlier settled from the chain, and the payments checked against the
+ * chain as it is now. A transaction that may still land, or a payment that would fail, stops here in
+ * words.
+ */
+/**
+ * `typed` is what the person typed to confirm; the step that sends only an already prepared
+ * transaction (the signed paste) passes none, because the id was checked when it was prepared.
+ */
+async function begin(app: AppEnv, id: string, typed: string | undefined): Promise<Run> {
+  const client = app.client();
+  let p = (await client.fetch(id)).proposal;
+  if (typed !== undefined) requireTypedId(await executePlan(app, p), typed);
+  const reporter = executionReporter(client, p, wait);
+  const notes: string[] = [];
+  const earlier = await settleEarlier(
+    app.notes,
+    p,
+    p.kind === "smart" ? { rpc: app.readers.rpc } : { horizon: app.readers.horizon },
+    app.network,
+    app.now(),
+    DEFAULT_LOOKUP,
+  );
+  for (const name of earlier.unreadable) {
+    notes.push(`Could not read ${name}; it was left alone.`);
+  }
+  for (const r of earlier.results) {
+    notes.push(
+      `Earlier transaction for chunk ${r.chunk + 1} (${r.txHash}): ${r.outcome}${r.detail ? `. ${r.detail}` : ""}`,
+    );
+  }
+  if (earlier.results.length > 0) {
+    p = earlier.proposal;
+    reporter.note(p);
+  }
+  if (earlier.stop) {
+    await reporter.finish();
+    throw new Error(
+      `${earlier.stop} Nothing was sent. A transaction sent from this browser earlier may still land or needs checking; open this page again after it has settled.`,
+    );
+  }
+  const pre = await preflightProposal(
+    app.readers,
+    () => app.client(false),
+    app.network,
+    p,
+    // A classic transaction is sent inside a fee-bump of the executor: the treasury pays nothing.
+    p.kind === "classic" ? { treasuryFee: 0n } : {},
+  );
+  if (pre) {
+    notes.push(pre.text);
+    if (!pre.report.ok) {
+      throw new Error(
+        `${pre.report.failures} payment${pre.report.failures === 1 ? "" : "s"} would fail now: nothing was sent. A classic transaction with one failing payment fails as a whole and still costs its fee. Cancel this proposal and draft it again.`,
+      );
+    }
+  }
+  const run: Run = {
+    p,
+    client,
+    reporter,
+    notes,
+    options: {
+      onUpdate: async (q) => {
+        run.p = q;
+        // The note of a sent transaction is written before the transaction is sent.
+        syncSentNotes(app.notes, q);
+        reporter.note(q);
+      },
+      onBalances: (chunk, balances) => {
+        for (const line of describeBalanceCheck(balances))
+          notes.push(`Chunk ${chunk + 1}: ${line}`);
+      },
+    },
+  };
+  return run;
+}
+
+/** Say how the run ended: the pool's view and each chunk, or what stopped it. */
+async function conclude(
+  app: AppEnv,
+  run: Run,
+  id: string,
+  stopped?: string,
+): Promise<ExecuteOutcome> {
+  const told = await run.reporter.finish();
+  const final = (await run.client.fetch(id)).proposal;
+  const parts = [`The pool shows the proposal ${final.status} (this run: ${run.p.status}).`];
+  if (stopped) {
+    parts.unshift(
+      `Stopped: ${stopped} A transaction sent from this browser is noted and may still land: open this page again later, it is settled from the chain before anything is sent.`,
+    );
+  }
+  if (told.errors.length > 0) parts.push(`The pool could not be told: ${told.errors.join("; ")}.`);
+  return {
+    summary: plain(parts.join(" ")),
+    chunks: final.chunks.map((c) => outcomeOf(app, c)),
+    notes: run.notes.map((n) => plain(n)),
+    done: final.status === "executed",
+    stopped: stopped !== undefined,
+  };
+}
+
+const executorProblem = (address: string): string | undefined =>
+  StrKey.isValidEd25519PublicKey(address.trim())
+    ? undefined
+    : "Give the G address of the account that pays the fees.";
+
+/**
+ * Send every chunk that is ready with a connected wallet as the executor: it signs each transaction
+ * (a smart treasury's) or each fee-bump (a classic treasury's), and pays. A chunk that cannot run
+ * stops the run with the reason; the chunks before it have landed.
+ */
+export async function executeWithWallet(
+  app: AppEnv,
+  id: string,
+  signer: TxSigner,
+  typed: string,
+): Promise<ExecuteOutcome> {
+  const bad = executorProblem(signer.publicKey);
+  if (bad) throw new Error(bad);
+  const run = await begin(app, id, typed);
+  const smart = run.p.kind === "smart";
+  if (!smart) {
+    const context = classicContext(app);
+    const problem = await feePayerProblem(context.horizon, app.network, run.p, signer.publicKey);
+    if (problem) throw new Error(problem);
+    run.notes.push(await describeFeeBump(context.horizon, app.network, run.p, signer.publicKey));
+  }
+  let stopped: string | undefined;
+  try {
+    while (nextChunk(run.p)) {
+      run.p = smart
+        ? await executeNextSmartChunk(run.p, { ...smartContext(app), payer: signer }, run.options)
+        : await executeNextClassicChunk(
+            run.p,
+            { ...classicContext(app), feePayer: signer },
+            {
+              ...run.options,
+              lookup: DEFAULT_LOOKUP,
+            },
+          );
+      if (run.p.chunks.some((c) => c.state === "failed")) break;
+    }
+  } catch (e) {
+    stopped = failureText(e);
+  }
+  return conclude(app, run, id, stopped);
+}
+
+/** The transaction to sign somewhere else, and what to check before signing it. */
+export type PreparedPaste =
+  | { readonly kind: "classic"; readonly prepared: PreparedClassicExecution }
+  | { readonly kind: "smart"; readonly prepared: PreparedSmartExecution };
+
+export interface ExecutePaste {
+  readonly prepared: PreparedPaste;
+  /** The unsigned envelope to sign, exactly. */
+  readonly export: string;
+  readonly passphrase: string;
+  /** The fee and the checks, as the command line prints them before sending. */
+  readonly notes: readonly string[];
+}
+
+/** Prepare the next chunk's transaction for an executor who signs outside the page (any wallet). */
+export async function prepareExecutorPaste(
+  app: AppEnv,
+  id: string,
+  executor: string,
+  typed: string,
+): Promise<ExecutePaste> {
+  const address = executor.trim();
+  const bad = executorProblem(address);
+  if (bad) throw new Error(bad);
+  const run = await begin(app, id, typed);
+  if (run.p.kind === "classic") {
+    const context = classicContext(app);
+    const prepared = await prepareClassicExecution(run.p, context, address, run.options);
+    run.notes.push(await describeFeeBump(context.horizon, app.network, run.p, address));
+    return {
+      prepared: { kind: "classic", prepared },
+      export: prepared.unsignedFeeBumpXdr,
+      passphrase: prepared.networkPassphrase,
+      notes: run.notes.map((n) => plain(n)),
+    };
+  }
+  const prepared = await prepareSmartExecution(run.p, smartContext(app), address, run.options);
+  run.notes.push(
+    ...describeBalanceCheck(prepared.balances).map((l) => `Chunk ${prepared.chunk + 1}: ${l}`),
+    `This transaction is valid until ${utcMinute(prepared.validUntil)}: sign it and paste the result back before then.`,
+  );
+  return {
+    prepared: { kind: "smart", prepared },
+    export: prepared.unsignedXdr,
+    passphrase: prepared.networkPassphrase,
+    notes: run.notes.map((n) => plain(n)),
+  };
+}
+
+/** Take in the signed transaction, check it is exactly the one exported and sent by the executor, and send it. */
+export async function finishExecutorPaste(
+  app: AppEnv,
+  id: string,
+  paste: PreparedPaste,
+  signed: string,
+): Promise<ExecuteOutcome> {
+  if (signed.trim() === "") throw new Error("Paste the signed transaction first.");
+  const run = await begin(app, id, undefined);
+  let stopped: string | undefined;
+  try {
+    run.p =
+      paste.kind === "classic"
+        ? await finishClassicExecution(run.p, paste.prepared, signed, classicContext(app), {
+            ...run.options,
+            lookup: DEFAULT_LOOKUP,
+          })
+        : await finishSmartExecution(run.p, paste.prepared, signed, smartContext(app), run.options);
+  } catch (e) {
+    stopped = failureText(e);
+  }
+  return conclude(app, run, id, stopped);
+}

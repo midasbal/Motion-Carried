@@ -3,7 +3,14 @@ import { test } from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
 import { proposalFromFixture } from "../fixtures.js";
 import { TESTNET } from "../network.js";
-import { reconcileSent, sentRecordOf } from "./inflight.js";
+import {
+  reconcileSent,
+  type SentNotes,
+  type SentRecord,
+  sentRecordOf,
+  settleEarlier,
+  syncSentNotes,
+} from "./inflight.js";
 import { beginChunk, openProposal } from "./lifecycle.js";
 import { newProposal, type Proposal } from "./model.js";
 import { reconcileSmartChunk } from "./run.js";
@@ -136,4 +143,55 @@ test("a noted smart transaction the RPC no longer holds is settled from its nonc
     NOW,
   );
   assert.equal(other.results[0]?.outcome, "stale");
+});
+
+/** Notes kept in memory, as a page keeps them in its own storage. */
+function memoryNotes(): SentNotes & { held: Map<number, SentRecord> } {
+  const held = new Map<number, SentRecord>();
+  return {
+    held,
+    load: () => ({ records: [...held.values()], unreadable: [] }),
+    save: (r) => void held.set(r.chunk, r),
+    remove: (k) => void held.delete(k.chunk),
+  };
+}
+
+test("notes follow the proposal: a chunk in the sent state has one, every other chunk has none", () => {
+  const notes = memoryNotes();
+  const p = sent();
+  syncSentNotes(notes, p);
+  assert.equal(notes.held.get(0)?.txHash, "ab".repeat(32));
+  syncSentNotes(notes, { ...p, chunks: p.chunks.map((c) => ({ ...c, state: "pending" })) });
+  assert.equal(notes.held.size, 0);
+});
+
+test("earlier notes are settled from the chain first, and the ones that are settled are removed", async () => {
+  const notes = memoryNotes();
+  const sentOne = sent();
+  syncSentNotes(notes, sentOne);
+  const p = {
+    ...sentOne,
+    status: "ready" as const,
+    chunks: sentOne.chunks.map((c) => ({ ...c, state: "pending" as const })),
+  };
+  const idle = await settleEarlier(memoryNotes(), p, {}, TESTNET, NOW);
+  assert.deepEqual(idle.results, []);
+  const waiting = await settleEarlier(
+    notes,
+    p,
+    { rpc: serverSaying({ status: "NOT_FOUND", oldestLedgerCloseTime: NOW - 100 }) },
+    TESTNET,
+    NOW + 10,
+  );
+  assert.equal(waiting.stop, "Chunk 1: waiting.");
+  assert.equal(notes.held.size, 1, "a transaction that can still land keeps its note");
+  const released = await settleEarlier(
+    notes,
+    p,
+    { rpc: serverSaying({ status: "NOT_FOUND", oldestLedgerCloseTime: NOW - 100 }) },
+    TESTNET,
+    NOW + 500,
+  );
+  assert.equal(released.stop, undefined);
+  assert.equal(notes.held.size, 0);
 });

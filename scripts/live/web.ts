@@ -1,6 +1,3 @@
-import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import { Keypair } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
@@ -15,7 +12,6 @@ import {
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, firstDifference, keyLines, missingKeyLines } from "./decode-compare.js";
 import { startPool, stopPools } from "./localpool.js";
-import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
 import {
   allOnChain,
@@ -27,6 +23,7 @@ import {
   skip,
   step,
 } from "./support.js";
+import { buildWebApp } from "./web-app.js";
 
 /**
  * The web app's read pages in a real headless Chrome, on the test network, against a local pool.
@@ -154,35 +151,6 @@ await setup(
   },
 );
 
-/** Build the web app the way the hosted site is built (lab off), for this pool, into a scratch folder. */
-function buildApp(outDir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const webDir = repoPath("packages", "web");
-  const vite = join(
-    dirname(createRequire(join(webDir, "package.json")).resolve("vite/package.json")),
-    "bin",
-    "vite.js",
-  );
-  return new Promise((resolve, reject) => {
-    const proc = spawn(
-      process.execPath,
-      [vite, "build", "--outDir", outDir, "--emptyOutDir", "--logLevel", "error"],
-      { cwd: webDir, env, stdio: ["ignore", "ignore", "pipe"] },
-    );
-    let err = "";
-    proc.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      reject(new Error("the web build did not finish in 3 minutes and was stopped"));
-    }, 180_000);
-    proc.once("error", reject);
-    proc.once("exit", (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve();
-      else reject(new Error(`the web build failed (exit ${code}): ${err.slice(-400)}`));
-    });
-  });
-}
-
 await setup(
   "the web app is built for the local pool (lab off), served with the hosted site's policy, and Chrome is started",
   async () => {
@@ -193,7 +161,7 @@ await setup(
       VITE_LAB: "off",
     };
     const dist = scratch.path("app");
-    await buildApp(dist, env);
+    await buildWebApp(dist, env);
     const policy = contentSecurityPolicy(webOrigins(env));
     app = await serveApp(dist, policy);
     browser = await launchBrowser(chrome);

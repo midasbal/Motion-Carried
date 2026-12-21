@@ -24,6 +24,8 @@ export interface StartOptions {
   readonly port?: number;
   /** A Postgres the script started: the pool uses it instead of a SQLite file. */
   readonly database?: { readonly url: string; readonly connections: number };
+  /** More settings for the pool process (POOL_ALLOWED_ORIGINS for a web app on a known address). */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export function startPool(dir: string, opts: StartOptions = {}): Promise<StartedPool> {
@@ -34,6 +36,7 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
       POOL_PORT: String(opts.port ?? 0),
       // Lets a receiver on this machine be a webhook target. Never set on a hosted pool.
       POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
+      ...opts.env,
     };
     delete env.DATABASE_URL;
     if (opts.database) {

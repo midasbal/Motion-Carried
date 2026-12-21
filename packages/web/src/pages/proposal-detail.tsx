@@ -1,9 +1,31 @@
+import type { AppEnv } from "../data/env.js";
 import type { ProposalPage } from "../data/proposal.js";
 import { Link } from "../router.js";
+import { ApproveSection } from "./approve.js";
+import { ExecuteSection } from "./execute.js";
 import { Screen } from "./parts.js";
 
+/** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
+export interface Signing {
+  readonly app: AppEnv;
+  readonly onChanged: () => void;
+}
+
 /** A verified proposal: the command line's own screen first, then the same facts as lists. */
-export function ProposalDetail({ page, withLink }: { page: ProposalPage; withLink?: boolean }) {
+export function ProposalDetail({
+  page,
+  withLink,
+  signing,
+}: {
+  page: ProposalPage;
+  withLink?: boolean;
+  signing?: Signing;
+}) {
+  const revision = [
+    page.status,
+    page.approvals.length,
+    page.chunks.map((c) => c.state).join(","),
+  ].join(":");
   return (
     <article>
       <h2>Proposal {page.shortId}</h2>
@@ -56,6 +78,23 @@ export function ProposalDetail({ page, withLink }: { page: ProposalPage; withLin
           </li>
         ))}
       </ul>
+      {signing && (
+        <>
+          <h2>Sign and send</h2>
+          <ApproveSection
+            app={signing.app}
+            id={page.id}
+            revision={revision}
+            onChanged={signing.onChanged}
+          />
+          <ExecuteSection
+            app={signing.app}
+            id={page.id}
+            revision={revision}
+            onChanged={signing.onChanged}
+          />
+        </>
+      )}
     </article>
   );
 }

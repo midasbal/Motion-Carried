@@ -8,11 +8,14 @@ import {
   type rpc,
   SorobanDataBuilder,
   StrKey,
+  TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
 import { TransactionUnknown } from "../chain.js";
 import { loadFixture, proposalFromFixture } from "../fixtures.js";
 import { ArchivedEntryError } from "../rent/archived.js";
+import { NetworkBusy, SubmissionRefused } from "../send.js";
+import { keypairSigner } from "../signer.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { Approval } from "./approvals.js";
 import {
@@ -20,8 +23,8 @@ import {
   type PrepareOptions,
   prepareExecution,
   type ReadyToSubmit,
-  SubmissionRefused,
   submitExecution,
+  submitSignedExecution,
 } from "./execute.js";
 import { verifySmartProposal } from "./proposal.js";
 import { expectedTransfers } from "./reconcile.js";
@@ -154,21 +157,58 @@ test("a stale sequence number gets one retry on a rebuilt transaction, with a ne
   assert.equal(new Set(s.sent).size, 2);
 });
 
-test("try again later is not accepted: the transaction is sent again, and refused after a few tries", async () => {
-  const replies = () => [
-    { status: "TRY_AGAIN_LATER" },
-    { status: "TRY_AGAIN_LATER" },
-    { status: "TRY_AGAIN_LATER" },
-    { status: "TRY_AGAIN_LATER" },
-    { status: "TRY_AGAIN_LATER" },
-  ];
+const noPause = { pause: async () => {} };
+
+test("try again later is not accepted: the same signed transaction is sent again, and refused plainly after the last try", async () => {
+  const replies = () => Array.from({ length: 5 }, () => ({ status: "TRY_AGAIN_LATER" }));
   const s = stub({ simulate: okSim, send: replies });
   const r = await ready(s);
   await assert.rejects(
-    submitExecution(s.server, r, payer, undefined, { retryDelayMs: 1 }),
-    SubmissionRefused,
+    submitExecution(s.server, r, payer, undefined, { pacing: noPause }),
+    (e: unknown) => {
+      assert.ok(e instanceof NetworkBusy);
+      assert.ok(e instanceof SubmissionRefused);
+      assert.equal(e.tries, 5);
+      assert.match(e.message, /network is busy and did not take it.*tried 5 times/);
+      return true;
+    },
   );
   assert.equal(s.sent.length, 5);
+  assert.equal(new Set(s.sent).size, 1, "every try sends the same signed bytes");
+});
+
+test("a busy answer followed by an accepted one lands once, and the hash is recorded once", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [{ status: "TRY_AGAIN_LATER" }, { status: "PENDING", hash: "dd" }],
+    transaction: () => ({ status: "SUCCESS", ledger: 6, resultMetaXdr: undefined }),
+  });
+  const recorded: string[] = [];
+  const out = await submitExecution(s.server, await ready(s), payer, (h) => void recorded.push(h), {
+    pacing: noPause,
+    pollIntervalMs: 1,
+  });
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(s.sent.length, 2);
+  assert.equal(recorded.length, 1);
+});
+
+test("a refusal other than try again later is not retried", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [
+      {
+        status: "ERROR",
+        errorResult: xdr.TransactionResult.fromXDR("AAAAAAAAAGT////9AAAAAA==", "base64"),
+      },
+      { status: "PENDING", hash: "ee" },
+    ],
+  });
+  await assert.rejects(
+    submitExecution(s.server, await ready(s), payer, undefined, { pacing: noPause }),
+    SubmissionRefused,
+  );
+  assert.equal(s.sent.length, 1);
 });
 
 test("an accepted transaction with no result in time is unknown, not a failure", async () => {
@@ -280,4 +320,69 @@ test("the instruction, read and write budgets get the same margin as the fee, up
   const bigAsked = askedResources(big.transaction);
   assert.equal(bigAsked.instructions, 100_000_000);
   assert.equal(bigAsked.diskReadBytes, 250_000);
+});
+
+test("a transaction signed elsewhere is sent exactly as pasted, and only when it is the prepared one signed by its source", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [{ status: "TRY_AGAIN_LATER" }, { status: "PENDING", hash: "ff" }],
+    transaction: () => ({ status: "SUCCESS", ledger: 8, resultMetaXdr: undefined }),
+  });
+  const r = await ready(s);
+  const signedBy = (key: Keypair): string => {
+    const copy = TransactionBuilder.fromXDR(r.transaction.toXDR(), r.network.passphrase);
+    copy.sign(key);
+    return copy.toXDR();
+  };
+  const timing = { pacing: noPause, pollIntervalMs: 1 };
+  const send = (text: string) =>
+    submitSignedExecution(s.server, r.network, r.transaction, text, undefined, timing);
+  await assert.rejects(send(r.transaction.toXDR()), /no valid signature/);
+  await assert.rejects(send(signedBy(Keypair.random())), /no valid signature/);
+  assert.equal(s.sent.length, 0, "nothing reached the network");
+  const out = await send(signedBy(payer));
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(s.sent.length, 2);
+  assert.equal(new Set(s.sent).size, 1, "the busy answer was followed by the same transaction");
+});
+
+test("a stale sequence number in a transaction signed elsewhere is refused in words, never rebuilt", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [
+      {
+        status: "ERROR",
+        errorResult: xdr.TransactionResult.fromXDR("AAAAAAAAAGT////7AAAAAA==", "base64"),
+      },
+    ],
+  });
+  const r = await ready(s);
+  const copy = TransactionBuilder.fromXDR(r.transaction.toXDR(), r.network.passphrase);
+  copy.sign(payer);
+  await assert.rejects(
+    submitSignedExecution(s.server, r.network, r.transaction, copy.toXDR(), undefined, {
+      pacing: noPause,
+    }),
+    /sequence number moved after the transaction was exported.*export it again/,
+  );
+  assert.equal(s.sent.length, 1);
+});
+
+test("a signer callback pays like a key does: it signs the prepared transaction, which stays as it was", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [{ status: "PENDING", hash: "ab" }],
+    transaction: () => ({ status: "SUCCESS", ledger: 3, resultMetaXdr: undefined }),
+  });
+  const r = await ready(s);
+  const before = r.transaction.toXDR();
+  const out = await submitExecution(s.server, r, keypairSigner(payer), undefined, {
+    pollIntervalMs: 1,
+  });
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(r.transaction.toXDR(), before);
+  await assert.rejects(
+    submitExecution(s.server, r, keypairSigner(Keypair.random())),
+    /not the account/,
+  );
 });

@@ -154,7 +154,7 @@ const priced = (n: number, resourceFee = 10_000n): PricedTx => ({
 });
 
 /** A node that takes what it is sent and lands it; `outcomes` picks what each send gets. */
-function sending(outcomes: ("ok" | "refused" | "failed")[] = [], p90 = "300000") {
+function sending(outcomes: ("ok" | "refused" | "failed" | "busy")[] = [], p90 = "300000") {
   const sent: Transaction[] = [];
   const server = {
     getAccount: async () => new Account(payer.publicKey(), "5"),
@@ -162,6 +162,7 @@ function sending(outcomes: ("ok" | "refused" | "failed")[] = [], p90 = "300000")
     sendTransaction: async (tx: Transaction) => {
       const how = outcomes[sent.length] ?? "ok";
       sent.push(tx);
+      if (how === "busy") return { status: "TRY_AGAIN_LATER" };
       if (how === "refused") {
         return {
           status: "ERROR",
@@ -198,6 +199,14 @@ test("a sent transaction bids the simulated resource fee with a margin plus the 
   assert.ok(left >= 118 && left <= 121, `valid for about 120 seconds, was ${left}`);
   // What the payer must have on hand is the bid, not the price.
   assert.equal(await maxFeeOf(server, [priced(1), priced(2)]), 2n * (12_000n + 300_000n));
+});
+
+test("a send the network answered try again later is sent again unchanged and lands once", async () => {
+  const { server, sent } = sending(["busy", "busy", "ok"]);
+  const out = await sendPriced(server, TESTNET, payer, priced(1), { pause: async () => {} });
+  assert.equal(out.outcome.status, "SUCCESS");
+  assert.equal(sent.length, 3);
+  assert.equal(new Set(sent.map((t) => t.toXDR())).size, 1);
 });
 
 test("mainnet is never signed for", async () => {

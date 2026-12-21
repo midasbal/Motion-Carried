@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentSecurityPolicy, webOrigins } from "./web-config.js";
 
-test("the default build calls the default pool, the public RPC and Horizon", () => {
+test("the default build calls the default pool, the public RPC, the second RPC of the books proof and Horizon", () => {
   const o = webOrigins({});
   assert.deepEqual(o, {
     pool: "https://motion-carried-production.up.railway.app",
     rpc: "https://soroban-testnet.stellar.org",
+    rpc2: "https://soroban-rpc.testnet.stellar.gateway.fm",
     horizon: "https://horizon-testnet.stellar.org",
   });
 });
@@ -18,6 +19,13 @@ test("origins drop the path of a configured address", () => {
   });
   assert.equal(o.pool, "https://pool.example");
   assert.equal(o.rpc, "https://rpc.example");
+  assert.equal(o.rpc2, "https://soroban-rpc.testnet.stellar.gateway.fm");
+});
+
+test("naming the second RPC as the only RPC lists it once", () => {
+  const o = webOrigins({ VITE_RPC_URL: "https://soroban-rpc.testnet.stellar.gateway.fm" });
+  assert.equal(o.rpc2, undefined);
+  assert.match(contentSecurityPolicy(o), /gateway\.fm https:\/\/horizon-testnet/);
 });
 
 test("a main network build without a pool or RPC lists only Horizon", () => {
@@ -29,7 +37,7 @@ test("a main network build without a pool or RPC lists only Horizon", () => {
 test("the policy for the default build is exactly the deployed one", () => {
   assert.equal(
     contentSecurityPolicy(webOrigins({})),
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://motion-carried-production.up.railway.app https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://motion-carried-production.up.railway.app https://soroban-testnet.stellar.org https://soroban-rpc.testnet.stellar.gateway.fm https://horizon-testnet.stellar.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
   );
 });
 

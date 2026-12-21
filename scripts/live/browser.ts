@@ -170,11 +170,16 @@ export async function launchBrowser(chrome: string | undefined = findChrome()): 
     cdp,
     newTab: () => Tab.open(cdp),
     async close() {
-      cdp.close();
       const exited = new Promise<void>((r) => proc.once("exit", () => r()));
-      stop();
-      process.removeListener("exit", stop);
+      // Asking the browser to quit lets it finish writing its profile; a signal alone can leave it running for a while.
+      await cdp.send("Browser.close").catch(() => undefined);
+      cdp.close();
       await Promise.race([exited, sleep(5000)]);
+      if (proc.exitCode === null && proc.signalCode === null) {
+        proc.kill("SIGKILL");
+        await Promise.race([exited, sleep(5000)]);
+      }
+      process.removeListener("exit", stop);
       profile.remove();
     },
   };
@@ -322,18 +327,35 @@ export class Tab {
     );
   }
 
-  /** Put a value in an input the way typing does, so a page that listens to input events sees it. */
+  /** Put a value in an input or a text area the way typing does, so a page that listens to input events sees it. */
   async fill(selector: string, value: string): Promise<void> {
     const done = await this.evaluate<boolean>(
       `(() => {
         const e = document.querySelector(${JSON.stringify(selector)});
         if (!e) return false;
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ${JSON.stringify(value)});
+        const kind = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+        Object.getOwnPropertyDescriptor(kind.prototype, 'value').set.call(e, ${JSON.stringify(value)});
         e.dispatchEvent(new Event('input', { bubbles: true }));
         return true;
       })()`,
     );
     if (!done) throw new Error(`There is no ${selector} to fill`);
+  }
+
+  /** The value of the first input or text area matching the selector, empty when there is none. */
+  value(selector: string): Promise<string> {
+    return this.evaluate<string>(
+      `document.querySelector(${JSON.stringify(selector)})?.value ?? ''`,
+    );
+  }
+
+  /** Wait until the element is there and not disabled (a button that waits for a typed confirmation). */
+  waitEnabled(selector: string, timeoutMs?: number): Promise<boolean> {
+    return this.waitFor(
+      `(() => { const e = document.querySelector(${JSON.stringify(selector)}); return !!e && !e.disabled; })()`,
+      `${selector} to be enabled`,
+      timeoutMs,
+    );
   }
 
   /** Click the first element matching the selector; false when there is none or it is disabled. */
@@ -363,12 +385,28 @@ export interface AppServer {
   close(): Promise<void>;
 }
 
+/** A port nothing listens on now, for a server whose address another process must know first. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const port = (probe.address() as { port: number }).port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
 /**
- * Serve a built web app on a free local port the way the host does: a file that exists is sent as
- * it is, any other path gets index.html (the app's own router answers), and every answer carries
- * the Content-Security-Policy given, if any.
+ * Serve a built web app on a local port (a free one unless `port` is given) the way the host does:
+ * a file that exists is sent as it is, any other path gets index.html (the app's own router
+ * answers), and every answer carries the Content-Security-Policy given, if any.
  */
-export function serveApp(dir: string, contentSecurityPolicy?: string): Promise<AppServer> {
+export function serveApp(
+  dir: string,
+  contentSecurityPolicy?: string,
+  port = 0,
+): Promise<AppServer> {
   const root = normalize(dir);
   const server: Server = createServer((req, res) => {
     let path: string;
@@ -389,12 +427,12 @@ export function serveApp(dir: string, contentSecurityPolicy?: string): Promise<A
     res.end(readFileSync(file));
   });
   return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const bound = typeof addr === "object" && addr ? addr.port : 0;
       resolve({
-        url: `http://127.0.0.1:${port}`,
-        port,
+        url: `http://127.0.0.1:${bound}`,
+        port: bound,
         close: () =>
           new Promise<void>((r) => {
             server.close(() => r());

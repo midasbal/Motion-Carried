@@ -2,11 +2,11 @@ import { readFileSync } from "node:fs";
 import {
   type ApprovalData,
   type ApprovalSession,
-  approvalSignerId,
+  approvedText,
   assertSigningAllowed,
   TESTNET_CONTRACTS as C,
-  type ClassicProposal,
   delegatedSigner,
+  delegateIsSigner,
   ed25519Signer,
   exportSignatureFile,
   IntakeRefused,
@@ -16,20 +16,20 @@ import {
   loadClassicAccount,
   memberKeysToSign,
   memberWeight,
-  nextChunk,
+  type NextChunkStanding,
+  nextChunkStanding,
   PROPOSAL_ID_PATTERN,
   type Proposal,
   parseSignatureFile,
   planClassicMember,
   type RevalidationState,
   renderIndependent,
-  revalidateProposal,
   type SmartProposal,
-  signClassic,
-  signDelegated,
+  type SmartScheme,
+  sessionOf,
   signDelegatedAsClassic,
-  signEd25519,
   signerId,
+  signSessionWithKey,
 } from "@motion-carried/core";
 import { type Keypair, StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
@@ -44,8 +44,6 @@ import { askPassphrase, KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";
 import { emit, showAndConfirm, stateOf } from "./shared.js";
-
-type Scheme = "ed25519" | "delegated";
 
 const INDEPENDENT_OPTIONS = {
   "digest-bin": {
@@ -89,7 +87,7 @@ function detectScheme(
   p: Proposal,
   kp: Keypair,
   state: RevalidationState | undefined,
-): Scheme | undefined {
+): SmartScheme | undefined {
   if (!state || !("rules" in state)) return "ed25519";
   const ed = signerId(ed25519Signer(C.ed25519Verifier, kp.rawPublicKey()));
   const del = signerId(delegatedSigner(kp.publicKey()));
@@ -101,36 +99,6 @@ function detectScheme(
   if (has(ed)) return "ed25519";
   if (has(del)) return "delegated";
   return undefined;
-}
-
-/** One signer's approval of every chunk. Signing recomputes each digest first; none is taken from outside. */
-async function signSession(
-  p: Proposal,
-  kp: Keypair,
-  scheme: Scheme | undefined,
-): Promise<ApprovalSession> {
-  const approvals: ApprovalData[] = [];
-  for (const c of p.chunks) {
-    if (p.kind === "classic") {
-      approvals.push({
-        scheme: "classic",
-        signature: signClassic(c.signable as ClassicProposal, kp),
-      });
-    } else if (scheme === "delegated") {
-      approvals.push({
-        scheme: "smart",
-        approval: await signDelegated(c.signable as SmartProposal, kp),
-      });
-    } else {
-      approvals.push({
-        scheme: "smart",
-        approval: signEd25519(c.signable as SmartProposal, kp, C.ed25519Verifier),
-      });
-    }
-  }
-  const first = approvals[0];
-  if (!first) throw new Error("The proposal has no chunks");
-  return { signer: approvalSignerId(first), approvals };
 }
 
 /**
@@ -180,7 +148,7 @@ async function payeeGate(
   };
 }
 
-function schemeOption(value: unknown): Scheme | undefined {
+function schemeOption(value: unknown): SmartScheme | undefined {
   if (value === undefined) return undefined;
   if (value === "ed25519" || value === "delegated") return value;
   throw new UsageError('--scheme is "ed25519" or "delegated".');
@@ -249,88 +217,21 @@ export const approve: Command = {
     const q = after.proposal;
     const approvers = new Set(q.approvals.map((a) => a.signer)).size;
     const standing = await standingAfter(ctx, q);
-    emit(
-      ctx,
-      `Approved. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved. ${standingLine(standing)}`,
-      {
-        id: q.id,
-        signer: session.signer,
-        status: q.status,
-        approvers,
-        ...standing,
-      },
-    );
+    emit(ctx, approvedText(q, standing, "carried execute"), {
+      id: q.id,
+      signer: session.signer,
+      status: q.status,
+      approvers,
+      ...standing,
+    });
     return 0;
   },
 };
 
-/** Whether the next chunk to run can run now, from the same revalidation `carried inspect` shows. */
-export interface NextChunkStanding {
-  readonly nextChunkReady: boolean;
-  /** 1-based number of the next chunk to run, or null when every chunk has run. */
-  readonly next: number | null;
-  /** Why not, in a sentence; absent when it can run. */
-  readonly why?: string;
-}
-
-export function nextChunkStanding(
-  p: Proposal,
-  state: RevalidationState | undefined,
-): NextChunkStanding {
-  const open = p.chunks.find((c) => c.state !== "executed");
-  if (!open) return { nextChunkReady: false, next: null, why: "every chunk has already run" };
-  const next = open.index + 1;
-  if (!nextChunk(p)) {
-    return {
-      nextChunkReady: false,
-      next,
-      why: `chunk ${next} was sent and is not settled yet: carried execute settles it from the chain`,
-    };
-  }
-  if (!state) {
-    return {
-      nextChunkReady: false,
-      next,
-      why: "the treasury could not be read from the chain, so this is not known",
-    };
-  }
-  const rv = revalidateProposal(p, state);
-  const c = rv.chunks[open.index];
-  const blocks = [...(c?.findings ?? []), ...rv.findings].filter((f) => f.severity === "block");
-  if (blocks.length > 0) {
-    return {
-      nextChunkReady: false,
-      next,
-      why: [...new Set(blocks.map((f) => f.message))].join(" "),
-    };
-  }
-  const unmet = (c?.rules ?? []).filter((r) => !r.met);
-  if (unmet.length > 0) {
-    return {
-      nextChunkReady: false,
-      next,
-      why: unmet
-        .map((r) => `${r.label} has ${r.counted} of ${r.required ?? "?"} approvals that count`)
-        .join("; "),
-    };
-  }
-  if (!c || c.waitingForEarlier) {
-    return { nextChunkReady: false, next, why: "an earlier chunk has to run first" };
-  }
-  return { nextChunkReady: true, next };
-}
-
 /** The standing after an approval, read from the chain now; a failed read is a "not known", never an error. */
 async function standingAfter(ctx: Ctx, q: Proposal): Promise<NextChunkStanding> {
-  return nextChunkStanding(q, await stateOf(ctx, q));
+  return nextChunkStanding(q, await stateOf(ctx, q), "carried execute");
 }
-
-const standingLine = (n: NextChunkStanding): string =>
-  n.next === null
-    ? "Every chunk has run."
-    : n.nextChunkReady
-      ? `Chunk ${n.next} can run now: carried execute runs it.`
-      : `Chunk ${n.next} cannot run yet: ${n.why}.`;
 
 /** Signatures made in a wallet or Lab on the proposal's classic transactions, taken in and posted. */
 async function postSignedXdrs(
@@ -373,7 +274,12 @@ async function postSignedXdrs(
   const standing = await standingAfter(ctx, q);
   emit(
     ctx,
-    `Took in ${found.sessions.length} approval${found.sessions.length === 1 ? "" : "s"} from signed transactions. The proposal is ${q.status}; ${approvers} signer${approvers === 1 ? " has" : "s have"} approved. ${standingLine(standing)}`,
+    approvedText(
+      q,
+      standing,
+      "carried execute",
+      `Took in ${found.sessions.length} approval${found.sessions.length === 1 ? "" : "s"} from signed transactions.`,
+    ),
     {
       id: q.id,
       signers: found.sessions.map((x) => x.signer),
@@ -421,19 +327,7 @@ async function signWithKey(
     },
     options,
   );
-  return signSession(p, signer.keypair, scheme);
-}
-
-/** Whether the classic account is a Delegated signer of a rule the proposal uses, as the treasury has the rules now. */
-function memberIsSigner(p: Proposal, state: RevalidationState | undefined, g: string): boolean {
-  if (!state || !("rules" in state)) return true; // not readable here: the pool and the chain check it
-  const del = signerId(delegatedSigner(g));
-  const used = new Set(
-    p.chunks.flatMap((c) => (isSmartChunk(c.signable) ? c.signable.ruleIds : [])),
-  );
-  return state.rules
-    .filter((r) => used.has(r.id))
-    .some((r) => r.signers.some((s) => signerId(s) === del));
+  return signSessionWithKey(p, signer.keypair, scheme);
 }
 
 /**
@@ -468,7 +362,7 @@ async function signAsMember(
     }
   });
   const state = await stateOf(ctx, p);
-  if (!memberIsSigner(p, state, member)) {
+  if (!delegateIsSigner(p, state, member)) {
     throw new UsageError(
       `${member} is not a Delegated signer of the rules this proposal uses, as the treasury has them now. Nothing was signed.`,
     );
@@ -524,9 +418,7 @@ async function signAsMember(
       approval: await signDelegatedAsClassic(c.signable as SmartProposal, member, keypairs),
     });
   }
-  const first = approvals[0];
-  if (!first) throw new Error("The proposal has no chunks");
-  return { signer: approvalSignerId(first), approvals };
+  return sessionOf(approvals);
 }
 
 /** The same flow with no network at all: a proposal file in, a signature file out. */
@@ -579,7 +471,7 @@ export const sign: Command = {
       },
       args.options,
     );
-    const session = await signSession(
+    const session = await signSessionWithKey(
       p,
       signer.keypair,
       p.kind === "smart" ? (schemeOption(args.options.scheme) ?? "ed25519") : undefined,

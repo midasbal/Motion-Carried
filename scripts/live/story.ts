@@ -49,6 +49,7 @@ import {
   funded,
   links,
   mode,
+  nativeBalance,
   network,
   ScriptEnded,
   sendNative,
@@ -138,10 +139,6 @@ const need = <T>(value: T | undefined | "", what: string): T => {
   if (value === undefined || value === "")
     throw new Error(`${what} was not made, so this could not run`);
   return value as T;
-};
-const nativeBalance = async (id: string): Promise<bigint> => {
-  const native = (await horizon.loadAccount(id)).balances.find((b) => b.asset_type === "native");
-  return BigInt((native?.balance ?? "0").replace(".", ""));
 };
 /** What a person sees on the terminal: the decode a command printed before it signed. */
 const onScreen = (lane: string, lines: readonly string[]): void => {

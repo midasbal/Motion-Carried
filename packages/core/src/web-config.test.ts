@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAINNET, TESTNET } from "./network.js";
-import { DEFAULT_TESTNET_POOL, webSettings } from "./web-config.js";
+import { DEFAULT_TESTNET_POOL, DEFAULT_TESTNET_SECOND_RPC, webSettings } from "./web-config.js";
 
 test("with no settings the web app reads the test network and the default pool", () => {
   const s = webSettings({});
@@ -51,4 +51,18 @@ test("a setting that is not an address, or that holds a password, is refused", (
   assert.throws(() => webSettings({ VITE_HORIZON_URL: "not a url" }), /not a web address/);
   assert.throws(() => webSettings({ VITE_POOL_URL: "https://user:pw@pool.example" }), /user name/);
   assert.throws(() => webSettings({ VITE_NETWORK: "devnet" }), /Unknown network/);
+});
+
+test("the test network compares its books with a second RPC, the main network and a same-node build have none", () => {
+  assert.equal(webSettings({}).secondRpcUrl, DEFAULT_TESTNET_SECOND_RPC);
+  assert.equal(webSettings({ VITE_NETWORK: "mainnet" }).secondRpcUrl, undefined);
+  assert.equal(
+    webSettings({ VITE_RPC_URL: DEFAULT_TESTNET_SECOND_RPC }).secondRpcUrl,
+    undefined,
+    "the same node twice proves nothing",
+  );
+  assert.equal(
+    webSettings({ VITE_RPC_URL: "https://rpc.example" }).secondRpcUrl,
+    DEFAULT_TESTNET_SECOND_RPC,
+  );
 });

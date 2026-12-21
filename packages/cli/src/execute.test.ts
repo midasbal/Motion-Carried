@@ -15,6 +15,7 @@ import {
   revalidateProposal,
   sentRecordOf,
   signClassic,
+  syncSentNotes,
   TESTNET,
 } from "@motion-carried/core";
 import type { Horizon } from "@stellar/stellar-sdk";
@@ -23,7 +24,7 @@ import { execute } from "./commands/execute.js";
 import { makeContext } from "./context.js";
 import type { Io } from "./io.js";
 import { saveKey } from "./keystore.js";
-import { loadSent, saveSent, syncSent } from "./sent.js";
+import { fileSentNotes, loadSent, saveSent } from "./sent.js";
 
 const NOW = 1_800_000_000;
 
@@ -318,7 +319,11 @@ test("the note is written before the transaction is sent and removed after it se
 test("a note of another proposal, or one that cannot be read, never hides the rest", () => {
   const dir = mkdtempSync(join(tmpdir(), "carried-sent-"));
   try {
-    syncSent(dir, { chunks: [], id: "a".repeat(64), network: "testnet" } as never);
+    syncSentNotes(fileSentNotes(dir), {
+      chunks: [],
+      id: "a".repeat(64),
+      network: "testnet",
+    } as never);
     assert.deepEqual(loadSent(dir, "testnet", "b".repeat(64)), { records: [], unreadable: [] });
   } finally {
     rmSync(dir, { recursive: true, force: true });

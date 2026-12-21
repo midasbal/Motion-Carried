@@ -31,7 +31,7 @@ import {
 import type { Keypair } from "@stellar/stellar-sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { explorerContract, explorerTx, network, parseXlm, server, XLM } from "../lib/network.js";
-import { type RegisteredPasskey, registerPasskey, relyingPartyId } from "../lib/passkeys.js";
+import { type RegisteredPasskey, registerPasskey, relyingPartyId } from "../signers/passkeys.js";
 import { useApprovalHost } from "./approvals.js";
 import { Decode, LabBanner, Log, useLog } from "./shared.js";
 

@@ -27,3 +27,13 @@ export function Section<T>({
 export function Screen({ testid, text }: { testid?: string; text: string }) {
   return <pre data-testid={testid}>{text}</pre>;
 }
+
+/** Lines for a list: the same line twice (two equal payments) must still have two different keys. */
+export function keyed(lines: readonly string[]): { key: string; line: string }[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const n = (seen.get(line) ?? 0) + 1;
+    seen.set(line, n);
+    return { key: `${line}#${n}`, line };
+  });
+}

@@ -4,8 +4,8 @@ import {
   READ_TOKEN_MAX_SECONDS,
   READ_TOKEN_PATTERN,
   type ReadTokenKind,
-  readAccessMessage,
-  readTokenTarget,
+  readAccessBody,
+  readAccessRequest,
   signMessage,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
@@ -50,17 +50,18 @@ async function switchPrivate(
     args.options,
     ctx.io,
   );
-  const at = ctx.now();
-  const proof = signMessage(
-    readAccessMessage(on ? "on" : "off", {
-      network: ctx.network.name,
+  const request = readAccessRequest(on ? "on" : "off", {
+    network: ctx.network.name,
+    treasury,
+    now: ctx.now(),
+  });
+  await ctx
+    .client(false)
+    .setPrivateReads(
       treasury,
-      target: "none",
-      at,
-    }),
-    signer.keypair,
-  );
-  await ctx.client(false).setPrivateReads(treasury, on, { at, proof });
+      on,
+      readAccessBody(request, signMessage(request.message, signer.keypair)),
+    );
   if (on) {
     emit(
       ctx,
@@ -147,23 +148,19 @@ export const readTokenIssue: Command = {
       args.options,
       ctx.io,
     );
-    const at = ctx.now();
-    const lifetimeSeconds = days * DAY;
-    const proof = signMessage(
-      readAccessMessage("issue", {
-        network: ctx.network.name,
-        treasury,
-        target: readTokenTarget(kind, lifetimeSeconds),
-        at,
-      }),
-      signer.keypair,
-    );
-    const { token, info } = await ctx.client(false).issueReadToken(treasury, {
+    const request = readAccessRequest("issue", {
+      network: ctx.network.name,
+      treasury,
+      now: ctx.now(),
       kind,
-      lifetimeSeconds,
-      at,
-      proof,
+      lifetimeSeconds: days * DAY,
     });
+    const { token, info } = await ctx
+      .client(false)
+      .issueReadToken(
+        treasury,
+        readAccessBody(request, signMessage(request.message, signer.keypair)),
+      );
     const until = day(info.expiresAt);
     const base = { id: info.id, kind, issuer: info.issuer, expiresAt: info.expiresAt };
     if (kind === "feed") {
@@ -272,12 +269,19 @@ export const readTokenRevoke: Command = {
       args.options,
       ctx.io,
     );
-    const at = ctx.now();
-    const proof = signMessage(
-      readAccessMessage("revoke", { network: ctx.network.name, treasury, target: id, at }),
-      signer.keypair,
-    );
-    await ctx.client(false).revokeReadToken(treasury, id, { at, proof });
+    const request = readAccessRequest("revoke", {
+      network: ctx.network.name,
+      treasury,
+      now: ctx.now(),
+      tokenId: id,
+    });
+    await ctx
+      .client(false)
+      .revokeReadToken(
+        treasury,
+        id,
+        readAccessBody(request, signMessage(request.message, signer.keypair)),
+      );
     const scope = { pool: poolKey(ctx.poolUrl()), network: ctx.network.name, treasury };
     forgetReadTokens(ctx.stateDir, scope, id);
     emit(ctx, `Revoked read token ${id}.`, { revoked: id });

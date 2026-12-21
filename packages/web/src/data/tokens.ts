@@ -100,7 +100,7 @@ export class TokenStore {
 export function storageOrRefusal(get: () => KeyValueStore): KeyValueStore {
   const refuse = (): never => {
     throw new Error(
-      "This browser does not let the page keep data, so a read token cannot be saved.",
+      "This browser does not let the page keep data, so nothing can be saved here: not a read token, not the note of a sent transaction.",
     );
   };
   try {

@@ -8,6 +8,7 @@ import {
   type ChainReaders,
   classicStartsAtCreation,
   collectProvenance,
+  DEFAULT_TESTNET_SECOND_RPC,
   dustOnlySenders,
   jsonGet,
   jsonRpc,
@@ -36,21 +37,27 @@ import { type BooksEnv, bookStatement, syncUntilCaughtUp } from "./sync.js";
 
 /** A second RPC the books are compared against, where one is known. */
 const SECOND_RPC: Record<string, string> = {
-  testnet: "https://soroban-rpc.testnet.stellar.gateway.fm",
+  testnet: DEFAULT_TESTNET_SECOND_RPC,
 };
 
 /**
  * What the books read through. An RPC named by the caller is its own choice, so it is asked which
  * network it serves first and refused when that is not the one in use: a testnet node answering a
  * mainnet question would put the wrong chain's movements under the right name.
+ *
+ * The books are compared with a second RPC where the network has one, also when the caller names
+ * its own first RPC (the same node twice proves nothing, so it is left out then). `secondRpcUrl`
+ * names another one, or `false` for none (a page whose policy does not reach the default one). A
+ * second RPC that cannot be read is a note in the statement; it never fails the first read.
  */
 export async function openBooksEnv(
   network: NetworkConfig,
   now: () => number,
   rpcUrl?: string,
+  secondRpcUrl?: string | false,
 ): Promise<BooksEnv> {
   const url = rpcUrl ?? network.rpcUrl;
-  const second = rpcUrl ? undefined : SECOND_RPC[network.name];
+  const second = secondRpcUrl === false ? undefined : (secondRpcUrl ?? SECOND_RPC[network.name]);
   const rpc = url ? jsonRpc(url) : undefined;
   if (rpc && rpcUrl) {
     await assertServesNetwork(
@@ -62,7 +69,7 @@ export async function openBooksEnv(
     network,
     horizon: jsonGet(network.horizonUrl),
     ...(rpc ? { rpc } : {}),
-    ...(second && second !== url ? { rpc2: jsonRpc(second) } : {}),
+    ...(rpc && second && second !== url ? { rpc2: jsonRpc(second) } : {}),
     now,
   };
 }

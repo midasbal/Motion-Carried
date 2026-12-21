@@ -231,3 +231,66 @@ export async function reconcileSent(
   }
   return { proposal: p, results };
 }
+
+export interface LoadedSent {
+  readonly records: readonly SentRecord[];
+  /** Notes that look like records of this proposal but could not be read; they are left alone. */
+  readonly unreadable: readonly string[];
+}
+
+/**
+ * Where an executor keeps its notes of sent transactions: a directory of files for the CLI, the
+ * browser's own storage for a page. The note is written before the transaction is sent (see
+ * `syncSentNotes`), so a store must have it on hand, not in a queue, when `save` returns.
+ */
+export interface SentNotes {
+  /** The notes of one proposal on one network. A note that cannot be read never hides the others. */
+  load(network: NetworkName, proposal: string): LoadedSent;
+  /** Replaces the note of the same chunk. */
+  save(record: SentRecord): void;
+  remove(key: Pick<SentRecord, "network" | "proposal" | "chunk">): void;
+}
+
+/**
+ * Make the notes match a proposal as the run now sees it: every chunk in the sent state has its
+ * note (replaced when the transaction was sent again), and every other chunk has none. Called, and
+ * awaited, before each step of a run, so the note exists before the transaction does.
+ */
+export function syncSentNotes(notes: SentNotes, p: Proposal): void {
+  for (const c of p.chunks) {
+    const r = sentRecordOf(p, c.index);
+    if (r) notes.save(r);
+    else notes.remove({ network: p.network, proposal: p.id, chunk: c.index });
+  }
+}
+
+export interface EarlierSent extends SentReconciliation {
+  readonly unreadable: readonly string[];
+  /** Set when a chunk could not be settled: nothing may be sent until it has. */
+  readonly stop?: string;
+}
+
+/**
+ * Settle what this executor sent earlier, from the chain, before anything is sent again: after a
+ * crash or a timeout the transaction may have landed. Notes of chunks that are settled are removed.
+ */
+export async function settleEarlier(
+  notes: SentNotes,
+  p: Proposal,
+  chain: ChainReaders,
+  network: NetworkConfig,
+  now: number,
+  pacing?: LookupPacing,
+): Promise<EarlierSent> {
+  const earlier = notes.load(p.network, p.id);
+  if (earlier.records.length === 0) {
+    return { proposal: p, results: [], unreadable: earlier.unreadable };
+  }
+  const settled = await reconcileSent(p, earlier.records, chain, network, now, pacing);
+  let stop: string | undefined;
+  for (const r of settled.results) {
+    if (r.done) notes.remove({ network: p.network, proposal: p.id, chunk: r.chunk });
+    else stop = `Chunk ${r.chunk + 1}: ${r.outcome}.`;
+  }
+  return { ...settled, unreadable: earlier.unreadable, ...(stop ? { stop } : {}) };
+}
