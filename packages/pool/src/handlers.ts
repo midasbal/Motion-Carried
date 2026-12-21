@@ -9,15 +9,7 @@ import {
 import { type DeliverResult, makeDeliverer } from "./deliver.js";
 import { type IndexResult, makeIndexer } from "./index-books.js";
 import { clientAddress, fail, reply, withCors } from "./respond.js";
-import { cancel, withdraw } from "./routes/actions.js";
-import { approvals } from "./routes/approvals.js";
-import { bookStatus, movements, registerBook, statement } from "./routes/books.js";
-import { create } from "./routes/create.js";
-import { executions } from "./routes/executions.js";
-import { events, feed } from "./routes/feed.js";
-import { issue, listTokens, revoke, setPrivate } from "./routes/private.js";
-import { byTransaction, getOne, health, list } from "./routes/read.js";
-import { listHooks, register, remove } from "./routes/webhooks.js";
+import { routesAt } from "./routes/table.js";
 import { StoreConflict } from "./store.js";
 import { makeSweep, type SweepResult } from "./sweep.js";
 
@@ -45,7 +37,7 @@ export interface Pool {
 }
 
 /**
- * The pool as a function from Request to Response. The routes are in routes/, the chain checks in
+ * The pool as a function from Request to Response. The routes are listed in routes/table.ts, the chain checks in
  * refresh.ts and sweep.ts, the shared state in context.ts, and the wire format is described once,
  * at the top of the core package's pool/wire.ts.
  */
@@ -67,62 +59,13 @@ export function createPool(opts: PoolOptions): Pool {
       write ? ctx.limiters.writes.hit(ip) : ctx.limiters.reads.hit(ip),
       write ? "writes from this address" : "requests from this address",
     );
-    const path = url.pathname.replace(/\/+$/, "");
-    if (req.method === "GET" && path === "/v1/health") return health(ctx, req, ip);
-    if (path === "/v1/proposals") {
-      if (req.method === "POST") return create(ctx, req, ip);
-      if (req.method === "GET") return list(ctx, req, url);
-    }
-    if (path === "/v1/treasuries" && req.method === "POST") return registerBook(ctx, req, ip);
-    const bk = /^\/v1\/treasuries\/([^/]+)\/(books|movements|statement)$/.exec(path);
-    if (bk && req.method === "GET") {
-      const address = bk[1] ?? "";
-      if (bk[2] === "books") return bookStatus(ctx, req, address);
-      if (bk[2] === "movements") return movements(ctx, req, address, url);
-      return statement(ctx, req, ip, address);
-    }
-    const tr =
-      /^\/v1\/treasuries\/([^/]+)\/(feed\.atom|events|webhooks)(?:\/([0-9a-f]{32}))?$/.exec(path);
-    if (tr) {
-      const address = tr[1] ?? "";
-      if (tr[2] === "feed.atom" && !tr[3] && req.method === "GET") return feed(ctx, req, address);
-      if (tr[2] === "events" && !tr[3] && req.method === "GET")
-        return events(ctx, req, address, url);
-      if (tr[2] === "webhooks") {
-        if (!tr[3] && req.method === "POST") return register(ctx, req, address);
-        if (!tr[3] && req.method === "GET") return listHooks(ctx, req, address);
-        if (tr[3] && req.method === "DELETE") return remove(ctx, req, address, tr[3]);
-      }
-    }
-    const rt = /^\/v1\/treasuries\/([^/]+)\/(private|read-tokens)(?:\/([0-9a-f]{16}))?$/.exec(path);
-    if (rt) {
-      const address = rt[1] ?? "";
-      if (rt[2] === "private" && !rt[3]) {
-        if (req.method === "POST") return setPrivate(ctx, req, address, true);
-        if (req.method === "DELETE") return setPrivate(ctx, req, address, false);
-      }
-      if (rt[2] === "read-tokens") {
-        if (!rt[3] && req.method === "POST") return issue(ctx, req, address);
-        if (!rt[3] && req.method === "GET") return listTokens(ctx, req, address);
-        if (rt[3] && req.method === "DELETE") return revoke(ctx, req, address, rt[3]);
-      }
-    }
-    const tx = /^\/v1\/transactions\/([^/]+)$/.exec(path);
-    if (tx && req.method === "GET") return byTransaction(ctx, req, ip, tx[1] ?? "");
-    const m = /^\/v1\/proposals\/([^/]+)(?:\/(approvals|executions|cancel|withdraw))?$/.exec(path);
-    if (m) {
-      const id = m[1] ?? "";
-      if (!PROPOSAL_ID_PATTERN.test(id))
-        return fail("bad_request", "A proposal id is 64 hexadecimal characters.");
-      if (!m[2] && req.method === "GET") return getOne(ctx, req, ip, id);
-      if (req.method === "POST") {
-        if (m[2] === "approvals") return approvals(ctx, req, id);
-        if (m[2] === "executions") return executions(ctx, req, ip, id);
-        if (m[2] === "cancel") return cancel(ctx, req, id);
-        if (m[2] === "withdraw") return withdraw(ctx, req, id);
-      }
-    }
-    return fail("not_found", "There is nothing at this address.");
+    const at = routesAt(url.pathname.replace(/\/+$/, ""));
+    const id = at[0]?.params.id;
+    if (id !== undefined && !PROPOSAL_ID_PATTERN.test(id))
+      return fail("bad_request", "A proposal id is 64 hexadecimal characters.");
+    const found = at.find((x) => x.route.method === req.method);
+    if (!found) return fail("not_found", "There is nothing at this address.");
+    return found.route.run({ ctx, req, url, ip, param: (name) => found.params[name] ?? "" });
   }
 
   async function handle(req: Request, rc: RequestContext = {}): Promise<Response> {

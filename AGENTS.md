@@ -65,6 +65,10 @@ Node 22.13 or newer up to 24 (the demo refuses an older Node in one sentence) an
 - Payout from propose to execute in separate processes, full decode, independent digest check: `cli.05`, `cli.06`; the independent digest check that disagrees with the program stops a signature: `cli.15`.
 - A pool that serves a changed amount, recipient or digest is refused: `pool.11`, `pool.12`, `pool.13`.
 - Books proof, dust bucket, audit pack, one-stroop edit refused: `books.05`, `books.07`, `books.10`, `books.11`.
+- A signer's attestation of an audit pack holds, a stranger's is refused and a changed pack does not fit it: `books.25`; a passkey attests on the verify page: `web-sign.13`.
+- A SEP-7 link carries the transaction with no callback, one signature from it is refused by the network and counts when pasted back: `cli.17`.
+- The pool routes and `openapi.json` agree: `packages/pool/src/openapi.test.ts`. The routes are listed in `packages/pool/src/routes/table.ts`; a new route goes there and in the file.
+- The Rust and TypeScript decodes of what is paid agree: `packages/cli/src/independent.test.ts` (after `npm run digest:build`).
 - Rent: health, extend and the typed plan code on a fresh treasury `health.03` to `health.05`, a classic account has no rent `health.07`, restore of an archived entry `health.08` (SKIP when nothing is archived), mainnet read only `health.10`.
 - Classic 2 of 3 pays with two signatures through a fee-bump: `transfers.17`; modest inner fee, executor pays the bump: `proposals-classic.09`.
 - check fixes on a classic account: `checkfix.06`, `checkfix.07`. Real mainnet, read only: `mainnet.01`, `mainnet.02`.

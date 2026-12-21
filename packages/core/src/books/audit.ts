@@ -1,7 +1,15 @@
+import type { PasskeyOrigins } from "../accounts/approvals.js";
 import { sha256 } from "../accounts/digest.js";
 import { toHex, utf8 } from "../bytes.js";
 import { type ProposalBundle, parseBundle } from "../pool/bundle.js";
+import type { TreasuryState } from "../pool/membership.js";
 import { canonicalJson } from "../proposals/canonical.js";
+import {
+  type Attestation,
+  attestationsProblem,
+  checkAttestations,
+  contentDigest,
+} from "./attestation.js";
 import { verifyCreation } from "./creation.js";
 import {
   type AuthorityEvent,
@@ -60,6 +68,8 @@ export interface AuditBody {
  */
 export interface AuditPack extends AuditBody {
   readonly digest: string;
+  /** Signers who vouched for this content, outside the digest; see attestation.ts. */
+  readonly attestations?: readonly Attestation[];
 }
 
 export const digestOf = (body: AuditBody): string => toHex(sha256(utf8(canonicalJson(body))));
@@ -146,7 +156,7 @@ export function parseAuditPack(text: string): AuditPack {
   if (!isObj(raw) || raw.format !== AUDIT_FORMAT || raw.version !== 1 || !isStr(raw.digest)) {
     throw new Error("This file is not an audit pack this program can read.");
   }
-  const problem = shapeProblem(raw);
+  const problem = shapeProblem(raw) ?? attestationsProblem(raw.attestations);
   if (problem) throw new Error(`This file is not a usable audit pack: ${problem}.`);
   return raw as unknown as AuditPack;
 }
@@ -221,6 +231,10 @@ export interface AuditDeps {
   readonly rpc?: JsonRpc;
   readonly passphrase: string;
   readonly verifiers: SmartVerifiers;
+  /** The sites a passkey attestation may have been made on; the product's own by default. */
+  readonly passkey?: PasskeyOrigins;
+  /** The treasury's signers as they are now, for attestations; without it they cannot be judged. */
+  readonly treasuryState?: () => Promise<TreasuryState | undefined>;
 }
 
 const sumMap = (ms: readonly Movement[]): Map<string, bigint> => {
@@ -243,8 +257,7 @@ interface Fresh {
 }
 
 function checkDigest(pack: AuditPack, add: Add): void {
-  const { digest, ...rest } = pack;
-  const same = digestOf(rest as AuditBody) === digest;
+  const same = contentDigest(pack) === pack.digest;
   add(
     "pack-unchanged",
     same ? "holds" : "failed",
@@ -786,6 +799,7 @@ export async function verifyAuditPack(
       `The chain could not be read: ${e instanceof Error ? e.message : String(e)}.`,
     );
   }
+  await checkAttestations(pack, deps, add);
   const checkedAgainstChain = checks.some(
     (c) => c.status === "holds" && CHAIN_CHECKS.includes(c.id),
   );

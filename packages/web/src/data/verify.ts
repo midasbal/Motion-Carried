@@ -1,4 +1,5 @@
 import {
+  type AuditPack,
   adoptClassicXdr,
   describeClassic,
   IntakeRefused,
@@ -15,6 +16,7 @@ import { openBooksEnv, verifyPack } from "@motion-carried/indexer";
 import { type Horizon, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { loadProposal, type ProposalPage, pageOfProposal } from "./proposal.js";
+import { signingRefusal } from "./signing.js";
 import { failureText, utcMinute } from "./text.js";
 
 /** The largest file the verify page reads: well above any proposal file or audit pack. */
@@ -32,7 +34,7 @@ export type VerifyResult =
     }
   | { readonly kind: "treasury"; readonly address: string; readonly href: string }
   | { readonly kind: "decode"; readonly lines: readonly string[] }
-  | { readonly kind: "audit"; readonly text: string }
+  | { readonly kind: "audit"; readonly text: string; readonly attest?: AuditPack }
   | { readonly kind: "message"; readonly text: string };
 
 const message = (text: string): VerifyResult => ({ kind: "message", text: plain(text) });
@@ -185,9 +187,17 @@ export async function loadVerify(app: AppEnv, r: Recognised): Promise<VerifyResu
         app.network.rpcUrl,
         app.secondRpcUrl ?? false,
       );
+      const checked = await verifyPack(env, r.pack, {
+        passkey: app.passkey,
+        readers: () => app.readers,
+      });
       return {
         kind: "audit",
-        text: renderAuditVerification(r.pack, await verifyPack(env, r.pack)),
+        text: renderAuditVerification(r.pack, checked),
+        // Vouching is offered only for a pack nothing failed on and the chain confirmed something of.
+        ...(checked.ok && checked.checkedAgainstChain && !signingRefusal(app)
+          ? { attest: r.pack }
+          : {}),
       };
     }
   }

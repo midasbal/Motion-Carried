@@ -1,0 +1,2555 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Motion Carried signature pool",
+    "version": "1",
+    "description": "The pool stores and relays proposals and approvals, keeps books and sends notifications. It holds no key, never signs and never pays, and no client trusts its answers: they are verified against their own signatures and the chain (see packages/core/src/pool). Writes from a browser are accepted from the pool's own web app only; programs send no Origin. A read of a private treasury without a valid token answers as for a treasury the pool knows nothing about.",
+    "license": {
+      "name": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://motion-carried-production.up.railway.app",
+      "description": "The hosted pool, test network."
+    },
+    {
+      "url": "http://localhost:8787",
+      "description": "A pool started with npm run pool."
+    }
+  ],
+  "tags": [
+    {
+      "name": "pool"
+    },
+    {
+      "name": "proposals"
+    },
+    {
+      "name": "books"
+    },
+    {
+      "name": "events"
+    },
+    {
+      "name": "webhooks"
+    },
+    {
+      "name": "private reads"
+    }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": ["pool"],
+        "summary": "What the pool is, what it holds and whether an operator should look.",
+        "responses": {
+          "200": {
+            "description": "The pool's state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolHealth"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals": {
+      "get": {
+        "operationId": "listProposals",
+        "tags": ["proposals"],
+        "summary": "A treasury's proposals, newest first, without labels.",
+        "parameters": [
+          {
+            "name": "treasury",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury address."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`open`, or statuses separated by commas."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            },
+            "description": "How many."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The `next` of the page before."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of summaries. Empty for a private treasury without a token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolList"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProposal",
+        "tags": ["proposals"],
+        "summary": "Store a proposal a current signer made.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pool already had this proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "201": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}": {
+      "get": {
+        "operationId": "getProposal",
+        "tags": ["proposals"],
+        "summary": "One proposal with everything needed to verify it.",
+        "description": "The pool is not trusted: a client verifies the id, every digest, every signature and the creator's proof.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "The proposal id: 64 hex characters."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The proposal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}/approvals": {
+      "post": {
+        "operationId": "addApprovals",
+        "tags": ["proposals"],
+        "summary": "Add one signer's approval session.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "The proposal id: 64 hex characters."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The proposal with the approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}/executions": {
+      "post": {
+        "operationId": "reportExecution",
+        "tags": ["proposals"],
+        "summary": "Tell the pool a chunk's transaction, which it reads from the chain itself.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "The proposal id: 64 hex characters."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded, or the transaction failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "202": {
+            "description": "The chain does not show the transaction yet; ask again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}/cancel": {
+      "post": {
+        "operationId": "cancelProposal",
+        "tags": ["proposals"],
+        "summary": "Cancel a proposal, with the proof of its creator or a current signer.",
+        "description": "Removes it from this pool. It does not unsign an approval somebody already holds.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "The proposal id: 64 hex characters."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}/withdraw": {
+      "post": {
+        "operationId": "withdrawApproval",
+        "tags": ["proposals"],
+        "summary": "Remove the caller's own approval from the pool's record.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "The proposal id: 64 hex characters."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The proposal without the approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolProposal"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/transactions/{hash}": {
+      "get": {
+        "operationId": "findByTransaction",
+        "tags": ["proposals"],
+        "summary": "Proposals with a chunk behind this transaction.",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "A transaction hash."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Summaries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries": {
+      "post": {
+        "operationId": "keepBooks",
+        "tags": ["books"],
+        "summary": "Ask the pool to keep the books of a treasury.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Kept, whether the book is new or already kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookKept"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/books": {
+      "get": {
+        "operationId": "getBookStatus",
+        "tags": ["books"],
+        "summary": "Where the pool's books of a treasury stand.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookStatus"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/movements": {
+      "get": {
+        "operationId": "listMovements",
+        "tags": ["books"],
+        "summary": "The movements the pool has read, a page at a time.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "asset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "One asset only."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The `next` of the page before."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "How many."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MovementPage"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/statement": {
+      "get": {
+        "operationId": "getStatement",
+        "tags": ["books"],
+        "summary": "The statement, proved against the chain when asked.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The statement. A client checks its arithmetic and reads the balances itself.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Statement"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              },
+              "Age": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds since it was built, when an earlier one is served."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/feed.atom": {
+      "get": {
+        "operationId": "getFeed",
+        "tags": ["events"],
+        "summary": "The treasury's recent events as an Atom feed, numbers only.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A feed token, for a private treasury."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An ETag the pool gave before; the answer is 304 when nothing changed."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Atom 1.0.",
+            "content": {
+              "application/atom+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Changes when the answer does."
+              }
+            }
+          },
+          "304": {
+            "description": "Nothing changed since the ETag sent in If-None-Match."
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/events": {
+      "get": {
+        "operationId": "listEvents",
+        "tags": ["events"],
+        "summary": "Events: the newest first, or with `after` the ones since, oldest first.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "A `seq` already seen."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "description": "How many."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Events. Empty for a private treasury without a token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolEvents"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/webhooks": {
+      "get": {
+        "operationId": "listWebhooks",
+        "tags": ["webhooks"],
+        "summary": "The treasury's webhooks, never a URL or a secret.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The hooks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "post": {
+        "operationId": "registerWebhook",
+        "tags": ["webhooks"],
+        "summary": "Register a webhook, with a current signer's proof.",
+        "description": "A `json` delivery carries x-mc-event-id, x-mc-timestamp and x-mc-signature: `v1=` and the hex HMAC-SHA256, with the secret, of `<timestamp>.<body>`. `slack` and `discord` deliveries are not signed.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered. The signing secret of a json hook is shown here once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookRegistered"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/webhooks/{hookId}": {
+      "delete": {
+        "operationId": "removeWebhook",
+        "tags": ["webhooks"],
+        "summary": "Remove a webhook by its id, with a current signer's proof.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "hookId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "description": "The hook's id."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookRemoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["removed"]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/private": {
+      "post": {
+        "operationId": "turnPrivateReadsOn",
+        "tags": ["private reads"],
+        "summary": "A current signer turns private reads on.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadAccessChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "On.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "private": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["private"]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "turnPrivateReadsOff",
+        "tags": ["private reads"],
+        "summary": "A current signer turns private reads off; every read token is revoked.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadAccessChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "private": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["private"]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/read-tokens": {
+      "get": {
+        "operationId": "listReadTokens",
+        "tags": ["private reads"],
+        "summary": "The treasury's read tokens, never a secret.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "security": [
+          {
+            "readToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tokens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadTokenList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "post": {
+        "operationId": "issueReadToken",
+        "tags": ["private reads"],
+        "summary": "A current signer issues a read token.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadTokenIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The token, shown once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadTokenIssued"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/treasuries/{address}/read-tokens/{tokenId}": {
+      "delete": {
+        "operationId": "revokeReadToken",
+        "tags": ["private reads"],
+        "summary": "A current signer revokes one read token.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The treasury: a contract address (C...) or a classic account (G...)."
+          },
+          {
+            "name": "tokenId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            },
+            "description": "The token's public id."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadAccessChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "revoked": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["revoked"]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "409": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "503": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "bad_request",
+                  "proof_required",
+                  "proof_invalid",
+                  "not_a_signer",
+                  "not_found",
+                  "wrong_state",
+                  "too_large",
+                  "invalid_proposal",
+                  "invalid_approval",
+                  "invalid_execution",
+                  "invalid_webhook",
+                  "rate_limited",
+                  "chain_unavailable",
+                  "internal"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "A sentence for a person."
+              },
+              "details": {
+                "type": "object",
+                "description": "Numbers that go with some refusals."
+              }
+            },
+            "required": ["code", "message"]
+          }
+        },
+        "required": ["error"]
+      },
+      "PoolHealth": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "network": {
+            "type": "string",
+            "description": "testnet or mainnet; a pool serves one."
+          },
+          "store": {
+            "type": "string"
+          },
+          "build": {
+            "type": "string",
+            "description": "The commit the pool was built from, when the host says."
+          },
+          "ledger": {
+            "type": "integer"
+          },
+          "proposals": {
+            "type": "integer"
+          },
+          "open": {
+            "type": "integer"
+          },
+          "proposalCeiling": {
+            "type": "integer"
+          },
+          "books": {
+            "type": "object",
+            "properties": {
+              "live": {
+                "type": "integer"
+              },
+              "ceiling": {
+                "type": "integer"
+              }
+            },
+            "required": ["live", "ceiling"]
+          },
+          "retention": {
+            "type": "object",
+            "properties": {
+              "proposalSeconds": {
+                "type": "integer"
+              },
+              "idleBookSeconds": {
+                "type": "integer"
+              }
+            },
+            "required": ["proposalSeconds", "idleBookSeconds"]
+          },
+          "databaseBytes": {
+            "type": "integer"
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "serverTime": {
+            "type": "integer"
+          },
+          "client": {
+            "type": "string",
+            "description": "The address the limits count the caller as."
+          },
+          "forwarded": {
+            "type": "object",
+            "description": "Only with POOL_DEBUG_HEADERS=1."
+          }
+        },
+        "required": [
+          "ok",
+          "network",
+          "store",
+          "proposals",
+          "open",
+          "proposalCeiling",
+          "retention",
+          "alerts",
+          "serverTime"
+        ]
+      },
+      "ProposalDraft": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["smart", "classic"]
+          },
+          "network": {
+            "type": "string",
+            "description": "testnet or mainnet; a pool serves one."
+          },
+          "treasury": {
+            "type": "string"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "expiry": {
+            "type": "object",
+            "description": "A ledger for a smart proposal, a time for a classic one."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "chunks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A signable object: an authorization entry (smart) or a transaction (classic)."
+            },
+            "description": "1 to 50."
+          },
+          "headroom": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Spending limit room read when drafted."
+            }
+          }
+        },
+        "required": [
+          "version",
+          "id",
+          "kind",
+          "network",
+          "treasury",
+          "creator",
+          "createdAt",
+          "expiry",
+          "chunks"
+        ]
+      },
+      "ProposerProof": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["ed25519", "approval"]
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "signer": {
+            "type": "string"
+          }
+        },
+        "required": ["kind"]
+      },
+      "CreateRequest": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/ProposalDraft"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ProposerProof"
+          },
+          "session": {
+            "type": "object",
+            "description": "An approval session, required with an approval proof."
+          }
+        },
+        "required": ["draft", "proof"]
+      },
+      "ApprovalsRequest": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "object",
+            "description": "One signer's signatures over the chunks of the proposal."
+          }
+        },
+        "required": ["session"]
+      },
+      "ExecutionRequest": {
+        "type": "object",
+        "properties": {
+          "chunk": {
+            "type": "integer"
+          },
+          "txHash": {
+            "type": "string"
+          }
+        },
+        "required": ["chunk", "txHash"]
+      },
+      "ActionProof": {
+        "description": "A message signature by a G key, or a passkey assertion, over the message that names the action.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "publicKey": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              }
+            },
+            "required": ["publicKey", "signature"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["webauthn"]
+              },
+              "verifier": {
+                "type": "string"
+              },
+              "keyData": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "verifier", "keyData", "signature"]
+          }
+        ]
+      },
+      "CancelRequest": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "Unix seconds; part of what is signed."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["at", "proof"]
+      },
+      "WithdrawRequest": {
+        "type": "object",
+        "properties": {
+          "signer": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          }
+        },
+        "required": ["signer", "at", "proof"]
+      },
+      "PoolProposal": {
+        "type": "object",
+        "properties": {
+          "proposal": {
+            "type": "object",
+            "description": "The proposal: the draft fields, its approvals, status and history."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ProposerProof"
+          },
+          "version": {
+            "type": "integer",
+            "description": "Rises on every change; the ETag."
+          },
+          "number": {
+            "type": "integer",
+            "description": "The pool's running number for this treasury. Not signed."
+          },
+          "serverTime": {
+            "type": "integer"
+          },
+          "ledger": {
+            "type": "integer"
+          }
+        },
+        "required": ["proposal", "proof", "version", "serverTime"]
+      },
+      "PoolListItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["smart", "classic"]
+          },
+          "status": {
+            "type": "string",
+            "description": "collecting, ready, executing, partially-executed or an ended status."
+          },
+          "treasury": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string",
+            "description": "testnet or mainnet; a pool serves one."
+          },
+          "creator": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "expiry": {
+            "type": "object",
+            "description": "As in the draft."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "payout, governance or maintenance."
+          },
+          "chunks": {
+            "type": "integer"
+          },
+          "executed": {
+            "type": "integer"
+          },
+          "approvers": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "treasury",
+          "network",
+          "creator",
+          "createdAt",
+          "expiry",
+          "purpose",
+          "chunks",
+          "executed",
+          "approvers",
+          "version"
+        ]
+      },
+      "PoolList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PoolListItem"
+            }
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": ["items"]
+      },
+      "ExecutionResult": {
+        "type": "object",
+        "properties": {
+          "settled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["executed", "failed", "pending"]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/PoolProposal"
+          }
+        },
+        "required": ["settled", "state", "view"]
+      },
+      "PoolEvent": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "proposal.created",
+              "approval.added",
+              "approval.withdrawn",
+              "proposal.ready",
+              "chunk.executed",
+              "proposal.executed",
+              "chunk.consumed",
+              "proposal.stopped",
+              "proposal.expired",
+              "proposal.invalidated",
+              "proposal.cancelled",
+              "webhook.changed",
+              "access.changed"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "description": "testnet or mainnet; a pool serves one."
+          },
+          "treasury": {
+            "type": "string"
+          },
+          "proposal": {
+            "type": "string",
+            "description": "Empty for an event about the treasury itself."
+          },
+          "short": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "ledger": {
+            "type": "integer"
+          },
+          "tx": {
+            "type": "string"
+          },
+          "approvals": {
+            "type": "object",
+            "description": "have and need."
+          },
+          "chunks": {
+            "type": "object",
+            "description": "done and total."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "webhook": {
+            "type": "object",
+            "description": "On webhook.changed."
+          },
+          "access": {
+            "type": "object",
+            "description": "On access.changed."
+          }
+        },
+        "required": ["seq", "id", "type", "network", "treasury", "proposal", "short", "at"]
+      },
+      "PoolEvents": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PoolEvent"
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "BookRegisterRequest": {
+        "type": "object",
+        "properties": {
+          "treasury": {
+            "type": "string"
+          },
+          "fromLedger": {
+            "type": "integer"
+          },
+          "creationTx": {
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          },
+          "at": {
+            "type": "integer"
+          }
+        },
+        "required": ["treasury"]
+      },
+      "BookKept": {
+        "type": "object",
+        "properties": {
+          "treasury": {
+            "type": "string"
+          },
+          "kept": {
+            "type": "boolean"
+          }
+        },
+        "required": ["treasury", "kept"]
+      },
+      "BookStatus": {
+        "type": "object",
+        "properties": {
+          "network": {
+            "type": "string",
+            "description": "testnet or mainnet; a pool serves one."
+          },
+          "treasury": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["smart", "classic"]
+          },
+          "fromLedger": {
+            "type": "integer"
+          },
+          "atCreation": {
+            "type": "boolean"
+          },
+          "creationTx": {
+            "type": "string"
+          },
+          "registeredAt": {
+            "type": "integer"
+          },
+          "throughLedger": {
+            "type": "integer"
+          },
+          "movements": {
+            "type": "integer"
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "integer"
+                },
+                "to": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["from", "to", "reason"]
+            }
+          },
+          "unknownEffects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "startsAtCreation": {
+            "type": "boolean"
+          },
+          "lastSyncAt": {
+            "type": "integer"
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "crossChecks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A comparison with a second source."
+            }
+          },
+          "authority": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Signer and threshold changes of a classic account."
+            }
+          },
+          "version": {
+            "type": "integer"
+          },
+          "serverTime": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network",
+          "treasury",
+          "kind",
+          "fromLedger",
+          "atCreation",
+          "registeredAt",
+          "throughLedger",
+          "movements",
+          "gaps",
+          "unknownEffects",
+          "lastSyncAt",
+          "crossChecks",
+          "authority",
+          "version",
+          "serverTime"
+        ]
+      },
+      "MovementPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A movement, amounts as decimal strings of base units."
+            }
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": ["items"]
+      },
+      "Statement": {
+        "type": "object",
+        "description": "Opening, movements, closing and the balance proof of each asset."
+      },
+      "ReadAccessChange": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          }
+        },
+        "required": ["at", "proof"]
+      },
+      "ReadTokenIssueRequest": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["bearer", "feed"]
+          },
+          "lifetimeSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": ["at", "proof", "kind", "lifetimeSeconds"]
+      },
+      "ReadTokenInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["bearer", "feed"]
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "revokedAt": {
+            "type": "integer"
+          }
+        },
+        "required": ["id", "kind", "issuer", "issuedAt", "expiresAt"]
+      },
+      "ReadTokenIssued": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "info": {
+            "$ref": "#/components/schemas/ReadTokenInfo"
+          }
+        },
+        "required": ["token", "info"]
+      },
+      "ReadTokenList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadTokenInfo"
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "WebhookRegisterRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": ["discord", "slack", "json"]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "proposal.created",
+                "approval.added",
+                "approval.withdrawn",
+                "proposal.ready",
+                "chunk.executed",
+                "proposal.executed",
+                "chunk.consumed",
+                "proposal.stopped",
+                "proposal.expired",
+                "proposal.invalidated",
+                "proposal.cancelled",
+                "webhook.changed",
+                "access.changed"
+              ]
+            }
+          },
+          "includeLabels": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          }
+        },
+        "required": ["url", "format", "at", "proof"]
+      },
+      "WebhookRemoveRequest": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/ActionProof"
+          }
+        },
+        "required": ["at", "proof"]
+      },
+      "WebhookInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "includeLabels": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "disabled"]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "rotatedAt": {
+            "type": "integer"
+          },
+          "last": {
+            "type": "object",
+            "description": "The last delivery: at, ok, result."
+          }
+        },
+        "required": [
+          "id",
+          "fingerprint",
+          "format",
+          "events",
+          "includeLabels",
+          "status",
+          "createdAt"
+        ]
+      },
+      "WebhookRegistered": {
+        "type": "object",
+        "properties": {
+          "webhook": {
+            "$ref": "#/components/schemas/WebhookInfo"
+          },
+          "secret": {
+            "type": "string",
+            "description": "json format only, shown once."
+          }
+        },
+        "required": ["webhook"]
+      },
+      "WebhookList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookInfo"
+            }
+          }
+        },
+        "required": ["items"]
+      }
+    },
+    "responses": {
+      "Refused": {
+        "description": "A refusal, in the one error format of the API.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "readToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A read token of a private treasury; several may be sent, separated by commas."
+      }
+    }
+  }
+}

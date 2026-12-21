@@ -39,6 +39,7 @@ export * from "./classic/operations.js";
 export * from "./classic/proposal.js";
 export * from "./classic/reserve.js";
 export * from "./classic/result.js";
+export * from "./classic/sep7.js";
 export * from "./classic/slots.js";
 export * from "./classic/spendable.js";
 export * from "./classic/threshold.js";

@@ -162,8 +162,8 @@ await setup("a smart treasury whose three signers are the keystore keys", async 
   return `${smart} payout rule ${payoutRule}, funded ${explorer(fund)}`;
 });
 
-let classic = "";
-await setup("a classic 2 of 3 treasury with the same three signers", async () => {
+/** A funded account turned into a 2 of 3 treasury of the three keys. */
+async function classicTreasury(): Promise<{ address: string; hash: string }> {
   const t = await funded("small");
   const horizon = createHorizon(network);
   const info = await loadClassicAccount(horizon, t.publicKey());
@@ -180,8 +180,14 @@ await setup("a classic 2 of 3 treasury with the same three signers", async () =>
   );
   const tx = b.setTimeout(120).build();
   tx.sign(t);
-  classic = t.publicKey();
-  return `${classic} ${explorer((await submitClassic(horizon, tx)).hash)}`;
+  return { address: t.publicKey(), hash: (await submitClassic(horizon, tx)).hash };
+}
+
+let classic = "";
+await setup("a classic 2 of 3 treasury with the same three signers", async () => {
+  const made = await classicTreasury();
+  classic = made.address;
+  return `${classic} ${explorer(made.hash)}`;
 });
 
 // ------------------------------------------------------------------ smart payout
@@ -625,6 +631,72 @@ await step(
     if (group.code !== 2 || !/key new/.test(group.stderr) || !/key remove/.test(group.stderr))
       throw new Error(`a group name alone did not list its commands (exit ${group.code})`);
     return "treasury list --offline: exit 0; propose --offline: exit 2 with one sentence; `carried key`: the five key commands";
+  },
+);
+
+await step(
+  "`carried sep7` prints a link for a wallet that carries the proposed transaction and no callback; one signature sent from it is refused by the network, and pasted back it counts",
+  async () => {
+    const ann = as("ann");
+    const ben = (signers.ben as Keypair).publicKey();
+    // A treasury of its own: earlier claims left proposals open on the other one.
+    const treasury = (await classicTreasury()).address;
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        treasury,
+        "--payee",
+        `${payeeA.publicKey()}:1`,
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const id = made.id as string;
+    const link = await carriedOk(["sep7", id, "--signer", ben, ...where]);
+    const uri = link.links[0].uri as string;
+    const query = new URLSearchParams(uri.slice(uri.indexOf("?") + 1));
+    const names = [...query.keys()].join(",");
+    if (!uri.startsWith("web+stellar:tx?") || names !== "xdr,network_passphrase,msg,pubkey")
+      throw new Error(`the link is not as expected: ${names}`);
+    // What a wallet does with a link that has no callback: sign what it was given and send it.
+    const signed = TransactionBuilder.fromXDR(
+      query.get("xdr") as string,
+      query.get("network_passphrase") as string,
+    );
+    signed.sign(signers.ben as Keypair);
+    const state = async () => {
+      const a = await createHorizon(network).loadAccount(treasury);
+      const xlm = a.balances.find((b) => b.asset_type === "native")?.balance;
+      return `${a.sequenceNumber()} ${xlm}`;
+    };
+    const untouched = await state();
+    const answer = await createHorizon(network)
+      .submitTransaction(signed)
+      .then(
+        () => "accepted",
+        (e: unknown) =>
+          JSON.stringify(
+            (e as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response?.data
+              ?.extras?.result_codes ?? String(e),
+          ),
+      );
+    // One key meets the low threshold the transaction needs, not the payment's: either way it is
+    // refused before a ledger, so no fee is taken and the sequence number stays.
+    if (!/bad_auth/.test(answer)) throw new Error(`one signature was not refused: ${answer}`);
+    if ((await state()) !== untouched)
+      throw new Error("the refused submission changed the account");
+    const before = (await carriedOk(["inspect", id, ...where])).approvers as number;
+    const file = scratch.path("wallet.signed.xdr");
+    writeFileSync(file, signed.toXDR());
+    await carriedOk(["approve", id, "--signed-xdr", file, ...where, "--yes"]);
+    const after = (await carriedOk(["inspect", id, ...where])).approvers as number;
+    if (after !== before + 1)
+      throw new Error(`the proposal holds ${after} approvals after the paste, ${before} before`);
+    return `link of ${uri.length} characters for ${ben}; sent with one signature: ${answer}, balance and sequence unchanged; pasted back: ${after} approvals`;
   },
 );
 

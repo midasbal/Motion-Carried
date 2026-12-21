@@ -5,11 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  assembleProposal,
   authDigest,
+  buildClassicProposal,
+  decodedPayments,
   type Proposal,
+  paymentsText,
+  type SmartProposal,
   signaturePayload,
   summarizeContexts,
   TESTNET,
+  TESTNET_CONTRACTS,
   toHex,
 } from "@motion-carried/core";
 import {
@@ -31,6 +37,8 @@ import {
   digestRequest,
   entryRequest,
   independentCheck,
+  paidClassicRequest,
+  paidEntryRequest,
   refuseOnIndependent,
   repositoryRoot,
 } from "./independent.js";
@@ -217,6 +225,177 @@ test("Rust recomputes every recorded testnet proposal exactly as it was recorded
   }
 });
 
+const G = (): string => StrKey.encodeEd25519PublicKey(randomBytes(32));
+const C = (): string => StrKey.encodeContract(randomBytes(32));
+const M = (): string => StrKey.encodeMed25519PublicKey(randomBytes(40));
+const payee = (): string => {
+  const kind = Math.floor(Math.random() * 3);
+  return kind === 0 ? G() : kind === 1 ? C() : M();
+};
+const units = (): bigint =>
+  BigInt(`0x${randomBytes(1 + Math.floor(Math.random() * 12)).toString("hex")}`) + 1n;
+
+interface Call {
+  readonly contract: string;
+  readonly function: string;
+  readonly args: readonly xdr.ScVal[];
+}
+
+/** A smart proposal assembled as drafting does, from an unsigned entry for a call and what is under it. */
+function drafted(account: string, call: Call, subs: readonly Call[] = []): SmartProposal {
+  const node = (c: Call, children: xdr.SorobanAuthorizedInvocation[] = []) =>
+    new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(c.contract).toScAddress(),
+          functionName: c.function,
+          args: [...c.args],
+        }),
+      ),
+      subInvocations: children,
+    });
+  const e = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(account).toScAddress(),
+        nonce: xdr.Int64.fromString("7"),
+        signatureExpirationLedger: 5_000_000,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: node(
+      call,
+      subs.map((s) => node(s)),
+    ),
+  });
+  return assembleProposal({
+    network: TESTNET,
+    account,
+    wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+    call,
+    entry: e,
+    ruleIds: Array<number>(1 + subs.length).fill(1),
+  });
+}
+
+const transferCall = (token: string, from: string, to: string, amount: bigint): Call => ({
+  contract: token,
+  function: "transfer",
+  args: [sc.addr(from), sc.addr(to), sc.i128(amount)],
+});
+
+const paymentStruct = (to: string, amount: bigint): xdr.ScVal =>
+  xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("amount"), val: sc.i128(amount) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("to"), val: sc.addr(to) }),
+  ]);
+
+/** A batch call for `declared`, authorizing `authorized` under it. */
+function batch(
+  declared: readonly (readonly [string, bigint])[],
+  authorized: readonly (readonly [string, bigint])[] = declared,
+): SmartProposal {
+  const account = C();
+  const token = C();
+  return drafted(
+    account,
+    {
+      contract: C(),
+      function: "batch_transfer",
+      args: [
+        sc.addr(token),
+        sc.addr(account),
+        xdr.ScVal.scvVec(declared.map(([to, n]) => paymentStruct(to, n))),
+      ],
+    },
+    authorized.map(([to, n]) => transferCall(token, account, to, n)),
+  );
+}
+
+test("Rust and TypeScript read the same payments from generated transfers and batch payouts, also when the batch list and what it authorizes differ", {
+  skip,
+}, async () => {
+  assert.ok(bin);
+  const list = (n: number): [string, bigint][] =>
+    Array.from({ length: n }, () => [payee(), units()]);
+  const single = Array.from({ length: 30 }, () => {
+    const account = C();
+    return drafted(account, transferCall(C(), account, payee(), units()));
+  });
+  const batches = Array.from({ length: 20 }, (_, i) => batch(list(1 + (i % 6))));
+  const first: [string, bigint] = [payee(), units()];
+  const second: [string, bigint] = [payee(), units()];
+  const declared = [first, second];
+  const off = [
+    batch(declared, [first, [second[0], second[1] + 1n]]),
+    batch(declared, [first]),
+    batch(declared, [...declared, [payee(), 5n]]),
+  ];
+  const cases = [...single, ...batches, ...off];
+  const answers = await askChecker(
+    bin,
+    cases.map((p) => paidEntryRequest(p.accountEntry)),
+  );
+  cases.forEach((p, i) => {
+    assert.equal(answers[i], paymentsText(decodedPayments(p)), `case ${i}`);
+    assert.notEqual(answers[i], "-", `case ${i}`);
+  });
+});
+
+test("Rust and TypeScript read the same payments from generated classic transactions", {
+  skip,
+}, async () => {
+  assert.ok(bin);
+  const issued = new Asset("USD", G());
+  const long = new Asset("LONGCODE12", G());
+  const cases = Array.from({ length: 30 }, (_, i) => {
+    const operations = Array.from({ length: 1 + (i % 4) }, (_, k) =>
+      (i + k) % 5 === 0
+        ? Operation.createAccount({ destination: G(), startingBalance: `${2 + k}.25` })
+        : Operation.payment({
+            destination: k % 2 === 0 ? G() : M(),
+            asset: [Asset.native(), issued, long][(i + k) % 3] as Asset,
+            amount: `${1 + i}.${k}000001`,
+          }),
+    );
+    return buildClassicProposal({
+      account: G(),
+      accountSequence: "100",
+      operations,
+      networkPassphrase: pass,
+      maxTime: Math.floor(Date.now() / 1000) + 3600,
+    });
+  });
+  const answers = await askChecker(
+    bin,
+    cases.map((p) => paidClassicRequest(p.txXdr)),
+  );
+  cases.forEach((p, i) => {
+    assert.equal(answers[i], paymentsText(decodedPayments(p)), `case ${i}`);
+  });
+});
+
+test("a decode that reads another payee or amount than the checker stops a signature", async () => {
+  const stamp = currentSourceStamp() as string;
+  const account = C();
+  const smart = drafted(account, transferCall(C(), account, G(), 25_0000000n));
+  const proposal = { chunks: [{ signable: smart }] } as unknown as Proposal;
+  const hashes = [smart.payload, smart.digest, smart.account, smart.expiryLedger, 1].join(" ");
+  const paid = paymentsText(decodedPayments(smart));
+  const same = fakeChecker(stamp, [hashes, paid]);
+  const other = fakeChecker(stamp, [hashes, paid.replace(/250000000$/, "2500000000")]);
+  try {
+    assert.equal((await independentCheck(proposal, same.bin)).failed, 0);
+    const report = await independentCheck(proposal, other.bin);
+    assert.equal(report.failed, 1);
+    assert.match(report.checks.find((c) => !c.ok)?.detail ?? "", /payment 1: .*2500000000/);
+    assert.throws(() => refuseOnIndependent(report, false), /Nothing was signed/);
+  } finally {
+    same.done();
+    other.done();
+  }
+});
+
 test("the checker refuses what it cannot read and does not stop", { skip }, async () => {
   assert.ok(bin);
   const answers = await askChecker(bin, [
@@ -263,26 +442,36 @@ function fakeChecker(stamp: string, answers: string[]): { bin: string; done: () 
   return { bin, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-const classicProposal = (hash: string): Proposal =>
-  ({
-    chunks: [{ signable: { txXdr: "AAAA", txHash: hash, networkPassphrase: pass } }],
-  }) as unknown as Proposal;
+/** A classic proposal that pays nothing, and its transaction hash. */
+const classicProposal = (): { proposal: Proposal; hash: string } => {
+  const built = buildClassicProposal({
+    account: Keypair.random().publicKey(),
+    accountSequence: "100",
+    operations: [Operation.bumpSequence({ bumpTo: "200" })],
+    networkPassphrase: pass,
+    maxTime: Math.floor(Date.now() / 1000) + 3600,
+  });
+  return {
+    proposal: { chunks: [{ signable: built }] } as unknown as Proposal,
+    hash: built.txHash,
+  };
+};
 
 test("a checker built from other source than the repository's is refused as stale, not trusted", async () => {
   const stamp = currentSourceStamp();
   assert.match(stamp ?? "", /^[0-9a-f]{64}$/);
-  const hash = "ab".repeat(32);
-  const old = fakeChecker("0".repeat(64), [hash]);
-  const none = fakeChecker("not a stamp", [hash]);
-  const good = fakeChecker(stamp as string, [hash]);
+  const { proposal, hash } = classicProposal();
+  const old = fakeChecker("0".repeat(64), [hash, "-"]);
+  const none = fakeChecker("not a stamp", [hash, "-"]);
+  const good = fakeChecker(stamp as string, [hash, "-"]);
   try {
-    const stale = await independentCheck(classicProposal(hash), old.bin);
+    const stale = await independentCheck(proposal, old.bin);
     assert.equal(stale.available, false);
     assert.match(stale.reason ?? "", /other source/);
-    const unstamped = await independentCheck(classicProposal(hash), none.bin);
+    const unstamped = await independentCheck(proposal, none.bin);
     assert.equal(unstamped.available, false);
     assert.match(unstamped.reason ?? "", /older source/);
-    const ok = await independentCheck(classicProposal(hash), good.bin);
+    const ok = await independentCheck(proposal, good.bin);
     assert.equal(ok.available, true);
     assert.equal(ok.failed, 0);
   } finally {
@@ -294,10 +483,10 @@ test("a checker built from other source than the repository's is refused as stal
 
 test("a failed independent check never reaches a signature, and a required one that did not run does not either", async () => {
   const stamp = currentSourceStamp() as string;
-  const hash = "ab".repeat(32);
-  const liar = fakeChecker(stamp, ["cd".repeat(32)]);
+  const { proposal } = classicProposal();
+  const liar = fakeChecker(stamp, ["cd".repeat(32), "-"]);
   try {
-    const report = await independentCheck(classicProposal(hash), liar.bin);
+    const report = await independentCheck(proposal, liar.bin);
     assert.equal(report.available, true);
     assert.equal(report.failed, 1);
     assert.throws(() => refuseOnIndependent(report, false), /disagrees.*Nothing was signed/);
@@ -305,7 +494,7 @@ test("a failed independent check never reaches a signature, and a required one t
   } finally {
     liar.done();
   }
-  const absent = await independentCheck(classicProposal(hash), undefined);
+  const absent = await independentCheck(proposal, undefined);
   assert.equal(absent.available, false);
   refuseOnIndependent(absent, false);
   assert.throws(() => refuseOnIndependent(absent, true), /--require-independent/);

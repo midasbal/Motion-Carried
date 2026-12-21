@@ -1,3 +1,4 @@
+export * from "./attestation.js";
 export * from "./audit.js";
 export * from "./creation.js";
 export * from "./csv.js";

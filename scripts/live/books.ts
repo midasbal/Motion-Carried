@@ -4,6 +4,7 @@ import {
   CSV_COLUMNS,
   checkSimulatedBalances,
   createHorizon,
+  digestOf,
   ed25519Signer,
   loadClassicAccount,
   PoolClient,
@@ -801,6 +802,46 @@ await step(
       if (inReport !== inStatement) throw new Error(`${a.asset}: ${inReport} and ${inStatement}`);
     }
     return `${paid.length} lines of payments across ${(report.assets as St[]).length} assets, equal to the statement's outgoing movements`;
+  },
+);
+
+await step(
+  "a current signer attests the audit pack and carried audit verify says who vouched for it; a key that is not a signer cannot, and the attestation does not fit a changed pack",
+  async () => {
+    const attested = scratch.path("smart-audit-attested.json");
+    const a = as("ann");
+    await carriedOk(["audit", "attest", smartPack, ...a.args, "--out", attested, "--yes"], {
+      stdin: a.stdin,
+    });
+    const good = await carriedOk(["audit", "verify", attested]);
+    const vouched = (good.checks as St[]).filter((c) => c.id === "attestation");
+    const ann = (signers.ann as Keypair).publicKey();
+    if (vouched.length !== 1 || vouched[0].status !== "holds" || !vouched[0].text.includes(ann))
+      throw new Error(JSON.stringify(vouched));
+    await carriedOk(["key", "new", "stranger", "--keys-dir", keys, "--passphrase-stdin"], {
+      stdin: [PASS],
+    });
+    const x = as("stranger");
+    const refused = await carried(
+      ["audit", "attest", smartPack, ...x.args, "--out", scratch.path("no.json"), "--yes"],
+      { stdin: x.stdin },
+    );
+    if (refused.code !== 2 || !/is not a current signer/.test(refused.stderr))
+      throw new Error(`a stranger was not refused (exit ${refused.code})`);
+    // Changed content with a digest that matches it again: only the signature can tell.
+    const pack = JSON.parse(readFileSync(attested, "utf8"));
+    const { digest: _old, attestations, ...body } = pack;
+    body.createdAt += 1;
+    const redated = scratch.path("smart-audit-redated.json");
+    writeFileSync(redated, JSON.stringify({ ...body, digest: digestOf(body), attestations }));
+    const r = await carried(["audit", "verify", redated, "--json"]);
+    const failed = (r.json.checks as St[])
+      .filter((c) => c.status === "failed")
+      .map((c) => c.id)
+      .join(",");
+    if (r.code !== 1 || failed !== "attestation")
+      throw new Error(`exit ${r.code}, failed: ${failed}`);
+    return `holds for ${ann}; a stranger's key is refused; a re-digested edit: exit 1, failed check: attestation`;
   },
 );
 

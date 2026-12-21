@@ -8,6 +8,7 @@ export * from "./inflight.js";
 export * from "./lifecycle.js";
 export * from "./model.js";
 export * from "./paste.js";
+export * from "./payments.js";
 export * from "./purpose.js";
 export * from "./revalidate.js";
 export * from "./run.js";

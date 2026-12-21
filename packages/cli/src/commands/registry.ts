@@ -3,6 +3,7 @@ import { approve, sign } from "./approve.js";
 import { attention } from "./attention.js";
 import { authority } from "./authority.js";
 import {
+  auditAttest,
   auditPack,
   auditVerify,
   books,
@@ -44,6 +45,7 @@ import {
 } from "./read-access.js";
 import { restore } from "./restore.js";
 import { run } from "./run.js";
+import { sep7 } from "./sep7.js";
 import { slots } from "./slots.js";
 import { inspect, verify } from "./verify.js";
 import { watch } from "./watch.js";
@@ -51,6 +53,7 @@ import { webhookAdd, webhookList, webhookRemove } from "./webhook.js";
 
 export const COMMANDS: readonly Command[] = [
   verify,
+  sep7,
   inspect,
   check,
   attention,
@@ -75,6 +78,7 @@ export const COMMANDS: readonly Command[] = [
   booksCheckpoint,
   auditPack,
   auditVerify,
+  auditAttest,
   preflight,
   propose,
   rerun,

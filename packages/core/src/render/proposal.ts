@@ -138,7 +138,7 @@ export function renderIndependent(r: IndependentReport): string[] {
   for (const c of r.checks)
     l.push(`  chunk ${c.chunk + 1} ${c.what}: ${c.ok ? "OK" : "MISMATCH"} ${c.detail}`);
   l.push(
-    "  Independent: the hash preimage structures, the encoding, the network id, and for a smart entry the account, expiry and context count read from the signed entry. Not independent: the transfer wording above (read by the TypeScript decode only), the rule ids and the entry itself, which it was given.",
+    "  Independent: the hash preimage structures, the encoding, the network id, for a smart entry the account, expiry and context count read from the signed entry, and the token, payee and amount of every transfer and payment. Not independent: the sentences above, how an amount reads in a token's decimals, any other call, the rule ids, and the entry itself, which it was given.",
   );
   return l;
 }

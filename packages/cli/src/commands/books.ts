@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import {
+  type AuditPack,
+  attestationOf,
   type BookStatus,
   bookMessage,
   buildAuditPack,
   bundlesOf,
+  contentDigest,
   type PoolClient,
   PoolError,
   parseAuditPack,
@@ -13,21 +16,26 @@ import {
   renderSpendingReport,
   renderStatement,
   reportDate,
+  signersToday,
   signMessage,
+  smartVerifiersOf,
   spendingCsv,
   spendingReport,
   statementCsv,
+  treasurySigner,
+  withAttestation,
 } from "@motion-carried/core";
 import { verifyPack } from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { BOOKS_OPTIONS, booksEnv, checkpointFromChain, loadBooks } from "../books.js";
+import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import { writeOutput } from "../files.js";
 import { knownFromBook, loadBook, payeesDirectory } from "../payees.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { READ_OPTIONS } from "./authority.js";
 import type { Command } from "./command.js";
-import { emit, treasuryAddress } from "./shared.js";
+import { chainReaders, emit, treasuryAddress } from "./shared.js";
 
 const LINES = {
   lines: { type: "number", value: "N", help: "movements shown per asset (default 15)" },
@@ -245,6 +253,35 @@ export const auditPack: Command = {
   },
 };
 
+/** The audit pack in a file, for the network of this run. */
+function readPack(file: string | undefined, ctx: Parameters<Command["run"]>[1]): AuditPack {
+  if (!file) throw new UsageError("Give the audit pack file.");
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    throw new UsageError(`Could not read ${file} (${e instanceof Error ? e.message : String(e)}).`);
+  }
+  let pack: AuditPack;
+  try {
+    pack = parseAuditPack(text);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
+  if (pack.statement.network !== ctx.network.name) {
+    throw new UsageError(
+      `This pack is for ${pack.statement.network}; add --network ${pack.statement.network}.`,
+    );
+  }
+  return pack;
+}
+
+/** What judging an attestation needs from this run: the accepted passkey sites and the chain. */
+const attesting = (ctx: Parameters<Command["run"]>[1]) => ({
+  passkey: ctx.passkey,
+  readers: () => chainReaders(ctx),
+});
+
 export const auditVerify: Command = {
   name: "audit verify",
   summary:
@@ -262,28 +299,8 @@ export const auditVerify: Command = {
   },
   examples: ["carried audit verify audit.json"],
   async run(args, ctx) {
-    const file = args.positionals[0];
-    if (!file) throw new UsageError("Give the audit pack file.");
-    let text: string;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch (e) {
-      throw new UsageError(
-        `Could not read ${file} (${e instanceof Error ? e.message : String(e)}).`,
-      );
-    }
-    let pack: ReturnType<typeof parseAuditPack>;
-    try {
-      pack = parseAuditPack(text);
-    } catch (e) {
-      throw new UsageError(e instanceof Error ? e.message : String(e));
-    }
-    if (pack.statement.network !== ctx.network.name) {
-      throw new UsageError(
-        `This pack is for ${pack.statement.network}; add --network ${pack.statement.network}.`,
-      );
-    }
-    const result = await verifyPack(await booksEnv(ctx, args.options), pack);
+    const pack = readPack(args.positionals[0], ctx);
+    const result = await verifyPack(await booksEnv(ctx, args.options), pack, attesting(ctx));
     const human = renderAuditVerification(pack, result);
     emit(ctx, human, {
       ok: result.ok,
@@ -378,6 +395,74 @@ export const treasuryRegister: Command = {
       ctx,
       `Registered: the pool keeps books for ${address} (${status.kind}) from ledger ${status.fromLedger || "the start of its history"}, ${opening}. It has read through ledger ${status.throughLedger || "none yet"} and holds ${status.movements} movements.\nRead them with: carried books ${address}`,
       { status },
+    );
+    return 0;
+  },
+};
+
+export const auditAttest: Command = {
+  name: "audit attest",
+  summary: "Vouch for an audit pack with your signer key, after checking it",
+  usage: "carried audit attest <file> --key NAME --out FILE [--rpc URL]",
+  description:
+    "Checks the pack as carried audit verify does and signs nothing if a check fails or nothing could be compared with the chain. Then, if your key is a current signer of the pack's treasury, it signs a message naming the digest of the pack's content and writes a copy of the pack with your attestation beside the others. An attestation says that this key vouched for exactly this content. It does not say that anything the chain does not hold is true (names, purposes, reasons), and the time in it is your own word: nothing anchors it to the chain. A passkey signer attests on the web app's verify page.",
+  positionals: [{ name: "file", help: "the audit pack" }],
+  options: {
+    out: { type: "string", value: "FILE", help: "where to write the attested pack (required)" },
+    rpc: {
+      type: "string",
+      value: "URL",
+      help: "Soroban RPC for a smart treasury (default: the network's public one)",
+    },
+    ...KEY_OPTIONS,
+    ...CONFIRM_OPTIONS,
+  },
+  examples: ["carried audit attest audit.json --key alice --out audit-alice.json"],
+  async run(args, ctx) {
+    const pack = readPack(args.positionals[0], ctx);
+    const out = args.options.out as string | undefined;
+    if (!out) throw new UsageError("Give --out FILE for the attested pack.");
+    const result = await verifyPack(await booksEnv(ctx, args.options), pack, attesting(ctx));
+    ctx.io.err(renderAuditVerification(pack, result));
+    if (!result.ok || !result.checkedAgainstChain) {
+      throw new UsageError(
+        `Nothing was signed: ${result.ok ? "nothing in this pack could be compared with the chain" : "a check failed"}.`,
+      );
+    }
+    const signer = await loadSigner(args.options, ctx.network, ctx.io);
+    const at = ctx.now();
+    const message = attestationOf(pack, at);
+    const proof = signMessage(message, signer.keypair);
+    const state = await signersToday(chainReaders(ctx), pack);
+    if (!state || !treasurySigner(state, proof, smartVerifiersOf(ctx.network))) {
+      throw new UsageError(
+        state
+          ? `${proof.publicKey} is not a current signer of ${pack.statement.treasury}, so it cannot vouch for this pack. Nothing was written.`
+          : "The treasury's signers could not be read, so nothing was written.",
+      );
+    }
+    const digest = contentDigest(pack);
+    const open = result.checks.filter((c) => c.status === "cannot-check").length;
+    ctx.io.err(
+      `\nYou are vouching, as ${proof.publicKey}, for the audit pack ${digest} of ${pack.statement.treasury}.${
+        open > 0 ? ` ${open} check${open === 1 ? "" : "s"} above could not be made.` : ""
+      }\nThe text signed: ${message}\n`,
+    );
+    await confirmAction(
+      {
+        verb: "attest",
+        token: digest.slice(0, 8),
+        governance: false,
+        question: "Vouch for this pack?",
+      },
+      args.options,
+      ctx.io,
+    );
+    writeOutput(out, `${JSON.stringify(withAttestation(pack, { at, proof }), null, 2)}\n`);
+    emit(
+      ctx,
+      `Wrote ${out} with your attestation. Anyone can check it with: carried audit verify ${out}`,
+      { out, digest, attester: proof.publicKey, at },
     );
     return 0;
   },

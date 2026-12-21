@@ -13,17 +13,23 @@
 //! ids must equal the number of authorization contexts the entry's call tree has. The rule ids
 //! themselves are not in an unsigned entry (the signers choose them), so they stay an input.
 //!
-//! What this does not cover: how the transfer in the invocation reads to a person (the decode stays
-//! in TypeScript), and that the account contract itself computes the same value (a read-only
-//! simulation of `auth_digest` checks that separately).
+//!
+//! It also reads what is paid, from the same signed bytes: the token, the payee and the amount of
+//! every token transfer and batch payout in a smart entry's call tree, and of every payment and
+//! account creation in a classic transaction. The TypeScript decode, the sentences a person reads,
+//! is compared with this list.
+//!
+//! What this does not cover: any other call (it is not reported, so nothing is claimed about it),
+//! how an amount reads in a token's decimals, and that the account contract itself computes the same
+//! digest (a read-only simulation of `auth_digest` checks that separately).
 
 use sha2::{Digest, Sha256};
 use stellar_xdr::{
-    Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
-    HashIdPreimageSorobanAuthorizationWithAddress, Limits, ReadXdr, ScAddress, ScMap, ScMapEntry,
-    ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedInvocation, SorobanCredentials,
-    TransactionEnvelope, TransactionSignaturePayload,
-    TransactionSignaturePayloadTaggedTransaction, WriteXdr,
+    Asset, Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
+    HashIdPreimageSorobanAuthorizationWithAddress, Limits, OperationBody, ReadXdr, ScAddress,
+    ScMap, ScMapEntry, ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, TransactionEnvelope,
+    TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction, WriteXdr,
 };
 
 pub type Error = String;
@@ -122,7 +128,11 @@ pub struct EntryFacts {
 }
 
 fn count_contexts(inv: &SorobanAuthorizedInvocation) -> usize {
-    1 + inv.sub_invocations.iter().map(count_contexts).sum::<usize>()
+    1 + inv
+        .sub_invocations
+        .iter()
+        .map(count_contexts)
+        .sum::<usize>()
 }
 
 /// Read an unsigned authorization entry and compute the signature payload the network derives from
@@ -206,6 +216,183 @@ pub fn classic_hash(
     Ok(sha256(&xdr))
 }
 
+/// One thing paid: the token (a contract address, `native`, or `CODE:ISSUER`), who receives it and
+/// the amount in base units. A part that is not the kind of value it should be is `?`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Paid {
+    pub token: String,
+    pub payee: String,
+    pub amount: String,
+}
+
+const UNREADABLE: &str = "?";
+
+fn address_text(v: Option<&ScVal>) -> String {
+    match v {
+        Some(ScVal::Address(a)) => a.to_string(),
+        _ => UNREADABLE.into(),
+    }
+}
+
+fn amount_text(v: Option<&ScVal>) -> String {
+    match v {
+        Some(ScVal::I128(p)) => ((i128::from(p.hi) << 64) | i128::from(p.lo)).to_string(),
+        Some(ScVal::U128(p)) => ((u128::from(p.hi) << 64) | u128::from(p.lo)).to_string(),
+        Some(ScVal::I64(n)) => n.to_string(),
+        Some(ScVal::U64(n)) => n.to_string(),
+        _ => UNREADABLE.into(),
+    }
+}
+
+/// A contract call of the tree: the contract, the function and its arguments.
+fn call(inv: &SorobanAuthorizedInvocation) -> Option<(String, String, &[ScVal])> {
+    match &inv.function {
+        SorobanAuthorizedFunction::ContractFn(c) => Some((
+            c.contract_address.to_string(),
+            String::from_utf8_lossy(c.function_name.0.as_slice()).into_owned(),
+            c.args.as_slice(),
+        )),
+        _ => None,
+    }
+}
+
+fn field<'a>(entry: &'a ScVal, name: &str) -> Option<&'a ScVal> {
+    let ScVal::Map(Some(map)) = entry else {
+        return None;
+    };
+    map.0
+        .iter()
+        .find(|e| matches!(&e.key, ScVal::Symbol(s) if s.0.as_slice() == name.as_bytes()))
+        .map(|e| &e.val)
+}
+
+/// The payment list a batch call declares.
+fn declared(v: &ScVal, token: &str) -> Vec<Paid> {
+    match v {
+        ScVal::Vec(Some(list)) => list
+            .0
+            .iter()
+            .map(|p| Paid {
+                token: token.to_string(),
+                payee: address_text(field(p, "to")),
+                amount: amount_text(field(p, "amount")),
+            })
+            .collect(),
+        _ => vec![Paid {
+            token: token.to_string(),
+            payee: UNREADABLE.into(),
+            amount: UNREADABLE.into(),
+        }],
+    }
+}
+
+/// Walk the call tree in order. A call of the account on itself pays nothing by itself. A batch
+/// call is read from its list; the transfers under it are added only when they are not that list,
+/// so nothing the account would authorize goes unreported.
+fn walk(inv: &SorobanAuthorizedInvocation, account: &str, out: &mut Vec<Paid>) {
+    if let Some((contract, function, args)) = call(inv) {
+        if contract != account {
+            if function == "transfer" && args.len() == 3 {
+                out.push(Paid {
+                    token: contract.clone(),
+                    payee: address_text(args.get(1)),
+                    amount: amount_text(args.get(2)),
+                });
+            }
+            if function == "batch_transfer" && args.len() == 3 {
+                let token = address_text(args.first());
+                let list = declared(&args[2], &token);
+                let authorized = inv.sub_invocations.iter().map(|child| match call(child) {
+                    Some((c, f, a)) if f == "transfer" && a.len() == 3 => Some((
+                        address_text(a.first()),
+                        Paid {
+                            token: c,
+                            payee: address_text(a.get(1)),
+                            amount: amount_text(a.get(2)),
+                        },
+                    )),
+                    _ => None,
+                });
+                let matches = inv.sub_invocations.len() == list.len()
+                    && authorized
+                        .zip(list.iter())
+                        .all(|(a, d)| matches!(a, Some((from, p)) if from == account && p == *d));
+                out.extend(list);
+                if matches {
+                    return;
+                }
+            }
+        }
+    }
+    for child in inv.sub_invocations.iter() {
+        walk(child, account, out);
+    }
+}
+
+/// What a smart account's authorization entry pays.
+pub fn paid_by_entry(entry_xdr_base64: &str) -> Result<Vec<Paid>, Error> {
+    let entry = SorobanAuthorizationEntry::from_xdr_base64(entry_xdr_base64, limits())
+        .map_err(|e| format!("entry: {e}"))?;
+    let account = match &entry.credentials {
+        SorobanCredentials::Address(c) => c.address.to_string(),
+        SorobanCredentials::AddressV2(c) => c.address.to_string(),
+        _ => return Err("these credentials name no account".into()),
+    };
+    let mut out = Vec::new();
+    walk(&entry.root_invocation, &account, &mut out);
+    Ok(out)
+}
+
+fn asset_text(asset: &Asset) -> String {
+    let coded = |code: &[u8], issuer: String| {
+        let end = code.iter().position(|b| *b == 0).unwrap_or(code.len());
+        format!("{}:{issuer}", String::from_utf8_lossy(&code[..end]))
+    };
+    match asset {
+        Asset::Native => "native".into(),
+        Asset::CreditAlphanum4(a) => coded(&a.asset_code.0, a.issuer.to_string()),
+        Asset::CreditAlphanum12(a) => coded(&a.asset_code.0, a.issuer.to_string()),
+    }
+}
+
+/// What a classic transaction pays: its payments and the accounts it creates, in order.
+pub fn paid_by_transaction(envelope_xdr_base64: &str) -> Result<Vec<Paid>, Error> {
+    let env = TransactionEnvelope::from_xdr_base64(envelope_xdr_base64, limits())
+        .map_err(|e| format!("envelope: {e}"))?;
+    let TransactionEnvelope::Tx(v1) = env else {
+        return Err("only a version 1 transaction is read".into());
+    };
+    Ok(v1
+        .tx
+        .operations
+        .iter()
+        .filter_map(|op| match &op.body {
+            OperationBody::Payment(p) => Some(Paid {
+                token: asset_text(&p.asset),
+                payee: p.destination.to_string(),
+                amount: p.amount.to_string(),
+            }),
+            OperationBody::CreateAccount(c) => Some(Paid {
+                token: "native".into(),
+                payee: c.destination.to_string(),
+                amount: c.starting_balance.to_string(),
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// `token|payee|amount` for each, joined with `;`, or `-` for none.
+fn paid_line(paid: &[Paid]) -> String {
+    if paid.is_empty() {
+        return "-".into();
+    }
+    paid.iter()
+        .map(|p| format!("{}|{}|{}", p.token, p.payee, p.amount))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 pub fn parse_address(text: &str) -> Result<ScAddress, Error> {
     text.parse::<ScAddress>()
         .map_err(|e| format!("address {text}: {e}"))
@@ -237,6 +424,8 @@ fn pass_of(pass_hex: &str) -> Result<String, Error> {
 ///   digest <account> <ids|-> <payloadHex>                -> <digestHex>
 ///   entry <passphraseHex> <ids|-> <entryB64>             -> <payloadHex> <digestHex> <account> <expiry> <contexts>
 ///   classic <passphraseHex> <envelopeB64>                -> <txHashHex>
+///   paid-entry <entryB64>                                -> <token|payee|amount;...> or -
+///   paid-classic <envelopeB64>                           -> <token|payee|amount;...> or -
 ///
 /// For `entry` the account and the expiry are read from the entry, not given; the answer reports
 /// them so the caller compares them with what it recorded. The rule ids must be as many as the
@@ -279,6 +468,8 @@ pub fn answer(line: &str) -> Result<String, Error> {
         ["classic", pass_hex, envelope] => {
             Ok(hex::encode(classic_hash(envelope, &pass_of(pass_hex)?)?))
         }
+        ["paid-entry", entry] => Ok(paid_line(&paid_by_entry(entry)?)),
+        ["paid-classic", envelope] => Ok(paid_line(&paid_by_transaction(envelope)?)),
         _ => Err("unknown request".into()),
     }
 }
@@ -340,13 +531,13 @@ mod tests {
         let line = format!("entry {pass_hex} 0 {RECORDED_ENTRY}");
         assert_eq!(
             answer(&line).unwrap(),
-            format!(
-                "{RECORDED_PAYLOAD} {RECORDED_DIGEST} {RECORDED_ACCOUNT} {RECORDED_EXPIRY} 1"
-            )
+            format!("{RECORDED_PAYLOAD} {RECORDED_DIGEST} {RECORDED_ACCOUNT} {RECORDED_EXPIRY} 1")
         );
         // Rule ids must be as many as the contexts: nothing is guessed.
         let wrong = format!("entry {pass_hex} 0,0 {RECORDED_ENTRY}");
-        assert!(answer(&wrong).unwrap_err().contains("authorization contexts"));
+        assert!(answer(&wrong)
+            .unwrap_err()
+            .contains("authorization contexts"));
         let digest_line = format!("digest {RECORDED_ACCOUNT} 0 {RECORDED_PAYLOAD}");
         assert_eq!(answer(&digest_line).unwrap(), RECORDED_DIGEST);
     }
@@ -362,6 +553,25 @@ mod tests {
         )
         .unwrap();
         assert_ne!(hex::encode(other), RECORDED_CLASSIC_HASH);
+    }
+
+    // The same two recorded proposals, read for what they pay. The TypeScript test asserts the same
+    // lines from its own decode.
+    const RECORDED_ENTRY_PAYS: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC|GDJWZJ2QL7CVOY3ENLFMFE7M5VMEIM7ESDIQAOJD5F7WEGK7M2ASTCPO|100000000";
+
+    #[test]
+    fn recorded_transactions_are_read_for_what_they_pay() {
+        assert_eq!(
+            answer(&format!("paid-entry {RECORDED_ENTRY}")).unwrap(),
+            RECORDED_ENTRY_PAYS
+        );
+        let classic = answer(&format!("paid-classic {RECORDED_CLASSIC_ENVELOPE}")).unwrap();
+        assert!(
+            classic.starts_with("native|G") && classic.ends_with("|100000000"),
+            "{classic}"
+        );
+        assert!(answer("paid-entry AAAA").is_err());
+        assert!(answer("paid-classic AAAA").is_err());
     }
 
     #[test]

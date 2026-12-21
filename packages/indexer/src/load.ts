@@ -8,6 +8,8 @@ import {
   type ChainReaders,
   classicStartsAtCreation,
   collectProvenance,
+  createHorizon,
+  createRpc,
   DEFAULT_TESTNET_SECOND_RPC,
   dustOnlySenders,
   jsonGet,
@@ -18,6 +20,7 @@ import {
   movementFromJson,
   type NetworkConfig,
   type Opening,
+  type PasskeyOrigins,
   type PoolClient,
   PoolError,
   type ProposalLink,
@@ -27,6 +30,7 @@ import {
   ReadRefused,
   readKnownPayees,
   type Statement,
+  signersToday,
   smartVerifiersOf,
   verifyAuditPack,
   verifyCreation,
@@ -444,8 +448,22 @@ export async function loadBooks(
  * Re-check an audit pack against the chain: what still holds and what can no longer be checked.
  * The pack's own results are not trusted; see `verifyAuditPack`.
  */
-export function verifyPack(env: BooksEnv, pack: AuditPack): Promise<AuditVerification> {
+export function verifyPack(
+  env: BooksEnv,
+  pack: AuditPack,
+  attesting: {
+    /** The sites a passkey attestation is accepted from; the product's own by default. */
+    readonly passkey?: PasskeyOrigins;
+    /** Where today's signers are read from; the network's public endpoints by default. */
+    readonly readers?: () => ChainReaders;
+  } = {},
+): Promise<AuditVerification> {
+  const readers =
+    attesting.readers ??
+    (() => ({ rpc: createRpc(env.network), horizon: createHorizon(env.network) }));
   return verifyAuditPack(pack, {
+    ...(attesting.passkey ? { passkey: attesting.passkey } : {}),
+    treasuryState: () => signersToday(readers(), pack),
     horizon: env.horizon,
     ...(env.rpc ? { rpc: env.rpc } : {}),
     passphrase: env.network.passphrase,

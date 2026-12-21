@@ -1,3 +1,5 @@
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import {
   DEFAULT_ALLOWED_ORIGINS,
   PoolClient,
@@ -663,6 +665,63 @@ try {
       const t = need(tab, "the browser tab");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       return `${visited.size} pages opened (${[...visited].map((p) => p.replace(/[GC][A-Z2-7]{55}|[0-9a-f]{64}/g, "ID")).join(", ")}); ${t.statusErrors.length} failed loads with an HTTP status, which are answers the app handles`;
+    },
+  );
+  await step(
+    "an audit pack uploaded to the verify page is attested with the passkey, and `carried audit verify` says that signer vouched for exactly this content",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      // The claim above left private reads on; a pack is read with them off.
+      const bob = as("bob");
+      await run(
+        ["treasury", "private", "off", treasury, ...where, ...bob.args, "--yes"],
+        bob.stdin,
+      );
+      const pack = scratch.path("audit.json");
+      await run(["audit", "pack", treasury, ...where, "--out", pack]);
+      const t = await open("/");
+      await t.waitForSelector('input[type="file"]');
+      const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
+      const input = await t.send<{ nodeId: number }>("DOM.querySelector", {
+        nodeId: page.root.nodeId,
+        selector: 'input[type="file"]',
+      });
+      await t.send("DOM.setFileInputFiles", { files: [pack], nodeId: input.nodeId });
+      const button = `${tid("attest")} button`;
+      if (!(await t.waitForSelector(button, 180_000)))
+        throw new Error(
+          `the page offers no attestation: ${(await t.text(tid("result"))).slice(0, 600)}`,
+        );
+      await t.click(button);
+      const download = tid("attest-download");
+      if (!(await t.waitForSelector(download, 120_000)))
+        throw new Error(await t.text(tid("attest-note")));
+      const folder = scratch.path("downloads");
+      mkdirSync(folder, { recursive: true });
+      await need(browser, "the browser").cdp.send("Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: folder,
+      });
+      await t.click(download);
+      let saved: string | undefined;
+      for (let i = 0; i < 50 && !saved; i++) {
+        await sleep(200);
+        saved = readdirSync(folder).find((f) => f.endsWith(".json"));
+      }
+      if (!saved) throw new Error("no file was saved");
+      const checked = await run(["audit", "verify", join(folder, saved)]);
+      const vouched = (checked.checks as { id: string; status: string; text: string }[]).filter(
+        (c) => c.id === "attestation",
+      );
+      const fingerprint = parsePasskeySignerText(need(passkeyLine, "the signer line")).fingerprint;
+      if (
+        vouched.length !== 1 ||
+        vouched[0]?.status !== "holds" ||
+        !vouched[0].text.startsWith(`passkey ${fingerprint}`)
+      )
+        throw new Error(JSON.stringify(checked.checks));
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+      return `attested on the page and saved; the command line: ${vouched[0].text.slice(0, 90)}...`;
     },
   );
 } finally {

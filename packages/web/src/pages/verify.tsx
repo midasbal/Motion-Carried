@@ -8,13 +8,14 @@ import {
   type VerifyResult,
 } from "../data/verify.js";
 import { Link } from "../router.js";
+import { AttestSection } from "./attest.js";
 import { Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
 
 type Phase = "idle" | "loading" | "ready" | "error";
 
-function Result({ result }: { result: VerifyResult }) {
+function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }) {
   switch (result.kind) {
     case "proposal":
       return <ProposalDetail page={result.page} withLink />;
@@ -40,7 +41,12 @@ function Result({ result }: { result: VerifyResult }) {
     case "decode":
       return <Screen text={result.lines.join("\n")} />;
     case "audit":
-      return <Screen text={result.text} />;
+      return (
+        <>
+          <Screen text={result.text} />
+          {result.attest && <AttestSection app={app} pack={result.attest} />}
+        </>
+      );
     case "message":
       return <p>{result.text}</p>;
   }
@@ -128,7 +134,7 @@ export function VerifyPage({ app }: PageProps) {
       <section data-testid="result">
         {phase === "loading" && <p>Loading...</p>}
         {error && <p role="alert">{error}</p>}
-        {result && <Result result={result} />}
+        {result && <Result app={app} result={result} />}
       </section>
     </main>
   );

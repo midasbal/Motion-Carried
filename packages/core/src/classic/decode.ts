@@ -4,7 +4,12 @@ import {
   type LiquidityPoolAsset,
   type Transaction,
 } from "@stellar/stellar-sdk";
-import type { DecodedLine, DecodedWarning, WalletCheck } from "../accounts/decode.js";
+import type {
+  DecodedLine,
+  DecodedPayment,
+  DecodedWarning,
+  WalletCheck,
+} from "../accounts/decode.js";
 import { shortWalletValue, show } from "../accounts/decode.js";
 import { digestFingerprint } from "../accounts/proposal.js";
 import { toHex } from "../bytes.js";
@@ -54,6 +59,16 @@ export interface DecodedClassic {
 
 const assetName = (a: Asset): string =>
   a.isNative() ? "XLM" : `${a.getCode()} issued by ${a.getIssuer() ?? ""}`;
+
+/** A payment as data: the asset by code and issuer, the destination, the amount in stroops. */
+const paid = (asset: Asset | "native", destination: string, amount: string): DecodedPayment => ({
+  token:
+    asset === "native" || asset.isNative()
+      ? "native"
+      : `${asset.getCode()}:${asset.getIssuer() ?? ""}`,
+  payee: destination,
+  amount: toStroops(amount).toString(),
+});
 
 /** Decimal amount text with seven places into whole stroops. */
 function toStroops(amount: string): bigint {
@@ -272,8 +287,19 @@ function describeOperation(
   into: Pieces,
   account: (ClassicAccountInfo & { sequence?: string }) | undefined,
 ): boolean {
-  const push = (kind: DecodedLine["kind"], text: string, values: readonly DecodedValue[] = []) => {
-    into.lines.push({ depth: 0, kind, text, ...(values.length > 0 ? { values } : {}) });
+  const push = (
+    kind: DecodedLine["kind"],
+    text: string,
+    values: readonly DecodedValue[] = [],
+    pays?: DecodedPayment,
+  ) => {
+    into.lines.push({
+      depth: 0,
+      kind,
+      text,
+      ...(values.length > 0 ? { values } : {}),
+      ...(pays ? { pays } : {}),
+    });
   };
   let power = false;
   switch (op.type) {
@@ -282,6 +308,7 @@ function describeOperation(
         "payout",
         `Send ${amt(op.amount)} ${assetName(op.asset)} to ${recipientText(op.destination)}.`,
         [recipient(op.destination), ...issuerValues(op.asset)],
+        paid(op.asset, op.destination, op.amount),
       );
       if (op.destination === txSource) {
         into.warnings.push({
@@ -296,6 +323,7 @@ function describeOperation(
         "payout",
         `Create the account ${recipientText(op.destination)} and fund it with ${amt(op.startingBalance)} XLM.`,
         [fullValue("account", op.destination)],
+        paid("native", op.destination, op.startingBalance),
       );
       break;
     case "changeTrust":
@@ -499,6 +527,7 @@ export function describeClassic(
         kind: "payout",
         text: `${i + 1}. ${amt(op.amount)} ${assetName(op.asset)} to ${recipientText(op.destination)}`,
         values: [recipient(op.destination), ...issuerValues(op.asset)],
+        pays: paid(op.asset, op.destination, op.amount),
       });
       if (op.destination === proposal.account) {
         into.warnings.push({

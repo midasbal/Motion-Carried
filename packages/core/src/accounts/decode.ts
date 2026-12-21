@@ -58,6 +58,7 @@ export type { DecodedValue } from "../format.js";
 export type {
   DecodeContext,
   DecodedLine,
+  DecodedPayment,
   DecodedWarning,
   DecodeKind,
   Effect,
@@ -211,12 +212,15 @@ const describeTransfer: Describer = (env) => {
   const known = env.units[env.contract]?.symbol !== undefined;
   const amount = amountOf(a[2]);
   const to = addr(a[1]);
+  const pays = { token: env.contract, payee: to, amount: amount?.toString() ?? "?" };
   if (known) {
     const { name, unit } = tokenText(env.contract, env.units);
     env.push(
       "payout",
       `Send ${amount === undefined ? "?" : formatUnits(amount, { ...unit, symbol: name })} to ${payeeText(to)}.${env.under}`,
       [tokenValue(env.contract, env.units), recipient(to)],
+      0,
+      pays,
     );
   } else {
     const decimals = env.units[env.contract]?.decimals;
@@ -230,6 +234,8 @@ const describeTransfer: Describer = (env) => {
       "other",
       `Call transfer on the unknown token contract ${env.contract}: ${howMuch} to ${payeeText(to)}.${env.under}`,
       [fullValue("token", env.contract, "unknown token"), recipient(to)],
+      0,
+      pays,
     );
     env.warn(
       "warning",
@@ -296,9 +302,17 @@ const describeBatchTransfer: Describer = (env) => {
   }));
   payments.forEach((p, i) => {
     const amount = typeof p.amount === "bigint" ? formatUnits(p.amount, shown) : "?";
-    env.push("payout", `  ${i + 1}. ${amount} to ${payeeText(String(p.to))}`, [
-      recipient(String(p.to)),
-    ]);
+    env.push(
+      "payout",
+      `  ${i + 1}. ${amount} to ${payeeText(String(p.to))}`,
+      [recipient(String(p.to))],
+      0,
+      {
+        token,
+        payee: String(p.to),
+        amount: typeof p.amount === "bigint" ? p.amount.toString() : "?",
+      },
+    );
   });
   warnDestinations(env, token, lines, [env.contract, ...knownBatchContracts(env.dctx)]);
 };
@@ -344,12 +358,13 @@ function describeCall(
     into,
     dctx,
     under: ruleId === undefined ? "" : ` Approved under rule ${ruleId}.`,
-    push: (kind: DecodeKind, text, values = [], extraDepth = 0) => {
+    push: (kind: DecodeKind, text, values = [], extraDepth = 0, pays) => {
       into.lines.push({
         depth: ctx.depth + extraDepth,
         kind,
         text,
         ...(values.length > 0 ? { values } : {}),
+        ...(pays ? { pays } : {}),
       });
     },
     warn: (severity, code, message) => {

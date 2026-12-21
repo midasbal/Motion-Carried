@@ -26,6 +26,14 @@ export interface DecodedWarning {
   readonly message: string;
 }
 
+/** One thing a line says is paid: the token, the whole receiving address, the amount in base units. */
+export interface DecodedPayment {
+  /** A token contract, `native`, or `CODE:ISSUER`. */
+  readonly token: string;
+  readonly payee: string;
+  readonly amount: string;
+}
+
 export interface DecodedLine {
   readonly depth: number;
   readonly kind: DecodeKind;
@@ -33,6 +41,8 @@ export interface DecodedLine {
   readonly text: string;
   /** Every address, key or hash the text names, in full. */
   readonly values?: readonly DecodedValue[];
+  /** Set on a transfer or payment line, from the same values its text is written from. */
+  readonly pays?: DecodedPayment;
 }
 
 /** Live facts the decode can use when the caller has them; everything is optional. */
@@ -114,7 +124,13 @@ export interface CallEnv {
   readonly dctx: DecodeContext;
   /** " Approved under rule N." or empty. */
   readonly under: string;
-  push(kind: DecodeKind, text: string, values?: readonly DecodedValue[], extraDepth?: number): void;
+  push(
+    kind: DecodeKind,
+    text: string,
+    values?: readonly DecodedValue[],
+    extraDepth?: number,
+    pays?: DecodedPayment,
+  ): void;
   warn(severity: DecodedWarning["severity"], code: string, message: string): void;
 }
 

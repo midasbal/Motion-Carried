@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { test } from "node:test";
-import { Networks } from "@stellar/stellar-sdk";
+import { Keypair, Networks } from "@stellar/stellar-sdk";
+import { externalSigner } from "../accounts/signers.js";
+import { fromHex } from "../bytes.js";
 import { loadFixture } from "../fixtures.js";
+import type { TreasuryState } from "../pool/membership.js";
+import { messageChallenge, proofFromAssertion, signMessage } from "../pool/proof.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { attestationOf, withAttestation } from "./attestation.js";
 import {
+  type AuditDeps,
+  type AuditPack,
   annotateStatement,
   buildAuditPack,
   digestOf,
@@ -202,4 +211,157 @@ test("a file with the right name but the wrong shape is refused before anything 
     statement: { assets: "nope" },
   });
   assert.throws(() => parseAuditPack(good), /not a usable audit pack/);
+});
+
+/** A software passkey: a P-256 key that answers a challenge the way a device does. */
+function softPasskey(origin = "https://motion-carried.vercel.app") {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const publicKey65 = new Uint8Array(
+    Buffer.concat([
+      Buffer.from([4]),
+      Buffer.from(jwk.x as string, "base64url"),
+      Buffer.from(jwk.y as string, "base64url"),
+    ]),
+  );
+  const credentialId = new Uint8Array(randomBytes(32));
+  const answer = (challenge: Uint8Array) => {
+    const clientDataJson = Buffer.from(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: Buffer.from(challenge).toString("base64url"),
+        origin,
+      }),
+    );
+    const authenticatorData = Buffer.concat([
+      createHash("sha256").update(new URL(origin).hostname).digest(),
+      Buffer.from([0x1d, 0, 0, 0, 1]),
+    ]);
+    const message = Buffer.concat([
+      authenticatorData,
+      createHash("sha256").update(clientDataJson).digest(),
+    ]);
+    return {
+      signature: new Uint8Array(
+        sign("sha256", message, { key: privateKey, dsaEncoding: "ieee-p1363" }),
+      ),
+      authenticatorData: new Uint8Array(authenticatorData),
+      clientDataJson: new Uint8Array(clientDataJson),
+    };
+  };
+  return { publicKey65, credentialId, answer };
+}
+
+test("a signer's attestation says who vouched for this content, and no more", async () => {
+  const st = await statementOf("B");
+  const pack = buildAuditPack({
+    statement: annotateStatement(st, [], new Map()),
+    provenance: [],
+    proposals: [],
+    createdAt: 1_800_000_000,
+  });
+  const key = Keypair.random();
+  const outsider = Keypair.random();
+  const state = {
+    account: { signers: [{ key: key.publicKey(), weight: 1, type: "ed25519_public_key" }] },
+    now: 1_800_000_000,
+  } as unknown as TreasuryState;
+  const deps = {
+    horizon: replayHorizon(rec),
+    passphrase: PASS,
+    verifiers: { ed25519: [], webauthn: [] },
+    treasuryState: async () => state,
+  };
+  const at = 1_800_000_100;
+  const attest = (to: AuditPack, by: Keypair): AuditPack =>
+    withAttestation(to, { at, proof: signMessage(attestationOf(to, at), by) });
+  const statuses = async (p: AuditPack, d: AuditDeps = deps) => {
+    const v = await verifyAuditPack(parseAuditPack(JSON.stringify(p)), d);
+    return {
+      ok: v.ok,
+      pack: v.checks.find((c) => c.id === "pack-unchanged")?.status,
+      attestations: v.checks.filter((c) => c.id === "attestation"),
+    };
+  };
+
+  const none = await statuses(pack);
+  assert.deepEqual([none.ok, none.attestations.length], [true, 0]);
+
+  const signed = attest(pack, key);
+  assert.equal(signed.digest, pack.digest, "an attestation does not change the digest");
+  const good = await statuses(signed);
+  assert.equal(good.ok, true);
+  assert.equal(good.pack, "holds");
+  assert.equal(good.attestations[0]?.status, "holds");
+  assert.match(good.attestations[0]?.text ?? "", new RegExp(`${key.publicKey()}.*does not show`));
+
+  // A second signer adds theirs; the same key again replaces its own.
+  const both = attest(attest(signed, outsider), key);
+  assert.equal(both.attestations?.length, 2);
+  const judged = await statuses(both);
+  assert.equal(judged.ok, true, "a signature by a non-signer is not a failure");
+  assert.deepEqual(
+    judged.attestations.map((c) => c.status),
+    ["cannot-check", "holds"],
+  );
+  assert.match(judged.attestations[0]?.text ?? "", /is not a signer/);
+
+  const blind = await statuses(signed, { ...deps, treasuryState: async () => undefined });
+  assert.equal(blind.attestations[0]?.status, "cannot-check");
+
+  // Changed content with a matching digest: the file looks consistent, the signature does not fit.
+  const rewritten = buildAuditPack({ ...pack, createdAt: pack.createdAt + 1 });
+  const moved = await statuses({ ...rewritten, attestations: signed.attestations ?? [] });
+  assert.equal(moved.pack, "holds");
+  assert.equal(moved.attestations[0]?.status, "failed");
+  assert.equal(moved.ok, false);
+
+  // The time is part of what was signed.
+  const first = signed.attestations?.[0];
+  assert.ok(first);
+  const redated = await statuses({ ...pack, attestations: [{ ...first, at: at + 1 }] });
+  assert.equal(redated.attestations[0]?.status, "failed");
+
+  assert.throws(
+    () => parseAuditPack(JSON.stringify({ ...pack, attestations: [{ at, proof: {} }] })),
+    /attestation in it is malformed/,
+  );
+});
+
+test("a passkey signer's attestation counts only from a site the product accepts", async () => {
+  const st = await statementOf("B");
+  const pack = buildAuditPack({
+    statement: annotateStatement(st, [], new Map()),
+    provenance: [],
+    proposals: [],
+    createdAt: 1_800_000_000,
+  });
+  const verifier = TESTNET_CONTRACTS.webauthnVerifier;
+  const at = 1_800_000_100;
+  for (const [site, status] of [
+    ["https://motion-carried.vercel.app", "holds"],
+    ["https://look-alike.example", "failed"],
+  ] as const) {
+    const passkey = softPasskey(site);
+    const message = attestationOf(pack, at);
+    const proof = await proofFromAssertion(
+      message,
+      passkey,
+      verifier,
+      passkey.answer(messageChallenge(message)),
+    );
+    const state = {
+      ledger: 100,
+      rules: [
+        { id: 0, validUntil: null, signers: [externalSigner(verifier, fromHex(proof.keyData))] },
+      ],
+    } as unknown as TreasuryState;
+    const v = await verifyAuditPack(withAttestation(pack, { at, proof }), {
+      horizon: replayHorizon(rec),
+      passphrase: PASS,
+      verifiers: { ed25519: [], webauthn: [verifier] },
+      treasuryState: async () => state,
+    });
+    assert.equal(v.checks.find((c) => c.id === "attestation")?.status, status, site);
+  }
 });
