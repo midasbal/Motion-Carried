@@ -32,7 +32,7 @@ import {
 import { packTransactions } from "./price.js";
 import { planRestore } from "./restore.js";
 import { codeKey, instanceKey, readEntries } from "./ttl.js";
-import { type EntryHealth, EXPIRING_SOON_LEDGERS } from "./types.js";
+import { daysText, type EntryHealth, EXPIRING_SOON_LEDGERS } from "./types.js";
 
 const DAY = 17_280;
 const ACCOUNT = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -392,6 +392,27 @@ test("with every entry past the horizon there is nothing to extend and nothing i
   assert.equal(plan.txs.length, 0);
   assert.equal(plan.total, 0n);
   assert.equal(n.sims.length, 0);
+});
+
+test("an entry within a day of the horizon counts as there and is not extended again", async () => {
+  const n = net({
+    live: [
+      [k1, 1_000_000 + 89 * DAY - 1],
+      [k2, 1_000_000 + 89 * DAY],
+      [k3, 1_000_000 + 90 * DAY - 1],
+    ],
+  });
+  const read = await readEntries(n.server, TESTNET, [dep("a", k1), dep("b", k2), dep("c", k3)]);
+  const plan = await planExtend(n.server, TESTNET, read.entries, 90, archivalSettings);
+  assert.deepEqual(
+    plan.entries.map((e) => e.label),
+    ["a"],
+  );
+  assert.deepEqual(
+    plan.leftAlone.map((e) => e.label),
+    ["b", "c"],
+  );
+  assert.equal(daysText(plan.leftAlone[1]?.daysLeft ?? 0), "89.9", "never written as 90");
 });
 
 test("the restore plan covers the archived entries only, with their keys in the read-write footprint", async () => {

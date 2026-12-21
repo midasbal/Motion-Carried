@@ -1,4 +1,5 @@
 import { approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
+import { approverName } from "../accounts/approver.js";
 import { setterRuleProblems } from "../accounts/decode-governance.js";
 import {
   checkPayoutFits,
@@ -580,7 +581,9 @@ export function revalidateProposal(p: Proposal, state: RevalidationState): Reval
     for (const a of c.approvals) {
       if (!a.revived || revivedSigners.has(a.signer)) continue;
       revivedSigners.add(a.signer);
-      top.push(find("warning", "approval-revived", false, `${a.signer}: ${a.message}`));
+      top.push(
+        find("warning", "approval-revived", false, `${approverName(a.signer)}: ${a.message}`),
+      );
     }
   }
 

@@ -1,4 +1,5 @@
 import {
+  type AddressNames,
   type ChainReaders,
   confirmationPlan,
   type Proposal,
@@ -14,7 +15,14 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { type ConfirmOptions, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
+import { keysDirectory, namesByAddress } from "../keystore.js";
 import { loadBook, payeesDirectory } from "../payees.js";
+
+/** Keystore names by address, for a screen that says who approved. */
+export function keyNames(keysDir?: string): AddressNames {
+  const names = namesByAddress(keysDirectory(keysDir));
+  return (address) => names.get(address);
+}
 
 /**
  * Said once on the first screen of a treasury creation: who can read the plan on a shared pool, what
@@ -119,7 +127,7 @@ export async function showAndConfirm(
     alwaysTyped: action.alwaysGovernance === true,
     ...(action.firstPayees ? { firstPayees: action.firstPayees } : {}),
   });
-  ctx.io.err(renderView(view, { full: true }));
+  ctx.io.err(renderView(view, { full: true, names: keyNames(opts["keys-dir"]) }));
   await confirmAction(
     {
       verb: action.verb,

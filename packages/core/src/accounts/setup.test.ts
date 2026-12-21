@@ -158,3 +158,37 @@ test("an account that is past its first step, or is not the one expected, is lef
   );
   assert.ok(StrKey.isValidContract(address));
 });
+
+test("a node that does not hold the new account yet is asked again before the setup stops", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const deployer = Keypair.random();
+  const address = contractIdFromSalt(TESTNET.passphrase, deployer.publicKey(), salt);
+  let reads = 0;
+  const server = {
+    ...slowNode(deployer).server,
+    getLedgerEntries: async () => {
+      reads++;
+      return { entries: [], latestLedger: 100 };
+    },
+  } as unknown as rpc.Server;
+  try {
+    const running = setupSafeTreasury(
+      server,
+      TESTNET,
+      params(deployer, {
+        readAccount: async (a: string) =>
+          a === address ? { wasmHash: C.accountWasmHash, rules: [freshRule()] } : undefined,
+      }),
+    ).catch((e: unknown) => e);
+    for (let i = 0; i < 40; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      mock.timers.tick(2000);
+    }
+    const stopped = await running;
+    assert.ok(stopped instanceof SetupFailed);
+    assert.match(stopped.message, /was not found on the network/);
+    assert.equal(reads, 6);
+  } finally {
+    mock.timers.reset();
+  }
+});

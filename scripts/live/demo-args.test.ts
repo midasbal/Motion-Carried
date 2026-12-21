@@ -77,6 +77,6 @@ test("the help names every exit status and the option that skips the build", () 
   for (const code of Object.values(EXIT)) assert.match(help, new RegExp(`^  ${code}  `, "m"));
   assert.match(help, /--no-digest-build/);
   assert.match(help, /cannot be reached/);
-  assert.match(help, /missing or archived/);
+  assert.match(help, /missing, or archived and could not be restored/);
   assert.equal(EXIT.failed, 1, "a failed claim keeps exit status 1");
 });

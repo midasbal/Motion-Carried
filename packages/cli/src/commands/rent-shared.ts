@@ -3,6 +3,7 @@ import {
   assertServesNetwork,
   assertSigningAllowed,
   type Dependency,
+  daysText,
   describeLedgerKey,
   type EntryHealth,
   isRentKey,
@@ -271,6 +272,6 @@ export function assertWithinMaxPrice(o: Record<string, unknown>, total: bigint):
 
 /** One entry as a line of a plan. */
 export function planEntryLine(e: EntryHealth): string {
-  const left = e.daysLeft === undefined ? "archived" : `${e.daysLeft.toFixed(1)} days left`;
+  const left = e.daysLeft === undefined ? "archived" : `${daysText(e.daysLeft)} days left`;
   return `  ${e.label.padEnd(52)} ${left.padEnd(18)} ${e.address ?? e.codeHash ?? ""}`;
 }

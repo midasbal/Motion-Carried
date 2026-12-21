@@ -3,6 +3,7 @@ import {
   type ApprovalData,
   type ApprovalSession,
   approvedText,
+  approverName,
   assertSigningAllowed,
   TESTNET_CONTRACTS as C,
   delegatedSigner,
@@ -43,7 +44,7 @@ import { fetchProposal } from "../private-hint.js";
 import { askPassphrase, KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";
-import { emit, showAndConfirm, stateOf } from "./shared.js";
+import { emit, keyNames, showAndConfirm, stateOf } from "./shared.js";
 
 const INDEPENDENT_OPTIONS = {
   "digest-bin": {
@@ -261,7 +262,7 @@ async function postSignedXdrs(
   for (const n of found.notes) ctx.io.err(`${n}\n`);
   for (const x of found.partial) {
     ctx.io.err(
-      `${x.signer} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer. Give the signed transaction for each chunk.\n`,
+      `${approverName(x.signer, keyNames())} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer. Give the signed transaction for each chunk.\n`,
     );
   }
   if (found.sessions.length === 0)
@@ -295,7 +296,9 @@ async function postSignedXdrs(
 /** Signatures made earlier offline, checked against this proposal before anything is posted. */
 async function readSignatureFile(ctx: Ctx, p: Proposal, file: string): Promise<ApprovalSession> {
   const session = await parseSignatureFile(readFileSync(file, "utf8"), p);
-  ctx.io.err(`Signatures from ${session.signer} check out against this proposal.\n`);
+  ctx.io.err(
+    `Signatures from ${approverName(session.signer, keyNames())} check out against this proposal.\n`,
+  );
   return session;
 }
 
@@ -479,7 +482,7 @@ export const sign: Command = {
     writeOutput(out, exportSignatureFile(p, session, ctx.now()));
     emit(
       ctx,
-      `Wrote ${out}: ${p.chunks.length} signature${p.chunks.length === 1 ? "" : "s"} by ${session.signer} for proposal ${p.id.slice(0, 12)}. Post them with: carried approve ${p.id} --signature-file ${out}`,
+      `Wrote ${out}: ${p.chunks.length} signature${p.chunks.length === 1 ? "" : "s"} by ${approverName(session.signer, keyNames(args.options["keys-dir"] as string | undefined))} for proposal ${p.id.slice(0, 12)}. Post them with: carried approve ${p.id} --signature-file ${out}`,
       {
         id: p.id,
         signer: session.signer,

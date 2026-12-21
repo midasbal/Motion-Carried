@@ -21,6 +21,8 @@ import type { Io } from "./io.js";
  */
 export interface ConfirmOptions {
   readonly yes?: boolean;
+  /** The keystore directory, so the screen can name the keys it knows. */
+  readonly "keys-dir"?: string;
   readonly expect?: string;
 }
 

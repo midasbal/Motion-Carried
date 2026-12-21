@@ -71,7 +71,7 @@ export function ProposalDetail({
       {page.approvals.length === 0 && <p>No approvals yet.</p>}
       <ul data-testid="approvals">
         {page.approvals.map((a) => (
-          <li key={a.signer}>
+          <li key={a.id}>
             {a.signer}: {a.chunks} chunk{a.chunks === 1 ? "" : "s"}
             {a.counts ? `, counts: ${a.counts}` : ""}
             {a.revived ? " (revived)" : ""}

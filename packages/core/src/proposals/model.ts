@@ -6,6 +6,7 @@ import {
   sessionPasskeyProblem,
   verifyApproval,
 } from "../accounts/approvals.js";
+import { approverName } from "../accounts/approver.js";
 import {
   addressCredentials,
   type SmartProposal,
@@ -327,7 +328,8 @@ export function verifyProposal(p: Proposal): void {
   const bySigner = new Map<string, Set<number>>();
   for (const a of p.approvals) {
     const set = bySigner.get(a.signer) ?? new Set<number>();
-    if (set.has(a.chunk)) throw new Error(`The signer ${a.signer} approved a chunk twice`);
+    if (set.has(a.chunk))
+      throw new Error(`The signer ${approverName(a.signer)} approved a chunk twice`);
     set.add(a.chunk);
     bySigner.set(a.signer, set);
   }
@@ -358,7 +360,7 @@ export async function verifyApprovals(
   for (const a of p.approvals) {
     const chunk = p.chunks[a.chunk];
     if (!chunk) throw new Error("An approval names a chunk that does not exist");
-    const label = `The approval by ${a.signer} on chunk ${a.chunk + 1}`;
+    const label = `The approval by ${approverName(a.signer)} on chunk ${a.chunk + 1}`;
     if (a.data.scheme === "smart") {
       if (!isSmartChunk(chunk.signable))
         throw new Error(`${label} is the wrong kind for the chunk`);
@@ -465,7 +467,9 @@ export async function addApprovalSession(
       return end !== undefined && (ctx.ledger as number) >= end;
     });
   if (earlier.length > 0 && !lapsed) {
-    throw new Error(`The signer ${session.signer} has already approved this proposal`);
+    throw new Error(
+      `The signer ${approverName(session.signer)} has already approved this proposal`,
+    );
   }
   const kept = lapsed ? p.approvals.filter((a) => a.signer !== session.signer) : p.approvals;
   const records: ApprovalRecord[] = [];

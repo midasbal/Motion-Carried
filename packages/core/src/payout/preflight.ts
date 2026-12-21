@@ -1,15 +1,11 @@
 import { Asset } from "@stellar/stellar-sdk";
-import {
-  checkPayoutFits,
-  formatUnits,
-  type Headroom,
-  type UnitFormat,
-} from "../accounts/headroom.js";
+import { checkPayoutFits, formatUnits, type Headroom } from "../accounts/headroom.js";
 import { checkRecipients, describeRecipient, type RecipientInfo } from "../accounts/payout.js";
 import { checkPayees, type KnownPayee, type PayeeFinding } from "./book.js";
 import { BASE_RESERVE, type ChainFacts, trustKey } from "./facts.js";
 import {
   assetKey,
+  assetLabel,
   formatAmount,
   memoKey,
   type PayeeAsset,
@@ -84,10 +80,9 @@ export interface PreflightInput {
   readonly lookalike?: { readonly head: number; readonly tail: number };
   readonly smart?: {
     readonly batchContracts?: readonly string[];
-    /** Live headroom of the payout rule when it carries a spending limit, with how to print its token. */
+    /** Live headroom of the payout rule when it carries a spending limit, and the token it counts. */
     readonly headroom?: {
       readonly headroom: Headroom;
-      readonly unit?: UnitFormat;
       readonly token: string;
     };
   };
@@ -407,13 +402,13 @@ function issuedDestination(
   if (p.units !== undefined && room < after) {
     const together =
       before > 0n
-        ? ` (the lines before it to the same payee already take ${formatAmount(before)}, so ${label.toLowerCase()} ${p.line.line} would need ${formatAmount(after)})`
+        ? ` (the lines before it to the same payee already take ${formatAmount(before)} ${eff.code}, so ${label.toLowerCase()} ${p.line.line} would need ${formatAmount(after)} ${eff.code})`
         : "";
     return [
       f(
         "fail",
         "line-full",
-        `${base} trusts ${eff.code} up to ${formatAmount(t.limit)} and holds ${formatAmount(t.balance)}, so only ${formatAmount(room < 0n ? 0n : room)} more fits${together} (seen: op_line_full).`,
+        `${base} trusts ${eff.code} up to ${formatAmount(t.limit)} and holds ${formatAmount(t.balance)} ${eff.code}, so only ${formatAmount(room < 0n ? 0n : room)} ${eff.code} more fits${together} (seen: op_line_full).`,
       ),
     ];
   }
@@ -551,7 +546,7 @@ export function evaluatePreflight(input: PreflightInput, facts: ChainFacts): Pre
     line: p.line.line,
     to: p.line.to,
     amount: p.amountText,
-    asset: assetKey(p.line.asset),
+    asset: assetKey(p.eff ?? p.line.asset),
     status: statusOf(p.findings),
     findings: p.findings,
     creates: p.findings.some((x) => x.code === "creates-account") && input.kind === "classic",
@@ -658,7 +653,7 @@ function classicTreasuryFindings(
         f(
           "info",
           "treasury-issuer",
-          `The treasury issues ${t.asset.code}: paying it creates the ${formatAmount(t.units)} and needs no balance and no trustline.`,
+          `The treasury issues ${t.asset.code}: paying it creates the ${formatAmount(t.units)} ${t.asset.code} and needs no balance and no trustline.`,
         ),
       );
       continue;
@@ -692,7 +687,7 @@ function classicTreasuryFindings(
         f(
           "fail",
           "treasury-short",
-          `The treasury holds ${formatAmount(available)} ${t.asset.code} available but this pays ${formatAmount(t.units)} (seen: op_underfunded).`,
+          `The treasury holds ${formatAmount(available)} ${t.asset.code} available but this pays ${formatAmount(t.units)} ${t.asset.code} (seen: op_underfunded).`,
         ),
       );
     } else {
@@ -700,7 +695,7 @@ function classicTreasuryFindings(
         f(
           "info",
           "treasury-ok",
-          `The treasury holds ${formatAmount(available)} ${t.asset.code}; this pays ${formatAmount(t.units)}.`,
+          `The treasury holds ${formatAmount(available)} ${t.asset.code}; this pays ${formatAmount(t.units)} ${t.asset.code}.`,
         ),
       );
     }
@@ -716,17 +711,19 @@ function smartTreasuryFindings(
   const out: PreflightFinding[] = [];
   for (const t of totals) {
     const held = facts.tokenBalances.get(t.token);
+    // A proposal names a token by its contract: the chain says which asset that contract wraps.
+    const asset = facts.tokenAssets.get(t.token) ?? t.asset;
     const unit = {
       decimals: t.decimals,
-      symbol: t.asset.kind === "native" ? "XLM" : t.asset.kind === "issued" ? t.asset.code : "",
+      symbol: asset.kind === "issued" ? asset.code : assetLabel(asset),
     };
     const own = facts.contractBalances.get(`${input.treasury}|${t.token}`);
-    if (t.asset.kind === "issued" && own && !own.authorized) {
+    if (asset.kind === "issued" && own && !own.authorized) {
       out.push(
         f(
           "fail",
           "treasury-frozen",
-          `The issuer of ${t.asset.code} has not authorized the treasury's balance of it, or has frozen it: the treasury cannot send it (the transfer is refused as not authorized).`,
+          `The issuer of ${asset.code} has not authorized the treasury's balance of it, or has frozen it: the treasury cannot send it (the transfer is refused as not authorized).`,
         ),
       );
     }
@@ -749,14 +746,14 @@ function smartTreasuryFindings(
     }
     const room = input.smart?.headroom;
     if (room && room.token === t.token) {
-      const fit = checkPayoutFits(room.headroom, t.units, room.unit ?? unit);
+      const fit = checkPayoutFits(room.headroom, t.units, unit);
       if (!fit.fits) out.push(f("fail", "over-limit", fit.message));
       else
         out.push(
           f(
             "info",
             "within-limit",
-            `Within the spending limit: ${formatUnits(t.units, room.unit ?? unit)} of ${formatUnits(room.headroom.remaining, room.unit ?? unit)} free.`,
+            `Within the spending limit: ${formatUnits(t.units, unit)} of ${formatUnits(room.headroom.remaining, unit)} free.`,
           ),
         );
     }

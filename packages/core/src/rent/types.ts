@@ -54,6 +54,9 @@ export interface EntryHealth extends Dependency {
 /** The days a number of ledgers makes. */
 export const daysOf = (ledgers: number): number => ledgers / LEDGERS_PER_DAY;
 
+/** Days with one decimal, rounded down: an entry is never written as having time it does not have. */
+export const daysText = (days: number): string => (Math.floor(days * 10) / 10).toFixed(1);
+
 /** `days` as ledgers counted from now, rounded up. */
 export const ledgersOf = (days: number): number => Math.ceil(days * LEDGERS_PER_DAY);
 

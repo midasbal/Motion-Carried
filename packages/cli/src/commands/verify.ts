@@ -3,7 +3,7 @@ import type { OptionSpec } from "../args.js";
 import { digestBinaryPath, independentCheck } from "../independent.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";
-import { emit, viewOf } from "./shared.js";
+import { emit, keyNames, viewOf } from "./shared.js";
 
 const VERIFY_OPTIONS = {
   full: {
@@ -61,7 +61,9 @@ export const verify: Command = {
       ctx.io.out(
         `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.\n`,
       );
-      ctx.io.out(renderView(shown, { full: args.options.full === true, independent }));
+      ctx.io.out(
+        renderView(shown, { full: args.options.full === true, independent, names: keyNames() }),
+      );
     }
     const raw = args.options.xdr === true ? rawMaterial(p) : [];
     if (!ctx.json && raw.length > 0) {
@@ -135,7 +137,7 @@ export const inspect: Command = {
         chunks: p.chunks.map((c) => ({ state: c.state, txHash: c.txHash, ledger: c.ledger })),
       });
     } else {
-      ctx.io.out(renderView(shown, { full: args.options.full === true }));
+      ctx.io.out(renderView(shown, { full: args.options.full === true, names: keyNames() }));
     }
     return 0;
   },

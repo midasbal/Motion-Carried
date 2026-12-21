@@ -10,7 +10,7 @@ import {
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";
-import { emit, stateOf, viewOf } from "./shared.js";
+import { emit, keyNames, stateOf, viewOf } from "./shared.js";
 
 /** Statuses with nothing left to sign. */
 const ENDED: readonly ProposalStatus[] = ["executed", "expired", "invalidated"];
@@ -74,7 +74,7 @@ export const sep7: Command = {
     });
     if (links.length === 0) throw new UsageError("Every chunk asked for has already run.");
     const shown = await viewOf(ctx, p);
-    ctx.io.err(renderView(shown, { full: true }));
+    ctx.io.err(renderView(shown, { full: true, names: keyNames() }));
     ctx.io.err(
       `\nA wallet shows its own view of the transaction. Compare it with the decode above: every payee, amount and the fingerprint.\nThe link has no callback, so a wallet may try to send what it signed. The network refuses it, because one signature is below what this needs: nothing moves and no fee is charged.\nWhen your wallet shows the signed transaction, save it to a file and run: carried approve ${p.id} --signed-xdr FILE\n\n`,
     );

@@ -52,9 +52,9 @@ export interface ExtendPlan {
   readonly horizonDays: number;
   /** Ledgers from now each touched entry is extended to. */
   readonly extendTo: number;
-  /** The entries it extends: live or expiring, with less than the horizon left. */
+  /** The entries it extends: live or expiring, more than a day short of the horizon. */
   readonly entries: readonly EntryHealth[];
-  /** Entries that already have at least the horizon left and are left alone. */
+  /** Entries within a day of the horizon or past it, which are left alone. */
   readonly leftAlone: readonly EntryHealth[];
   /** Entries that are archived or missing: an extension cannot reach them (restore comes first). */
   readonly unreachable: readonly EntryHealth[];
@@ -67,9 +67,10 @@ export interface ExtendPlan {
 }
 
 /**
- * What extending to a horizon takes: which entries have less than the horizon left, in how many
- * transactions and at what price, both from simulation. Nothing is sent. Entries with at least the
- * horizon left are not touched.
+ * What extending to a horizon takes: which entries are short of it, in how many transactions and
+ * at what price, both from simulation. Nothing is sent. An entry within a day of the horizon counts
+ * as there and is not touched: it was extended to it a few hours ago, and paying again buys those
+ * hours only. For a horizon under two days the margin is half the horizon.
  */
 export async function planExtend(
   server: rpc.Server,
@@ -81,7 +82,8 @@ export async function planExtend(
 ): Promise<ExtendPlan> {
   const extendTo = horizonLedgers(horizonDays, settings);
   const reachable = entries.filter((e) => e.state === "live" || e.state === "expiring");
-  const touched = reachable.filter((e) => (e.ledgersLeft ?? 0) < extendTo);
+  const margin = Math.min(LEDGERS_PER_DAY, Math.floor(extendTo / 2));
+  const touched = reachable.filter((e) => (e.ledgersLeft ?? 0) < extendTo - margin);
   const txs = await packTransactions(
     server,
     network,

@@ -363,7 +363,7 @@ test("extend with every entry past the horizon says so, sends nothing and asks f
   assert.equal(await extend.run(argsOf([CONTRACT], { days: 90 }), ctxFor(t, w)), 0);
   assert.match(
     t.out.join(""),
-    /Nothing to extend: every live entry of C\w+ has at least 90 days left\. Nothing was sent\./,
+    /Nothing to extend: every live entry of C\w+ is already within a day of 90 days or past it\. Nothing was sent\./,
   );
   assert.equal(w.sent.length, 0);
 });

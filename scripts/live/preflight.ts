@@ -1,15 +1,23 @@
 import {
   codeKey,
   type Dependency,
+  dependencyOf,
   type EntryHealth,
   type EntryRole,
+  formatAmount,
   instanceKey,
   type NetworkConfig,
+  pinnedContract,
+  planExtend,
+  planRestore,
+  readArchivalSettings,
   readEntries,
   readInstances,
+  runExtend,
+  runRestore,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
-import type { rpc } from "@stellar/stellar-sdk";
+import type { Keypair, rpc } from "@stellar/stellar-sdk";
 import { describeError } from "./checks.js";
 
 /**
@@ -61,6 +69,9 @@ const SHARED: readonly (readonly [string, string, EntryRole])[] = [
   ["spending limit policy", TESTNET_CONTRACTS.spendingLimitPolicy, "policy"],
 ];
 
+/** How far the run extends a shared entry it had to restore: well past the few days a restore gives. */
+export const REVIVED_DAYS = 45;
+
 /** One sentence for the shared entries that are gone or archived, nothing when they are all live. */
 export function sharedProblem(entries: readonly EntryHealth[]): string | undefined {
   const gone = entries.filter((e) => e.state === "missing");
@@ -72,11 +83,14 @@ export function sharedProblem(entries: readonly EntryHealth[]): string | undefin
   return undefined;
 }
 
-/** Read the shared contracts' instance and code entries once and report the first problem. */
-export async function sharedContractsProblem(
+/**
+ * The instance and code entry of every shared contract, read once. The code hash comes from the
+ * instance, or from the product's own pin when the instance cannot be read because it is archived.
+ */
+export async function readShared(
   server: rpc.Server,
   network: NetworkConfig,
-): Promise<string | undefined> {
+): Promise<readonly EntryHealth[]> {
   const instances = await readInstances(
     server,
     SHARED.map(([, address]) => address),
@@ -90,7 +104,7 @@ export async function sharedContractsProblem(
       keyXdr: instanceKey(address).toXDR("base64"),
       role,
     });
-    const code = instances.get(address)?.wasmHash;
+    const code = instances.get(address)?.wasmHash ?? pinnedContract(address)?.wasmHash;
     if (code)
       deps.push({
         label: `${label} (code)`,
@@ -100,5 +114,68 @@ export async function sharedContractsProblem(
         role,
       });
   }
-  return sharedProblem((await readEntries(server, network, deps)).entries);
+  return (await readEntries(server, network, deps)).entries;
+}
+
+/** The two things done to an archived entry. The real ones send transactions; a test passes its own. */
+export interface Reviver {
+  /** Restore these entries; returns the fee the network charged, in stroops. */
+  readonly restore: (entries: readonly EntryHealth[]) => Promise<bigint>;
+  /** Extend the entries, now live again, to `days`; returns the fee charged. */
+  readonly extend: (entries: readonly EntryHealth[], days: number) => Promise<bigint>;
+}
+
+const amount = (stroops: bigint): string => `${formatAmount(stroops)} XLM`;
+
+/**
+ * Bring back the archived shared entries, which anyone may do by paying, so that a run is not
+ * stopped by a rent nobody paid. Returns the one line that says what was done. A restore that fails
+ * throws a sentence to stop with; an extension that fails only says so, since the entries are live.
+ * Never called for anything but the test network.
+ */
+export async function reviveShared(
+  network: NetworkConfig,
+  entries: readonly EntryHealth[],
+  reviver: Reviver,
+): Promise<string> {
+  const archived = entries.filter((e) => e.state === "archived");
+  const names = archived.map((e) => e.label).join(", ");
+  const stop = sharedProblem(entries) ?? "No shared entry is archived.";
+  if (network.name !== "testnet" || archived.length === 0) throw new Error(stop);
+  let restored: bigint;
+  try {
+    restored = await reviver.restore(archived);
+  } catch (e) {
+    throw new Error(`${stop} This run tried to restore them and could not: ${describeError(e)}`);
+  }
+  let after: string;
+  try {
+    const fee = await reviver.extend(archived, REVIVED_DAYS);
+    after = `extended to ${REVIVED_DAYS} days for ${amount(fee)}`;
+  } catch (e) {
+    after = `live for the network's minimum only, because extending them failed (${describeError(e)})`;
+  }
+  return `Restored ${names}, archived on the test network and needed by the checks below: restore fee ${amount(restored)}, ${after}.`;
+}
+
+/** The reviver that uses the product's own restore and extend, paid by `payer`. */
+export function chainReviver(server: rpc.Server, network: NetworkConfig, payer: Keypair): Reviver {
+  return {
+    restore: async (entries) => {
+      const plan = await planRestore(server, network, entries);
+      const done = await runRestore(server, network, plan, payer);
+      if (done.stillArchived.length > 0)
+        throw new Error(`${done.stillArchived.length} entries are still not live`);
+      return done.feeCharged;
+    },
+    extend: async (entries, days) => {
+      const settings = await readArchivalSettings(server);
+      const read = await readEntries(server, network, entries.map(dependencyOf));
+      const plan = await planExtend(server, network, read.entries, days, settings);
+      if (plan.entries.length === 0) return 0n;
+      const done = await runExtend(server, network, plan, payer);
+      if (done.short.length > 0) throw new Error(`${done.short.length} entries are still short`);
+      return done.feeCharged;
+    },
+  };
 }

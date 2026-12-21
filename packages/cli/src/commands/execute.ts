@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  approverName,
   carriedFee,
   DEFAULT_LOOKUP,
   describeBalanceCheck,
@@ -30,7 +31,7 @@ import { fetchProposal } from "../private-hint.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { fileSentNotes, sentDirectory } from "../sent.js";
 import type { Command } from "./command.js";
-import { emit, showAndConfirm } from "./shared.js";
+import { emit, keyNames, showAndConfirm } from "./shared.js";
 
 /** What a partial run did, in words: which chunk it ran (the one that newly shows as sent or executed) and what is left. */
 export function describeNextRun(
@@ -393,7 +394,7 @@ export const importCommand: Command = {
     const approvers = new Set(r.view.proposal.approvals.map((a) => a.signer)).size;
     emit(
       ctx,
-      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${r.view.proposal.status}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${s.signer} (${s.reason})`).join(", ")}` : ""}.`,
+      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${r.view.proposal.status}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${approverName(s.signer, keyNames())} (${s.reason})`).join(", ")}` : ""}.`,
       {
         id: r.view.proposal.id,
         status: r.view.proposal.status,

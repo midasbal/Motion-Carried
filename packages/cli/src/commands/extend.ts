@@ -1,6 +1,7 @@
 import {
   assertSigningAllowed,
   DEFAULT_HORIZON_DAYS,
+  daysText,
   type ExtendPlan,
   maxFeeOf,
   planExtend,
@@ -50,7 +51,8 @@ function planText(p: ExtendPlan, subject: string, payer: string, mostCharged: bi
     ...(p.leftAlone.length > 0
       ? [
           "",
-          `Left alone (${p.leftAlone.length}): each already has at least ${p.horizonDays} days left.`,
+          `Left alone (${p.leftAlone.length}): each is already within a day of ${p.horizonDays} days or past it.`,
+          ...p.leftAlone.map(planEntryLine),
         ]
       : []),
     ...(p.unreachable.length > 0
@@ -68,7 +70,7 @@ export const extend: Command = {
     "Extend the rent of every entry a treasury depends on, in as few transactions as possible",
   usage: "carried extend <treasury> [--days N] --key NAME [--dry-run] [--expect CODE]",
   description: [
-    `Testnet only: mainnet is read only and this refuses it. Extends every entry the treasury depends on (see carried health) that has less than the horizon left (--days, default ${DEFAULT_HORIZON_DAYS}) to the horizon, in as few transactions as the network's limits allow. The treasury's balance entries are among them for the native asset, the tokens its rules cover and the ones you name with --token or --pool-tokens; a token that is not named is not extended. Entries that already have more are not touched.`,
+    `Testnet only: mainnet is read only and this refuses it. Extends every entry the treasury depends on (see carried health) that is more than a day short of the horizon (--days, default ${DEFAULT_HORIZON_DAYS}), in as few transactions as the network's limits allow. The treasury's balance entries are among them for the native asset, the tokens its rules cover and the ones you name with --token or --pool-tokens; a token that is not named is not extended. Entries within a day of the horizon or past it are left alone and listed with the time they really have.`,
     "The plan comes first with its price from simulation, who pays (the account of --key), what the payer must hold to submit it, and the plan code. Anyone can extend an entry: no approval of the treasury's owners is needed, the payer only pays the rent.",
     "You confirm by typing the plan code; --yes is refused; --expect CODE is the unattended way, and --max-price STROOPS refuses a plan that costs more. --dry-run shows the plan and stops, with no key. When every entry already has the horizon left it says so and sends nothing. After sending it reads the entries again and says the new horizon, and fails if an entry still has less than asked. If it stops half way it says which transactions landed; run the same command again.",
   ].join("\n\n"),
@@ -127,7 +129,10 @@ export const extend: Command = {
     }
     if (plan.entries.length === 0) {
       const lines = [
-        `Nothing to extend: every live entry of ${subject.address} has at least ${days} days left. Nothing was sent.`,
+        `Nothing to extend: every live entry of ${subject.address} is already within a day of ${days} days or past it. Nothing was sent.`,
+        ...(plan.leftAlone.length > 0
+          ? [`Left alone (${plan.leftAlone.length}):`, ...plan.leftAlone.map(planEntryLine)]
+          : []),
         ...(plan.unreachable.length > 0
           ? [
               `${plan.unreachable.length} archived or missing entries cannot be extended: carried restore ${subject.address} --key NAME`,
@@ -197,7 +202,7 @@ export const extend: Command = {
       [
         `Extended ${plan.entries.length} entries in ${result.hashes.length} ${result.hashes.length === 1 ? "transaction" : "transactions"}; the network charged ${priceText(result.feeCharged)}.`,
         ...result.hashes.map((h) => `  ${explorerTx(ctx.network.name, h)}`),
-        `New horizon: every extended entry now has at least ${Math.floor(least)} days left (asked for ${days}). Check with: carried health ${subject.address}`,
+        `New horizon: every extended entry now has at least ${daysText(least)} days left (asked for ${days}). Check with: carried health ${subject.address}`,
       ].join("\n"),
       {
         extended: true,

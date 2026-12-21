@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { EntryHealth } from "@motion-carried/core";
-import { type Probe, sharedProblem, unreachableProblem } from "./preflight.js";
+import { type EntryHealth, MAINNET, TESTNET } from "@motion-carried/core";
+import {
+  type Probe,
+  type Reviver,
+  reviveShared,
+  sharedProblem,
+  unreachableProblem,
+} from "./preflight.js";
 
 const answers = (what: string): Probe => ({ what, run: async () => "ok" });
 const silent = (what: string, why: string): Probe => ({
@@ -53,4 +59,56 @@ test("an archived shared contract says it can be restored by anyone", () => {
     text ?? "",
     /spending limit policy \(code\) on the test network is archived; anyone can restore them/,
   );
+});
+
+const reviver = (over: Partial<Reviver> = {}) => {
+  const calls: string[] = [];
+  const r: Reviver = {
+    restore: async (entries) => {
+      calls.push(`restore ${entries.map((e) => e.label).join("+")}`);
+      return 66_000_000n;
+    },
+    extend: async (entries, days) => {
+      calls.push(`extend ${entries.map((e) => e.label).join("+")} ${days}`);
+      return 480_000_000n;
+    },
+    ...over,
+  };
+  return { r, calls };
+};
+const oneArchived = [entry("weighted threshold policy (code)", "archived"), entry("b", "live")];
+
+test("an archived shared entry is restored and extended, and one line says what and what it cost", async () => {
+  const { r, calls } = reviver();
+  const line = await reviveShared(TESTNET, oneArchived, r);
+  assert.deepEqual(calls, [
+    "restore weighted threshold policy (code)",
+    "extend weighted threshold policy (code) 45",
+  ]);
+  assert.match(line, /^Restored weighted threshold policy \(code\), archived on the test network/);
+  assert.match(line, /restore fee 6\.6 XLM, extended to 45 days for 48 XLM\.$/);
+});
+
+test("a restore that fails stops with a sentence; a failed extension only says so", async () => {
+  const failing = reviver({
+    restore: async () => {
+      throw new Error("the account cannot pay");
+    },
+  });
+  await assert.rejects(
+    reviveShared(TESTNET, oneArchived, failing.r),
+    /is archived; anyone can restore them .* could not: the account cannot pay/,
+  );
+  const short = reviver({
+    extend: async () => {
+      throw new Error("timeout");
+    },
+  });
+  assert.match(await reviveShared(TESTNET, oneArchived, short.r), /minimum only.*timeout/);
+});
+
+test("nothing is ever restored off the test network", async () => {
+  const { r, calls } = reviver();
+  await assert.rejects(reviveShared(MAINNET, oneArchived, r), /is archived/);
+  assert.deepEqual(calls, []);
 });

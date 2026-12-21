@@ -5,7 +5,15 @@ import { installCrashNet } from "./crash-net.js";
 import { EXIT, parseArgs } from "./demo-args.js";
 import { type DigestState, ensureDigestCheck } from "./digest-build.js";
 import { planCount, planFor, planTotal } from "./plan.js";
-import { reachabilityProbes, sharedContractsProblem, unreachableProblem } from "./preflight.js";
+import {
+  chainReviver,
+  REVIVED_DAYS,
+  reachabilityProbes,
+  readShared,
+  reviveShared,
+  sharedProblem,
+  unreachableProblem,
+} from "./preflight.js";
 import { storyHeader, toolingLine } from "./story-plan.js";
 import {
   directFaucetCalls,
@@ -33,7 +41,8 @@ import { toolingSkips } from "./tooling.js";
  *
  * Before the faucet is asked, three light reads (the network answers, the shared contracts are
  * there) decide whether the run can work at all; each failure is one sentence and its own exit
- * status (see --help). The options are in demo-args.ts. The set `story` (one treasury from
+ * status (see --help). A shared entry that is only archived is restored and extended with the root
+ * account before the checks start, and the table records it. The options are in demo-args.ts. The set `story` (one treasury from
  * creation to audit pack, the core of the product in a few minutes) runs only when named, alone.
  */
 const parsed = parseArgs(process.argv);
@@ -84,10 +93,15 @@ digest = ensureDigestCheck(parsed.digestBuild);
 console.log(`Motion Carried demo on the ${network.name}: ${chosen.map((s) => s.name).join(", ")}`);
 const unreachable = await unreachableProblem(reachabilityProbes(network, server));
 if (unreachable) stop(unreachable, EXIT.unreachable);
-const shared = await sharedContractsProblem(server, network).catch((e: unknown) =>
+const shared = await readShared(server, network).catch((e: unknown) =>
   stop(`The shared contracts could not be read: ${describeError(e)}`, EXIT.unreachable),
 );
-if (shared) stop(shared, EXIT.sharedContracts);
+// An archived entry can be restored by anyone, so on the test network the run does that itself
+// once it has an account; a missing one cannot be.
+const archived = shared.some((e) => e.state === "archived");
+const missing = shared.some((e) => e.state === "missing");
+if (missing || (archived && network.name !== "testnet"))
+  stop(sharedProblem(shared) as string, EXIT.sharedContracts);
 
 started = Date.now();
 const root = await newFundedKeypair(network, {
@@ -99,6 +113,20 @@ const root = await newFundedKeypair(network, {
 console.log(
   `Root account ${root.publicKey()}: made once from the faucet, it pays for every account below.`,
 );
+if (archived) {
+  const t0 = Date.now();
+  const line = await reviveShared(network, shared, chainReviver(server, network, root)).catch(
+    (e: unknown) => stop(describeError(e), EXIT.sharedContracts),
+  );
+  console.log(line);
+  record(
+    "preflight",
+    `an archived shared contract does not stop the run: it is restored on the test network and extended to ${REVIVED_DAYS} days, paid by the run's root account`,
+    "OBSERVED",
+    line,
+    Date.now() - t0,
+  );
+}
 const plan = planFor(chosen.map((s) => s.name));
 console.log(`Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000.`);
 const funding = await prefund(root, plan);

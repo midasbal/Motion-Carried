@@ -5,6 +5,7 @@ import { type ClassicHealth, type ContractHealth, dateOfLedger, stroopsText } fr
 import type { PricedTx } from "./price.js";
 import type { RestorePlan } from "./restore.js";
 import type { EntryHealth } from "./types.js";
+import { daysText } from "./types.js";
 
 const group = (n: bigint | number): string => n.toLocaleString("en-US");
 const short = (a: string): string => (a.length > 16 ? `${a.slice(0, 6)}...${a.slice(-6)}` : a);
@@ -33,7 +34,7 @@ export function renderPrices(h: ContractHealth): string[] {
     const p = ext.plan;
     if (p.entries.length === 0) {
       out.push(
-        `  Extend to ${h.horizonDays} days: nothing to extend, every live entry already has at least ${h.horizonDays} days left.`,
+        `  Extend to ${h.horizonDays} days: nothing to extend, every live entry is already within a day of ${h.horizonDays} days or past it.`,
       );
     } else {
       out.push(
@@ -81,7 +82,7 @@ function entryLine(e: EntryHealth, h: ContractHealth): string {
   const left =
     e.daysLeft === undefined
       ? "-"
-      : `${e.daysLeft.toFixed(1)} days (${group(e.ledgersLeft ?? 0)} ledgers)`;
+      : `${daysText(e.daysLeft)} days (${group(e.ledgersLeft ?? 0)} ledgers)`;
   const state = e.state === "expiring" ? "expiring soon" : e.state;
   const who = e.address ?? e.codeHash ?? "";
   return `  ${e.label.padEnd(34)} ${KIND_WORD[e.kind].padEnd(9)} ${state.padEnd(14)} ${left}${ends}  ${short(who)}${each === undefined ? "" : `  extend: ${stroopsText(each)}`}`;

@@ -9,6 +9,7 @@ import {
   createSetupParams,
   DEFAULT_HORIZON_DAYS,
   DeploymentUnknown,
+  daysText,
   delegatedSigner,
   deployContract,
   ed25519Signer,
@@ -375,11 +376,11 @@ function rentLines(rent: RentOutcome, account: string, days: number | undefined)
   const { extension: x } = rent;
   const shared = x.shared.map(
     (e) =>
-      `  ${e.label}: ${e.daysLeft === undefined ? e.state : `${e.daysLeft.toFixed(1)} days left`}`,
+      `  ${e.label}: ${e.daysLeft === undefined ? e.state : `${daysText(e.daysLeft)} days left`}`,
   );
   const heading =
     x.result === undefined
-      ? `Rent: every own entry already has ${x.days} days left; nothing was extended.`
+      ? `Rent: every own entry is already within a day of ${x.days} days or past it; nothing was extended.`
       : `Rent: extended ${x.plan.entries.length} own entries in ${x.result.hashes.length} ${x.result.hashes.length === 1 ? "transaction" : "transactions"} to ${x.days} days (every one lasts until at least ${x.until}); the network charged ${priceText(x.result.feeCharged)}.`;
   return [
     heading,

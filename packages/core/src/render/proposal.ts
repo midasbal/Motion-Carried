@@ -1,3 +1,4 @@
+import { type AddressNames, approverName } from "../accounts/approver.js";
 import type { DecodedProposal } from "../accounts/decode.js";
 import type { DecodedLine } from "../accounts/decode-support.js";
 import type { DecodedClassic } from "../classic/decode.js";
@@ -71,6 +72,8 @@ export interface RenderOptions {
    */
   readonly full?: boolean;
   readonly independent?: IndependentReport;
+  /** Names of keys this machine knows, shown beside an approver's address. */
+  readonly names?: AddressNames;
 }
 
 export function renderView(view: ProposalView, opts: RenderOptions = {}): string {
@@ -112,7 +115,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(`Approvals (${view.signers.length}):`);
     for (const s of view.signers)
       l.push(
-        `  ${t(s.signer)}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.revived ? " (revived)" : ""}`,
+        `  ${t(approverName(s.signer, opts.names))}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.revived ? " (revived)" : ""}`,
       );
   }
   if (view.revalidation) {

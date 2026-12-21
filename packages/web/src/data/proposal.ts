@@ -1,4 +1,5 @@
 import {
+  approverName,
   PoolError,
   type PoolProposal,
   plain,
@@ -19,6 +20,9 @@ export interface ChunkRow {
 }
 
 export interface ApprovalRow {
+  /** The stored identity, one per row. */
+  readonly id: string;
+  /** The approver as a person reads it. */
   readonly signer: string;
   readonly chunks: number;
   /** Whether the approval counts against the treasury's rules now; absent without live state. */
@@ -100,7 +104,8 @@ export async function pageOfProposal(
       };
     }),
     approvals: screen.view.signers.map((s) => ({
-      signer: plain(s.signer),
+      id: plain(s.signer),
+      signer: plain(approverName(s.signer)),
       chunks: s.chunks,
       ...(s.counts ? { counts: plain(s.counts) } : {}),
       revived: s.revived,

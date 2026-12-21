@@ -52,6 +52,7 @@ function facts(p: {
   balances?: [string, bigint][];
   contractBalances?: [string, { authorized: boolean } | null][];
   decimals?: [string, number][];
+  wraps?: [string, PayeeLine["asset"]][];
 }): ChainFacts {
   return {
     ledger: 100,
@@ -59,7 +60,7 @@ function facts(p: {
     trust: new Map(p.trust ?? []),
     memoRequired: new Set(p.memo ?? []),
     contracts: new Map(p.contracts ?? []),
-    tokenAssets: new Map(),
+    tokenAssets: new Map(p.wraps ?? []),
     contractBalances: new Map(p.contractBalances ?? []),
     tokenBalances: new Map(p.balances ?? []),
     decimals: new Map(p.decimals ?? []),
@@ -514,7 +515,10 @@ test("amounts are read with the token's own decimals, and an amount with more pl
     evaluatePreflight({ ...base, kind: "smart", lines: [line(d, amount, asset)] }, withDecimals(n));
   const ok = run("100", 6);
   assert.equal(ok.ok, true);
-  assert.match(ok.treasury.map((x) => x.message).join("|"), /holds 5000; this pays 100/);
+  assert.match(
+    ok.treasury.map((x) => x.message).join("|"),
+    /holds 5000 token C\w+\.\.\.\w+; this pays 100 token C/,
+  );
   const bad = run("100.1234567", 6);
   assert.equal(bad.ok, false);
   assert.deepEqual(
@@ -538,7 +542,10 @@ test("amounts are read with the token's own decimals, and an amount with more pl
     withDecimals(6),
   );
   assert.equal(fromProposal.lines[0]?.amount, "100");
-  assert.match(fromProposal.treasury.map((x) => x.message).join("|"), /holds 5000; this pays 100/);
+  assert.match(
+    fromProposal.treasury.map((x) => x.message).join("|"),
+    /holds 5000 token C\w+\.\.\.\w+; this pays 100 token C/,
+  );
 });
 
 test("an issuer pays its own asset without a trustline, and a frozen treasury trustline is caught", () => {
@@ -596,4 +603,52 @@ test("the treasury balance check counts the fee the proposal carries, and nothin
   // Without a given fee the minimum for each line is assumed, as before.
   const assumed = evaluatePreflight({ ...base, lines: [line(d, "8.9999")] }, f);
   assert.equal(assumed.ok, true);
+});
+
+test("a payment read from a proposal names the asset its token wraps on every line", () => {
+  const d = G();
+  const native = C();
+  const other = C();
+  const run = (token: string, wraps: [string, PayeeLine["asset"]][]) =>
+    evaluatePreflight(
+      {
+        ...base,
+        kind: "smart",
+        lines: [line(d, "1", { kind: "contract", contract: token })],
+        smart: {
+          headroom: {
+            token,
+            headroom: {
+              limit: 100n * XLM,
+              periodLedgers: 17280,
+              spent: 0n,
+              remaining: 100n * XLM,
+              ledger: 100,
+              releases: [],
+              source: "policy-history" as const,
+            },
+          },
+        },
+      },
+      facts({
+        accounts: [[d, account()]],
+        balances: [[token, 10_000n * XLM]],
+        decimals: [[token, 7]],
+        wraps,
+      }),
+    );
+  const xlm = run(native, [[native, { kind: "native" }]]);
+  assert.equal(xlm.lines[0]?.asset, "XLM");
+  assert.deepEqual(
+    xlm.treasury.map((x) => x.message),
+    [
+      "The treasury holds 10000 XLM; this pays 1 XLM.",
+      "Within the spending limit: 1 XLM of 100 XLM free.",
+    ],
+  );
+  const unnamed = `token ${other.slice(0, 4)}...${other.slice(-4)}`;
+  assert.equal(
+    run(other, []).treasury[0]?.message,
+    `The treasury holds 10000 ${unnamed}; this pays 1 ${unnamed}.`,
+  );
 });

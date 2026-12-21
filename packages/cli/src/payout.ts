@@ -1,6 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
 import {
-  TESTNET_CONTRACTS as C,
   type ChainFacts,
   checkProposalPayees as checkPayeesOfProposal,
   knownPayeesRead as coreKnownPayeesRead,
@@ -305,14 +304,7 @@ export async function preflightPayout(
     const rule = state.rules.find((r) => r.id === (p.rule ?? 0));
     const room = rule && hasLimit(rule) ? state.headroom?.[rule.id] : undefined;
     if (room) {
-      smart = {
-        ...smart,
-        headroom: {
-          headroom: room,
-          token,
-          unit: { symbol: token === C.nativeAsset ? "XLM" : "", decimals },
-        },
-      };
+      smart = { ...smart, headroom: { headroom: room, token } };
     }
   }
   const window = lookalikeWindow(p.lookalike);

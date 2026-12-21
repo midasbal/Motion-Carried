@@ -17,7 +17,7 @@ npm test                                 # offline unit tests, a few seconds
 npm run lint                             # Biome
 npm run story                            # one treasury from creation to audit pack, about 5 minutes, one faucet request, Node only
 npm run demo                             # every claim, more than an hour (not timed as one run since the newest sets); at least two faucet requests
-npm run demo -- --help                   # the options and the exit status (0 ok, 1 failed, 2 usage or old Node, 3 network unreachable, 4 shared contracts missing)
+npm run demo -- --help                   # the options and the exit status (0 ok, 1 failed, 2 usage or old Node, 3 network unreachable, 4 shared contracts missing or not restorable)
 npm run carried -- verify <proposal-id>  # recompute a proposal from its own contents
 npm run carried -- authority <treasury>   # who can do what; carried drill <treasury> --lose KEY for the loss of a key (read only)
 npm run carried -- health <treasury>     # rent of every contract entry it depends on (balance entries of the tokens it names, --token, --pool-tokens), prices first; extend and restore follow
@@ -69,6 +69,7 @@ Node 22.13 or newer up to 24 (the demo refuses an older Node in one sentence) an
 - A SEP-7 link carries the transaction with no callback, one signature from it is refused by the network and counts when pasted back: `cli.17`.
 - The pool routes and `openapi.json` agree: `packages/pool/src/openapi.test.ts`. The routes are listed in `packages/pool/src/routes/table.ts`; a new route goes there and in the file.
 - The Rust and TypeScript decodes of what is paid agree: `packages/cli/src/independent.test.ts` (after `npm run digest:build`).
+- An archived shared contract does not stop a run: the preflight restores it and records `preflight.01` (`scripts/live/preflight.ts`, tested in `preflight.test.ts`).
 - Rent: health, extend and the typed plan code on a fresh treasury `health.03` to `health.05`, a classic account has no rent `health.07`, restore of an archived entry `health.08` (SKIP when nothing is archived), mainnet read only `health.10`.
 - Classic 2 of 3 pays with two signatures through a fee-bump: `transfers.17`; modest inner fee, executor pays the bump: `proposals-classic.09`.
 - check fixes on a classic account: `checkfix.06`, `checkfix.07`. Real mainnet, read only: `mainnet.01`, `mainnet.02`.

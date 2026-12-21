@@ -1,5 +1,6 @@
 import {
   assertSigningAllowed,
+  daysText,
   type EntryHealth,
   maxFeeOf,
   planRestore,
@@ -143,7 +144,7 @@ export const restore: Command = {
       emit(
         ctx,
         [
-          `Nothing is archived${least === undefined ? "" : `: every entry is live, the earliest has ${least.toFixed(1)} days left`}. Nothing was sent.`,
+          `Nothing is archived${least === undefined ? "" : `: every entry is live, the earliest has ${daysText(least)} days left`}. Nothing was sent.`,
           ...(missing.length > 0
             ? [
                 `${missing.length} entries were not found at all (neither live nor archived), so there is nothing to restore for them.`,
@@ -207,7 +208,7 @@ export const restore: Command = {
       [
         `Restored ${plan.entries.length} entries in ${result.hashes.length} ${result.hashes.length === 1 ? "transaction" : "transactions"}; the network charged ${priceText(result.feeCharged)}.`,
         ...result.hashes.map((h) => `  ${explorerTx(ctx.network.name, h)}`),
-        `Every restored entry is live again with ${(result.daysAfter ?? 0).toFixed(1)} days left (the network's minimum is ${restoredDays(settings).toFixed(0)} days). Extend them with: carried extend ${subject ?? "TREASURY"} --key NAME`,
+        `Every restored entry is live again with ${daysText(result.daysAfter ?? 0)} days left (the network's minimum is ${restoredDays(settings).toFixed(0)} days). Extend them with: carried extend ${subject ?? "TREASURY"} --key NAME`,
         ...(more > 0
           ? [
               `${more} more entries are archived now that the rest could be read: run carried restore ${subject} again.`,

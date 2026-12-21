@@ -132,6 +132,25 @@ export class SetupFailed extends Error {
   }
 }
 
+/** How often, and how long apart, a contract that was just deployed is asked for again. */
+const UNSEEN_TRIES = 6;
+const UNSEEN_PAUSE_MS = 2_000;
+
+/**
+ * A public RPC answers from more than one node, and the one asked may not yet hold a contract that
+ * was deployed a moment ago. Only for something that reads and sends nothing.
+ */
+async function onceSeen<T>(read: () => Promise<T>): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!(e instanceof ContractNotFound) || i >= UNSEEN_TRIES) throw e;
+      await new Promise((resolve) => setTimeout(resolve, UNSEEN_PAUSE_MS));
+    }
+  }
+}
+
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
 
@@ -452,12 +471,14 @@ export async function setupSafeTreasury(
     ruleId: number,
     purpose: string,
   ): Promise<TxOutcome> => {
-    const { proposal } = await draftSmartProposal(server, network, {
-      account,
-      call: { contract: account, function: fn, args },
-      ruleIds: ruleId,
-      sourceAccount: payer,
-    });
+    const { proposal } = await onceSeen(() =>
+      draftSmartProposal(server, network, {
+        account,
+        call: { contract: account, function: fn, args },
+        ruleIds: ruleId,
+        sourceAccount: payer,
+      }),
+    );
     const approvals = await params.approve(proposal, purpose);
     const ready = await prepareExecution(server, proposal, approvals, {
       payer,

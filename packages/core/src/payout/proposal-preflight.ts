@@ -9,7 +9,6 @@ import { NATIVE_UNITS } from "../proposals/screen.js";
 import { readSmartState } from "../proposals/state.js";
 import { ReadRefused } from "../refused.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
-import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { LookalikeWindow } from "./book.js";
 import { type ChainFacts, gatherFacts } from "./facts.js";
 import { NATIVE, tokenContractOf } from "./list.js";
@@ -73,7 +72,6 @@ export async function preflightProposal(
   let smart: PreflightInput["smart"];
   if (p.kind === "smart") {
     const token = tokenContractOf(open.lines[0]?.asset ?? NATIVE, network.passphrase);
-    const decimals = facts.decimals.get(token) ?? 7;
     const state = await readSmartState(
       readers.rpc,
       network,
@@ -88,11 +86,7 @@ export async function preflightProposal(
       batchContracts: [],
       ...(room
         ? {
-            headroom: {
-              headroom: room,
-              token,
-              unit: { symbol: token === TESTNET_CONTRACTS.nativeAsset ? "XLM" : "", decimals },
-            },
+            headroom: { headroom: room, token },
           }
         : {}),
     };

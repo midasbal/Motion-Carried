@@ -1,4 +1,5 @@
 export * from "./accounts/approvals.js";
+export * from "./accounts/approver.js";
 export * from "./accounts/balances.js";
 export * from "./accounts/create-plan.js";
 export * from "./accounts/decode.js";

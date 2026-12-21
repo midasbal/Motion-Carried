@@ -134,5 +134,5 @@ export const helpText = (): string =>
     `  ${EXIT.failed}  a claim failed or a setup step broke (or the run crashed)`,
     `  ${EXIT.usage}  a wrong option, or a Node older than ${NODE_MINIMUM.major}.${NODE_MINIMUM.minor}`,
     `  ${EXIT.unreachable}  the test network (faucet, Horizon or Soroban RPC) cannot be reached from this machine`,
-    `  ${EXIT.sharedContracts}  a shared testnet contract the product builds on is missing or archived`,
+    `  ${EXIT.sharedContracts}  a shared testnet contract the product builds on is missing, or archived and could not be restored`,
   ].join("\n");
