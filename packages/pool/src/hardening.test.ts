@@ -474,7 +474,7 @@ test("a write needs a JSON content type, and one from an unlisted browser origin
   assert.ok(a);
   const d = world.smartDraft();
   const body = JSON.stringify({ draft: d.draft, proof: world.proof(d.proposal, a) });
-  // The review's trigger: a "simple" cross-site form post, which a browser sends with no preflight.
+  // A "simple" cross-site form post, which a browser sends with no preflight.
   const simple = await pool.handle(
     new Request("http://pool.test/v1/proposals", {
       method: "POST",

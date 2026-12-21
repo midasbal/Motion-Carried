@@ -15,6 +15,7 @@ import {
   readTokenTarget,
   type SmartProposal,
   setupSafeTreasury,
+  short,
   signEd25519,
   signerId,
   signMessage,
@@ -770,7 +771,7 @@ async function readRaw(path: string, treasury: string, token?: string): Promise<
     type: res.headers.get("content-type"),
     body: (await res.text())
       .replaceAll(treasury, "<treasury>")
-      .replaceAll(`${treasury.slice(0, 4)}...${treasury.slice(-4)}`, "<short>"),
+      .replaceAll(short(treasury), "<short>"),
   };
 }
 
@@ -958,8 +959,7 @@ await step(
     const reader = readerWith(issued.token);
     const events = (await reader.events(classic, { after: 0, limit: 100 })).items;
     const changes = events.filter((e) => e.type === "access.changed");
-    const short = (k: Keypair): string =>
-      `${k.publicKey().slice(0, 4)}...${k.publicKey().slice(-4)}`;
+    const signerOf = (k: Keypair): string => short(k.publicKey());
     // The sweep's revocation of the removed signer's token is not a signer's act and writes none.
     const wanted = [
       ["on", a],
@@ -970,7 +970,7 @@ await step(
       ["issue", a],
     ] as const;
     const seen = changes.map((e) => `${e.access?.action} by ${e.access?.by}`);
-    if (seen.join(", ") !== wanted.map(([x, k]) => `${x} by ${short(k)}`).join(", "))
+    if (seen.join(", ") !== wanted.map(([x, k]) => `${x} by ${signerOf(k)}`).join(", "))
       throw new Error(`access events: ${seen.join(", ")}`);
     const named = new Set(changes.flatMap((e) => (e.access?.token ? [e.access.token.id] : [])));
     const kept = new Set((await reader.listReadTokens(classic)).items.map((t) => t.id));

@@ -594,7 +594,7 @@ test("a transfer on an unknown token is not presented as a payout of a known tok
   assert.ok((from?.message ?? "").includes(PAYEE_TWO));
 });
 
-// ---------------------------------------------------------------- the signer's screen: M22, M23, M24, M25, E8, E15, H4
+// ---------------------------------------------------------------- the signer's screen
 
 const chainRules = { rules: [govRule, payRule], ledger: 4_990_000 };
 const sixSigners = [11, 12, 13, 14, 15, 16].map((n) => ed25519Signer(C.ed25519Verifier, raw(n)));
@@ -602,7 +602,7 @@ const warn = (d: ReturnType<typeof describeProposal>, code: string) =>
   d.warnings.find((w) => w.code === code);
 
 test("set_threshold shows the account's own rule, and a made-up signer list cannot hide a threshold above the real count", () => {
-  // The review's trigger: the call carries a rule named "treasurer" with six signers, so a
+  // The call carries a rule named "treasurer" with six signers, so a
   // threshold of 5 passes the policy's own check, while the real rule has three signers.
   const call = (name: string, threshold: number) =>
     proposalFor({

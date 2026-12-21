@@ -6,6 +6,7 @@ import {
   pinnedContract,
 } from "../accounts/registry.js";
 import { toHex } from "../bytes.js";
+import { short } from "../format.js";
 import { ExecutionRefused } from "../refused.js";
 import type { EntryRef } from "./types.js";
 
@@ -53,7 +54,7 @@ export function describeLedgerKey(
 export function storageHint(key: xdr.ScVal): string {
   const show = (v: unknown): string => {
     if (typeof v === "bigint" || typeof v === "number") return String(v);
-    if (typeof v === "string") return v.length > 14 ? `${v.slice(0, 6)}...${v.slice(-4)}` : v;
+    if (typeof v === "string") return short(v);
     if (v instanceof Uint8Array)
       return `0x${[...v.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
     if (Array.isArray(v)) return `[${v.map(show).join(", ")}]`;

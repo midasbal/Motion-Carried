@@ -141,8 +141,13 @@ export class WebhookCapReached extends Error {
 export interface BookCaps {
   /** Books the pool keeps in all. */
   readonly pool: number;
-  /** Books one registrant may have at once. */
+  /** Books one registrant may have in use at once. */
   readonly perRegistrant: number;
+  /**
+   * Only books used since this time count against the registrant, so a book that is kept because
+   * the chain could not rebuild it does not hold its registrant's place for ever.
+   */
+  readonly activeSince?: number;
   /**
    * Books that may be kept without a verified creation transaction. The rest of the pool is kept for
    * treasuries that proved their creation, which are the ones the product itself creates, so a
@@ -393,7 +398,12 @@ export interface PoolStore extends BooksStore {
   ): Promise<{ readonly state: BookState; readonly created: boolean }>;
   /** Record that a book was read, registered again or given movements, at most once per `gapSeconds`. */
   touchBook(network: NetworkName, treasury: string, now: number, gapSeconds: number): Promise<void>;
-  /** Delete the books (and their movements) nobody has used since `before`. Returns how many. */
+  /**
+   * Release the books nobody has used since `before` that the chain can give back: every classic
+   * book (Horizon keeps its history), and a smart book that holds no movement and no verified
+   * creation. Every other smart book is kept, because the RPC keeps only a few days and a released
+   * book could not be rebuilt. Returns how many were released.
+   */
   releaseIdleBooks(before: number): Promise<number>;
   close(): Promise<void>;
 }

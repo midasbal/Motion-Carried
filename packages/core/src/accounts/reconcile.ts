@@ -1,4 +1,5 @@
 import { Address, StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { short } from "../format.js";
 import { describeRecipient } from "./payout.js";
 
 /**
@@ -111,7 +112,6 @@ export interface Reconciliation {
   readonly mismatches: readonly string[];
 }
 
-const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
 const key = (t: TransferFact): string => `${t.token}|${t.from}|${t.to}|${t.amount}`;
 
 /**

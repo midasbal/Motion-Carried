@@ -1,4 +1,5 @@
 import type { PoolEvent } from "@motion-carried/core";
+import { short } from "@motion-carried/core";
 import { headline, linkFor, sentence, withoutControls } from "./messages.js";
 
 const xmlText = (s: string): string =>
@@ -27,7 +28,7 @@ export function atomFeed(
     '<?xml version="1.0" encoding="utf-8"?>',
     '<feed xmlns="http://www.w3.org/2005/Atom">',
     `  <id>urn:motion-carried:feed:${xmlText(network)}:${xmlText(treasury)}</id>`,
-    `  <title>Motion Carried: ${xmlText(network)} treasury ${xmlText(treasury.slice(0, 4))}...${xmlText(treasury.slice(-4))}</title>`,
+    `  <title>Motion Carried: ${xmlText(network)} treasury ${xmlText(short(treasury))}</title>`,
     `  <updated>${updated}</updated>`,
     "  <author><name>Motion Carried pool</name></author>",
   ];

@@ -16,6 +16,7 @@ import {
   type Proposal,
   parseBaseFee,
   payeeLinesOf,
+  payoutPlanToken,
   planClassicChunks,
   proposalPayments,
   readContractDecimals,
@@ -287,6 +288,10 @@ export const propose: Command = {
       {
         verb: "propose",
         question: `Post this proposal to the pool as ${kp.publicKey()}?`,
+        plan: {
+          code: payoutPlanToken(p),
+          ...(classicFee ? { flags: `--fee ${classicFee}` } : {}),
+        },
         ...(reasons.length > 0 ? { reasons } : {}),
         ...(firstPayees.length > 0 ? { firstPayees } : {}),
       },

@@ -102,7 +102,8 @@ export interface BooksStore {
    */
   reviseBook(network: NetworkName, treasury: string, rev: BookRevision): Promise<BookState>;
   /** How many books were registered by this registrant. */
-  countBooksBy(registrant: string): Promise<number>;
+  /** `activeSince` leaves out books nobody has used since then. */
+  countBooksBy(registrant: string, activeSince?: number): Promise<number>;
   getBook(network: NetworkName, treasury: string): Promise<BookState | undefined>;
   /** Treasuries least recently synced first. */
   listBooks(limit: number): Promise<readonly BookState[]>;

@@ -18,6 +18,8 @@ import {
 
 const G = (): string => Keypair.random().publicKey();
 const tmp = (): string => mkdtempSync(join(tmpdir(), "carried-create-"));
+// Create remembers the treasury it made: in a folder of the tests', never in the runner's own.
+process.env.CARRIED_PAYEES_DIR = join(tmp(), "payees");
 
 async function keysWith(names: Record<string, Keypair>): Promise<string> {
   const dir = join(tmp(), "keys");
@@ -378,7 +380,14 @@ test("create classic is refused on mainnet", async () => {
     ...treasuryCreateClassic.options,
     ...GLOBAL_OPTIONS,
   });
-  const ctx = makeContext({ network: "mainnet" }, s.io, {}, { horizon: () => s.horizon as never });
+  const ctx = makeContext(
+    { network: "mainnet" },
+    s.io,
+    {},
+    {
+      horizon: () => s.horizon as never,
+    },
+  );
   await assert.rejects(() => treasuryCreateClassic.run(parsed, ctx), /testnet|mainnet/i);
   assert.equal(s.submitted.length, 0);
 });

@@ -136,6 +136,30 @@ export async function executeProposal(
       "--next is for a smart treasury's proposal, whose chunks are separate transactions that can be run one at a time. A classic proposal is one transaction per chunk, run in order by carried execute.",
     );
   }
+  // Nothing to run: said before a key is opened or anything is asked.
+  if (p.chunks.every((c) => c.state === "executed")) {
+    // A note of a transaction this machine sent for it has nothing left to settle.
+    syncSentNotes(fileSentNotes(sentDirectory(args.options["state-dir"] as string | undefined)), p);
+    emit(
+      ctx,
+      [
+        `Proposal ${p.id.slice(0, 12)} has been executed: there is nothing left to run.`,
+        ...p.chunks.map(
+          (c) =>
+            `  chunk ${c.index + 1}: transaction ${c.txHash ?? "not recorded"}${c.ledger === undefined ? "" : ` (ledger ${c.ledger})`}`,
+        ),
+      ].join("\n"),
+      {
+        id: p.id,
+        local: p.status,
+        status: p.status,
+        recorded: [],
+        recordErrors: [],
+        chunks: p.chunks.map((c) => ({ state: c.state, txHash: c.txHash, ledger: c.ledger })),
+      },
+    );
+    return nextOnly ? 1 : 0;
+  }
   const feePayerName = args.options["fee-payer"] as string | undefined;
   const feeText = args.options.fee as string | undefined;
   const noBump = args.options["no-bump"] === true;

@@ -7,7 +7,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { addressCredentials } from "../accounts/proposal.js";
-import { equalBytes, toHex } from "../bytes.js";
+import { equalBytes, fromHex, toHex } from "../bytes.js";
 import type { NetworkConfig } from "../network.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { HorizonEffect } from "./effects.js";
@@ -222,6 +222,26 @@ function decodeSigner(
     };
   }
   return undefined;
+}
+
+/**
+ * The name `smartProvenance` and `classicProvenance` give the signer a proposal calls `signer`, so
+ * an approval collected for a proposal can be looked for in the transaction that ran.
+ */
+export function provenanceIdOf(signer: string, verifiers: SmartVerifiers): string {
+  const delegated = /^delegated:([GC][A-Z2-7]{55})$/.exec(signer)?.[1];
+  if (delegated !== undefined) return delegated;
+  const external = /^external:(C[A-Z2-7]{55}):((?:[0-9a-f]{2})+)$/.exec(signer);
+  if (!external) return signer;
+  const [, verifier, hex] = external as unknown as [string, string, string];
+  const data = fromHex(hex);
+  if (verifiers.ed25519.includes(verifier) && data.length === 32) {
+    return StrKey.encodeEd25519PublicKey(data);
+  }
+  if (verifiers.webauthn.includes(verifier) && data.length > 65) {
+    return `passkey:${toHex(data.subarray(65)).slice(0, 16)}`;
+  }
+  return `external:${verifier}:${hex.slice(0, 16)}`;
 }
 
 /** The keys that signed a delegate's own authorization entry (a G account, or a classic multisig account). */

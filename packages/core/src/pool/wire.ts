@@ -245,7 +245,7 @@ export interface PoolHealth {
   readonly proposalCeiling: number;
   /** Books kept now and the most the pool keeps; absent on a pool that keeps no books. */
   readonly books?: { readonly live: number; readonly ceiling: number };
-  /** How long data is kept: ended proposals that never paid, and books nobody has used. */
+  /** Seconds: how long ended proposals that never paid are kept, and how long until a book is idle. */
   readonly retention: { readonly proposalSeconds: number; readonly idleBookSeconds: number };
   /** The size of the database in bytes, when the store can tell. */
   readonly databaseBytes?: number;

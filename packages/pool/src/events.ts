@@ -1,5 +1,6 @@
 import {
   approvalsNeeded,
+  approverName,
   type EventType,
   type PoolEvent,
   type Proposal,
@@ -8,6 +9,7 @@ import {
   type ReadTokenKind,
   revalidateProposal,
   sha256,
+  short,
   type TreasuryState,
   toHex,
   utf8,
@@ -146,9 +148,15 @@ export function deriveEvents(
   return out;
 }
 
-/** A signer id shortened for a notification: a G address as `GABC...WXYZ`, any other signer as its kind and the end of its key. */
+/**
+ * A signer id shortened for a notification, by the approver naming of the proposal screen: an
+ * address abbreviated, a passkey by its fingerprint, any other signer as its kind and the end of
+ * its key.
+ */
 export function signerShort(signer: string): string {
-  if (/^G[A-Z2-7]{55}$/.test(signer)) return `${signer.slice(0, 4)}...${signer.slice(-4)}`;
+  const name = approverName(signer);
+  if (/^[GC][A-Z2-7]{55}$/.test(name)) return short(name);
+  if (name !== signer) return name;
   const kind = signer.split(":")[0] ?? "signer";
   return `${kind} ...${signer.slice(-8)}`;
 }

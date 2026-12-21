@@ -1,5 +1,6 @@
 import { Asset, StrKey } from "@stellar/stellar-sdk";
 import { describeRecipient } from "../accounts/payout.js";
+import { short } from "../format.js";
 import { firstControl } from "../text.js";
 
 /**
@@ -87,9 +88,8 @@ export function assetKey(a: PayeeAsset): string {
 
 export function assetLabel(a: PayeeAsset): string {
   if (a.kind === "native") return "XLM";
-  if (a.kind === "issued")
-    return `${a.code} (issuer ${a.issuer.slice(0, 4)}...${a.issuer.slice(-4)})`;
-  return `token ${a.contract.slice(0, 4)}...${a.contract.slice(-4)}`;
+  if (a.kind === "issued") return `${a.code} (issuer ${short(a.issuer)})`;
+  return `token ${short(a.contract)}`;
 }
 
 /** Read an asset: XLM (or native), CODE:ISSUER, or a token contract address (smart treasuries). */

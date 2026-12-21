@@ -463,7 +463,7 @@ try {
   );
 
   await step(
-    "the page executes the ready payout with a fee payer whose signature is pasted back: the chunk lands with its hash, the payee gets exactly 1 XLM and the pool says executed",
+    "the page executes the ready payout with a fee payer whose signature is pasted back: the chunk lands with its hash, the payee gets exactly 1 XLM, the pool says executed and the page then describes it as run",
     async () => {
       const proposal = need(smartId, "the smart proposal");
       const t = await proposalPage(proposal);
@@ -504,7 +504,19 @@ try {
       const view = await client().fetch(proposal);
       if (view.proposal.status !== "executed")
         throw new Error(`the pool says ${view.proposal.status}`);
-      return `${said.slice(0, 120)}; ${explorer(hash)}; the payee's balance rose by exactly 1 XLM; the pool says executed`;
+      // Read again as a visitor would: the page describes a payment that ran, not one that waits.
+      const after = await proposalPage(proposal);
+      await after.waitFor(
+        `document.querySelector(${json(tid("decode"))})?.textContent.includes(${json(`Executed in transaction ${hash}`)})`,
+        "the screen of the executed proposal",
+        90_000,
+      );
+      const shown = await after.text("body");
+      const stale = /counts:|Checked against the chain now|Expires at|is free now/.exec(shown)?.[0];
+      if (stale) throw new Error(`the page of the executed proposal still says "${stale}"`);
+      if (!/in the transaction that ran/.test(shown))
+        throw new Error("the page does not say which approvals the transaction carried");
+      return `${said.slice(0, 80)}; ${explorer(hash)}; the payee's balance rose by exactly 1 XLM; the pool says executed; read again, the page says it ran and which approvals the transaction carried`;
     },
   );
 

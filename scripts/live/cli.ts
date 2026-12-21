@@ -259,16 +259,39 @@ await step(
 await step(
   "`carried execute` refuses --yes and an --expect that does not match the proposal, and `carried approve` with no terminal and no flag signs nothing",
   async () => {
-    const a = await carriedRefused(["execute", smartId, ...where, "--key-stdin", "--yes"], {
-      stdin: [payer.secret()],
-    });
+    // A proposal that could still run: one that has run has nothing to refuse.
+    const ann = as("ann");
+    const open = await carriedOk(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        smart,
+        "--rule",
+        String(payoutRule),
+        "--payee",
+        `${payeeA.publicKey()}:1`,
+        "--label",
+        "left open",
+        ...ann.args,
+        "--yes",
+      ],
+      { stdin: ann.stdin },
+    );
+    const a = await carriedRefused(
+      ["execute", open.id as string, ...where, "--key-stdin", "--yes"],
+      {
+        stdin: [payer.secret()],
+      },
+    );
     if (!/--yes is not accepted/.test(a.message)) throw new Error(a.message);
     const b = await carriedRefused(
-      ["execute", smartId, ...where, "--key-stdin", "--expect", "000000000000"],
+      ["execute", open.id as string, ...where, "--key-stdin", "--expect", "000000000000"],
       { stdin: [payer.secret()] },
     );
     if (!/does not match/.test(b.message)) throw new Error(b.message);
-    const c = await carriedRefused(["approve", smartId, ...where, "--key-stdin"], {
+    const c = await carriedRefused(["approve", open.id as string, ...where, "--key-stdin"], {
       stdin: [signers.ann?.secret() as string],
     });
     if (!/terminal/i.test(c.message)) throw new Error(c.message);
@@ -698,6 +721,61 @@ await step(
       throw new Error(`the proposal holds ${after} approvals after the paste, ${before} before`);
     return `link of ${uri.length} characters for ${ben}; sent with one signature: ${answer}, balance and sequence unchanged; pasted back: ${after} approvals`;
   },
+);
+
+await step(
+  "a payment proposed with no terminal prints the flags to add, and the same command with them posts it, for a smart and for a classic treasury; the code confirms no other amount",
+  async () => {
+    const ann = as("ann");
+    const posted: string[] = [];
+    for (const kind of ["smart", "classic"] as const) {
+      const command = (amount: string, ...more: string[]): string[] => [
+        "propose",
+        kind,
+        ...where,
+        "--treasury",
+        kind === "smart" ? smart : classic,
+        ...(kind === "smart" ? ["--rule", String(payoutRule)] : []),
+        "--payee",
+        `${payeeA.publicKey()}:${amount}`,
+        "--label",
+        `scripted ${kind}`,
+        ...ann.args,
+        ...more,
+      ];
+      const refused = await carriedRefused(command("1"), { stdin: ann.stdin });
+      const flags = /Add ((?:--fee \d+ )?--expect [0-9a-f]{12})/.exec(refused.message)?.[1];
+      if (!flags) throw new Error(`no flags were printed: ${refused.message}`);
+      const other = await carriedRefused(command("2", ...flags.split(" ")), { stdin: ann.stdin });
+      if (!/does not match/.test(other.message))
+        throw new Error(`the code confirmed another amount: ${other.message}`);
+      const made = await carriedOk(command("1", ...flags.split(" ")), { stdin: ann.stdin });
+      posted.push(`${kind}: ${flags} posted ${(made.id as string).slice(0, 12)}`);
+    }
+    return posted.join("; ");
+  },
+);
+
+await step(
+  "`carried execute` on a proposal that has run says nothing is left and opens no key; `carried inspect` says it ran and which approvals its transaction carried",
+  async () => {
+    const run = await carried(["execute", smartId, ...where]);
+    if (run.code !== 0 || !/nothing left to run/.test(run.stdout))
+      throw new Error(`exit ${run.code}: ${run.stdout}${run.stderr}`);
+    const next = await carried(["execute", smartId, "--next", ...where]);
+    if (next.code !== 1) throw new Error(`execute --next exited ${next.code} with nothing to run`);
+    const shown = await carried(["inspect", smartId, ...where]);
+    const text = shown.stdout;
+    if (shown.code !== 0 || !/Executed in transaction [0-9a-f]{64}/.test(text))
+      throw new Error(`it is not said to have run: ${shown.stderr || text}`);
+    const carriedLines = text.match(/chunk\(s\), in the transactions? that ran/g) ?? [];
+    if (carriedLines.length !== 2)
+      throw new Error(`${carriedLines.length} of 2 approvals are said to be in the transaction`);
+    const stale = /counts:|Checked against the chain now|Expires at|is free now/.exec(text)?.[0];
+    if (stale) throw new Error(`the screen still says "${stale}"`);
+    return `exit 0 and 1 (--next) without a key; 2 of 2 approvals found in the transaction`;
+  },
+  { retry: "read-only" },
 );
 
 stopPools();

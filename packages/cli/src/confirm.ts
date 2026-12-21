@@ -34,7 +34,7 @@ export const CONFIRM_OPTIONS = {
   expect: {
     type: "string",
     value: "ID",
-    help: "the short code this command must be about: the unattended way past warnings, governance and execute. For a proposal it is derived from the proposal id; for treasury create classic and govern classic it is the hash of the whole transaction the plan prints. It is a speed bump against running on the wrong proposal or plan, not review",
+    help: "the short code this command must be about: the unattended way past warnings, governance and execute. For a proposal that exists it is its short id; propose prints a code made from the payment itself (the same on every run), and create and govern one made from their plan. It is a speed bump against running on the wrong proposal or plan, not review",
   },
 } as const;
 
@@ -50,6 +50,11 @@ export interface ActionSummary {
   readonly verb: string;
   /** The short id that must match --expect and that a person types for governance. */
   readonly token: string;
+  /**
+   * For something that does not exist yet, whose id is new on every run: the code that stays the
+   * same, accepted by --expect, with the flags that pin what the code covers.
+   */
+  readonly plan?: { readonly code: string; readonly flags?: string };
   readonly governance: boolean;
   /** One sentence naming what happens, shown in the question. */
   readonly question: string;
@@ -96,25 +101,28 @@ export function noteFirstPayees(a: ActionSummary, io: Io): void {
 }
 
 export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: Io): Promise<void> {
+  const unattended = a.plan
+    ? `${a.plan.flags ? `${a.plan.flags} ` : ""}--expect ${a.plan.code}`
+    : `--expect ${a.token}`;
   if (opts.expect !== undefined) {
-    if (opts.expect !== a.token) {
+    if (opts.expect !== a.token && opts.expect !== a.plan?.code) {
       throw new UsageError(
-        `--expect ${opts.expect} does not match: this is ${a.token}. Nothing was signed. A different proposal than the one you expected was reached.`,
+        `--expect ${opts.expect} does not match: this is ${a.plan?.code ?? a.token}. Nothing was signed. What was reached is not what the code was made for.`,
       );
     }
-    io.err(`Confirmed by --expect ${a.token}.\n`);
+    io.err(`Confirmed by --expect ${opts.expect}.\n`);
     noteFirstPayees(a, io);
     return;
   }
   if (opts.yes) {
     if (a.governance) {
       throw new UsageError(
-        `--yes is not accepted for this action (${a.reasons?.join("; ") || a.verb}). Run it on a terminal and type the id, or name it with --expect ${a.token}.`,
+        `--yes is not accepted for this action (${a.reasons?.join("; ") || a.verb}). Run it on a terminal and type the id, or name it with ${unattended}.`,
       );
     }
     if (a.warnings && a.warnings.length > 0) {
       throw new UsageError(
-        `--yes is not accepted: the decode carries ${a.warnings.length === 1 ? "a warning" : `${a.warnings.length} warnings`} (${a.warnings.join("; ")}). Read the decode above and run it on a terminal, or, once you have read it, name the proposal with --expect ${a.token}.`,
+        `--yes is not accepted: the decode carries ${a.warnings.length === 1 ? "a warning" : `${a.warnings.length} warnings`} (${a.warnings.join("; ")}). Read the decode above and run it on a terminal, or, once you have read it, run it again with ${unattended}.`,
       );
     }
     noteFirstPayees(a, io);
@@ -122,7 +130,7 @@ export async function confirmAction(a: ActionSummary, opts: ConfirmOptions, io: 
   }
   if (!io.terminal) {
     throw new UsageError(
-      `There is no terminal to confirm on. Add --expect ${a.token}${a.governance ? "" : " or --yes"} to run it unattended.`,
+      `There is no terminal to confirm on. Add ${unattended}${a.governance ? "" : " or --yes"} to run it unattended.`,
     );
   }
   if (a.governance) {

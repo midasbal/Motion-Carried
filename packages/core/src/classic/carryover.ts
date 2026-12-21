@@ -356,10 +356,3 @@ export function carryOverFrom(facts: ClassicMemberFacts): CarryOverReport {
   ];
   return { address, stays, cannotCarry, lines };
 }
-
-export async function carryOverReport(
-  horizon: Horizon.Server,
-  address: string,
-): Promise<CarryOverReport> {
-  return carryOverFrom(await readClassicMemberFacts(horizon, address));
-}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { recognise } from "@motion-carried/core";
 import { ACCOUNT, emptyHorizon, fakePool, ID, POOL_ERROR, testApp } from "./test-support.js";
-import { loadVerify, recognisedSentence } from "./verify.js";
+import { loadVerify, recognisedSentence, verifySource } from "./verify.js";
 
 test("the page says what it recognised before it does anything", () => {
   assert.match(recognisedSentence(recognise(ID)), /proposal id or a transaction hash/);
@@ -70,4 +70,12 @@ test("an audit pack for another network is not checked against this one", async 
     out.kind === "message" ? out.text : "",
     /for the mainnet and this app reads the testnet/,
   );
+});
+
+test("Verify is about the typed text, else the chosen file, never an empty field over a file", () => {
+  const file = { name: "pack.json" };
+  assert.equal(verifySource("", file), file);
+  assert.equal(verifySource("  ", file), file);
+  assert.equal(verifySource("GABC", file), "GABC");
+  assert.equal(verifySource("", undefined), "");
 });

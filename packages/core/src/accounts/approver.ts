@@ -1,7 +1,9 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { fromHex } from "../bytes.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { readSignerRef } from "./decode-support.js";
 import { passkeyFingerprint } from "./passkey-signer.js";
+import { type SignerRef, signerId } from "./signers.js";
 
 /** Names a person gave their own keys, by public address. A screen without a keystore has none. */
 export type AddressNames = (address: string) => string | undefined;
@@ -32,4 +34,17 @@ export function approverName(signer: string, names?: AddressNames): string {
     return `passkey ${passkeyFingerprint(key)}`;
   }
   return signer;
+}
+
+/**
+ * A signer of a smart account as a person reads it, by the same names as the approvals of a
+ * proposal: the G address of a key, the fingerprint of a passkey, the address of an account. A
+ * signer behind a verifier this program does not know is written out whole.
+ */
+export function signerName(s: SignerRef): string {
+  if (s.kind === "delegated") return `account ${s.address}`;
+  const id = signerId(s);
+  const name = approverName(id);
+  if (name === id) return readSignerRef(s).text;
+  return StrKey.isValidEd25519PublicKey(name) ? `${name} (Ed25519 key)` : name;
 }

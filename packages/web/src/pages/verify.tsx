@@ -6,6 +6,7 @@ import {
   MAX_FILE_BYTES,
   recognisedSentence,
   type VerifyResult,
+  verifySource,
 } from "../data/verify.js";
 import { Link } from "../router.js";
 import { AttestSection } from "./attest.js";
@@ -80,8 +81,12 @@ export function VerifyPage({ app }: PageProps) {
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    const field = event.currentTarget.elements.namedItem("input") as HTMLInputElement;
-    void run(field.value);
+    const { elements } = event.currentTarget;
+    const field = elements.namedItem("input") as HTMLInputElement;
+    const picker = elements.namedItem("file") as HTMLInputElement;
+    const source = verifySource(field.value, picker.files?.[0]);
+    if (typeof source === "string") void run(source);
+    else void choose(source);
   };
 
   const choose = async (file: File | undefined): Promise<void> => {
@@ -120,9 +125,15 @@ export function VerifyPage({ app }: PageProps) {
           <label>
             Or a proposal file or audit pack{" "}
             <input
+              name="file"
               type="file"
               accept=".json,application/json"
-              onChange={(e) => void choose(e.target.files?.[0])}
+              onChange={(e) => {
+                // The field is emptied, so what is on show and what Verify reads stay the same.
+                const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
+                if (field) field.value = "";
+                void choose(e.target.files?.[0]);
+              }}
             />
           </label>
         </p>

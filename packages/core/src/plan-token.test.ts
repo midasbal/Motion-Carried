@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Asset, Keypair, Memo, Operation } from "@stellar/stellar-sdk";
-import { type ClassicPlan, classicPlanToken, planToken } from "./plan-token.js";
+import { composeClassicPayout } from "./payout/compose.js";
+import { type ClassicPlan, classicPlanToken, payoutPlanToken, planToken } from "./plan-token.js";
 
 const account = Keypair.random().publicKey();
 const payee = Keypair.random().publicKey();
@@ -63,4 +64,25 @@ test("a hash memo and a text memo with the same characters do not collide", () =
     classicPlanToken({ ...base, memo: Memo.hash(hex) }),
     classicPlanToken({ ...base, memo: Memo.hash("cd".repeat(32)) }),
   );
+});
+
+test("a payout's code is the same for two drafts of the same payment and moves with what is paid", () => {
+  const draft = (p: { sequence?: string; now?: number; amount?: string; fee?: string }) =>
+    composeClassicPayout({
+      account,
+      creator: other,
+      accountSequence: p.sequence ?? "10",
+      lines: [{ line: 1, to: payee, amount: p.amount ?? "1", asset: { kind: "native" } }],
+      create: new Set(),
+      networkPassphrase: "Test SDF Network ; September 2015",
+      network: "testnet",
+      now: p.now ?? 1_000_000,
+      ...(p.fee ? { baseFee: p.fee } : {}),
+    }).proposal;
+  const first = payoutPlanToken(draft({}));
+  const later = draft({ sequence: "11", now: 2_000_000 });
+  assert.notEqual(draft({}).id, later.id, "the id moves from run to run");
+  assert.equal(payoutPlanToken(later), first);
+  assert.notEqual(payoutPlanToken(draft({ amount: "2" })), first);
+  assert.notEqual(payoutPlanToken(draft({ fee: "200" })), first);
 });

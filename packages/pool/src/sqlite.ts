@@ -827,9 +827,9 @@ export class SqliteStore implements PoolStore {
             if (Number(open.n) >= caps.open) throw new BookCapReached("open", caps.open);
           }
           if (reg.registrant !== undefined) {
-            const mine = this.stmt("select count(*) as n from books where registrant = ?").get(
-              reg.registrant,
-            ) as { n: number };
+            const mine = this.stmt(
+              "select count(*) as n from books where registrant = ? and last_active_at >= ?",
+            ).get(reg.registrant, caps.activeSince ?? 0) as { n: number };
             if (Number(mine.n) >= caps.perRegistrant) {
               throw new BookCapReached("registrant", caps.perRegistrant);
             }
@@ -886,11 +886,11 @@ export class SqliteStore implements PoolStore {
     return state;
   }
 
-  async countBooksBy(registrant: string): Promise<number> {
+  async countBooksBy(registrant: string, activeSince = 0): Promise<number> {
     await this.init();
-    const row = this.stmt("select count(*) as n from books where registrant = ?").get(
-      registrant,
-    ) as { n: number };
+    const row = this.stmt(
+      "select count(*) as n from books where registrant = ? and last_active_at >= ?",
+    ).get(registrant, activeSince) as { n: number };
     return Number(row.n);
   }
 
@@ -932,9 +932,13 @@ export class SqliteStore implements PoolStore {
   async releaseIdleBooks(before: number): Promise<number> {
     await this.init();
     return this.transaction(() => {
-      const idle = "select network, treasury from books where last_active_at < ?";
-      this.stmt(`delete from book_movements where (network, treasury) in (${idle})`).run(before);
-      return Number(this.stmt("delete from books where last_active_at < ?").run(before).changes);
+      this.stmt(
+        "delete from book_movements where (network, treasury) in (select network, treasury from books where last_active_at < ? and kind = 'classic')",
+      ).run(before);
+      const res = this.stmt(
+        "delete from books where last_active_at < ? and (kind = 'classic' or (at_creation = 0 and not exists (select 1 from book_movements m where m.network = books.network and m.treasury = books.treasury)))",
+      ).run(before);
+      return Number(res.changes);
     });
   }
 

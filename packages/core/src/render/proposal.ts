@@ -94,6 +94,17 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
       `Chunk ${c.index + 1} of ${view.chunks.length}   state ${c.state}${c.txHash ? `   tx ${t(c.txHash)}` : ""}`,
     );
     l.push(...decodeText(c.decode, "  ", full));
+    if (c.state === "executed") {
+      // It has run: its expiry, the room under its limit and what a wallet would show are past.
+      if (!("rules" in c.decode)) {
+        l.push(`  Sequence: ${t(c.decode.sequence.text)}   Memo: ${t(c.decode.memo.text)}`);
+        l.push(`  ${t(c.decode.fee.text)}`);
+      }
+      l.push(
+        `  Executed${c.txHash ? ` in transaction ${t(c.txHash)}` : ""}${c.ledger === undefined ? "" : ` (ledger ${c.ledger})`}. There is nothing left to sign or send for it.`,
+      );
+      continue;
+    }
     if ("rules" in c.decode) {
       for (const r of c.decode.rules) l.push(`  ${t(r.text)}`);
       for (const h of c.decode.headroom) l.push(`  ${t(h.text)}`);
@@ -115,7 +126,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(`Approvals (${view.signers.length}):`);
     for (const s of view.signers)
       l.push(
-        `  ${t(approverName(s.signer, opts.names))}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.revived ? " (revived)" : ""}`,
+        `  ${t(approverName(s.signer, opts.names))}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.ran ? `, ${t(s.ran)}` : ""}${s.revived ? " (revived)" : ""}`,
       );
   }
   if (view.revalidation) {

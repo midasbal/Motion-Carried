@@ -2,14 +2,11 @@
 // and how many, then the capabilities those rules add up to. A rule is judged by the same tests the
 // product uses elsewhere (`ruleUnusable`, `approvalsRequired`, `weightedRequirement`); a policy it
 // cannot read makes the rule unknown, never a guess.
+
 import { StrKey } from "@stellar/stellar-sdk";
+import { signerName } from "../accounts/approver.js";
 import { ruleUnusable } from "../accounts/decode-governance.js";
-import {
-  readSignerRef,
-  signerConcern,
-  tokenAmount,
-  tokenText,
-} from "../accounts/decode-support.js";
+import { signerConcern, tokenAmount, tokenText } from "../accounts/decode-support.js";
 import { addressesBehind, peopleBehind, type SignerSlot } from "../accounts/one-person.js";
 import { isEd25519Verifier, pinnedContract } from "../accounts/registry.js";
 import {
@@ -49,7 +46,7 @@ export interface SmartAuthorityInput {
   readonly state: SmartState;
   /** Contracts that batch payouts, so a rule scoped to one is not taken for a token rule. */
   readonly batchContracts?: readonly string[];
-  /** How a signer is written on screen. The default writes the whole key. */
+  /** How a signer is written on screen. The default is `signerName`. */
   readonly label?: (s: SignerRef) => string;
 }
 
@@ -252,7 +249,7 @@ function peopleOf(
 /** The authority map of a smart treasury. */
 export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
   const { account, state } = input;
-  const label = input.label ?? ((s: SignerRef) => readSignerRef(s).text);
+  const label = input.label ?? signerName;
   const batches = new Set(input.batchContracts ?? []);
   const limited = new Set(
     state.rules.flatMap((r) => (r.scope.kind === "call" && hasLimit(r) ? [r.scope.contract] : [])),

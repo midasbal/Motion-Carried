@@ -113,6 +113,46 @@ async function bookIdle(store: PoolStore): Promise<void> {
   assert.equal((await store.registerBook(reg(A, "r1", 20_000))).created, true);
 }
 
+async function smartBooksKept(store: PoolStore): Promise<void> {
+  const smart = (letter: string, atCreation = false) => ({
+    ...reg(`C${letter}`.padEnd(56, "A"), "r1"),
+    kind: "smart" as const,
+    atCreation,
+    ...(atCreation ? { creationTx: "ab".repeat(32) } : {}),
+  });
+  const moved = smart("M");
+  const created = smart("P", true);
+  const empty = smart("E");
+  for (const book of [moved, created, empty, reg(B, "r1")]) await store.registerBook(book);
+  await store.applySync(NET, moved.treasury, {
+    movements: [{ ...movement(1), source: "events" }],
+    throughLedger: 200,
+    now: 1000,
+  });
+  await store.applySync(NET, B, { movements: [movement(2)], throughLedger: 200, now: 1000 });
+
+  assert.equal(await store.releaseIdleBooks(5000), 2, "the classic book and the empty smart one");
+  assert.equal(await store.getBook(NET, B), undefined);
+  assert.equal(await store.getBook(NET, empty.treasury), undefined);
+  assert.ok(await store.getBook(NET, created.treasury), "a verified creation cannot be read again");
+  assert.equal(
+    (await store.movementsOf(NET, moved.treasury, { limit: 10 })).length,
+    1,
+    "the chain no longer gives these movements back",
+  );
+  assert.equal(await store.countBooks(), 2, "kept books count toward the pool's ceiling");
+
+  // Idle kept books hold no place of their registrant's, so the address can register again.
+  assert.equal(await store.countBooksBy("r1"), 2);
+  assert.equal(await store.countBooksBy("r1", 5000), 0);
+  const next = await store.registerBook(reg(C, "r1", 6000), {
+    pool: 10,
+    perRegistrant: 1,
+    activeSince: 5000,
+  });
+  assert.equal(next.created, true);
+}
+
 async function sizes(store: PoolStore): Promise<void> {
   assert.equal((await store.footprint()).largestProposalBytes, 0);
   const world = makeWorld();
@@ -321,6 +361,7 @@ const cases: [string, (store: PoolStore) => Promise<void>][] = [
   ["book caps hold exactly, even when registrations arrive together", bookCaps],
   ["places are kept for treasuries that proved their creation", bookReserve],
   ["an idle book is released with its movements; reading or new movements keeps it", bookIdle],
+  ["a smart book the chain could not rebuild is kept when idle", smartBooksKept],
   ["the footprint and the per-treasury count follow what is stored", sizes],
   [
     "a webhook change is an event for the other hooks, never with a URL, and a re-registration is a rotation",

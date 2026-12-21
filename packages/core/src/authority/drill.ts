@@ -1,8 +1,9 @@
 // The signer-loss drill: given keys that are gone, what the remaining signers can still do, whether
 // the treasury can still be repaired, and the change the govern planner would build to replace or
 // remove the lost keys. Everything is arithmetic on the map; the draft is a dry run and is never posted.
+
 import { StrKey } from "@stellar/stellar-sdk";
-import { readSignerRef } from "../accounts/decode-support.js";
+import { signerName } from "../accounts/approver.js";
 import { approvalsRequired, type RuleView, ruleLabel } from "../accounts/rules.js";
 import { ed25519Signer, type SignerRef, signerId } from "../accounts/signers.js";
 import { reachable, signingWeight } from "../classic/authority.js";
@@ -318,7 +319,7 @@ function smartDraft(
     return { status: "empty", steps: [], findings: [], critical: false, refused: [], notes };
   }
   const smart = { via, ops: named };
-  const label = input.label ?? ((s: SignerRef) => readSignerRef(s).text);
+  const label = input.label ?? signerName;
   try {
     const plan = planSmartGovernance(
       {

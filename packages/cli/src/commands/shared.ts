@@ -113,6 +113,8 @@ export async function showAndConfirm(
     reasons?: string[];
     /** What must be typed (or given with --expect) instead of the shown proposal's own short id. */
     token?: string;
+    /** For a proposal that is being drafted: see `ActionSummary.plan`. */
+    plan?: { code: string; flags?: string };
     /** Full addresses of payees this treasury has never paid: each is typed back, last 8 characters. */
     firstPayees?: readonly string[];
   },
@@ -132,6 +134,7 @@ export async function showAndConfirm(
     {
       verb: action.verb,
       token: plan.token,
+      ...(action.plan ? { plan: action.plan } : {}),
       governance: plan.kind === "type-id",
       question: action.question,
       reasons: [...plan.reasons],

@@ -1010,3 +1010,14 @@ test("a check that could not run is never read as nothing to do", () => {
   assert.match(renderAttention(clear), /Nothing needs attention in what was checked/);
   assert.match(renderAttention(clear), /private treasury lists nothing/);
 });
+
+test("the screen shows only the ways of signing that a signer of the treasury has", async () => {
+  const p = await smartProposal(1);
+  const wallets = (s?: SmartState) =>
+    inspectProposal(p, s).chunks[0]?.decode.walletChecks.map((w) => w.wallet);
+  assert.deepEqual(wallets(state([rule(keys)])), ["key-tool"]);
+  const delegated = { ...rule(keys), signers: [{ kind: "delegated" as const, address: PAYEE }] };
+  assert.deepEqual(wallets(state([delegated])), ["varial", "key-tool"]);
+  // With the rules unread nothing says which signers exist, so every way is shown.
+  assert.deepEqual(wallets(), ["varial", "passkey", "key-tool"]);
+});

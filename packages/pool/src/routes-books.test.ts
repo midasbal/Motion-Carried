@@ -139,7 +139,7 @@ test("a stranger cannot claim an opening for a smart treasury, rewrite how it is
   }));
   world.chain.oldest = 500;
   const treasury = world.smartDraft().proposal.treasury;
-  // The review's trigger: a start of zero and an opening at creation, on word alone.
+  // A start of zero and an opening at creation, on word alone.
   const first = await call(pool, "POST", "/v1/treasuries", {
     treasury,
     fromLedger: 0,

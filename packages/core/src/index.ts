@@ -46,6 +46,7 @@ export * from "./classic/spendable.js";
 export * from "./classic/threshold.js";
 export * from "./concurrency.js";
 export * from "./errors.js";
+export { short } from "./format.js";
 export * from "./govern/classic.js";
 export * from "./govern/impact.js";
 export * from "./govern/smart.js";

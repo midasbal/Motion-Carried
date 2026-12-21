@@ -27,6 +27,8 @@ export interface ApprovalRow {
   readonly chunks: number;
   /** Whether the approval counts against the treasury's rules now; absent without live state. */
   readonly counts?: string;
+  /** What happened to their approvals of the chunks that have run. */
+  readonly ran?: string;
   readonly revived: boolean;
 }
 
@@ -108,6 +110,7 @@ export async function pageOfProposal(
       signer: plain(approverName(s.signer)),
       chunks: s.chunks,
       ...(s.counts ? { counts: plain(s.counts) } : {}),
+      ...(s.ran ? { ran: plain(s.ran) } : {}),
       revived: s.revived,
     })),
     notes: [

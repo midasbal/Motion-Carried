@@ -782,7 +782,7 @@ export class PostgresStore implements PoolStore {
           if (reg.registrant !== undefined) {
             const mine = await tx<
               { n: string }[]
-            >`select count(*) as n from books where registrant = ${reg.registrant}`;
+            >`select count(*) as n from books where registrant = ${reg.registrant} and last_active_at >= ${caps.activeSince ?? 0}`;
             if (Number(mine[0]?.n ?? 0) >= caps.perRegistrant) {
               throw new BookCapReached("registrant", caps.perRegistrant);
             }
@@ -831,11 +831,11 @@ export class PostgresStore implements PoolStore {
     return state;
   }
 
-  async countBooksBy(registrant: string): Promise<number> {
+  async countBooksBy(registrant: string, activeSince = 0): Promise<number> {
     await this.init();
     const rows = await this.sql<
       { n: string }[]
-    >`select count(*) as n from books where registrant = ${registrant}`;
+    >`select count(*) as n from books where registrant = ${registrant} and last_active_at >= ${activeSince}`;
     return Number(rows[0]?.n ?? 0);
   }
 
@@ -877,8 +877,10 @@ export class PostgresStore implements PoolStore {
     await this.init();
     return this.sql.begin(async (tx) => {
       await tx`delete from book_movements where (network, treasury) in
-        (select network, treasury from books where last_active_at < ${before})`;
-      const res = await tx`delete from books where last_active_at < ${before}`;
+        (select network, treasury from books where last_active_at < ${before} and kind = 'classic')`;
+      const res = await tx`delete from books where last_active_at < ${before} and
+        (kind = 'classic' or (at_creation = 0 and not exists
+          (select 1 from book_movements m where m.network = books.network and m.treasury = books.treasury)))`;
       return res.count;
     });
   }

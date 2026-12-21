@@ -105,6 +105,8 @@ test("a real browser fills, clicks, waits for a state and reports what the polic
   try {
     const tab = await browser.newTab();
     await tab.goto(`${app.url}/anywhere`);
+    // A deferred script runs after the document stops loading: wait for the page's own handler.
+    await tab.waitFor("typeof document.querySelector('#go').onclick === 'function'", "the app");
     await tab.fill("#name", "world");
     assert.equal(await tab.click("#go"), true);
     await tab.waitReady("main[data-state]", 10_000);

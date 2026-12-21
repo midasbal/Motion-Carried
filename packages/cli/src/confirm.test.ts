@@ -161,3 +161,16 @@ test("under --yes or --expect a first-time payee is named in a NOTE, and a termi
   await confirmAction(first, {}, { ...terminal.io, err: (t: string) => void seen.push(t) });
   assert.equal(seen.length, 0);
 });
+
+test("for a proposal not drafted yet, the printed instruction names a code that is accepted", async () => {
+  const drafted = { ...routine, plan: { code: "feedfacecafe", flags: "--fee 100" } };
+  await assert.rejects(
+    () => confirmAction(drafted, {}, io(undefined).io),
+    /Add --fee 100 --expect feedfacecafe or --yes/,
+  );
+  await confirmAction(drafted, { expect: "feedfacecafe" }, io(undefined).io);
+  await assert.rejects(
+    () => confirmAction(drafted, { expect: "000000000000" }, io(undefined).io),
+    /this is feedfacecafe/,
+  );
+});

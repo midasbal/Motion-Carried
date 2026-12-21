@@ -1,4 +1,5 @@
 import { LEDGERS_PER_DAY } from "../accounts/template.js";
+import { short } from "../format.js";
 import type { TokenCheck } from "./dependencies.js";
 import type { ExtendPlan } from "./extend.js";
 import { type ClassicHealth, type ContractHealth, dateOfLedger, stroopsText } from "./health.js";
@@ -8,7 +9,6 @@ import type { EntryHealth } from "./types.js";
 import { daysText } from "./types.js";
 
 const group = (n: bigint | number): string => n.toLocaleString("en-US");
-const short = (a: string): string => (a.length > 16 ? `${a.slice(0, 6)}...${a.slice(-6)}` : a);
 
 /** A price in lumens and in stroops. */
 export const priceText = (stroops: bigint): string =>

@@ -74,6 +74,7 @@ export function ProposalDetail({
           <li key={a.id}>
             {a.signer}: {a.chunks} chunk{a.chunks === 1 ? "" : "s"}
             {a.counts ? `, counts: ${a.counts}` : ""}
+            {a.ran ? `, ${a.ran}` : ""}
             {a.revived ? " (revived)" : ""}
           </li>
         ))}

@@ -9,7 +9,6 @@ import {
   liveLintContext,
   type PlanTextOptions,
   type Proposal,
-  passkeyFingerprint,
   plain,
   planSmartGovernance,
   type RuleView,
@@ -21,6 +20,7 @@ import {
   type SmartGovernPlan,
   type SmartState,
   signerId,
+  signerName,
   signProposer,
   smartGovernCalls,
   smartPlanText,
@@ -161,15 +161,12 @@ export function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
       const name = named.get(signerId(s)) ?? byAddress.get(s.address);
       return `${name ? `${name} ` : ""}account ${s.address}`;
     }
-    const hex = Buffer.from(s.keyData).toString("hex");
-    if (s.verifier === TESTNET_CONTRACTS.ed25519Verifier && s.keyData.length === 32) {
-      const address = StrKey.encodeEd25519PublicKey(Buffer.from(s.keyData));
-      const name = named.get(signerId(s)) ?? byAddress.get(address);
-      return `${name ? `${name} ` : ""}${address} (Ed25519 key)`;
-    }
-    return s.verifier === TESTNET_CONTRACTS.webauthnVerifier
-      ? `passkey ${passkeyFingerprint(s.keyData)} (${hex})`
-      : `key ${hex} held by verifier ${s.verifier}`;
+    const address =
+      s.verifier === TESTNET_CONTRACTS.ed25519Verifier && s.keyData.length === 32
+        ? StrKey.encodeEd25519PublicKey(Buffer.from(s.keyData))
+        : undefined;
+    const name = named.get(signerId(s)) ?? (address ? byAddress.get(address) : undefined);
+    return `${name ? `${name} ` : ""}${signerName(s)}`;
   };
 }
 
@@ -293,7 +290,7 @@ async function runGovern(
   ctx.io.err(`${preview.join("\n")}\n\n`);
   if (plan.critical && (o.yes === true || o.expect !== undefined)) {
     throw new UsageError(
-      "This change has a CRITICAL finding (above), so --yes and --expect are not accepted: run it on a terminal and type the proposal's id.",
+      "This change has a CRITICAL finding (above), so --yes and --expect are not accepted: run it on a terminal and type the change id.",
     );
   }
   const signer = await loadSigner(o, ctx.network, ctx.io);

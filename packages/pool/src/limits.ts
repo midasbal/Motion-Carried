@@ -43,9 +43,9 @@ export interface RuntimeLimits {
   readonly webhookProofSkewSeconds: number;
   /** Deliveries sent at the same moment by one pool process. */
   readonly deliveryConcurrency: number;
-  /** Treasuries this pool keeps books for; past it new registrations are refused until idle ones are released. */
+  /** Treasuries this pool keeps books for; past it new registrations are refused. */
   readonly maxTreasuries: number;
-  /** Books one address may have registered at the same time. */
+  /** Books one address may have in use at the same time. */
   readonly booksPerAddress: number;
   /** New treasuries one address may register per hour. */
   readonly registrationsPerIpPerHour: number;

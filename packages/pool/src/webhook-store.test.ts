@@ -213,7 +213,7 @@ suite("postgres store", async () => {
   return { store, done: () => store.close() };
 });
 
-// ---------------------------------------------------------------- dead rows, as the review found them
+// ---------------------------------------------------------------- dead rows
 
 /** A hook switched off with a delivery still waiting leaves a dead row that was never tried (no last_at). */
 async function leaveNeverTriedRow(store: PoolStore): Promise<void> {

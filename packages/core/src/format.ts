@@ -5,7 +5,8 @@ import { describeRecipient } from "./accounts/payout.js";
  * to tell two addresses apart (about 45 bits are shown), so it is never used on a line a person
  * confirms or signs on: those carry the whole address.
  */
-export const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-4)}`;
+export const short = (a: string): string =>
+  a.length > 14 ? `${a.slice(0, 6)}...${a.slice(-4)}` : a;
 
 /** A rough wait in words. */
 export const approxTime = (seconds: number): string => {

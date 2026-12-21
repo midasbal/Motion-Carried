@@ -10,6 +10,7 @@ import {
   type Proposal,
   proofSigner,
   revalidateProposal,
+  short,
   signerAllowed,
   TransitionRefused,
   toHex,
@@ -91,9 +92,7 @@ const passkeyId = (p: PasskeyActionProof): string => `external:${p.verifier}:${p
 
 /** Short name for the history: who asked. */
 const whoIs = (proof: ActionProof): string =>
-  isPasskeyProof(proof)
-    ? `passkey ${proof.keyData.slice(130, 138)}`
-    : `${proof.publicKey.slice(0, 6)}...${proof.publicKey.slice(-4)}`;
+  isPasskeyProof(proof) ? `passkey ${proof.keyData.slice(130, 138)}` : short(proof.publicKey);
 
 /** The signer ids a G key can be, for the approvals it could have given. */
 function idsOfKey(p: Proposal, publicKey: string, verifiers: readonly string[]): string[] {

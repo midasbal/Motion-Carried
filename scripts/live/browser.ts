@@ -138,6 +138,13 @@ export interface Browser {
 export async function launchBrowser(chrome: string | undefined = findChrome()): Promise<Browser> {
   if (!chrome) throw new Error("There is no Chrome to start: set CHROME_PATH");
   const profile = scratchDir("chrome");
+  // Chrome keeps certificate and crash files under the home folder: it gets the profile's instead.
+  const home = {
+    HOME: profile.dir,
+    XDG_CONFIG_HOME: profile.dir,
+    XDG_CACHE_HOME: profile.dir,
+    XDG_DATA_HOME: profile.dir,
+  };
   const proc: ChildProcess = spawn(
     chrome,
     [
@@ -151,7 +158,7 @@ export async function launchBrowser(chrome: string | undefined = findChrome()): 
       `--user-data-dir=${profile.dir}`,
       "about:blank",
     ],
-    { stdio: "ignore" },
+    { stdio: "ignore", env: { ...process.env, ...home } },
   );
   const stop = (): void => {
     proc.kill();

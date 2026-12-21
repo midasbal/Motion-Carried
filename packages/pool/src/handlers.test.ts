@@ -340,7 +340,7 @@ test("a stranger cannot spend the budget that records a real execution, and the 
       }),
       { ip },
     );
-  // The review's trigger: junk hashes from one address, far more than a proposal's budget.
+  // Junk hashes from one address, far more than a proposal's budget.
   const codes = new Set<number>();
   for (let i = 0; i < 70; i++) {
     codes.add((await send("198.51.100.9", i.toString(16).padStart(64, "0"))).status);

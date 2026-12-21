@@ -64,10 +64,10 @@ export const statusOf = (ctx: PoolContext, s: BookState): BookStatus => ({
 
 const capMessage = (e: { scope: "pool" | "registrant" | "open"; limit: number }): string =>
   e.scope === "pool"
-    ? `This pool keeps books for at most ${e.limit} treasuries and is full. Books nobody has used for a while are released; try again later, or run your own pool.`
+    ? `This pool keeps books for at most ${e.limit} treasuries and is full. Idle books the chain can rebuild are released; try again later, or run your own pool.`
     : e.scope === "open"
       ? `This pool keeps at most ${e.limit} books whose creation was not shown, and they are taken. Name the transaction that created the treasury (--creation-tx) to use a place kept for those, or try again later.`
-      : `One address may have at most ${e.limit} books kept at once on this pool.`;
+      : `One address may have at most ${e.limit} books in use at once on this pool.`;
 
 /** A keyed hash of the address a request came from, to count books per address without keeping addresses. */
 const registrantOf = (ctx: PoolContext, ip: string): string =>
@@ -110,6 +110,7 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   const caps = {
     pool: ctx.lim.maxTreasuries,
     perRegistrant: ctx.lim.booksPerAddress,
+    activeSince: ctx.now() - ctx.idleBookSeconds,
     // A fifth of the places is kept for treasuries whose creation was shown (see BookCaps.open).
     open: ctx.lim.maxTreasuries - Math.floor(ctx.lim.maxTreasuries / 5),
   };
@@ -120,7 +121,9 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
     if ((await ctx.store.countBooks()) >= caps.pool) {
       return fail("too_large", capMessage({ scope: "pool", limit: caps.pool }));
     }
-    if ((await ctx.store.countBooksBy(registrantOf(ctx, ip))) >= caps.perRegistrant) {
+    if (
+      (await ctx.store.countBooksBy(registrantOf(ctx, ip), caps.activeSince)) >= caps.perRegistrant
+    ) {
       return fail("too_large", capMessage({ scope: "registrant", limit: caps.perRegistrant }));
     }
   }

@@ -305,7 +305,7 @@ const codeCandidate = (name: string, hash: string): Candidate => {
   };
   return { name, args: ["--ledger-key", dep.keyXdr], deps: [dep] };
 };
-let e13 = "";
+let archivedRead = "";
 await step(
   "`carried restore` restores the first archived entry among the weighted policy and the legacy code hashes, and a re-read shows it live again; with none archived the claim is skipped, never passed",
   async () => {
@@ -345,9 +345,9 @@ await step(
           "get_threshold",
           [u32(1), address(treasury)],
         );
-        e13 = "the read succeeded although an entry is archived";
+        archivedRead = "the read succeeded although an entry is archived";
       } catch (e) {
-        e13 =
+        archivedRead =
           e instanceof ArchivedEntryError &&
           e.message.includes(`carried restore ${C.weightedThresholdPolicy}`) &&
           e.message.includes(C.weightedThresholdPolicy)
@@ -425,13 +425,14 @@ await step(
 await step(
   "a read of a contract whose entry is archived gives a typed error that names the entry and the restore command",
   async () => {
-    if (e13 === "") {
+    if (archivedRead === "") {
       throw new Skip(
         "no archived contract instance exists today to read, so the live check cannot run; the error text, the entries and the command are covered by the unit tests in rent.test",
       );
     }
-    if (!e13.startsWith("the read raised ArchivedEntryError")) throw new Error(e13);
-    return e13;
+    if (!archivedRead.startsWith("the read raised ArchivedEntryError"))
+      throw new Error(archivedRead);
+    return archivedRead;
   },
 );
 

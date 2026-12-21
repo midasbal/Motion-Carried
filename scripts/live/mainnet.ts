@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { short } from "@motion-carried/core";
 import { carried, type Json } from "./carried-driver.js";
 import { finish, step } from "./support.js";
 
@@ -48,7 +49,7 @@ export const BOOKS_ACCOUNTS = [
 ] as const;
 
 /** The short form the check prints for an address: the first six and the last six letters. */
-export const shortAddress = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
+export const shortAddress = short;
 
 const scratch = mkdtempSync(join(tmpdir(), "carried-mainnet-"));
 const env = {

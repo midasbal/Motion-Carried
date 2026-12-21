@@ -4,14 +4,13 @@ import {
   plain,
   type ReadTokenKind,
   replaceControls,
+  short,
   type WebhookFormat,
 } from "@motion-carried/core";
 
 /** The largest body a delivery sends. A label is dropped before a body goes past it. */
 export const MAX_BODY_BYTES = 4096;
 const LABEL_MAX = 80;
-
-const short = (address: string): string => `${address.slice(0, 4)}...${address.slice(-4)}`;
 
 const approvalsText = (e: PoolEvent): string => {
   const a = e.approvals;

@@ -1,3 +1,4 @@
+import { short } from "../format.js";
 import { formatAmount } from "../payout/list.js";
 import {
   type AssetKey,
@@ -433,9 +434,9 @@ export function proveAsset(i: ProofInput): Proof {
 
 export const assetTitle = (a: AssetStatement): string =>
   a.meta.issuer
-    ? `${a.meta.code}:${a.meta.issuer.slice(0, 4)}...${a.meta.issuer.slice(-4)}`
+    ? `${a.meta.code}:${short(a.meta.issuer)}`
     : a.meta.contract
-      ? `token ${a.meta.contract.slice(0, 4)}...${a.meta.contract.slice(-4)}`
+      ? `token ${short(a.meta.contract)}`
       : a.meta.code;
 
 export const amountText = (units: string, decimals: number): string => {

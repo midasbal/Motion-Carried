@@ -16,9 +16,15 @@
   "workspaces": [
     "packages/*"
   ],
+  "overrides": {
+    "@stellar/varial-sdk": {
+      "semver": "~7.8.5"
+    }
+  },
   "scripts": {
     "build": "tsc -b",
-    "test": "tsc -b && node --test \"packages/*/dist/**/*.test.js\" \"packages/web/test/dist/**/*.test.js\" \"scripts/dist/**/*.test.js\"",
+    "test": "tsc -b && node scripts/dist/run-tests.js",
+    "build:pool": "tsc -b packages/pool",
     "dev:web": "tsc -b && npm run dev -w @motion-carried/web",
     "pool": "tsc -b && node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "pool:start": "node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",

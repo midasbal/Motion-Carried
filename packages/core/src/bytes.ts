@@ -34,11 +34,6 @@ export function fromBase64(s: string): Uint8Array {
 export const toBase64Url = (b: Uint8Array): string =>
   toBase64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-export function fromBase64Url(s: string): Uint8Array {
-  const std = s.replace(/-/g, "+").replace(/_/g, "/");
-  return fromBase64(std + "=".repeat((4 - (std.length % 4)) % 4));
-}
-
 export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;

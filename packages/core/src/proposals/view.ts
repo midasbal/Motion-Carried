@@ -1,5 +1,7 @@
+import { StrKey } from "@stellar/stellar-sdk";
 import { type DecodedProposal, describeProposal, type TokenUnits } from "../accounts/decode.js";
 import { projectRules } from "../accounts/decode-governance.js";
+import { pinnedContract } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { type DecodedClassic, describeClassic } from "../classic/decode.js";
 import { type ChunkRecord, isClassicChunk, isSmartChunk, type Proposal } from "./model.js";
@@ -30,6 +32,8 @@ export interface SignerView {
   /** Whether the signer's approvals count right now; absent without live state. */
   readonly counts?: "all" | "some" | "none";
   readonly revived: boolean;
+  /** How their approvals of chunks that have run figured in the transactions that ran them. */
+  readonly ran?: string;
 }
 
 /** Everything a screen or a command needs to show a proposal, as plain JSON-safe data. */
@@ -76,6 +80,50 @@ function holdsOf(rv: Revalidation): { code: string; message: string }[] {
 const isSmartState = (s: RevalidationState): s is SmartState => "ledger" in s;
 
 /**
+ * The ways of signing the treasury's signers can use. A delegated G account signs in a wallet or
+ * with its key file, a passkey in the browser's dialog, any other key with a signer tool.
+ */
+function walletsOf(rules: readonly RuleView[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const s of rules.flatMap((r) => r.signers)) {
+    if (s.kind === "delegated") {
+      if (StrKey.isValidEd25519PublicKey(s.address)) out.add("varial").add("key-tool");
+    } else if (pinnedContract(s.verifier)?.name === "WebAuthn verifier") {
+      out.add("passkey");
+    } else {
+      out.add("key-tool");
+    }
+  }
+  return out;
+}
+
+/**
+ * For each signer of a proposal, the chunks whose transaction was read and, of those, the ones that
+ * carried their approval.
+ */
+export type CarriedApprovers = ReadonlyMap<
+  string,
+  { readonly read: ReadonlySet<number>; readonly carried: ReadonlySet<number> }
+>;
+
+/** What happened to one signer's approvals of the chunks that have run. */
+function ranText(
+  p: Proposal,
+  mine: Proposal["approvals"],
+  found: { read: ReadonlySet<number>; carried: ReadonlySet<number> } | undefined,
+): string | undefined {
+  const ran = mine.filter((a) => p.chunks[a.chunk]?.state === "executed").map((a) => a.chunk);
+  if (ran.length === 0) return undefined;
+  if (!found || ran.some((c) => !found.read.has(c))) return "given before it ran";
+  const inside = ran.filter((c) => found.carried.has(c)).length;
+  const what = ran.length === 1 ? "the transaction" : "the transactions";
+  if (inside === 0) return `not in ${what} that ran`;
+  return inside === ran.length
+    ? `in ${what} that ran`
+    : `in ${inside} of the ${ran.length} transactions that ran`;
+}
+
+/**
  * Build the view of a proposal. With the treasury's live state it also revalidates, and the
  * decode of each chunk uses the live rules, expiry time and spending headroom.
  */
@@ -83,8 +131,11 @@ export function inspectProposal(
   p: Proposal,
   state?: RevalidationState,
   units?: TokenUnits,
+  carried?: CarriedApprovers,
 ): ProposalView {
-  const revalidation = state ? revalidateProposal(p, state) : undefined;
+  const done = p.chunks.every((c) => c.state === "executed");
+  // Nothing is left to judge once every chunk has run: today's rules say nothing about then.
+  const revalidation = state && !done ? revalidateProposal(p, state) : undefined;
   // Chunks run in order, so a chunk's governance change is read against the rules as the chunks
   // before it that have not run yet will leave them (lower a threshold, then remove the signer that
   // no longer fits): decoded alone against the live rules, the second would look like a lockout.
@@ -92,8 +143,9 @@ export function inspectProposal(
     state && isSmartState(state) ? state.rules : undefined;
   const chunks: ChunkView[] = p.chunks.map((c) => {
     const decode = (() => {
+      const ran = c.state === "executed";
       if (isSmartChunk(c.signable)) {
-        const ctx = state && isSmartState(state) ? state : undefined;
+        const ctx = !ran && state && isSmartState(state) ? state : undefined;
         const d = describeProposal(
           c.signable,
           units,
@@ -106,11 +158,20 @@ export function inspectProposal(
               }
             : {},
         );
-        if (rulesAhead && c.state !== "executed") rulesAhead = projectRules(rulesAhead, d.effects);
-        return d;
+        if (rulesAhead && !ran) rulesAhead = projectRules(rulesAhead, d.effects);
+        // Only the ways of signing that a signer of the treasury has. Unread rules say nothing, so
+        // then every way is shown.
+        if (ctx) {
+          const usable = walletsOf(ctx.rules);
+          return { ...d, walletChecks: d.walletChecks.filter((w) => usable.has(w.wallet)) };
+        }
+        // "The live rules were not read" is about a change still to be made.
+        return ran
+          ? { ...d, warnings: d.warnings.filter((w) => w.code !== "governance-unchecked") }
+          : d;
       }
       if (!isClassicChunk(c.signable)) throw new Error("Unknown chunk");
-      const ctx = state && !isSmartState(state) ? (state as ClassicState) : undefined;
+      const ctx = !ran && state && !isSmartState(state) ? (state as ClassicState) : undefined;
       return describeClassic(c.signable, ctx ? { now: ctx.now, account: ctx.account } : {});
     })();
     const standing = revalidation?.chunks[c.index];
@@ -125,15 +186,16 @@ export function inspectProposal(
     };
   });
   const signers: SignerView[] = [...new Set(p.approvals.map((a) => a.signer))].map((signer) => {
-    const mine = p.approvals.map((a, i) => ({ a, i })).filter((x) => x.a.signer === signer);
+    const mine = p.approvals.filter((a) => a.signer === signer);
     const standings = (revalidation?.chunks ?? [])
       .flatMap((c) => c.approvals)
       .filter((s) => s.signer === signer);
     const counting = standings.filter((s) => s.counts).length;
+    const ran = ranText(p, mine, carried?.get(signer));
     return {
       signer,
       chunks: mine.length,
-      ...(revalidation
+      ...(standings.length > 0
         ? {
             counts:
               counting === 0
@@ -143,6 +205,7 @@ export function inspectProposal(
                   : ("some" as const),
           }
         : {}),
+      ...(ran === undefined ? {} : { ran }),
       revived: standings.some((s) => s.revived),
     };
   });

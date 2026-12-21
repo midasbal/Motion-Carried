@@ -1,6 +1,7 @@
-import type { Memo, xdr } from "@stellar/stellar-sdk";
+import { type Memo, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
 import { sha256 } from "./accounts/digest.js";
 import { toHex } from "./bytes.js";
+import { isSmartChunk, type Proposal } from "./proposals/model.js";
 
 /**
  * The short code a person types, or a script names with --expect, to confirm a plan. It is a hash of
@@ -46,6 +47,33 @@ export function classicPlanToken(plan: ClassicPlan, length = 8): string {
       memo,
       plan.operations.map((o) => o.toXDR("base64")),
     ]),
+    length,
+  );
+}
+
+/**
+ * The code for a payout that has no proposal yet: what will be paid and from where, never what
+ * changes between two drafts of the same payment (the sequence number, the nonce, the time it was
+ * drafted or ends). So the code one run prints confirms the same payment on the next run. A classic
+ * payment's fee is part of it: the treasury pays it and the signers sign it.
+ */
+export function payoutPlanToken(p: Proposal, length = 12): string {
+  const chunks = p.chunks.map(({ signable }) => {
+    if (isSmartChunk(signable)) {
+      return [signable.call, signable.ruleIds];
+    }
+    const tx = TransactionBuilder.fromXDR(signable.txXdr, signable.networkPassphrase);
+    if (!("operations" in tx) || !("memo" in tx)) throw new Error("A payout is not a fee-bump");
+    const memo = tx.memo.value;
+    return [
+      tx.fee,
+      tx.memo.type,
+      memo instanceof Uint8Array ? toHex(memo) : String(memo ?? ""),
+      tx.operations,
+    ];
+  });
+  return planToken(
+    JSON.stringify(["payout-plan", p.network, p.kind, p.treasury, p.label ?? "", chunks]),
     length,
   );
 }

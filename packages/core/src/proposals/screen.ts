@@ -3,6 +3,12 @@ import type { TokenUnits } from "../accounts/decode-support.js";
 import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
 import type { SmartProposal } from "../accounts/proposal.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
+import {
+  classicProvenance,
+  provenanceIdOf,
+  smartProvenance,
+  smartVerifiersOf,
+} from "../books/provenance.js";
 import type { NetworkConfig } from "../network.js";
 import { readTokenUnits } from "../payout/facts.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
@@ -11,7 +17,7 @@ import type { ChainReaders } from "./inflight.js";
 import { isSmartChunk, type Proposal } from "./model.js";
 import type { ClassicState, RevalidationState } from "./revalidate.js";
 import { readClassicState, readSmartState } from "./state.js";
-import { inspectProposal, type ProposalView } from "./view.js";
+import { type CarriedApprovers, inspectProposal, type ProposalView } from "./view.js";
 
 /** The units a smart treasury's amounts are written in before anything is read: the network's own asset. */
 export const NATIVE_UNITS: TokenUnits = { [TESTNET_CONTRACTS.nativeAsset]: NATIVE_UNIT };
@@ -123,7 +129,10 @@ export async function screenOfProposal(
   p: Proposal,
   opts: ScreenOptions = {},
 ): Promise<ProposalScreen> {
-  const read = await readTreasuryState(readers, network, p);
+  const done = p.chunks.every((c) => c.state === "executed");
+  const read: Awaited<ReturnType<typeof readTreasuryState>> = done
+    ? { state: undefined }
+    : await readTreasuryState(readers, network, p);
   const notes = read.note ? [read.note] : [];
   let units: TokenUnits | undefined;
   if (p.kind === "smart" && network.name === "testnet") {
@@ -133,11 +142,59 @@ export async function screenOfProposal(
   }
   const state =
     units && read.state && "rules" in read.state ? { ...read.state, units } : read.state;
+  const carried = await readCarried(readers, network, p);
+  if (carried.note) notes.push(carried.note);
   return {
-    view: inspectProposal(p, state, units),
+    view: inspectProposal(p, state, units, carried.approvers),
     stateFailed: read.failure !== undefined,
     notes,
   };
+}
+
+/**
+ * Read the transactions that ran the executed chunks and say which of the proposal's approvals each
+ * one carried. The transaction is the only record of that: the rules may have changed since.
+ */
+async function readCarried(
+  readers: ChainReaders | undefined,
+  network: NetworkConfig,
+  p: Proposal,
+): Promise<{ approvers?: CarriedApprovers; note?: string }> {
+  const ran = p.chunks.filter((c) => c.state === "executed" && c.txHash !== undefined);
+  const horizon = readers?.horizon;
+  if (ran.length === 0 || !horizon || p.approvals.length === 0) return {};
+  const verifiers = smartVerifiersOf(network);
+  const signers = [...new Set(p.approvals.map((a) => a.signer))];
+  const found = new Map(
+    signers.map((s) => [s, { read: new Set<number>(), carried: new Set<number>() }]),
+  );
+  try {
+    for (const c of ran) {
+      const hash = c.txHash as string;
+      const tx = await horizon.transactions().transaction(hash).call();
+      const inside =
+        p.kind === "smart"
+          ? smartProvenance(tx.envelope_xdr, network.passphrase, hash, p.treasury, verifiers)
+          : classicProvenance(
+              tx.envelope_xdr,
+              network.passphrase,
+              hash,
+              signers.map((key) => ({ key, weight: 1 })),
+            );
+      if (inside.kind === "unrecognized") continue;
+      const ids = new Set(inside.approvers.map((a) => a.signer));
+      for (const s of signers) {
+        const at = found.get(s);
+        at?.read.add(c.index);
+        if (ids.has(provenanceIdOf(s, verifiers))) at?.carried.add(c.index);
+      }
+    }
+  } catch (e) {
+    return {
+      note: `Which approvals the executed transaction carried could not be read (${e instanceof Error ? e.message : String(e)}).`,
+    };
+  }
+  return { approvers: found };
 }
 
 /** The view alone, for a caller that has nowhere to say what could not be read. */

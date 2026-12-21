@@ -5,6 +5,7 @@ import {
   type ReadAccessAction,
   readAccessMessage,
   readTokenTarget,
+  short,
   signMessage,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
@@ -118,8 +119,8 @@ test("every read of a private treasury without a token is answered byte for byte
   ];
   const view = async (path: string, address: string, headers: Record<string, string> = {}) => {
     const r = await raw(h, path.replaceAll("ADDR", address), headers);
-    const short = `${address.slice(0, 4)}...${address.slice(-4)}`;
-    return { ...r, body: r.body.replaceAll(address, "ADDR").replaceAll(short, "ADDR") };
+    const abbreviated = short(address);
+    return { ...r, body: r.body.replaceAll(address, "ADDR").replaceAll(abbreviated, "ADDR") };
   };
   for (const headers of [{}, bearer(stale), { authorization: "Bearer nonsense" }]) {
     for (const path of paths) {
@@ -432,9 +433,7 @@ test("turning private reads on or off, issuing a token and revoking one are even
   const accessOf = (items: Loose[]) =>
     items.filter((e) => e.type === "access.changed").map((e) => e.access);
   assert.deepEqual(await log(), [], "a stranger reads no events of a private treasury");
-  const signers = h.world.keys.map(
-    (k) => `${k.publicKey().slice(0, 4)}...${k.publicKey().slice(-4)}`,
-  );
+  const signers = h.world.keys.map((k) => short(k.publicKey()));
   assert.deepEqual(accessOf(await log(bearer(second.token))), [
     { action: "on", by: signers[0], active: 0 },
     { action: "issue", by: signers[0], active: 1, token: { id: info.id, kind: "bearer" } },

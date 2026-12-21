@@ -1,4 +1,5 @@
 import type { Horizon } from "@stellar/stellar-sdk";
+import { short } from "../format.js";
 import type { ClassicAccountInfo, ClassicSignerInfo } from "./threshold.js";
 
 /**
@@ -159,8 +160,6 @@ const COVERS: Record<Category, string> = {
   medium: "payments and everything not named under low or high",
   high: "changing signers, thresholds and the master weight, and merging the account",
 };
-
-const short = (a: string): string => (a.length > 16 ? `${a.slice(0, 6)}...${a.slice(-6)}` : a);
 
 /** The fewest signers (heaviest first) whose weights add up to at least `need`; empty when no group can. */
 export function smallestGroup(signers: readonly CheckSigner[], need: number): CheckSigner[] {

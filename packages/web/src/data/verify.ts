@@ -22,6 +22,13 @@ import { failureText, utcMinute } from "./text.js";
 /** The largest file the verify page reads: well above any proposal file or audit pack. */
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
+/**
+ * What pressing Verify is about: the typed text, or else the chosen file. A file that is already
+ * on show stays what is verified, so the button never answers about an empty field instead.
+ */
+export const verifySource = <F>(typed: string, file: F | undefined): string | F =>
+  typed.trim() === "" && file !== undefined ? file : typed;
+
 /** The most proposals shown for one transaction hash. */
 const MOST_PROPOSALS = 3;
 

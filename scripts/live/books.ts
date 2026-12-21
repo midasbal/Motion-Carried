@@ -151,7 +151,7 @@ await step(
   "a stranger cannot rewrite a registered treasury's start or claim an opening for it, and a creation hash that is not a creation is refused",
   async () => {
     const before = await client.bookStatus(smart);
-    // The review's attack: widen the books to ledger 0 and claim the treasury was created there.
+    // The attack to refuse: widen the books to ledger 0 and claim the treasury was created there.
     const attack = await post(pool.url, { treasury: smart, fromLedger: 0, atCreation: true });
     const body = (await attack.json()) as { error?: { code?: string } };
     if (attack.status !== 401 || body.error?.code !== "proof_required") {

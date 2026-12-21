@@ -35,7 +35,7 @@ export async function measure(ctx: PoolContext): Promise<PoolStats> {
   }
   if (books !== undefined && books >= lim.alertFraction * lim.maxTreasuries) {
     alerts.push(
-      `The pool keeps books for ${books} of at most ${lim.maxTreasuries} treasuries (${percent(books, lim.maxTreasuries)} percent). At the ceiling no new treasury is accepted until idle books are released.`,
+      `The pool keeps books for ${books} of at most ${lim.maxTreasuries} treasuries (${percent(books, lim.maxTreasuries)} percent). At the ceiling no new treasury is accepted until books are released, and smart books with history are kept: raise POOL_MAX_TREASURIES.`,
     );
   }
   if (footprint.databaseBytes !== undefined && footprint.databaseBytes > lim.alertDatabaseBytes) {

@@ -3,6 +3,7 @@ import {
   type ApprovalSession,
   approvalFromAssertion,
   approvedText,
+  approverName,
   type ConfirmationPlan,
   type ConfirmScreen,
   checkTypedId,
@@ -207,7 +208,7 @@ async function classicSessions(app: AppEnv, p: Proposal, texts: readonly string[
   }
   const partial = found.partial.map(
     (x) =>
-      `${x.signer} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
+      `${approverName(x.signer)} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
   );
   if (found.sessions.length === 0) {
     throw new Error(

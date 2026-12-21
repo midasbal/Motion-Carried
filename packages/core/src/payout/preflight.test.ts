@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Account, Asset, Keypair, MuxedAccount, StrKey } from "@stellar/stellar-sdk";
+import { short } from "../format.js";
 import { checkPayees, lookalike, poisoningAttempts } from "./book.js";
 import {
   type AccountFact,
@@ -430,7 +431,7 @@ test("payees: an address that only ever sent dust is critical to pay, and a dust
   assert.equal(r.needsConfirmation, true);
 });
 
-// ---- Phase 5.5b: execution re-check, aggregation, decimals, issuer and frozen treasury ----
+// ---- execution re-check, aggregation, decimals, issuer and frozen treasury ----
 
 test("at execution only the destinations the proposal creates may be missing; a payment to one closed since drafting is refused", () => {
   const closed = G();
@@ -646,7 +647,7 @@ test("a payment read from a proposal names the asset its token wraps on every li
       "Within the spending limit: 1 XLM of 100 XLM free.",
     ],
   );
-  const unnamed = `token ${other.slice(0, 4)}...${other.slice(-4)}`;
+  const unnamed = `token ${short(other)}`;
   assert.equal(
     run(other, []).treasury[0]?.message,
     `The treasury holds 10000 ${unnamed}; this pays 1 ${unnamed}.`,

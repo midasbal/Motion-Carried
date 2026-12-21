@@ -1,3 +1,4 @@
+import { short } from "../format.js";
 import { plain } from "../text.js";
 import {
   AUDIT_LIMITS,
@@ -17,7 +18,6 @@ import {
 const t = (s: string | undefined | null): string => plain(s ?? "");
 
 /** An abbreviation, for a listing only: nothing in a statement is confirmed or signed on it. */
-const short = (a: string): string => (a.length > 14 ? `${a.slice(0, 5)}...${a.slice(-5)}` : a);
 const when = (t: number): string =>
   `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 

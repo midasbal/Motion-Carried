@@ -5,6 +5,7 @@ import { TESTNET_POLICIES } from "../accounts/template.js";
 import { toHex } from "../bytes.js";
 import { ContractReadError, simulateRead } from "../chain.js";
 import { mapLimit } from "../concurrency.js";
+import { short } from "../format.js";
 import type { NetworkConfig } from "../network.js";
 import { address as addressVal, u32 } from "../scval.js";
 import {
@@ -85,7 +86,7 @@ export interface DependencyInput {
 export const tokenLabel = (contract: string): string =>
   labelOfContract(contract) === NATIVE_ASSET_LABEL
     ? NATIVE_ASSET_LABEL
-    : `token contract ${contract.slice(0, 6)}...${contract.slice(-4)}`;
+    : `token contract ${short(contract)}`;
 
 /**
  * Every entry whose archival would stop the treasury: the contract's instance and code; each policy

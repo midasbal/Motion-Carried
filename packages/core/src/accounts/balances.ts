@@ -7,6 +7,7 @@ import {
   scValToNative,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { short } from "../format.js";
 import type { TransferFact } from "./reconcile.js";
 
 /**
@@ -151,8 +152,6 @@ export interface BalanceReconciliation {
   readonly eventsOnly: readonly string[];
   readonly mismatches: readonly string[];
 }
-
-const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-6)}`;
 
 /**
  * Compare, for every Stellar Asset Contract the decode names, the balance change of the treasury and

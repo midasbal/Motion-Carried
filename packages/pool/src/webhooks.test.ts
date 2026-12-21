@@ -390,7 +390,7 @@ test("json deliveries are signed, carry an event id for deduplication, and say n
   assert.deepEqual(dbody.allowed_mentions, { parse: [] });
   assert.match(
     dbody.content,
-    /^Proposal [0-9a-f]{8} \(testnet, treasury [A-Z0-9]{4}\.\.\.[A-Z0-9]{4}\) was created: 0 of 2 approvals so far\.$/,
+    /^Proposal [0-9a-f]{8} \(testnet, treasury [A-Z0-9]{6}\.\.\.[A-Z0-9]{4}\) was created: 0 of 2 approvals so far\.$/,
   );
   assert.equal(discord?.headers["x-mc-signature"], undefined, "chat formats are not signed");
 

@@ -1,5 +1,6 @@
 import { Address, type rpc, StrKey } from "@stellar/stellar-sdk";
 import { readUint64BE } from "../bytes.js";
+import { short } from "../format.js";
 import type { NetworkConfig } from "../network.js";
 import { address, i128, scStruct, vec } from "../scval.js";
 import { type DraftResult, draftSmartProposal, type SmartCall } from "./proposal.js";
@@ -74,8 +75,6 @@ export interface RecipientCheck {
   readonly notes: readonly RecipientNote[];
   readonly recipients: readonly RecipientInfo[];
 }
-
-const short = (a: string): string => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 /**
  * Check where a payout sends money. Refusals are destinations that lose or loop
