@@ -26,6 +26,8 @@ test("the full funding plan fits the faucet grant with room for the root's reser
   assert.deepEqual(NEEDS.govern, { small: 1, standard: 0, medium: 0, large: 0 });
   // The authority set turns its one funded account into the treasury and makes the fee payer from it.
   assert.deepEqual(NEEDS.authority, { small: 1, standard: 0, medium: 0, large: 0 });
+  // The web set turns its one funded account into the treasury and creates the two payees from it.
+  assert.deepEqual(NEEDS.web, { small: 1, standard: 0, medium: 0, large: 0 });
   // One creating transaction holds at most 100 operations; the plan may need two, the code splits.
   assert.ok(planCount(PLAN) > 0);
 });

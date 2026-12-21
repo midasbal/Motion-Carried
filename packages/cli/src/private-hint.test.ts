@@ -3,13 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PoolError } from "@motion-carried/core";
+import { PoolError, readOpenProposals } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { slots } from "./commands/slots.js";
 import { watch } from "./commands/watch.js";
 import { makeContext } from "./context.js";
 import type { Io } from "./io.js";
-import { readOpenProposals } from "./open-proposals.js";
 import { openSlots } from "./payout.js";
 import { fetchProposal, privateReadsHint } from "./private-hint.js";
 import { poolKey, saveReadToken } from "./read-tokens.js";
@@ -146,7 +145,7 @@ test("no events and no open slots give the hint, and open proposals do not", asy
     listAll: async () => ({ items: [{ id: proposal }], truncated: false }),
     fetch: async () => ({ proposal: { kind: "classic" } }),
   });
-  await readOpenProposals(some.ctx, treasury);
+  await readOpenProposals(some.ctx.client(false), treasury);
   assert.equal(some.err.length, 0);
 });
 
@@ -156,7 +155,10 @@ test("a list that feeds another step stays silent when it is empty", async (t) =
     events: async () => ({ items: [] }),
   };
   const open = rig(t, client, {}, emptyAccount);
-  assert.deepEqual(await readOpenProposals(open.ctx, treasury), { proposals: [], cut: false });
+  assert.deepEqual(await readOpenProposals(open.ctx.client(false), treasury), {
+    proposals: [],
+    cut: false,
+  });
   const slotted = await openSlots(open.ctx, treasury, { withClosed: true });
   assert.equal(slotted.chunks.length, 0);
   assert.equal(open.err.length, 0);

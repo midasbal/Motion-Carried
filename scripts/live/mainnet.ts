@@ -16,12 +16,13 @@ import { finish, step } from "./support.js";
  */
 
 /**
- * A long-standing public multisig: Eternal Society, 3 of 4 equal signers, the account's own key at
- * weight 0, a published home domain. Chosen because it is a real treasury whose signing structure
- * has been the same for months and which Horizon still shows in full for its signers and thresholds
- * (the check reads the account as it is now and needs no history).
+ * The issuer of a public token, locked on purpose: its own key has weight 0 and no other signer
+ * exists, its authorization flags are immutable, and it publishes a home domain. Nobody can ever
+ * sign for it, so reading it exposes no one's weakness; the product's check says exactly that.
+ * Chosen over any live multisig because a claim of ours must not print the structure of an account
+ * that someone else still has to keep safe.
  */
-export const CHECK_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
+export const LOCKED_ISSUER = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH";
 
 /**
  * Real mainnet accounts created inside Horizon's window (it keeps about thirteen months), so each
@@ -31,12 +32,10 @@ export const CHECK_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56
  * cannot prove (their first ledgers are gone) and are reported as not proven, which is the honest
  * answer. Each is XLM only with a short history that proves in a few seconds:
  *
- * - GB2FH...UNION, created 2026-08-27: a multisig, seven signers, thresholds 3/3/3, no home domain
- *   and no data entries.
- * - GCF3R...J7RAJ, created 2026-02-12 at ledger 61200027: one signer, one payment out and a few
- *   fees, quiet since 2026-02-13.
- * - GDK6O...LQIVK, created 2026-02-12 at ledger 61200025: one signer, one payment out, quiet since
- *   the same day.
+ * - GB2FH...UNION, created 2026-08-27: XLM only, no home domain and no data entries.
+ * - GCF3R...J7RAJ, created 2026-02-12 at ledger 61200027: one payment out and a few fees, quiet
+ *   since 2026-02-13.
+ * - GDK6O...LQIVK, created 2026-02-12 at ledger 61200025: one payment out, quiet since the same day.
  *
  * The last two were found by reading the public ledgers of 2026-02-12 (create-account operations),
  * keeping accounts that still exist, hold only XLM and have at most thirty effects, and then
@@ -68,43 +67,29 @@ function failure(r: { code: number; stdout: string; stderr: string; json: Json }
 }
 
 await step(
-  "carried check on a real mainnet multisig reads its signers and thresholds and names who controls it, read only",
+  "carried check on a real mainnet token issuer that is locked on purpose reads it and says that no transaction can ever be authorized for it, read only",
   async () => {
-    const text = await onMainnet(["check", CHECK_ACCOUNT]);
+    const text = await onMainnet(["check", LOCKED_ISSUER]);
     if (text.code !== 0) throw new Error(`carried check exited ${text.code}: ${failure(text)}`);
-    const json = await onMainnet(["check", CHECK_ACCOUNT, "--json"]);
+    const json = await onMainnet(["check", LOCKED_ISSUER, "--json"]);
     if (json.code !== 0)
       throw new Error(`carried check --json exited ${json.code}: ${failure(json)}`);
     for (const line of text.stdout.trimEnd().split("\n")) console.log(`          | ${line}`);
 
     const report = json.json;
     if (report.network !== "mainnet") throw new Error(`the report says network ${report.network}`);
-    if (report.account !== CHECK_ACCOUNT) throw new Error("the report is about another account");
-    const signers = (report.signers as { key: string; weight: number; master: boolean }[]).filter(
-      (s) => s.weight > 0,
-    );
-    if (signers.length < 2)
-      throw new Error(`expected at least 2 signers that count, the account has ${signers.length}`);
-    const medium = (
-      report.categories as { category: string; threshold: number; smallest: unknown[] }[]
-    ).find((c) => c.category === "medium");
-    if (!medium) throw new Error("the report has no medium threshold");
-    if (medium.threshold < 2 || medium.smallest.length < 2)
-      throw new Error(
-        `expected payments to need at least 2 signers, the account needs ${medium.smallest.length}`,
-      );
-    const unnamed = signers.filter((s) => !text.stdout.includes(s.key));
-    if (unnamed.length > 0)
-      throw new Error(
-        `the plain output does not list ${unnamed.length} of the controlling keys in full`,
-      );
+    if (report.account !== LOCKED_ISSUER) throw new Error("the report is about another account");
+    const counting = (report.signers as { weight: number }[]).filter((s) => s.weight > 0);
+    if (counting.length > 0)
+      throw new Error(`the account has ${counting.length} signers that count, so it is not locked`);
     const findings = report.findings as { severity: string; message: string }[];
-    if (findings.length === 0) throw new Error("the report has no findings at all");
-    const rank = ["critical", "warning", "note", "info"];
-    const top = findings
-      .map((f) => f.severity)
-      .sort((a, b) => rank.indexOf(a) - rank.indexOf(b))[0];
-    return `${shortAddress(CHECK_ACCOUNT)}: ${signers.length} signers that count, payments need ${medium.smallest.length} of them (threshold ${medium.threshold}), every controlling key listed, ${findings.length} findings (highest: ${top}); nothing signed, no key used`;
+    if (!findings.some((f) => /no transaction can ever be authorized/.test(f.message)))
+      throw new Error("the report does not say that no transaction can ever be authorized");
+    if (!/what a locked token issuer does on purpose/.test(text.stdout))
+      throw new Error("the plain output does not name a locked issuer");
+    if (!/locked \(immutable\)/.test(text.stdout))
+      throw new Error("the plain output does not show the immutable flags");
+    return `${shortAddress(LOCKED_ISSUER)}: no signer counts, ${findings.length} findings, permanent and on purpose; read only, no key`;
   },
   { retry: "read-only" },
 );

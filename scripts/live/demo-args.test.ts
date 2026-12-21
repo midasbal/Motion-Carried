@@ -41,6 +41,8 @@ test("--only and --from pick sets, and a typo is an error that lists the sets", 
   assert.ok(some.kind === "run" && some.chosen.map((s) => s.name).join() === "cli,books");
   const authority = parseArgs(argv("--only", "authority"));
   assert.ok(authority.kind === "run" && authority.chosen.map((s) => s.name).join() === "authority");
+  const web = parseArgs(argv("--only", "web"));
+  assert.ok(web.kind === "run" && web.chosen.map((s) => s.name).join() === "web");
   const from = parseArgs(argv("--from", "health"));
   assert.ok(from.kind === "run" && from.chosen.map((s) => s.name).join() === "health,mainnet");
   for (const bad of [

@@ -1,7 +1,7 @@
-import type { Proposal } from "@motion-carried/core";
-import type { Ctx } from "./context.js";
+import type { Proposal } from "../proposals/model.js";
+import type { PoolClient } from "./client.js";
 
-/** The open proposals of a treasury as the impact preview needs them. */
+/** The open proposals of a treasury, as the impact preview and the treasury page need them. */
 export interface OpenProposals {
   readonly proposals: Proposal[];
   /** The treasury has more open proposals than are read (the first ones are). */
@@ -14,14 +14,13 @@ const AT_ONCE = 8;
 /**
  * Every open proposal of the treasury through the pool's cursors, each one fetched and verified by
  * the client, a few at a time. Throws when the pool cannot be read: the caller decides whether that
- * stops the command or only says "not checked".
+ * stops the page or the command or only says "not checked".
  */
 export async function readOpenProposals(
-  ctx: Ctx,
+  client: PoolClient,
   treasury: string,
   kind?: Proposal["kind"],
 ): Promise<OpenProposals> {
-  const client = ctx.client(false);
   const list = await client.listAll(treasury, { status: "open" });
   const proposals: Proposal[] = [];
   for (let i = 0; i < list.items.length; i += AT_ONCE) {

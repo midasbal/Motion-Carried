@@ -1,0 +1,406 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { homedir } from "node:os";
+import { extname, join, normalize, sep } from "node:path";
+import { scratchDir } from "./scratch.js";
+
+/**
+ * A headless Chrome driven over the DevTools protocol, with no browser library: the live checks
+ * that need a real browser (the passkey lab, the web app's read pages) share this one helper. A
+ * check never depends on where Chrome is installed: `findChrome` looks, and a check that finds
+ * none records a SKIP with the reason.
+ */
+
+// ------------------------------------------------------------------ finding a browser
+
+/** The numeric parts of a puppeteer cache folder name such as `linux-158.0.8127.88`. */
+const versionOf = (folder: string): number[] =>
+  (folder.split("-").pop() ?? "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+
+function newerFirst(a: string, b: string): number {
+  const x = versionOf(a);
+  const y = versionOf(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (y[i] ?? 0) - (x[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * The Chrome to use: the file named by CHROME_PATH, else the newest Chrome in the puppeteer cache
+ * (PUPPETEER_CACHE_DIR, default ~/.cache/puppeteer), else its headless shell. Nothing is installed
+ * and nothing is looked for anywhere else; undefined when there is none.
+ */
+export function findChrome(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string | undefined {
+  if (env.CHROME_PATH && existsSync(env.CHROME_PATH)) return env.CHROME_PATH;
+  const cache = env.PUPPETEER_CACHE_DIR ?? join(home, ".cache", "puppeteer");
+  const kinds = [
+    ["chrome", "chrome-linux64", "chrome"],
+    ["chrome-headless-shell", "chrome-headless-shell-linux64", "chrome-headless-shell"],
+  ] as const;
+  for (const [product, folder, binary] of kinds) {
+    const root = join(cache, product);
+    if (!existsSync(root)) continue;
+    for (const version of readdirSync(root).sort(newerFirst)) {
+      const file = join(root, version, folder, binary);
+      if (existsSync(file)) return file;
+    }
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ the protocol
+
+type EventHandler = (params: Record<string, unknown>, sessionId: string | undefined) => void;
+
+/** A DevTools protocol connection: calls that wait for their answer, and events by method name. */
+export class Cdp {
+  private nextId = 0;
+  private readonly waiting = new Map<
+    number,
+    { ok: (v: unknown) => void; err: (e: Error) => void }
+  >();
+  private readonly handlers = new Map<string, EventHandler[]>();
+
+  private constructor(private readonly ws: WebSocket) {
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        id?: number;
+        method?: string;
+        params?: Record<string, unknown>;
+        sessionId?: string;
+        result?: unknown;
+        error?: { message: string };
+      };
+      if (msg.id === undefined) {
+        for (const h of this.handlers.get(msg.method ?? "") ?? [])
+          h(msg.params ?? {}, msg.sessionId);
+        return;
+      }
+      const w = this.waiting.get(msg.id);
+      if (!w) return;
+      this.waiting.delete(msg.id);
+      if (msg.error) w.err(new Error(msg.error.message));
+      else w.ok(msg.result);
+    });
+    ws.addEventListener("close", () => {
+      for (const w of this.waiting.values()) w.err(new Error("The browser closed the connection"));
+      this.waiting.clear();
+    });
+  }
+
+  static connect(url: string): Promise<Cdp> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.addEventListener("open", () => resolve(new Cdp(ws)));
+      ws.addEventListener("error", () => reject(new Error("Could not reach the browser")));
+    });
+  }
+
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: object = {},
+    sessionId?: string,
+  ): Promise<T> {
+    const id = ++this.nextId;
+    return new Promise<T>((ok, err) => {
+      this.waiting.set(id, { ok: ok as (v: unknown) => void, err });
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  }
+
+  on(method: string, handler: EventHandler): void {
+    this.handlers.set(method, [...(this.handlers.get(method) ?? []), handler]);
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ launching
+
+export interface Browser {
+  readonly cdp: Cdp;
+  newTab(): Promise<Tab>;
+  /** Close the connection, stop the browser and remove its scratch profile. */
+  close(): Promise<void>;
+}
+
+/** Start a headless Chrome with a scratch profile that is removed when the browser is closed. */
+export async function launchBrowser(chrome: string | undefined = findChrome()): Promise<Browser> {
+  if (!chrome) throw new Error("There is no Chrome to start: set CHROME_PATH");
+  const profile = scratchDir("chrome");
+  const proc: ChildProcess = spawn(
+    chrome,
+    [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile.dir}`,
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+  const stop = (): void => {
+    proc.kill();
+  };
+  process.once("exit", stop);
+  const portFile = profile.path("DevToolsActivePort");
+  for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(200);
+  if (!existsSync(portFile)) {
+    stop();
+    profile.remove();
+    throw new Error("The browser did not start");
+  }
+  const [port, path] = readFileSync(portFile, "utf8").trim().split("\n");
+  const cdp = await Cdp.connect(`ws://127.0.0.1:${port}${path}`);
+  return {
+    cdp,
+    newTab: () => Tab.open(cdp),
+    async close() {
+      cdp.close();
+      const exited = new Promise<void>((r) => proc.once("exit", () => r()));
+      stop();
+      process.removeListener("exit", stop);
+      await Promise.race([exited, sleep(5000)]);
+      profile.remove();
+    },
+  };
+}
+
+// ------------------------------------------------------------------ one page
+
+/**
+ * A network answer with an error status is logged by the browser for every failed fetch, and an
+ * answer such as "not found" is a normal one for the app: it is kept apart from real problems.
+ */
+export function isStatusNoise(source: string, text: string): boolean {
+  return source === "network" && /status of \d{3}/.test(text);
+}
+
+/** Runs in every document before its own scripts: a blocked request or script is said out loud. */
+const REPORT_VIOLATIONS = `
+  addEventListener("securitypolicyviolation", (e) =>
+    console.error("CSP violation: " + e.violatedDirective + " blocked " + e.blockedURI));
+`;
+
+export class Tab {
+  /** Console errors, uncaught exceptions and CSP violations seen since the tab opened. */
+  readonly problems: string[] = [];
+  /** Failed loads that carry an HTTP status (a 404 the app expects); not problems. */
+  readonly statusErrors: string[] = [];
+
+  private constructor(
+    private readonly cdp: Cdp,
+    private readonly session: string,
+  ) {}
+
+  static async open(cdp: Cdp): Promise<Tab> {
+    const target = await cdp.send<{ targetId: string }>("Target.createTarget", {
+      url: "about:blank",
+    });
+    const attached = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+      targetId: target.targetId,
+      flatten: true,
+    });
+    const tab = new Tab(cdp, attached.sessionId);
+    tab.listen();
+    await tab.send("Runtime.enable");
+    await tab.send("Page.enable");
+    await tab.send("Log.enable");
+    await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: REPORT_VIOLATIONS });
+    return tab;
+  }
+
+  private listen(): void {
+    const mine = (id: string | undefined): boolean => id === this.session;
+    this.cdp.on("Runtime.consoleAPICalled", (p, id) => {
+      if (!mine(id) || p.type !== "error") return;
+      const args = (p.args as { value?: unknown; description?: string }[]) ?? [];
+      this.problems.push(
+        `console.error: ${args.map((a) => String(a.value ?? a.description ?? "")).join(" ")}`,
+      );
+    });
+    this.cdp.on("Runtime.exceptionThrown", (p, id) => {
+      if (!mine(id)) return;
+      const d = p.exceptionDetails as { text?: string; exception?: { description?: string } };
+      this.problems.push(`exception: ${d.exception?.description ?? d.text ?? "unknown"}`);
+    });
+    this.cdp.on("Log.entryAdded", (p, id) => {
+      const e = p.entry as { level: string; source: string; text: string; url?: string };
+      if (!mine(id) || e.level !== "error") return;
+      const line = `${e.source}: ${e.text}${e.url ? ` (${e.url})` : ""}`;
+      (isStatusNoise(e.source, e.text) ? this.statusErrors : this.problems).push(line);
+    });
+  }
+
+  send<T = Record<string, unknown>>(method: string, params: object = {}): Promise<T> {
+    return this.cdp.send<T>(method, params, this.session);
+  }
+
+  async evaluate<T>(expression: string): Promise<T> {
+    const r = await this.send<{
+      result: { value: T };
+      exceptionDetails?: { exception?: { description?: string } };
+    }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails)
+      throw new Error(r.exceptionDetails.exception?.description ?? "script error");
+    return r.result.value;
+  }
+
+  /** Open a page and return once its document has loaded (the mark keeps the page just left from answering). */
+  async goto(url: string): Promise<void> {
+    await this.evaluate("window.__stale = true");
+    const r = await this.send<{ errorText?: string }>("Page.navigate", { url });
+    if (r.errorText) throw new Error(`Could not open ${url}: ${r.errorText}`);
+    await this.waitFor(
+      "window.__stale === undefined && document.readyState !== 'loading'",
+      `${url} to load`,
+    );
+  }
+
+  /** Poll an expression until it is truthy and return its value; a page that is mid navigation counts as not yet. */
+  async waitFor<T = boolean>(expression: string, what: string, timeoutMs = 30_000): Promise<T> {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const value = await this.evaluate<T>(expression).catch(() => undefined);
+      if (value) return value;
+      await sleep(150);
+    }
+    throw new Error(`Timed out waiting for ${what}`);
+  }
+
+  waitForSelector(selector: string, timeoutMs?: number): Promise<boolean> {
+    return this.waitFor(
+      `!!document.querySelector(${JSON.stringify(selector)})`,
+      `${selector} to appear`,
+      timeoutMs,
+    );
+  }
+
+  /** The `data-state` of the first element matching the selector, if there is one. */
+  state(selector: string): Promise<string | undefined> {
+    return this.evaluate<string | undefined>(
+      `document.querySelector(${JSON.stringify(selector)})?.dataset.state`,
+    );
+  }
+
+  /** Wait until the element says it is no longer loading, and return its final state. */
+  async waitSettled(selector: string, timeoutMs = 60_000): Promise<string> {
+    return this.waitFor<string>(
+      `(() => { const s = document.querySelector(${JSON.stringify(selector)})?.dataset.state; return s && s !== 'loading' ? s : false; })()`,
+      `${selector} to finish loading`,
+      timeoutMs,
+    );
+  }
+
+  /** Wait until the element is ready; an element that ends in the error state fails with its text. */
+  async waitReady(selector = "main[data-state]", timeoutMs?: number): Promise<void> {
+    const state = await this.waitSettled(selector, timeoutMs);
+    if (state !== "ready")
+      throw new Error(
+        `${selector} ended in state ${state}: ${(await this.text(selector)).slice(0, 300)}`,
+      );
+  }
+
+  /** The text content of the first element matching the selector, empty when there is none. */
+  text(selector: string): Promise<string> {
+    return this.evaluate<string>(
+      `document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`,
+    );
+  }
+
+  /** Put a value in an input the way typing does, so a page that listens to input events sees it. */
+  async fill(selector: string, value: string): Promise<void> {
+    const done = await this.evaluate<boolean>(
+      `(() => {
+        const e = document.querySelector(${JSON.stringify(selector)});
+        if (!e) return false;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ${JSON.stringify(value)});
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    if (!done) throw new Error(`There is no ${selector} to fill`);
+  }
+
+  /** Click the first element matching the selector; false when there is none or it is disabled. */
+  click(selector: string): Promise<boolean> {
+    return this.evaluate<boolean>(
+      `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e || e.disabled) return false; e.click(); return true; })()`,
+    );
+  }
+}
+
+// ------------------------------------------------------------------ serving a built app
+
+const MIME: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".txt": "text/plain",
+  ".ico": "image/x-icon",
+  ".png": "image/png",
+};
+
+export interface AppServer {
+  readonly url: string;
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+/**
+ * Serve a built web app on a free local port the way the host does: a file that exists is sent as
+ * it is, any other path gets index.html (the app's own router answers), and every answer carries
+ * the Content-Security-Policy given, if any.
+ */
+export function serveApp(dir: string, contentSecurityPolicy?: string): Promise<AppServer> {
+  const root = normalize(dir);
+  const server: Server = createServer((req, res) => {
+    let path: string;
+    try {
+      path = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const wanted = join(root, normalize(path));
+    const inside = wanted === root || wanted.startsWith(root + sep);
+    const file =
+      inside && existsSync(wanted) && statSync(wanted).isFile() ? wanted : join(root, "index.html");
+    res.writeHead(200, {
+      "content-type": MIME[extname(file)] ?? "application/octet-stream",
+      ...(contentSecurityPolicy ? { "content-security-policy": contentSecurityPolicy } : {}),
+    });
+    res.end(readFileSync(file));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        port,
+        close: () =>
+          new Promise<void>((r) => {
+            server.close(() => r());
+            server.closeAllConnections();
+          }),
+      });
+    });
+  });
+}

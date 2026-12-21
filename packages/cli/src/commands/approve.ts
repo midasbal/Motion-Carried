@@ -22,6 +22,7 @@ import {
   parseSignatureFile,
   planClassicMember,
   type RevalidationState,
+  renderIndependent,
   revalidateProposal,
   type SmartProposal,
   signClassic,
@@ -39,7 +40,6 @@ import { digestBinaryPath, independentCheck, refuseOnIndependent } from "../inde
 import { describeKey, keysDirectory, openKey, validName } from "../keystore.js";
 import { checkProposalPayees } from "../payout.js";
 import { fetchProposal } from "../private-hint.js";
-import { renderIndependent } from "../render.js";
 import { askPassphrase, KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";

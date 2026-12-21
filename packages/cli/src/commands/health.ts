@@ -1,11 +1,11 @@
 import {
-  classicHealth,
-  contractHealth,
+  AccountNotFound,
   DEFAULT_HORIZON_DAYS,
   healthJson,
+  ReadRefused,
   RentRefused,
-  renderClassicHealth,
-  renderHealth,
+  readTreasuryHealth,
+  renderTreasuryHealth,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
@@ -57,28 +57,21 @@ export const health: Command = {
     const o = args.options as Record<string, unknown>;
     const subject = resolveSubject(ctx, args.positionals[0], o);
     const days = daysOption(o, DEFAULT_HORIZON_DAYS);
-    if (subject.classic) {
-      let h: Awaited<ReturnType<typeof classicHealth>>;
-      try {
-        h = await classicHealth(ctx.horizon(), ctx.network, subject.address);
-      } catch (e) {
-        if ((e as { response?: { status?: number } }).response?.status === 404) {
-          throw new UsageError(
-            `${subject.address} does not exist on the ${ctx.network.name} (it was never created, or it was merged), so it has no reserve to show.`,
-          );
-        }
-        throw e;
-      }
-      emit(ctx, `${renderClassicHealth(h)}\n`, healthJson(h) as Record<string, unknown>);
-      return 0;
-    }
-    const server = await serverFor(ctx, o);
-    const tokens = await tokensToCheck(ctx, o, subject.address);
     try {
-      const h = await contractHealth(server, ctx.network, subject.address, { days, tokens });
-      emit(ctx, `${renderHealth(h)}\n`, healthJson(h) as Record<string, unknown>);
+      const h = subject.classic
+        ? await readTreasuryHealth({ horizon: ctx.horizon() }, ctx.network, subject.address)
+        : await readTreasuryHealth({ rpc: await serverFor(ctx, o) }, ctx.network, subject.address, {
+            days,
+            tokens: await tokensToCheck(ctx, o, subject.address),
+          });
+      emit(ctx, `${renderTreasuryHealth(h)}\n`, healthJson(h) as Record<string, unknown>);
     } catch (e) {
-      if (e instanceof RentRefused) throw new UsageError(e.message);
+      if (e instanceof AccountNotFound) {
+        throw new UsageError(
+          `${subject.address} does not exist on the ${ctx.network.name} (it was never created, or it was merged), so it has no reserve to show.`,
+        );
+      }
+      if (e instanceof RentRefused || e instanceof ReadRefused) throw new UsageError(e.message);
       throw e;
     }
     return 0;

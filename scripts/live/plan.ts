@@ -38,7 +38,7 @@ export const PLAN_CEILING = 9_500;
  * What the full run asks the root for, in XLM: the figure the README and AGENTS.md state. plan.test.ts
  * checks it against the needs below, so a set that asks for more cannot leave the text stale.
  */
-export const FULL_PLAN_XLM = 9_400;
+export const FULL_PLAN_XLM = 9_450;
 
 export type Plan = Record<Size, number>;
 
@@ -75,6 +75,8 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // One small account: it becomes the treasury (3 signers, 1.5 XLM of reserve), creates the account
   // that pays the fee-bumps (2 XLM) and keeps the rest for fees.
   authority: need(1),
+  // One small account: it becomes the treasury, and from it the two payees' accounts (2 XLM each) are created.
+  web: need(1),
   // One small account: it pays the fresh treasury's creation and the 5 XLM it sends to it, the
   // extension of its entries (about 2 XLM for 60 days), a classic account (2) and a restore when
   // one is archived: well under 50 XLM.

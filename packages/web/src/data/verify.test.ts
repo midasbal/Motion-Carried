@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { recognise } from "@motion-carried/core";
+import { ACCOUNT, emptyHorizon, fakePool, ID, POOL_ERROR, testApp } from "./test-support.js";
+import { loadVerify, recognisedSentence } from "./verify.js";
+
+test("the page says what it recognised before it does anything", () => {
+  assert.match(recognisedSentence(recognise(ID)), /proposal id or a transaction hash/);
+  assert.match(recognisedSentence(recognise(ACCOUNT)), /classic account/);
+  assert.match(
+    recognisedSentence(
+      recognise("CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"),
+    ),
+    /Recognised|Not recognised/,
+  );
+  assert.match(recognisedSentence(recognise("")), /^Not recognised: /);
+});
+
+test("a treasury address leads to its page", async () => {
+  const app = testApp(fakePool({}));
+  const out = await loadVerify(app, recognise(ACCOUNT));
+  assert.deepEqual(out, { kind: "treasury", address: ACCOUNT, href: `/treasury/${ACCOUNT}` });
+});
+
+test("something unrecognised gets its reason and nothing else", async () => {
+  const out = await loadVerify(testApp(fakePool({})), recognise("hello world"));
+  assert.equal(out.kind, "message");
+});
+
+test("a file that is not a proposal says it did not verify and shows nothing of it", async () => {
+  const out = await loadVerify(testApp(fakePool({})), {
+    kind: "proposal-bundle",
+    text: JSON.stringify({ format: "motion-carried-proposal", version: 1, proposal: {} }),
+  });
+  assert.equal(out.kind, "message");
+  assert.match(out.kind === "message" ? out.text : "", /did not verify/);
+});
+
+test("an id that is neither a proposal nor a transaction says both", async () => {
+  const pool = fakePool({
+    [`/v1/proposals/${ID}`]: POOL_ERROR("not_found", "no such proposal"),
+    [`/v1/transactions/${ID}`]: { items: [] },
+  });
+  const app = testApp(pool, { horizon: emptyHorizon });
+  const out = await loadVerify(app, recognise(ID));
+  assert.equal(out.kind, "message");
+  const text = out.kind === "message" ? out.text : "";
+  assert.match(text, /No proposal has this id/);
+  assert.match(text, /not a transaction on the testnet/);
+});
+
+test("an id with no pool configured is read as a transaction only", async () => {
+  const app = testApp(
+    fakePool({}),
+    { horizon: emptyHorizon },
+    { VITE_NETWORK: "mainnet", VITE_POOL_URL: "" },
+  );
+  const out = await loadVerify(app, recognise(ID));
+  assert.equal(out.kind, "message");
+  assert.match(out.kind === "message" ? out.text : "", /no pool is configured/);
+});
+
+test("an audit pack for another network is not checked against this one", async () => {
+  const pack = { statement: { network: "mainnet" } };
+  const out = await loadVerify(testApp(fakePool({})), {
+    kind: "audit-pack",
+    pack: pack as never,
+  });
+  assert.match(
+    out.kind === "message" ? out.text : "",
+    /for the mainnet and this app reads the testnet/,
+  );
+});

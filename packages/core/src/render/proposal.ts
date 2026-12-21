@@ -1,14 +1,9 @@
-import {
-  type DecodedClassic,
-  type DecodedLine,
-  type DecodedProposal,
-  isClassicChunk,
-  isSmartChunk,
-  type Proposal,
-  type ProposalView,
-  plain,
-} from "@motion-carried/core";
-import type { IndependentReport } from "./independent.js";
+import type { DecodedProposal } from "../accounts/decode.js";
+import type { DecodedLine } from "../accounts/decode-support.js";
+import type { DecodedClassic } from "../classic/decode.js";
+import { isClassicChunk, isSmartChunk, type Proposal } from "../proposals/model.js";
+import type { ProposalView } from "../proposals/view.js";
+import { plain } from "../text.js";
 
 const rule = "-".repeat(72);
 
@@ -47,6 +42,25 @@ function fullValues(line: DecodedLine, indent: string): string[] {
     out.push(`${indent}${v.role}${v.label ? ` (${t(v.label)})` : ""}: ${t(v.full)}${base}`);
   }
   return out;
+}
+
+/** One value the second implementation recomputed, and whether it equals the TypeScript one. */
+export interface IndependentCheck {
+  readonly chunk: number;
+  readonly what: string;
+  readonly ok: boolean;
+  /** One line a person can read. */
+  readonly detail: string;
+}
+
+/** What the independent Rust check found. It only runs where the program can start a process, never in a browser. */
+export interface IndependentReport {
+  /** The checker ran and its answers were read. False when there is none, or it is stale. */
+  readonly available: boolean;
+  readonly checks: readonly IndependentCheck[];
+  readonly failed: number;
+  /** Why it did not run, when it did not: no binary, an out-of-date binary. */
+  readonly reason?: string;
 }
 
 export interface RenderOptions {

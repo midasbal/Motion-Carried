@@ -8,6 +8,8 @@ import {
 } from "@stellar/stellar-sdk";
 import { addressCredentials } from "../accounts/proposal.js";
 import { equalBytes, toHex } from "../bytes.js";
+import type { NetworkConfig } from "../network.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { HorizonEffect } from "./effects.js";
 import { toidOf } from "./effects.js";
 
@@ -175,6 +177,15 @@ export interface SmartVerifiers {
   /** Verifier contracts that check passkey assertions; key data is the public key then the credential id. */
   readonly webauthn: readonly string[];
 }
+
+/** The verifier contracts the product knows: the testnet ones; on mainnet it has none, so smart signers are not recognised. */
+export const smartVerifiersOf = (network: NetworkConfig): SmartVerifiers =>
+  network.name === "testnet"
+    ? {
+        ed25519: [TESTNET_CONTRACTS.ed25519Verifier],
+        webauthn: [TESTNET_CONTRACTS.webauthnVerifier],
+      }
+    : { ed25519: [], webauthn: [] };
 
 function decodeSigner(
   signer: xdr.ScVal,

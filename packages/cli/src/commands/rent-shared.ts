@@ -2,18 +2,20 @@ import {
   type ArchivalSettings,
   assertServesNetwork,
   assertSigningAllowed,
-  contractOfAsset,
   type Dependency,
   describeLedgerKey,
   type EntryHealth,
   isRentKey,
   listDependencies,
+  poolTokenContracts,
   priceText,
+  ReadRefused,
   readArchivalSettings,
   readEntries,
   retryingReads,
   spendableStroops,
   stroopsText,
+  tokenContracts,
 } from "@motion-carried/core";
 import { type Keypair, rpc, StrKey, xdr } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
@@ -108,24 +110,23 @@ export async function tokensToCheck(
   o: Record<string, unknown>,
   treasury: string,
 ): Promise<string[]> {
-  const out = new Set<string>();
   const given = Array.isArray(o.token) ? (o.token as string[]) : [];
-  for (const asset of given) {
-    const contract = StrKey.isValidContract(asset)
-      ? asset
-      : contractOfAsset(asset, ctx.network.passphrase);
-    if (contract === undefined) {
-      throw new UsageError(`"${asset}" is not a token: give a contract address or CODE:ISSUER.`);
+  try {
+    const out = new Set(tokenContracts(given, ctx.network.passphrase));
+    if (o["pool-tokens"] === true) {
+      for (const t of await poolTokenContracts(
+        ctx.client(false),
+        ctx.network.passphrase,
+        treasury,
+      )) {
+        out.add(t);
+      }
     }
-    out.add(contract);
+    return [...out];
+  } catch (e) {
+    if (e instanceof ReadRefused) throw new UsageError(e.message);
+    throw e;
   }
-  if (o["pool-tokens"] === true) {
-    for (const m of await ctx.client(false).movements(treasury)) {
-      const contract = contractOfAsset(m.asset, ctx.network.passphrase);
-      if (contract !== undefined && StrKey.isValidContract(contract)) out.add(contract);
-    }
-  }
-  return [...out];
 }
 
 /** The entries of a contract or treasury and where each stands, with the network's settings. */

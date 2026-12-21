@@ -1,25 +1,19 @@
 import {
+  AccountNotFound,
   type AuthorityInput,
   buildAuthorityMap,
-  liveLintContext,
-  type RuleView,
-  readSmartState,
-  readTokenUnits,
+  ReadRefused,
+  readAuthorityInput,
   renderAuthorityMap,
-  TESTNET_POLICIES,
-  TESTNET_READ_SOURCE,
-  type TokenUnits,
-  tokensNamed,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
-import { type Ctx, NATIVE_UNITS } from "../context.js";
+import type { Ctx } from "../context.js";
 import { keysDirectory, namesByAddress } from "../keystore.js";
 import { KEY_OPTIONS } from "../secrets.js";
-import { readClassicAccount } from "./check.js";
 import type { Command } from "./command.js";
 import { labeller } from "./govern.js";
 import { resolveSubject } from "./rent-shared.js";
-import { emit } from "./shared.js";
+import { chainReaders, emit } from "./shared.js";
 
 /** What a treasury's rules cannot tell, said in the help of both commands. */
 export const LIMITS_HELP =
@@ -41,22 +35,6 @@ export interface AuthorityRead {
   readonly keysDir: string;
 }
 
-/** The units to write spending limits in: the network's own asset and the tokens the rules name, read from the chain. */
-async function unitsOf(ctx: Ctx, rules: readonly RuleView[]): Promise<TokenUnits> {
-  try {
-    const read = await readTokenUnits(
-      ctx.rpc(),
-      ctx.network,
-      TESTNET_READ_SOURCE,
-      tokensNamed([], rules),
-    );
-    return { ...NATIVE_UNITS, ...read.units };
-  } catch {
-    // an amount is then written in base units
-    return NATIVE_UNITS;
-  }
-}
-
 /** Read the treasury the person named: a G or C address, or a saved name. Nothing is signed or sent. */
 export async function readAuthority(
   ctx: Ctx,
@@ -65,37 +43,28 @@ export async function readAuthority(
 ): Promise<AuthorityRead> {
   const subject = resolveSubject(ctx, text, o);
   const keysDir = keysDirectory(o["keys-dir"] as string | undefined);
-  if (subject.classic) {
-    const account = await readClassicAccount(ctx, subject.address, "There are no signers to map.");
-    const names = namesByAddress(keysDir);
-    const labelOf = (key: string): string => (names.has(key) ? `${names.get(key)} ${key}` : key);
-    return { input: { kind: "classic", account, labelOf }, address: subject.address, keysDir };
-  }
-  if (ctx.network.name !== "testnet") {
-    throw new UsageError(
-      "A smart treasury is read on the test network only: the product has no registry of policy contracts on mainnet. A classic account (G address) can be mapped on either.",
+  const names = namesByAddress(keysDir);
+  try {
+    const input = await readAuthorityInput(
+      chainReaders(ctx),
+      ctx.network,
+      subject.address,
+      subject.classic,
+      {
+        classic: (key) => (names.has(key) ? `${names.get(key)} ${key}` : key),
+        smart: labeller(keysDir, new Map()),
+      },
     );
+    return { input, address: subject.address, keysDir };
+  } catch (e) {
+    if (e instanceof AccountNotFound && e.kind === "classic") {
+      throw new UsageError(
+        `${subject.address} does not exist on the ${ctx.network.name} (it was never created, or it was merged). There are no signers to map.`,
+      );
+    }
+    if (e instanceof ReadRefused) throw new UsageError(e.message);
+    throw e;
   }
-  const state = await readSmartState(
-    ctx.rpc(),
-    ctx.network,
-    subject.address,
-    TESTNET_READ_SOURCE,
-    TESTNET_POLICIES,
-    { units: NATIVE_UNITS, horizon: ctx.horizon() },
-  );
-  const lint = await liveLintContext(ctx.rpc(), subject.address, state.rules);
-  return {
-    input: {
-      kind: "smart",
-      account: subject.address,
-      state: { ...state, units: await unitsOf(ctx, state.rules) },
-      batchContracts: lint.batchContracts ?? [],
-      label: labeller(keysDir, new Map()),
-    },
-    address: subject.address,
-    keysDir,
-  };
 }
 
 export const authority: Command = {

@@ -6,6 +6,7 @@ import {
   inspectProposal,
   isClassicChunk,
   type Proposal,
+  renderView,
   TESTNET,
 } from "@motion-carried/core";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -13,7 +14,6 @@ import { proposalFee } from "./commands/propose.js";
 import { type Ctx, makeContext } from "./context.js";
 import type { Io } from "./io.js";
 import { run } from "./main.js";
-import { renderView } from "./render.js";
 
 const NOW = 1_800_000_000;
 const account = Keypair.random().publicKey();

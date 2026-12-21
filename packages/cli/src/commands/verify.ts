@@ -1,7 +1,6 @@
-import { isClassicChunk, type Proposal } from "@motion-carried/core";
+import { isClassicChunk, type Proposal, recomputedSummary, renderView } from "@motion-carried/core";
 import type { OptionSpec } from "../args.js";
 import { digestBinaryPath, independentCheck } from "../independent.js";
-import { recomputedSummary, renderView } from "../render.js";
 import type { Command } from "./command.js";
 import { loadProposal } from "./load.js";
 import { emit, viewOf } from "./shared.js";

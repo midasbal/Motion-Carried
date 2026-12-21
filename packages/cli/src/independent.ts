@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isClassicChunk, isSmartChunk, networkByName, type Proposal } from "@motion-carried/core";
+import {
+  type IndependentCheck,
+  type IndependentReport,
+  isClassicChunk,
+  isSmartChunk,
+  networkByName,
+  type Proposal,
+} from "@motion-carried/core";
 import { UsageError } from "./args.js";
 
 /**
@@ -116,23 +123,6 @@ export const digestRequest = (
 
 export const classicRequest = (passphrase: string, envelope: string): string =>
   `classic ${hexOf(passphrase)} ${envelope}`;
-
-export interface IndependentCheck {
-  readonly chunk: number;
-  readonly what: string;
-  readonly ok: boolean;
-  /** One line a person can read. */
-  readonly detail: string;
-}
-
-export interface IndependentReport {
-  /** The checker ran and its answers were read. False when there is none, or it is stale. */
-  readonly available: boolean;
-  readonly checks: readonly IndependentCheck[];
-  readonly failed: number;
-  /** Why it did not run, when it did not: no binary, an out-of-date binary. */
-  readonly reason?: string;
-}
 
 const NOT_RUN = (reason: string): IndependentReport => ({
   available: false,

@@ -1,0 +1,135 @@
+import { recognise } from "@motion-carried/core";
+import { type FormEvent, useRef, useState } from "react";
+import { failureText } from "../data/text.js";
+import {
+  loadVerify,
+  MAX_FILE_BYTES,
+  recognisedSentence,
+  type VerifyResult,
+} from "../data/verify.js";
+import { Link } from "../router.js";
+import { Screen } from "./parts.js";
+import { ProposalDetail } from "./proposal-detail.js";
+import type { PageProps } from "./props.js";
+
+type Phase = "idle" | "loading" | "ready" | "error";
+
+function Result({ result }: { result: VerifyResult }) {
+  switch (result.kind) {
+    case "proposal":
+      return <ProposalDetail page={result.page} withLink />;
+    case "transaction":
+      return (
+        <>
+          {result.lines.map((l) => (
+            <p key={l}>{l}</p>
+          ))}
+          {result.proposals.map((p) => (
+            <ProposalDetail key={p.id} page={p} withLink />
+          ))}
+        </>
+      );
+    case "treasury":
+      return (
+        <p>
+          <Link href={`/treasury/${encodeURIComponent(result.address)}`}>
+            Open the treasury {result.address}
+          </Link>
+        </p>
+      );
+    case "decode":
+      return <Screen text={result.lines.join("\n")} />;
+    case "audit":
+      return <Screen text={result.text} />;
+    case "message":
+      return <p>{result.text}</p>;
+  }
+}
+
+export function VerifyPage({ app }: PageProps) {
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [recognised, setRecognised] = useState("");
+  const [result, setResult] = useState<VerifyResult>();
+  const [error, setError] = useState<string>();
+  const latest = useRef(0);
+
+  async function run(text: string): Promise<void> {
+    const mine = ++latest.current;
+    const found = recognise(text);
+    setRecognised(recognisedSentence(found));
+    setResult(undefined);
+    setError(undefined);
+    setPhase("loading");
+    try {
+      const answer = await loadVerify(app, found);
+      if (mine !== latest.current) return;
+      setResult(answer);
+      setPhase("ready");
+    } catch (e) {
+      if (mine !== latest.current) return;
+      setError(failureText(e));
+      setPhase("error");
+    }
+  }
+
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const field = event.currentTarget.elements.namedItem("input") as HTMLInputElement;
+    void run(field.value);
+  };
+
+  const choose = async (file: File | undefined): Promise<void> => {
+    if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setRecognised("Not recognised: that file is larger than any proposal file or audit pack.");
+      setResult(undefined);
+      setPhase("ready");
+      return;
+    }
+    await run(await file.text());
+  };
+
+  return (
+    <main data-state={phase}>
+      <h1>Verify anything</h1>
+      <p>
+        Give a proposal id, a transaction hash, a treasury address, a transaction, a proposal file
+        or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
+        says is taken on trust.
+      </p>
+      <form onSubmit={submit}>
+        <p>
+          <label>
+            Proposal id, hash, address or transaction{" "}
+            <input
+              data-testid="verify-input"
+              name="input"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+        </p>
+        <p>
+          <label>
+            Or a proposal file or audit pack{" "}
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void choose(e.target.files?.[0])}
+            />
+          </label>
+        </p>
+        <p>
+          <button type="submit">Verify</button>
+        </p>
+      </form>
+      <p data-testid="recognised">{recognised}</p>
+      <section data-testid="result">
+        {phase === "loading" && <p>Loading...</p>}
+        {error && <p role="alert">{error}</p>}
+        {result && <Result result={result} />}
+      </section>
+    </main>
+  );
+}

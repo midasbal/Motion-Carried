@@ -1,10 +1,8 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { findChrome, launchBrowser, serveApp, sleep } from "./browser.js";
 import { decodeEvidence } from "./checks.js";
 import { repoPath } from "./repo.js";
-import { scratchDir } from "./scratch.js";
 import { finish, setup, skip, step } from "./support.js";
 
 /**
@@ -13,16 +11,17 @@ import { finish, setup, skip, step } from "./support.js";
  * end on testnet: registration, treasury deployment, a payment approved by two passkeys,
  * a refused single approval, and the safe template setup with passkey approvals.
  *
- * Needs a Chrome or Chromium binary: set CHROME_PATH. Optional CAPTURE_TO writes the
- * browser's raw WebAuthn answers (public data) to a file for use as a test vector.
+ * Needs a Chrome or Chromium binary: CHROME_PATH, or a Chrome in the puppeteer cache (see
+ * browser.ts). Optional CAPTURE_TO writes the browser's raw WebAuthn answers (public data) to a
+ * file for use as a test vector.
  */
 
-const chrome = process.env.CHROME_PATH;
-if (!chrome || !existsSync(chrome)) {
+const chrome = findChrome();
+if (!chrome) {
   // Without a browser the check cannot run: it says so as a skipped claim, never as a pass or a failure.
   skip(
     "the web app's passkey lab runs in a real Chromium with a virtual authenticator: registration, a treasury of three passkeys, a payment approved by two, a single approval refused, and the safe template",
-    "no Chrome or Chromium binary: set CHROME_PATH to one and run it again",
+    "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
   );
   finish("browser lab");
 }
@@ -30,103 +29,6 @@ const distDir = repoPath("packages", "web", "dist");
 if (!existsSync(join(distDir, "index.html"))) {
   console.error("Build the web app first: npm run build -w @motion-carried/web");
   process.exit(2);
-}
-
-const MIME: Record<string, string> = {
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".css": "text/css",
-  ".svg": "image/svg+xml",
-};
-
-function serve(): Promise<{ server: Server; port: number }> {
-  const server = createServer((req, res) => {
-    const path = normalize(decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/")).replace(
-      /^(\.\.[/\\])+/,
-      "",
-    );
-    let file = join(distDir, path);
-    if (!extname(path) || !existsSync(file)) file = join(distDir, "index.html");
-    res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
-    res.end(readFileSync(file));
-  });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolve({ server, port: typeof addr === "object" && addr ? addr.port : 0 });
-    });
-  });
-}
-
-class Cdp {
-  private nextId = 0;
-  private readonly waiting = new Map<
-    number,
-    { ok: (v: unknown) => void; err: (e: Error) => void }
-  >();
-  private constructor(private readonly ws: WebSocket) {
-    ws.addEventListener("message", (ev) => {
-      const msg = JSON.parse(String(ev.data)) as {
-        id?: number;
-        result?: unknown;
-        error?: { message: string };
-      };
-      if (msg.id === undefined) return;
-      const w = this.waiting.get(msg.id);
-      if (!w) return;
-      this.waiting.delete(msg.id);
-      if (msg.error) w.err(new Error(msg.error.message));
-      else w.ok(msg.result);
-    });
-  }
-  static connect(url: string): Promise<Cdp> {
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url);
-      ws.addEventListener("open", () => resolve(new Cdp(ws)));
-      ws.addEventListener("error", () => reject(new Error("Could not reach the browser")));
-    });
-  }
-  send<T = Record<string, unknown>>(
-    method: string,
-    params: object = {},
-    sessionId?: string,
-  ): Promise<T> {
-    const id = ++this.nextId;
-    return new Promise<T>((ok, err) => {
-      this.waiting.set(id, { ok: ok as (v: unknown) => void, err });
-      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    });
-  }
-  close(): void {
-    this.ws.close();
-  }
-}
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-async function launch(): Promise<{ proc: ChildProcess; cdp: Cdp }> {
-  // The browser profile is removed when the run ends.
-  const dir = scratchDir("chrome").dir;
-  const proc = spawn(
-    chrome as string,
-    [
-      "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--disable-dev-shm-usage",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${dir}`,
-      "about:blank",
-    ],
-    { stdio: "ignore" },
-  );
-  const portFile = join(dir, "DevToolsActivePort");
-  for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(200);
-  if (!existsSync(portFile)) throw new Error("The browser did not start");
-  const [port, path] = readFileSync(portFile, "utf8").trim().split("\n");
-  return { proc, cdp: await Cdp.connect(`ws://127.0.0.1:${port}${path}`) };
 }
 
 const CAPTURE = `
@@ -166,35 +68,18 @@ const CAPTURE = `
 })();
 `;
 
-const { server, port } = await serve();
-const { proc, cdp } = await launch();
-const target = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
-const attached = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
-  targetId: target.targetId,
-  flatten: true,
-});
-const sid = attached.sessionId;
-const page = <T = unknown>(method: string, params: object = {}) => cdp.send<T>(method, params, sid);
-
-async function evaluate<T>(expression: string): Promise<T> {
-  const r = await page<{
-    result: { value: T };
-    exceptionDetails?: { exception?: { description?: string } };
-  }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails)
-    throw new Error(r.exceptionDetails.exception?.description ?? "script error");
-  return r.result.value;
-}
+const app = await serveApp(distDir);
+const browser = await launchBrowser(chrome);
+const tab = await browser.newTab();
+const page = <T = Record<string, unknown>>(method: string, params: object = {}): Promise<T> =>
+  tab.send<T>(method, params);
+const evaluate = <T>(expression: string): Promise<T> => tab.evaluate<T>(expression);
+const click = (selector: string): Promise<boolean> => tab.click(selector);
 
 const count = (cls: string): Promise<number> =>
   evaluate<number>(`document.querySelectorAll('#log .${cls}').length`);
 const logText = (): Promise<string> =>
   evaluate<string>(`document.querySelector('#log')?.innerText ?? ''`);
-const click = (sel: string): Promise<boolean> =>
-  evaluate<boolean>(
-    `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || e.disabled) return false; e.click(); return true; })()`,
-  );
-
 /** Click a button, answer passkey prompts while they appear, and wait for the next PASS or FAIL line. */
 async function act(
   sel: string,
@@ -249,25 +134,13 @@ async function act(
 }
 
 async function openLab(): Promise<void> {
-  // Mark the current document so the wait below cannot be satisfied by the page being left.
-  await evaluate("window.__stale = true");
-  await page("Page.navigate", { url: `http://localhost:${port}/lab/passkeys` });
+  await tab.goto(`http://localhost:${app.port}/lab/passkeys`);
   await page("Page.bringToFront");
-  for (let i = 0; i < 50; i++) {
-    if (
-      await evaluate<boolean>(
-        `window.__stale === undefined && !!document.querySelector('#btn-register')`,
-      )
-    )
-      return;
-    await sleep(300);
-  }
-  throw new Error("The lab page did not load");
+  await tab.waitForSelector("#btn-register", 15_000).catch(() => {
+    throw new Error("The lab page did not load");
+  });
 }
 
-const consoleErrors: string[] = [];
-await page("Runtime.enable");
-await page("Page.enable");
 await page("Emulation.setFocusEmulationEnabled", { enabled: true });
 await page("Page.addScriptToEvaluateOnNewDocument", { source: CAPTURE });
 await page("WebAuthn.enable");
@@ -348,17 +221,8 @@ async function safeRun(): Promise<void> {
 
 async function walletPageRun(): Promise<void> {
   // No extension is installed here, so connecting must fail with a clear message and nothing must throw.
-  await evaluate("window.__stale = true");
-  await page("Page.navigate", { url: `http://localhost:${port}/lab/wallet` });
-  for (let i = 0; i < 50; i++) {
-    if (
-      await evaluate<boolean>(
-        `window.__stale === undefined && !!document.querySelector('#btn-connect')`,
-      )
-    )
-      break;
-    await sleep(300);
-  }
+  await tab.goto(`http://localhost:${app.port}/lab/wallet`);
+  await tab.waitForSelector("#btn-connect", 15_000).catch(() => undefined);
   await step(
     "browser: the wallet page without the extension refuses with a clear message",
     async () => {
@@ -392,10 +256,9 @@ try {
 } catch (e) {
   console.error(String(e));
   console.error(await logText().catch(() => ""));
-  console.error(consoleErrors.join("\n"));
+  console.error(tab.problems.join("\n"));
 } finally {
-  cdp.close();
-  proc.kill();
-  server.close();
+  await browser.close();
+  await app.close();
 }
 finish("browser lab");

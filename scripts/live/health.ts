@@ -57,8 +57,8 @@ const sequenceOf = async (account: string): Promise<string> =>
   (await loadClassicAccount(horizon, account)).sequence;
 const days = (n: number | undefined): string => (n === undefined ? "archived" : `${n.toFixed(1)}`);
 
-/** The real mainnet multisig the mainnet set examines; a constant here so this set does not import a script. */
-const MAINNET_CHECK_ACCOUNT = "GDZDTNUQQMRPLQUCHKJLYSX526K3QNMDWSKJJ5C4RA2Q6T7R56D4ETER";
+/** The locked token issuer the mainnet set examines (no one can sign for it); a constant here so this set does not import a script. */
+const MAINNET_CLASSIC_ACCOUNT = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH";
 /** A public Soroban RPC for mainnet reads: the product has no default, a reader names one. */
 const MAINNET_RPC = "https://mainnet.sorobanrpc.com";
 
@@ -403,7 +403,7 @@ await step(
       )
     )
       throw new Error(`verdict: ${sac.json.verdict.line}`);
-    const cl = await carried(["health", MAINNET_CHECK_ACCOUNT, "--network", "mainnet"], { env });
+    const cl = await carried(["health", MAINNET_CLASSIC_ACCOUNT, "--network", "mainnet"], { env });
     if (
       cl.code !== 0 ||
       !/A classic account has no rent/.test(cl.stdout) ||
@@ -416,7 +416,7 @@ await step(
     );
     if (ext.code === 0 || !/Signing and submitting are disabled on mainnet/.test(text(ext)))
       throw new Error(`extend on mainnet: exit ${ext.code}: ${text(ext).slice(-200)}`);
-    return `the native asset contract ${nativeSac.slice(0, 8)}...: ${es.length} entry read, "${sac.json.verdict.line}"; the classic multisig ${MAINNET_CHECK_ACCOUNT.slice(0, 8)}...: "${cl.stdout.split("\n")[0]}"; extend on mainnet refused`;
+    return `the native asset contract ${nativeSac.slice(0, 8)}...: ${es.length} entry read, "${sac.json.verdict.line}"; the locked classic issuer ${MAINNET_CLASSIC_ACCOUNT.slice(0, 8)}...: "${cl.stdout.split("\n")[0]}"; extend on mainnet refused`;
   },
   { retry: "read-only" },
 );

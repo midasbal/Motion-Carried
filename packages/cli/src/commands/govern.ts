@@ -13,6 +13,7 @@ import {
   planSmartGovernance,
   type RuleView,
   readContractDecimals,
+  readOpenProposals,
   readRuleStructs,
   readSmartState,
   type SignerRef,
@@ -32,7 +33,6 @@ import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { type Ctx, NATIVE_UNITS } from "../context.js";
 import { keysDirectory, namesByAddress } from "../keystore.js";
-import { readOpenProposals } from "../open-proposals.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
 import type { Command } from "./command.js";
@@ -181,7 +181,7 @@ interface Open {
 /** Every open proposal of the treasury, read and verified from the pool; says why when it cannot. */
 async function openProposals(ctx: Ctx, treasury: string): Promise<Open> {
   try {
-    const open = await readOpenProposals(ctx, treasury);
+    const open = await readOpenProposals(ctx.client(false), treasury);
     return { proposals: open.proposals, cut: open.cut };
   } catch (e) {
     return { unavailable: (e instanceof Error ? e.message : String(e)).split("\n")[0] as string };

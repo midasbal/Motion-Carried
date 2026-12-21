@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "test/dist"
+  },
+  "include": ["src/data", "src/route-match.ts", "src/route-match.test.ts"],
+  "exclude": ["src/data/app.ts"],
+  "references": [{ "path": "../core" }, { "path": "../indexer" }]
+}

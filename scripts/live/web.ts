@@ -1,0 +1,419 @@
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { Keypair } from "@stellar/stellar-sdk";
+import { contentSecurityPolicy, webOrigins } from "../web-config.js";
+import {
+  type AppServer,
+  type Browser,
+  findChrome,
+  launchBrowser,
+  serveApp,
+  sleep,
+  type Tab,
+} from "./browser.js";
+import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
+import { decodeBlock, firstDifference, keyLines, missingKeyLines } from "./decode-compare.js";
+import { startPool, stopPools } from "./localpool.js";
+import { repoPath } from "./repo.js";
+import { scratchDir } from "./scratch.js";
+import {
+  allOnChain,
+  createAccounts,
+  explorer,
+  finish,
+  funded,
+  setup,
+  skip,
+  step,
+} from "./support.js";
+
+/**
+ * The web app's read pages in a real headless Chrome, on the test network, against a local pool.
+ *
+ * A classic 2 of 3 treasury is made through the real `carried` program and one payout with two
+ * payees is proposed. The web app is built into a scratch folder for that pool (VITE_LAB=off, as
+ * the hosted site is), served the way the host serves it with the Content-Security-Policy the
+ * hosted site sends, and each page is read in the browser and compared with what the command line
+ * prints for the same proposal. Then the treasury's signers turn private reads on and the same
+ * page is read without and with a read token saved on the Read tokens page.
+ *
+ * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
+ * set is a single SKIP with the reason. Nothing is signed in the browser.
+ */
+const TITLE = "the web app's read pages";
+
+const chrome = findChrome();
+if (!chrome) {
+  skip(
+    "the web app's read pages match the command line in a real browser: the proposal decode, the verify page, the treasury page, a private treasury and its read token, with no policy violation",
+    "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
+  );
+  finish(TITLE);
+}
+
+const need = <T>(value: T | undefined, what: string): T => {
+  if (value === undefined) throw new Error(`${what} is missing: an earlier setup failed`);
+  return value;
+};
+
+const scratch = scratchDir("web");
+const keys = scratch.path("keys");
+const PASS = LIVE_PASSPHRASE;
+const pool = await startPool(scratch.dir);
+const where = ["--pool", pool.url];
+const as = keystoreAs(keys);
+
+const bank = await funded("small");
+const treasury = bank.publicKey();
+const payees = [Keypair.random(), Keypair.random()] as const;
+const signers: Record<string, string> = {};
+
+let proposalId: string | undefined;
+let app: AppServer | undefined;
+let browser: Browser | undefined;
+let tab: Tab | undefined;
+const visited = new Set<string>();
+
+// ------------------------------------------------------------------ the world
+
+await setup(
+  "keystore keys: the funded account that becomes the treasury, and three signers",
+  async () => {
+    await carriedOk(
+      ["key", "import", "bank", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+      { stdin: [bank.secret(), PASS] },
+    );
+    for (const n of ["t1", "t2", "t3"]) {
+      const made = await carriedOk(["key", "new", n, "--keys-dir", keys, "--passphrase-stdin"], {
+        stdin: [PASS],
+      });
+      signers[n] = made.publicKey as string;
+    }
+    return "4 keys in a throwaway keystore";
+  },
+);
+
+await setup("create the two payees' accounts, which a payment to each needs", async () =>
+  explorer(await createAccounts(bank, [...payees])),
+);
+
+await setup(
+  "`carried treasury create classic` makes a 2 of 3 treasury of t1, t2 and t3",
+  async () => {
+    const args = [
+      "treasury",
+      "create",
+      "classic",
+      "--key",
+      "bank",
+      ...["t1", "t2", "t3"].flatMap((n) => ["--signer", n]),
+      "--medium",
+      "2",
+      "--high",
+      "2",
+      "--name",
+      "web pages",
+      "--fee",
+      "100",
+      "--passphrase-stdin",
+      "--keys-dir",
+      keys,
+    ];
+    const dry = await carriedOk([...args, "--dry-run"], { stdin: [PASS] });
+    const made = await carriedOk([...args, "--expect", String(dry.token)], { stdin: [PASS] });
+    await allOnChain([made.transaction as string]);
+    return `treasury ${treasury}, ${explorer(made.transaction as string)}`;
+  },
+);
+
+await setup(
+  "one payout with two payees is proposed through `carried propose classic`",
+  async () => {
+    const a = as("t1");
+    const made = await carriedOk(
+      [
+        "propose",
+        "classic",
+        ...where,
+        "--treasury",
+        treasury,
+        "--payee",
+        `${payees[0].publicKey()}:1`,
+        "--payee",
+        `${payees[1].publicKey()}:2`,
+        "--label",
+        "web pages check",
+        ...a.args,
+        "--yes",
+      ],
+      { stdin: a.stdin },
+    );
+    proposalId = made.id as string;
+    return `proposal ${proposalId}`;
+  },
+);
+
+/** Build the web app the way the hosted site is built (lab off), for this pool, into a scratch folder. */
+function buildApp(outDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const webDir = repoPath("packages", "web");
+  const vite = join(
+    dirname(createRequire(join(webDir, "package.json")).resolve("vite/package.json")),
+    "bin",
+    "vite.js",
+  );
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      process.execPath,
+      [vite, "build", "--outDir", outDir, "--emptyOutDir", "--logLevel", "error"],
+      { cwd: webDir, env, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let err = "";
+    proc.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      reject(new Error("the web build did not finish in 3 minutes and was stopped"));
+    }, 180_000);
+    proc.once("error", reject);
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`the web build failed (exit ${code}): ${err.slice(-400)}`));
+    });
+  });
+}
+
+await setup(
+  "the web app is built for the local pool (lab off), served with the hosted site's policy, and Chrome is started",
+  async () => {
+    const env = {
+      ...process.env,
+      VITE_POOL_URL: pool.url,
+      VITE_NETWORK: "testnet",
+      VITE_LAB: "off",
+    };
+    const dist = scratch.path("app");
+    await buildApp(dist, env);
+    const policy = contentSecurityPolicy(webOrigins(env));
+    app = await serveApp(dist, policy);
+    browser = await launchBrowser(chrome);
+    tab = await browser.newTab();
+    const version = await browser.cdp.send<{ product: string }>("Browser.getVersion");
+    return `${version.product} at ${app.url}; policy: ${policy}`;
+  },
+);
+
+// ------------------------------------------------------------------ helpers of the claims
+
+const section = (name: string): string => `[data-testid="${name}"]`;
+
+/** Open a page of the app. */
+async function open(path: string): Promise<Tab> {
+  const t = need(tab, "the browser tab");
+  visited.add(path);
+  await t.goto(`${need(app, "the app").url}${path}`);
+  return t;
+}
+
+let cliText: Promise<string> | undefined;
+/** What `carried verify --full` prints for the proposal, from its proposal line to the closing rule. */
+function cliDecode(): Promise<string> {
+  cliText ??= carried(["verify", need(proposalId, "the proposal"), "--full", ...where]).then(
+    (r) => {
+      if (r.code !== 0) throw new Error(`carried verify exited ${r.code}: ${text(r).slice(-300)}`);
+      return decodeBlock(r.stdout);
+    },
+  );
+  return cliText;
+}
+
+/** The page's decode against the command line's: the key lines one by one, then the whole block. */
+async function compareDecode(shown: string): Promise<string> {
+  const cli = await cliDecode();
+  const lines = keyLines(cli);
+  for (const p of payees)
+    if (!lines.addresses.includes(p.publicKey()))
+      throw new Error(`the command line does not print the payee ${p.publicKey()} in full`);
+  if (lines.amounts.length !== 2)
+    throw new Error(`the command line prints ${lines.amounts.length} amounts, not 2`);
+  const missing = missingKeyLines(lines, shown);
+  if (missing.length > 0) throw new Error(`the page lacks: ${missing.join(" | ")}`);
+  const diff = firstDifference(cli, decodeBlock(shown));
+  if (diff) throw new Error(`the block differs, ${diff}`);
+  return `${lines.addresses.length} addresses in full, amounts ${lines.amounts.join(", ")}, ${lines.fingerprints.length} fingerprint line, ${lines.warnings.length} warning line${lines.warnings.length === 1 ? "" : "s"}; ${cli.split("\n").length} lines equal`;
+}
+
+// ------------------------------------------------------------------ the claims
+
+try {
+  await step(
+    "the proposal page prints the same decode as `carried verify --full`: every payee in full, each amount, the fingerprint and each warning, then the whole block line for line",
+    async () => {
+      const t = await open(`/proposal/${need(proposalId, "the proposal")}`);
+      await t.waitReady();
+      return compareDecode(await t.text(section("decode")));
+    },
+  );
+
+  await step(
+    "the verify page says what it recognised: a proposal id shows the same decode, a treasury address links to the treasury page",
+    async () => {
+      const t = await open("/");
+      await t.waitForSelector(section("verify-input"));
+      const submit = async (value: string, answered: string): Promise<void> => {
+        await t.fill(section("verify-input"), value);
+        if (!(await t.click('button[type="submit"]'))) throw new Error("there is no submit button");
+        await t.waitFor(
+          `document.querySelector('main')?.dataset.state === 'error' || (${answered})`,
+          "the verify page to answer",
+          90_000,
+        );
+        if ((await t.state("main")) === "error")
+          throw new Error(
+            `the verify page failed: ${(await t.text(section("result"))).slice(0, 300)}`,
+          );
+      };
+      const recognised = (word: string): string =>
+        `/${word}/i.test(document.querySelector('${section("recognised")}')?.textContent ?? '')`;
+
+      await submit(
+        need(proposalId, "the proposal"),
+        `${recognised("proposal")} && !!document.querySelector('${section("result")} ${section("decode")}')`,
+      );
+      const said = (await t.text(section("recognised"))).trim();
+      const shown = await t.text(`${section("result")} ${section("decode")}`);
+      const sameDecode = await compareDecode(shown);
+
+      await submit(
+        treasury,
+        `${recognised("treasury")} && !!document.querySelector('${section("result")} a[href="/treasury/${treasury}"]')`,
+      );
+      const saidTreasury = (await t.text(section("recognised"))).trim();
+      return `for the proposal id: "${said}", ${sameDecode}; for the treasury address: "${saidTreasury}" with a link to its page`;
+    },
+  );
+
+  const SECTIONS = ["open-proposals", "authority", "health", "books", "events"] as const;
+  await step(
+    "the treasury page loads its sections: the open proposal with a link, the authority map naming the signers, a classic account with no rent, the books and the events",
+    async () => {
+      const t = await open(`/treasury/${treasury}`);
+      const states: string[] = [];
+      for (const name of SECTIONS) {
+        const state = await t.waitSettled(section(name), 90_000);
+        states.push(`${name} ${state}`);
+        const words = (await t.text(section(name))).trim();
+        if (words === "") throw new Error(`the ${name} section is empty (${state})`);
+        // The books and the events may say plainly why there is nothing to show; the rest must load.
+        if (state !== "ready" && name !== "books" && name !== "events")
+          throw new Error(`the ${name} section ended in ${state}: ${words.slice(0, 300)}`);
+      }
+      const id = need(proposalId, "the proposal");
+      await t.waitForSelector(`${section("open-proposals")} a[href="/proposal/${id}"]`, 10_000);
+      const map = await t.text(section("authority"));
+      for (const [name, address] of Object.entries(signers))
+        if (!map.includes(address)) throw new Error(`the authority map does not name ${name}`);
+      if (!/A classic account has no rent/.test(await t.text(section("health"))))
+        throw new Error("the health section does not say a classic account has no rent");
+      return states.join(", ");
+    },
+  );
+
+  await step(
+    "a private treasury shows no proposals and says to save a token; with its read token saved on the Read tokens page it lists them, and with the token removed it is empty again",
+    async () => {
+      const t = need(tab, "the browser tab");
+      const id = need(proposalId, "the proposal");
+      const treasuryPage = `/treasury/${treasury}`;
+      const listed = async (): Promise<number> => {
+        await open(treasuryPage);
+        await t.waitSettled(section("open-proposals"), 90_000);
+        return t.evaluate<number>(
+          `document.querySelectorAll('${section("open-proposals")} a[href^="/proposal/"]').length`,
+        );
+      };
+
+      const a = as("t1");
+      await carriedOk(["treasury", "private", "on", treasury, ...where, ...a.args, "--yes"], {
+        stdin: a.stdin,
+      });
+      const issued = await carriedOk(
+        ["treasury", "read-token", "issue", treasury, ...where, ...a.args, "--yes"],
+        { stdin: a.stdin },
+      );
+      const token = need(issued.token as string | undefined, "the read token");
+
+      // The pool keeps the privacy flag of a treasury for a few seconds.
+      let count = await listed();
+      for (let i = 0; i < 6 && count > 0; i++) {
+        await sleep(2500);
+        count = await listed();
+      }
+      if (count !== 0) throw new Error(`${count} proposals are listed without a token`);
+      const hint = await t.text(section("open-proposals"));
+      if (!/token/i.test(hint)) throw new Error(`the page does not say to save a token: ${hint}`);
+
+      await open("/tokens");
+      await t.waitForSelector('input[name="treasury"]');
+      await t.fill('input[name="treasury"]', treasury);
+      await t.fill('input[name="token"]', token);
+      if (!(await t.click('button[type="submit"]'))) throw new Error("there is no Save button");
+      await t.waitFor(
+        `(document.querySelector('${section("result")}')?.textContent ?? '').trim() !== ''`,
+        "the answer to Save",
+      );
+      const outcome = (await t.text(section("result"))).trim();
+      const rows = await t.evaluate<number>(
+        `document.querySelectorAll('${section("saved")} li').length`,
+      );
+      if (rows !== 1) throw new Error(`${rows} saved tokens after Save: ${outcome}`);
+      const held = JSON.stringify(token);
+      if (
+        !(await t.evaluate<boolean>(
+          `Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes(${held}))`,
+        ))
+      )
+        throw new Error("the token is not in this browser's local storage");
+      if (await t.evaluate<boolean>(`document.body.textContent.includes(${held})`))
+        throw new Error("the page prints the token");
+
+      const withToken = await listed();
+      if (withToken !== 1) throw new Error(`${withToken} proposals are listed with the token`);
+      await t.waitForSelector(`${section("open-proposals")} a[href="/proposal/${id}"]`, 10_000);
+
+      await open("/tokens");
+      await t.waitForSelector(`${section("saved")} button`);
+      if (!(await t.click(`${section("saved")} button`))) throw new Error("Remove is not there");
+      await t.waitFor(
+        `document.querySelectorAll('${section("saved")} li').length === 0`,
+        "the token to leave the list",
+      );
+      if (
+        await t.evaluate<boolean>(
+          `Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes(${held}))`,
+        )
+      )
+        throw new Error("the token is still in local storage after Remove");
+      const removed = await listed();
+      if (removed !== 0) throw new Error(`${removed} proposals are listed after Remove`);
+      return `no proposal without a token ("${hint.trim().slice(0, 100)}"); Save: "${outcome.slice(0, 80)}"; with the token the proposal is linked; after Remove the page is empty again and local storage holds no token`;
+    },
+  );
+
+  await step(
+    "no page the browser opened, with the hosted site's policy, raised a policy violation, a console error or an uncaught exception",
+    async () => {
+      const t = need(tab, "the browser tab");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+      const status = t.statusErrors.length;
+      return `${visited.size} pages opened (${[...visited].map((p) => p.replace(/[GC][A-Z2-7]{55}|[0-9a-f]{64}/g, "ID")).join(", ")}); ${status} failed load${status === 1 ? "" : "s"} with an HTTP status, which are answers the app handles`;
+    },
+  );
+} finally {
+  await browser?.close();
+  await app?.close();
+}
+
+stopPools();
+scratch.remove();
+finish(TITLE);

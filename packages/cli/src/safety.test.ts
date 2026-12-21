@@ -15,6 +15,8 @@ import {
   type Proposal,
   type ProposalView,
   type RuleView,
+  renderStatement,
+  renderView,
   signProposer,
   TESTNET,
   TESTNET_CONTRACTS,
@@ -24,8 +26,6 @@ import { Keypair, Memo, Operation } from "@stellar/stellar-sdk";
 import { describeEvent } from "./commands/watch.js";
 import { type Io, plainIo } from "./io.js";
 import { run } from "./main.js";
-import { renderView } from "./render.js";
-import { renderStatement } from "./render-books.js";
 
 const NOW = 1_800_000_000;
 const treasury = Keypair.random().publicKey();

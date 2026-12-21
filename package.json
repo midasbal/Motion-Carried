@@ -18,11 +18,12 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "test": "tsc -b && node --test \"packages/*/dist/**/*.test.js\" \"scripts/dist/**/*.test.js\"",
+    "test": "tsc -b && node --test \"packages/*/dist/**/*.test.js\" \"packages/web/test/dist/**/*.test.js\" \"scripts/dist/**/*.test.js\"",
     "dev:web": "tsc -b && npm run dev -w @motion-carried/web",
     "pool": "tsc -b && node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "pool:start": "node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
-    "build:web": "tsc -b && npm run build -w @motion-carried/web",
+    "build:web": "tsc -b && npm run build -w @motion-carried/web && npm run check:web",
+    "check:web": "node scripts/dist/check-web.js",
     "lint": "biome check .",
     "format": "biome format --write .",
     "live:transfers": "tsc -b && node scripts/dist/live/transfers.js",
@@ -53,6 +54,7 @@
     "live:govern": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/govern.js",
     "live:checkfix": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/check-fix.js",
     "live:authority": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/authority.js",
+    "live:web": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },
   "devDependencies": {

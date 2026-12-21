@@ -110,6 +110,10 @@ export function plain(s: string, opts: { keep?: string; json?: boolean } = {}): 
   );
 }
 
+/** The first line of an error's message, for a note that says why something could not be read. */
+export const whyText = (e: unknown): string =>
+  (e instanceof Error ? e.message : String(e)).split("\n")[0] as string;
+
 /**
  * A Stellar secret seed anywhere in a short text such as one command-line argument, even glued
  * to other characters: S followed by 55 base32 characters. Use this for a person's typing, where a

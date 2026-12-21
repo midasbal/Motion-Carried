@@ -1,0 +1,151 @@
+import { tokensNamed } from "../accounts/decode.js";
+import type { TokenUnits } from "../accounts/decode-support.js";
+import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
+import type { SmartProposal } from "../accounts/proposal.js";
+import { TESTNET_POLICIES } from "../accounts/template.js";
+import type { NetworkConfig } from "../network.js";
+import { readTokenUnits } from "../payout/facts.js";
+import { TESTNET_READ_SOURCE } from "../testnet.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import type { ChainReaders } from "./inflight.js";
+import { isSmartChunk, type Proposal } from "./model.js";
+import type { ClassicState, RevalidationState } from "./revalidate.js";
+import { readClassicState, readSmartState } from "./state.js";
+import { inspectProposal, type ProposalView } from "./view.js";
+
+/** The units a smart treasury's amounts are written in before anything is read: the network's own asset. */
+export const NATIVE_UNITS: TokenUnits = { [TESTNET_CONTRACTS.nativeAsset]: NATIVE_UNIT };
+
+/** Why the chain is not asked when no reader was given, in the sentence a screen says it with. */
+const NO_READER = "no chain reader was given";
+
+/** What the chain said about the treasury: its state, or why there is none. */
+export interface StateRead {
+  readonly state: RevalidationState | undefined;
+  /** Set when a read was tried and failed; absent where there is no reader to ask. */
+  readonly failure?: string;
+}
+
+/** What a screen of a proposal shows and what it could not check. */
+export interface ProposalScreen {
+  readonly view: ProposalView;
+  /** True when the treasury's state was read and failed: the view is not a check of the live rules. */
+  readonly stateFailed: boolean;
+  /** Plain sentences about what could not be read, to show with the view. */
+  readonly notes: readonly string[];
+}
+
+export interface ScreenOptions {
+  /** Why nothing is read when there are no readers, in a few words ("this ran with --offline"). */
+  readonly notRead?: string;
+}
+
+/**
+ * The treasury as it is now, for a decode that names live rules and limits. Without readers, or
+ * for a smart treasury on a network whose policy contracts the product does not know, no state.
+ */
+export async function readTreasuryState(
+  readers: ChainReaders | undefined,
+  network: NetworkConfig,
+  p: Proposal,
+): Promise<StateRead & { readonly note?: string }> {
+  try {
+    if (p.kind === "smart") {
+      if (network.name !== "testnet" || !readers?.rpc) return { state: undefined };
+      return {
+        state: await readSmartState(
+          readers.rpc,
+          network,
+          p.treasury,
+          TESTNET_READ_SOURCE,
+          TESTNET_POLICIES,
+          { units: NATIVE_UNITS, ...(readers.horizon ? { horizon: readers.horizon } : {}) },
+        ),
+      };
+    }
+    if (!readers?.horizon) return { state: undefined };
+    return { state: (await readClassicState(readers.horizon, p.treasury)) as ClassicState };
+  } catch (e) {
+    const failure = e instanceof Error ? e.message : String(e);
+    return {
+      state: undefined,
+      failure,
+      note: `Could not read the treasury from the chain (${failure}). The screen below shows only what the proposal itself holds: the live rules, the lockout check, the spending room and the contract code are NOT checked.`,
+    };
+  }
+}
+
+/**
+ * The units to write the amounts of a smart proposal in: the network's own asset, plus the tokens
+ * the proposal and the treasury's spending limits name, read from the chain. A token whose
+ * decimals cannot be read is said so, and its amounts stay in base units.
+ */
+async function unitsFor(
+  readers: ChainReaders | undefined,
+  network: NetworkConfig,
+  p: Proposal,
+  state: RevalidationState | undefined,
+  notRead: string,
+): Promise<{ units: TokenUnits; note?: string }> {
+  const chunks = p.chunks.flatMap((c) =>
+    isSmartChunk(c.signable) ? [c.signable as SmartProposal] : [],
+  );
+  const tokens = tokensNamed(chunks, state && "rules" in state ? state.rules : []);
+  let units: Record<string, UnitFormat> = { ...NATIVE_UNITS };
+  let why = notRead;
+  if (readers?.rpc) {
+    try {
+      units = {
+        ...units,
+        ...(await readTokenUnits(readers.rpc, network, TESTNET_READ_SOURCE, tokens)).units,
+      };
+      why = "the chain did not answer for it";
+    } catch (e) {
+      why = `the chain could not be read (${e instanceof Error ? e.message : String(e)})`;
+    }
+  }
+  const unread = tokens.filter((t) => units[t] === undefined);
+  if (unread.length === 0) return { units };
+  return {
+    units,
+    note: `The decimals of ${unread.join(", ")} could not be read (${why}), so amounts of ${unread.length === 1 ? "that token are" : "those tokens are"} shown in base units.`,
+  };
+}
+
+/**
+ * A proposal as the chain stands now: the treasury's state read through `readers`, the token units
+ * its amounts are written in, and the decode checked against both. Never throws for a chain that
+ * cannot be read: what could not be checked is in `notes` and `stateFailed`.
+ */
+export async function screenOfProposal(
+  readers: ChainReaders | undefined,
+  network: NetworkConfig,
+  p: Proposal,
+  opts: ScreenOptions = {},
+): Promise<ProposalScreen> {
+  const read = await readTreasuryState(readers, network, p);
+  const notes = read.note ? [read.note] : [];
+  let units: TokenUnits | undefined;
+  if (p.kind === "smart" && network.name === "testnet") {
+    const got = await unitsFor(readers, network, p, read.state, opts.notRead ?? NO_READER);
+    units = got.units;
+    if (got.note) notes.push(got.note);
+  }
+  const state =
+    units && read.state && "rules" in read.state ? { ...read.state, units } : read.state;
+  return {
+    view: inspectProposal(p, state, units),
+    stateFailed: read.failure !== undefined,
+    notes,
+  };
+}
+
+/** The view alone, for a caller that has nowhere to say what could not be read. */
+export async function viewOfProposal(
+  readers: ChainReaders | undefined,
+  network: NetworkConfig,
+  p: Proposal,
+  opts: ScreenOptions = {},
+): Promise<ProposalView> {
+  return (await screenOfProposal(readers, network, p, opts)).view;
+}

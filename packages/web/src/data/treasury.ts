@@ -1,0 +1,177 @@
+import {
+  assetTitle,
+  buildAuthorityMap,
+  type PoolEvent,
+  plain,
+  poolKey,
+  readAuthorityInput,
+  readOpenProposals,
+  readTreasuryHealth,
+  renderAuthorityMap,
+  renderStatement,
+  renderTreasuryHealth,
+} from "@motion-carried/core";
+import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
+import type { AppEnv } from "./env.js";
+import { short, utcMinute } from "./text.js";
+
+/** A treasury address is a G account or a C contract; the page has already checked which. */
+export const isClassic = (address: string): boolean => address.startsWith("G");
+
+/**
+ * The pool answers a treasury with private reads and no token exactly as a treasury it knows
+ * nothing about, so an empty answer is shown with the pointer to the tokens page, unless this
+ * browser holds a token for the treasury (then the answer is what it is).
+ */
+export function holdsTokenFor(app: AppEnv, treasury: string): boolean {
+  if (app.poolUrl === undefined) return false;
+  const scope = { pool: poolKey(app.poolUrl), network: app.network.name, treasury };
+  return app.tokens.tokensFor(scope, app.now()).length > 0;
+}
+
+const PRIVATE_HINT =
+  "If this treasury has private reads, the pool shows nothing without its read token: save the token on the Read tokens page.";
+
+export interface OpenProposalRow {
+  readonly id: string;
+  readonly shortId: string;
+  readonly status: string;
+  readonly label?: string;
+  readonly chunks: number;
+  readonly createdAt: string;
+}
+
+export interface OpenProposalsSection {
+  readonly rows: readonly OpenProposalRow[];
+  /** More are open than were read. */
+  readonly cut: boolean;
+  /** Said when there are none. */
+  readonly empty?: string;
+}
+
+export async function loadOpenProposals(
+  app: AppEnv,
+  treasury: string,
+): Promise<OpenProposalsSection> {
+  const { proposals, cut } = await readOpenProposals(app.client(), treasury);
+  const rows = proposals.map(
+    (p): OpenProposalRow => ({
+      id: p.id,
+      shortId: short(p.id),
+      status: plain(p.status),
+      ...(p.label === undefined ? {} : { label: plain(p.label) }),
+      chunks: p.chunks.length,
+      createdAt: utcMinute(p.createdAt),
+    }),
+  );
+  return {
+    rows,
+    cut,
+    ...(rows.length === 0
+      ? { empty: `No open proposals.${holdsTokenFor(app, treasury) ? "" : ` ${PRIVATE_HINT}`}` }
+      : {}),
+  };
+}
+
+/** The authority map in the words of `carried authority`. */
+export async function loadAuthority(app: AppEnv, treasury: string): Promise<string> {
+  const input = await readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury));
+  return renderAuthorityMap(buildAuthorityMap(input), app.network.name);
+}
+
+/** The rent screen in the words of `carried health`. */
+export async function loadHealth(app: AppEnv, treasury: string): Promise<string> {
+  return renderTreasuryHealth(await readTreasuryHealth(app.readers, app.network, treasury));
+}
+
+/** How long the chain is read directly (mainnet, or a treasury the pool has not read) before the read stops and says how far it got. */
+export const BOOKS_SECONDS = 60;
+
+/** Raised into a read that the person stopped. */
+export class ReadStopped extends Error {
+  constructor() {
+    super("The read was stopped. Nothing is shown.");
+    this.name = "ReadStopped";
+  }
+}
+
+export interface BooksSection {
+  readonly proven: boolean;
+  /** The first sentence: whether the books are proved against the chain. */
+  readonly headline: string;
+  /** The assets and what each proof says. */
+  readonly proofs: readonly string[];
+  /** The statement in the words of `carried books`. */
+  readonly statement: string;
+  readonly source: string;
+}
+
+export async function loadBooksSection(
+  app: AppEnv,
+  treasury: string,
+  control: { readonly signal: AbortSignal; readonly report: (text: string) => void },
+): Promise<BooksSection> {
+  const env = await openBooksEnv(app.network, app.now, app.network.rpcUrl);
+  const pool = app.poolUrl === undefined ? undefined : { client: app.client(), url: app.poolUrl };
+  const loaded = await loadBooks(env, treasury, {
+    readers: app.readers,
+    ...(pool ? { pool } : {}),
+    seconds: BOOKS_SECONDS,
+    stoppedAdvice: "Run carried books with a longer --timeout to read further.",
+    progress: (through, chain) => {
+      if (control.signal.aborted) throw new ReadStopped();
+      control.report(`Read the chain through ledger ${through} of ${chain}.`);
+    },
+  });
+  if (control.signal.aborted) throw new ReadStopped();
+  const { statement } = loaded;
+  return {
+    proven: statement.proven,
+    headline: statement.proven
+      ? "Proved: every asset listed adds up to the balance the chain reports."
+      : "Not proved: see what each asset says below.",
+    proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
+    statement: renderStatement(statement, 15),
+    source: plain(loaded.source),
+  };
+}
+
+export interface EventRow {
+  readonly seq: number;
+  readonly type: string;
+  readonly text: string;
+  readonly at: string;
+}
+
+/** One event in a short plain line: the pool's own words, filtered. */
+function eventText(e: PoolEvent): string {
+  const parts = [e.short ? `proposal ${e.short}` : "treasury"];
+  if (e.approvals) parts.push(`approvals ${e.approvals.have} of ${e.approvals.need ?? "?"}`);
+  if (e.chunks) parts.push(`chunks ${e.chunks.done} of ${e.chunks.total}`);
+  if (e.reason) parts.push(`reason ${e.reason}`);
+  if (e.tx) parts.push(`transaction ${e.tx}`);
+  return plain(parts.join(", "));
+}
+
+export interface EventsSection {
+  readonly rows: readonly EventRow[];
+  readonly empty?: string;
+}
+
+export async function loadEvents(app: AppEnv, treasury: string): Promise<EventsSection> {
+  const { items } = await app.client().events(treasury, { limit: 20 });
+  const rows = items.map(
+    (e): EventRow => ({
+      seq: e.seq,
+      type: plain(e.type),
+      text: eventText(e),
+      at: utcMinute(e.at),
+    }),
+  );
+  return {
+    rows,
+    ...(rows.length === 0
+      ? { empty: `No events.${holdsTokenFor(app, treasury) ? "" : ` ${PRIVATE_HINT}`}` }
+      : {}),
+  };
+}

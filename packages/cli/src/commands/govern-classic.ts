@@ -18,13 +18,13 @@ import {
   planGovernSlot,
   readBaseReserve,
   readClassicSpendable,
+  readOpenProposals,
   signerReserveFinding,
   signProposer,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { readOpenProposals } from "../open-proposals.js";
 import { openSlots } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -235,7 +235,7 @@ export const governClassic: Command = {
     let proposals: Awaited<ReturnType<typeof readOpenProposals>>;
     try {
       open = await openSlots(ctx, address, { withClosed: true });
-      proposals = await readOpenProposals(ctx, address, "classic");
+      proposals = await readOpenProposals(ctx.client(false), address, "classic");
     } catch (e) {
       throw new UsageError(
         `The pool could not be read (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}). A change of signers takes a sequence number that open proposals may hold, so it is not previewed or posted without the list. Nothing was created.`,

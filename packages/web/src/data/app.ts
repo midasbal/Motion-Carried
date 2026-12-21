@@ -1,0 +1,23 @@
+import { webSettings } from "@motion-carried/core";
+import { type AppEnv, makeAppEnv } from "./env.js";
+import { failureText } from "./text.js";
+import { type KeyValueStore, storageOrRefusal, TokenStore } from "./tokens.js";
+
+/** The app as this build configures it, or the sentence that says why the build is unusable. */
+export type App = { readonly env: AppEnv } | { readonly problem: string };
+
+function start(): App {
+  try {
+    const tokens = new TokenStore(
+      storageOrRefusal((): KeyValueStore => window.localStorage),
+      storageOrRefusal((): KeyValueStore => window.sessionStorage),
+    );
+    return {
+      env: makeAppEnv(webSettings(import.meta.env), tokens, { origin: window.location.origin }),
+    };
+  } catch (e) {
+    return { problem: `This build of the app is not configured correctly: ${failureText(e)}` };
+  }
+}
+
+export const app: App = start();

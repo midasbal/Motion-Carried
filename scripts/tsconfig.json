@@ -4,6 +4,6 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["live"],
+  "include": ["live", "*.ts"],
   "references": [{ "path": "../packages/core" }]
 }

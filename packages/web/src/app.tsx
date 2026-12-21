@@ -1,30 +1,96 @@
 import { type ComponentType, lazy, Suspense } from "react";
+import { app } from "./data/app.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
-import { Home } from "./pages/home.js";
-import { usePath } from "./router.js";
+import { ProposalPageView } from "./pages/proposal.js";
+import type { PageProps } from "./pages/props.js";
+import { TokensPage } from "./pages/tokens.js";
+import { TreasuryPage } from "./pages/treasury.js";
+import { VerifyPage } from "./pages/verify.js";
+import { findRoute } from "./route-match.js";
+import { Link, usePath } from "./router.js";
 
-const routes: Record<string, ComponentType> = { "/": Home };
+interface Route {
+  readonly path: string;
+  readonly Page: ComponentType<PageProps>;
+  /** The lab pages sign and fund on the test network and do not use the app's configuration. */
+  readonly lab?: true;
+}
+
+const routes: Route[] = [
+  { path: "/", Page: VerifyPage },
+  { path: "/treasury/:address", Page: TreasuryPage },
+  { path: "/proposal/:id", Page: ProposalPageView },
+  { path: "/tokens", Page: TokensPage },
+];
 if (LAB_ENABLED) {
-  routes["/lab/passkeys"] = lazy(() => import("./lab/passkeys.js"));
-  routes["/lab/wallet"] = lazy(() => import("./lab/wallet.js"));
+  routes.push(
+    { path: "/lab/passkeys", Page: lazy(() => import("./lab/passkeys.js")), lab: true },
+    { path: "/lab/wallet", Page: lazy(() => import("./lab/wallet.js")), lab: true },
+  );
 }
 
 function NotFound() {
   return (
-    <main>
+    <main data-state="error">
       <h1>Page not found</h1>
       <p>
-        <a href="/">Back to the start</a>
+        <Link href="/">Back to verify</Link>
       </p>
     </main>
   );
 }
 
-export function App() {
-  const Page = routes[usePath()] ?? NotFound;
+function Header() {
   return (
-    <Suspense fallback={<main>Loading...</main>}>
-      <Page />
-    </Suspense>
+    <header>
+      <nav>
+        <strong>Motion Carried</strong> <Link href="/">Verify</Link>{" "}
+        <Link href="/tokens">Read tokens</Link>
+        {LAB_ENABLED && (
+          <>
+            {" "}
+            <Link href="/lab/passkeys">Lab: passkeys</Link>{" "}
+            <Link href="/lab/wallet">Lab: wallet</Link>
+          </>
+        )}
+      </nav>
+    </header>
+  );
+}
+
+function Footer() {
+  if ("problem" in app) return null;
+  const { network, poolUrl } = app.env;
+  return (
+    <footer>
+      <p>
+        Network: {network.name}. Pool: {poolUrl ?? "none configured"}.
+      </p>
+    </footer>
+  );
+}
+
+export function App() {
+  const path = usePath();
+  const found = findRoute(routes, path);
+  let page = <NotFound />;
+  if (found?.route.lab) {
+    page = <found.route.Page app={undefined as never} params={found.params} />;
+  } else if (found && "problem" in app) {
+    page = (
+      <main data-state="error">
+        <h1>Not configured</h1>
+        <p role="alert">{app.problem}</p>
+      </main>
+    );
+  } else if (found && "env" in app) {
+    page = <found.route.Page app={app.env} params={found.params} />;
+  }
+  return (
+    <>
+      <Header />
+      <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
+      <Footer />
+    </>
   );
 }

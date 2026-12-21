@@ -1,22 +1,19 @@
 import {
   createHorizon,
   createRpc,
+  DEFAULT_TESTNET_POOL,
   type NetworkConfig,
   networkByName,
   originsFromEnv,
   type PasskeyOrigins,
   PoolClient,
   passkeyOriginsWith,
-  TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { UsageError } from "./args.js";
 import { stateDirectory } from "./files.js";
 import type { Io } from "./io.js";
 import { poolKey, readTokensFor } from "./read-tokens.js";
-
-/** The pool the product runs on testnet; used when --pool is not given. Mainnet has no default. */
-export const DEFAULT_TESTNET_POOL = "https://motion-carried-production.up.railway.app";
 
 export interface GlobalOptions {
   readonly network?: string;
@@ -74,9 +71,7 @@ export interface Ctx {
   readonly client: (check?: boolean, tokens?: readonly string[]) => PoolClient;
 }
 
-export const NATIVE_UNITS = {
-  [TESTNET_CONTRACTS.nativeAsset]: { symbol: "XLM", decimals: 7 },
-} as const;
+export { NATIVE_UNITS } from "@motion-carried/core";
 
 export function makeContext(
   g: GlobalOptions,

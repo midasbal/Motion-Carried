@@ -12,7 +12,7 @@ import {
   hasLimit,
   isClassicChunk,
   type KnownPayee,
-  knownFromPayments,
+  type KnownPayeeRead,
   loadClassicAccount,
   movementFromJson,
   NATIVE,
@@ -29,14 +29,18 @@ import {
   parsePayeeCsv,
   proposalPayments,
   readBaseReserve,
+  readKnownPayees,
   readSmartState,
   renderPreflight,
   type SlotChunk,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
   tokenContractOf,
+  uniquePayees,
+  whyText,
 } from "@motion-carried/core";
 import { UsageError } from "./args.js";
+import { chainReaders } from "./commands/shared.js";
 import type { Ctx } from "./context.js";
 import { NATIVE_UNITS } from "./context.js";
 import { knownFromBook, loadBook, payeesDirectory, saveBook, withPayee } from "./payees.js";
@@ -178,10 +182,6 @@ export function listWarnings(o: PayeeOptions, kind: "classic" | "smart"): string
   return readLists(o, kind).warnings;
 }
 
-/** Why a read failed, in one plain line: the cause, not a stack. */
-const whyText = (e: unknown): string =>
-  (e instanceof Error ? e.message : String(e)).split("\n")[0] as string;
-
 export interface DustCheck {
   readonly suspects: readonly DustSuspect[];
   /** Why the guard could not run (no books at the pool, or the read failed); undefined when it ran. */
@@ -215,19 +215,6 @@ export async function dustSendersOf(ctx: Ctx, treasury: string): Promise<string[
   return r.suspects.map((s) => s.address);
 }
 
-/** How many executed proposals of the pool, and how many payments of Horizon, the known-payee check reads at most. */
-const KNOWN_POOL_PROPOSALS = 20;
-const KNOWN_HORIZON_PAGE = 200;
-const KNOWN_HORIZON_PAGES = 3;
-
-export interface KnownPayeeRead {
-  readonly known: KnownPayee[];
-  /** Plain sentences about how far back the list reaches, or which source could not be read. Print them. */
-  readonly notes: string[];
-  /** Sources that could not be read at all (each a plain reason): the check ran on less than it should. */
-  readonly unavailable: string[];
-}
-
 /**
  * Addresses this treasury has paid, from the pool's executed proposals, the chain (classic) and the
  * local book, with how far back the first two reach: an address paid earlier than that counts as new.
@@ -238,92 +225,22 @@ export async function knownPayeesRead(
   kind: "classic" | "smart",
   payeesDir?: string,
 ): Promise<KnownPayeeRead> {
-  const out: KnownPayee[] = [];
-  const notes: string[] = [];
-  const unavailable: string[] = [];
-  let poolMore = false;
-  let poolRead = 0;
+  const read = await readKnownPayees(
+    () => ctx.client(false),
+    chainReaders(ctx),
+    treasury,
+    kind,
+    "your payee book here",
+  );
+  const known = [...read.known];
+  const unavailable = [...read.unavailable];
   try {
-    const client = ctx.client(false);
-    const list = await client.list(treasury, { status: ["executed"], limit: KNOWN_POOL_PROPOSALS });
-    poolMore = list.next !== undefined;
-    for (const item of list.items) {
-      try {
-        const view = await client.get(item.id);
-        if (!view.unchanged)
-          out.push(...knownFromPayments(proposalPayments(view.view.proposal), "pool"));
-        poolRead++;
-      } catch {
-        // One proposal that cannot be read does not stop the others.
-      }
-    }
-    if (poolRead < list.items.length) {
-      notes.push(
-        `${list.items.length - poolRead} executed proposals could not be read from the pool.`,
-      );
-    }
-  } catch (e) {
-    unavailable.push(`the pool's executed proposals (${whyText(e)})`);
-  }
-  let horizonMore = false;
-  let horizonRead = 0;
-  if (kind === "classic") {
-    try {
-      let page = await ctx
-        .horizon()
-        .payments()
-        .forAccount(treasury)
-        .order("desc")
-        .limit(KNOWN_HORIZON_PAGE)
-        .call();
-      for (let i = 0; i < KNOWN_HORIZON_PAGES; i++) {
-        const sent = page.records.flatMap((r) => {
-          const rec = r as unknown as {
-            type: string;
-            from?: string;
-            to?: string;
-            account?: string;
-            funder?: string;
-          };
-          if (rec.type === "payment" && rec.from === treasury && rec.to) return [{ to: rec.to }];
-          if (rec.type === "create_account" && rec.funder === treasury && rec.account)
-            return [{ to: rec.account }];
-          return [];
-        });
-        horizonRead += page.records.length;
-        out.push(...knownFromPayments(sent, "chain"));
-        if (page.records.length < KNOWN_HORIZON_PAGE) break;
-        if (i === KNOWN_HORIZON_PAGES - 1) {
-          horizonMore = true;
-          break;
-        }
-        page = await page.next();
-      }
-    } catch (e) {
-      unavailable.push(`the treasury's payments on Horizon (${whyText(e)})`);
-    }
-  }
-  try {
-    out.push(...knownFromBook(loadBook(payeesDirectory(payeesDir), ctx.network.name, treasury)));
+    known.push(...knownFromBook(loadBook(payeesDirectory(payeesDir), ctx.network.name, treasury)));
   } catch (e) {
     // A damaged book is reported by the payee commands too; here it only means fewer known payees.
     unavailable.push(`the payee book on this machine (${whyText(e)})`);
   }
-  if (poolMore || horizonMore) {
-    notes.push(
-      `Known payees are based on the last ${poolRead} executed pool proposals${poolMore ? " (there are more)" : ""}${kind === "classic" ? ` and the last ${horizonRead} Horizon payments${horizonMore ? " (there are more)" : ""}` : ""}, and your payee book here. An address paid before that counts as a first payment.`,
-    );
-  }
-  const seen = new Set<string>();
-  return {
-    known: out.filter((k) => {
-      const dup = seen.has(k.address) && !k.name;
-      seen.add(k.address);
-      return !dup;
-    }),
-    notes,
-    unavailable,
-  };
+  return { known: uniquePayees(known), notes: read.notes, unavailable };
 }
 
 /** The known payees alone (see knownPayeesRead for how far back they reach). */

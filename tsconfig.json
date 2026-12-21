@@ -5,6 +5,7 @@
     { "path": "packages/indexer" },
     { "path": "packages/pool" },
     { "path": "packages/cli" },
+    { "path": "packages/web/tsconfig.test.json" },
     { "path": "scripts" }
   ]
 }

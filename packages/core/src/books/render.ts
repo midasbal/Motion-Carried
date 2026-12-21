@@ -1,11 +1,17 @@
+import { plain } from "../text.js";
+import {
+  AUDIT_LIMITS,
+  type AuditPack,
+  type AuditVerification,
+  verificationSummary,
+} from "./audit.js";
 import {
   amountText,
   assetTitle,
   gapText,
-  plain,
   type Statement,
   type StatementLine,
-} from "@motion-carried/core";
+} from "./statement.js";
 
 /** Text from a proposal, the pool or the chain: one line, no control characters. */
 const t = (s: string | undefined | null): string => plain(s ?? "");
@@ -89,4 +95,28 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
   }
   if (st.notes.length > 0) out.push("Notes:", ...st.notes.map((n) => `  ${t(n)}`));
   return `${out.join("\n")}\n`;
+}
+
+const MARK = {
+  holds: "HOLDS      ",
+  failed: "FAILED     ",
+  "cannot-check": "CANNOT CHECK",
+} as const;
+
+/**
+ * An audit pack's re-check in words: each check as holds, failed or cannot-check with its reason,
+ * the verdict, and what no pack can establish. A check's text carries the pack's own words and
+ * the chain's, so it goes through plain().
+ */
+export function renderAuditVerification(pack: AuditPack, result: AuditVerification): string {
+  return [
+    `Audit pack for ${t(pack.statement.treasury)} (${t(pack.statement.network)}), made ${new Date(pack.createdAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+    "",
+    ...result.checks.map((c) => `${MARK[c.status]} ${t(c.text)}`),
+    "",
+    verificationSummary(result),
+    "",
+    "What no pack can establish:",
+    ...AUDIT_LIMITS.map((l) => `  ${l}`),
+  ].join("\n");
 }

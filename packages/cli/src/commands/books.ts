@@ -1,23 +1,22 @@
 import { readFileSync } from "node:fs";
 import {
-  AUDIT_LIMITS,
   type BookStatus,
   bookMessage,
   buildAuditPack,
+  bundlesOf,
   type PoolClient,
   PoolError,
   parseAuditPack,
+  renderAuditVerification,
+  renderStatement,
   signMessage,
   statementCsv,
-  TESTNET_CONTRACTS,
-  verificationSummary,
-  verifyAuditPack,
 } from "@motion-carried/core";
+import { verifyPack } from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
-import { BOOKS_OPTIONS, booksEnv, bundlesOf, checkpointFromChain, loadBooks } from "../books.js";
+import { BOOKS_OPTIONS, booksEnv, checkpointFromChain, loadBooks } from "../books.js";
 import { writeOutput } from "../files.js";
-import { renderStatement } from "../render-books.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { emit, treasuryAddress } from "./shared.js";
@@ -145,7 +144,7 @@ export const auditPack: Command = {
     const loaded = await loadBooks(ctx, treasury, args.options);
     let proposals: Awaited<ReturnType<typeof bundlesOf>> = [];
     try {
-      proposals = await bundlesOf(ctx, loaded.links);
+      proposals = await bundlesOf(ctx.client(false), loaded.links, ctx.now());
     } catch (e) {
       throw new Error(
         `The proposals behind the payments could not be fetched from the pool (${e instanceof PoolError ? e.message : String(e)}). A pack without them would claim less than it should, so none was written.`,
@@ -205,34 +204,8 @@ export const auditVerify: Command = {
         `This pack is for ${pack.statement.network}; add --network ${pack.statement.network}.`,
       );
     }
-    const env = await booksEnv(ctx, args.options);
-    const result = await verifyAuditPack(pack, {
-      horizon: env.horizon,
-      ...(env.rpc ? { rpc: env.rpc } : {}),
-      passphrase: ctx.network.passphrase,
-      verifiers:
-        ctx.network.name === "testnet"
-          ? {
-              ed25519: [TESTNET_CONTRACTS.ed25519Verifier],
-              webauthn: [TESTNET_CONTRACTS.webauthnVerifier],
-            }
-          : { ed25519: [], webauthn: [] },
-    });
-    const mark = {
-      holds: "HOLDS      ",
-      failed: "FAILED     ",
-      "cannot-check": "CANNOT CHECK",
-    } as const;
-    const human = [
-      `Audit pack for ${pack.statement.treasury} (${pack.statement.network}), made ${new Date(pack.createdAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`,
-      "",
-      ...result.checks.map((c) => `${mark[c.status]} ${c.text}`),
-      "",
-      verificationSummary(result),
-      "",
-      "What no pack can establish:",
-      ...AUDIT_LIMITS.map((l) => `  ${l}`),
-    ].join("\n");
+    const result = await verifyPack(await booksEnv(ctx, args.options), pack);
+    const human = renderAuditVerification(pack, result);
     emit(ctx, human, {
       ok: result.ok,
       checkedAgainstChain: result.checkedAgainstChain,

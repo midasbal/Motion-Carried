@@ -51,14 +51,27 @@ export * from "./network.js";
 export * from "./payout/book.js";
 export * from "./payout/compose.js";
 export * from "./payout/facts.js";
+export * from "./payout/known.js";
 export * from "./payout/list.js";
 export * from "./payout/payments.js";
 export * from "./payout/preflight.js";
 export * from "./plan-token.js";
 export * from "./pool/index.js";
+export * from "./pool/read-token-store.js";
 export * from "./proposals/index.js";
+export { type Recognised, recognise } from "./recognise.js";
+export { ReadRefused } from "./refused.js";
+export {
+  type IndependentCheck,
+  type IndependentReport,
+  type RenderOptions,
+  recomputedSummary,
+  renderIndependent,
+  renderView,
+} from "./render/proposal.js";
 export * from "./rent/index.js";
 export * from "./scval.js";
 export * from "./testnet.js";
 export * from "./testnet-contracts.js";
 export * from "./text.js";
+export { DEFAULT_TESTNET_POOL, type WebSettings, webSettings } from "./web-config.js";
