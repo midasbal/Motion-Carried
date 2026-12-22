@@ -416,6 +416,12 @@ await step(
     const s = await client.bookStatus(smart);
     const c = s.crossChecks.find((x) => x.id === "second-rpc");
     if (!c?.ok) throw new Error(c ? c.text : "no second RPC check was recorded");
+    // The product's own check compares amounts and the closing balance too, not the ids alone.
+    if (
+      !/with the same amounts/.test(c.text) ||
+      !/the same closing balance of \d+ assets? at ledger/.test(c.text)
+    )
+      throw new Error(`the pool's check did not compare amounts and the balance: ${c.text}`);
     return `${DEFAULT_TESTNET_SECOND_RPC}: the same ${theirs.length} movements by id and amount and the same balance ${balance}; the pool recorded: ${c.text}`;
   },
   { retry: "read-only" },

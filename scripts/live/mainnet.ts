@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { short } from "@motion-carried/core";
 import { carried, type Json } from "./carried-driver.js";
+import { LOCKED_ISSUER } from "./mainnet-accounts.js";
 import { finish, step } from "./support.js";
 
 /**
@@ -16,14 +17,7 @@ import { finish, step } from "./support.js";
  * does not break them; a change that makes the claimed property false fails the claim honestly.
  */
 
-/**
- * The issuer of a public token, locked on purpose: its own key has weight 0 and no other signer
- * exists, its authorization flags are immutable, and it publishes a home domain. Nobody can ever
- * sign for it, so reading it exposes no one's weakness; the product's check says exactly that.
- * Chosen over any live multisig because a claim of ours must not print the structure of an account
- * that someone else still has to keep safe.
- */
-export const LOCKED_ISSUER = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72N7I7KJ6JH";
+export { LOCKED_ISSUER };
 
 /**
  * Real mainnet accounts created inside Horizon's window (it keeps about thirteen months), so each

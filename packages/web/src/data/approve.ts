@@ -30,7 +30,7 @@ import {
   whyText,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
-import { INDEPENDENT_NOT_RUN } from "./proposal.js";
+import type { IndependentResult } from "./independent.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { linesOf, passkeyHostSentence, passphraseLine, signingRefusal } from "./signing.js";
 
@@ -44,6 +44,8 @@ export interface ApproveView {
   /** The passkeys of the rules this proposal uses; empty for a classic treasury. */
   readonly passkeys: readonly PasskeySigner[];
   readonly state: RevalidationState | undefined;
+  /** What the independent check found, run in this browser before anything is signed. */
+  readonly independent: IndependentResult;
 }
 
 export type ApproveLoad =
@@ -56,9 +58,9 @@ const OPEN = new Set(["draft", "collecting", "ready", "partially-executed"]);
 /**
  * The lines a signer confirms on, in the words of the command line's screen: every payee address in
  * full with its amount, the warnings, the fingerprint to compare on another device, what could not
- * be read, and the plain statement that the independent check does not run in a browser.
+ * be read, and what the independent check found, with what it does and does not guard against.
  */
-export function confirmFacts(screen: ConfirmScreen): string[] {
+export function confirmFacts(screen: ConfirmScreen, independent: IndependentResult): string[] {
   const facts: string[] = [];
   const many = screen.view.chunks.length > 1;
   for (const c of screen.view.chunks) {
@@ -79,7 +81,7 @@ export function confirmFacts(screen: ConfirmScreen): string[] {
   }
   for (const u of screen.payeeCheck?.unavailable ?? []) facts.push(`Not checked: ${u}`);
   for (const n of [...(screen.payeeCheck?.notes ?? []), ...screen.notes]) facts.push(`Note: ${n}`);
-  facts.push(INDEPENDENT_NOT_RUN(screen.view.id));
+  facts.push(independent.text, independent.scope);
   return facts.map((f) => plain(f));
 }
 
@@ -116,16 +118,23 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
     payees: {},
   });
+  const independent = await app.independent(p);
   return {
     kind: "ready",
     view: {
       proposal: p,
-      facts: confirmFacts(screen),
+      facts: confirmFacts(screen, independent),
       plan: screen.plan,
       passkeys: passkeyCredentialsOf(state, p),
       state,
+      independent,
     },
   };
+}
+
+/** A check that ran and disagreed stops every way of signing, whatever page asked: the same sentence the command line gives. */
+function assertIndependent(view: ApproveView): void {
+  if (view.independent.blocked !== undefined) throw new Error(view.independent.blocked);
 }
 
 // ---------------------------------------------------------------- passkey
@@ -136,6 +145,7 @@ export async function approveWithPasskey(
   view: ApproveView,
   kit: PasskeyKit,
 ): Promise<ApprovalSession> {
+  assertIndependent(view);
   const p = view.proposal;
   const signers = view.passkeys;
   const first = signers[0];
@@ -234,6 +244,7 @@ export async function approveWithWallet(
   wallet: WalletKit,
   address: string,
 ): Promise<Taken> {
+  assertIndependent(view);
   const p = view.proposal;
   if (p.kind === "classic") {
     const signed: string[] = [];
@@ -257,6 +268,7 @@ export async function approveWithPaste(
   pasted: string,
   address?: string,
 ): Promise<Taken> {
+  assertIndependent(view);
   const p = view.proposal;
   const lines = linesOf(pasted);
   if (lines.length === 0) throw new Error("Paste the signed result first: one line per chunk.");

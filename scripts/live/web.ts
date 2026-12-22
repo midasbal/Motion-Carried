@@ -15,6 +15,7 @@ import {
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, firstDifference, keyLines, missingKeyLines } from "./decode-compare.js";
 import { startPool, stopPools } from "./localpool.js";
+import { LOCKED_ISSUER } from "./mainnet-accounts.js";
 import { scratchDir } from "./scratch.js";
 import {
   allOnChain,
@@ -443,6 +444,74 @@ try {
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       const status = t.statusErrors.length;
       return `${visited.size} pages opened (${[...visited].map((p) => p.replace(/[GC][A-Z2-7]{55}|[0-9a-f]{64}/g, "ID")).join(", ")}); ${status} failed load${status === 1 ? "" : "s"} with an HTTP status, which are answers the app handles`;
+    },
+  );
+
+  await step(
+    "the inspect page reads the locked mainnet token issuer from Horizon alone: it says it is read only, that no one can sign for the account, gives the check's first line, never calls books it cannot prove proved, and asks nothing but the site and Horizon while storing nothing",
+    async () => {
+      const t = need(tab, "the browser tab");
+      const home = need(app, "the app").url;
+      const problemsBefore = t.problems.length;
+      await open(`/inspect#${LOCKED_ISSUER}`);
+      await t.waitReady("main[data-state]", 120_000);
+
+      const notice = await t.text(section("inspect-notice"));
+      for (const want of [
+        /read only/,
+        /already public/,
+        /never sent to this site/,
+        /only to Horizon/,
+      ])
+        if (!want.test(notice))
+          throw new Error(`the notice lacks ${want}: ${notice.slice(0, 200)}`);
+
+      for (const name of ["inspect-account", "authority", "check", "books"]) {
+        const state = await t.waitSettled(section(name), 120_000);
+        if (state !== "ready") throw new Error(`${name} ended in ${state}`);
+      }
+      const authority = await t.text(section("authority"));
+      if (!/cannot approve/.test(authority) || !/Possible: no/.test(authority))
+        throw new Error(`the map does not say that no one can sign: ${authority.slice(0, 300)}`);
+      if (/Possible: yes/.test(authority)) throw new Error("the map says something is possible");
+
+      const check = await t.text(section("check-text"));
+      const first = check.split("\n")[0];
+      if (first !== `Account ${LOCKED_ISSUER}`)
+        throw new Error(`the first line of the check is "${first}"`);
+      if (!/no transaction can ever be authorized/.test(check))
+        throw new Error("the check does not say that no transaction can ever be authorized");
+      if (!/what a locked token issuer does on purpose/.test(check))
+        throw new Error("the check does not name a locked issuer");
+
+      const proof = await t.text(section("proof"));
+      const proven = await t.evaluate<string>(
+        `document.querySelector('${section("proof")}')?.dataset.proven ?? ''`,
+      );
+      const statement = await t.text(section("statement"));
+      if (!/^(Proved|Not proved)/.test(proof)) throw new Error(`the proof line is "${proof}"`);
+      if (proven === "no" && (!/^Not proved/.test(proof) || !/NOT PROVEN/.test(statement)))
+        throw new Error("the books are not proved but the page does not say so");
+      if (proven === "yes" && (/^Not proved/.test(proof) || /NOT PROVEN/.test(statement)))
+        throw new Error("the page says proved and not proved at once");
+
+      const origins = await t.evaluate<string[]>(
+        `[...new Set(performance.getEntriesByType("resource").map((e) => new URL(e.name).origin))]`,
+      );
+      const allowed = new Set([new URL(home).origin, "https://horizon.stellar.org"]);
+      const strangers = origins.filter((o) => !allowed.has(o));
+      if (strangers.length > 0) throw new Error(`the page asked ${strangers.join(", ")}`);
+      if (!origins.includes("https://horizon.stellar.org"))
+        throw new Error("the page never asked Horizon");
+
+      const stored = await t.evaluate<string>(
+        `(async () => JSON.stringify({ local: localStorage.length, session: sessionStorage.length, cookie: document.cookie.length, databases: indexedDB.databases ? (await indexedDB.databases()).length : 0 }))()`,
+      );
+      if (stored !== '{"local":0,"session":0,"cookie":0,"databases":0}')
+        throw new Error(`the page stored something: ${stored}`);
+      const fresh = t.problems.slice(problemsBefore);
+      if (fresh.length > 0) throw new Error(fresh.slice(0, 3).join(" | "));
+      return `${LOCKED_ISSUER.slice(0, 6)}...${LOCKED_ISSUER.slice(-4)}: read only notice, no signer counts, check opens with "${first.slice(0, 14)}...", books ${proven === "yes" ? "proved" : "not proved, said so"}; requests went to ${origins.map((o) => new URL(o).host).join(" and ")}; nothing stored, no policy violation`;
     },
   );
 } finally {

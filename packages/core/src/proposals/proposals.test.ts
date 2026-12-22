@@ -10,7 +10,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { signEd25519 } from "../accounts/approvals.js";
 import { spendingLimitParams } from "../accounts/deploy.js";
-import type { Headroom } from "../accounts/headroom.js";
+import { checkPayoutFits, type Headroom } from "../accounts/headroom.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "../accounts/proposal.js";
 import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
@@ -19,6 +19,7 @@ import { attentionOf, needsAttention, renderAttention } from "../attention/atten
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
 import { TESTNET } from "../network.js";
+import { heldReasons, renderView } from "../render/proposal.js";
 import { address, i128, sym, u32, vec } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { canonicalJson } from "./canonical.js";
@@ -47,7 +48,7 @@ import {
   verifyProposal,
 } from "./model.js";
 import { type ClassicState, revalidateProposal, type SmartState } from "./revalidate.js";
-import { checkSpending } from "./spending.js";
+import { checkSpending, spendingRefusals } from "./spending.js";
 import { inspectProposal } from "./view.js";
 
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
@@ -443,6 +444,37 @@ test("revalidation holds a payout that would pass the spending limit and the che
   assert.match(check.problems[0]?.fit.message ?? "", /only 2 XLM/);
 });
 
+test("a payout that fits only later is refused by default and drafted only with the explicit option", () => {
+  const room: Headroom = {
+    limit: 100n,
+    spent: 60n,
+    remaining: 40n,
+    periodLedgers: 1000,
+    ledger: 1000,
+    releases: [{ ledger: 1900, amount: 60n }],
+    source: "policy-history",
+  };
+  const later = [{ ruleId: 0, fit: checkPayoutFits(room, 70n, { symbol: "XLM" }) }];
+  assert.equal(later[0]?.fit.fitsFromLedger, 1900);
+  // The approvals outlast the wait: refused by default, with the numbers and the ledger.
+  const refused = spendingRefusals(later, 2500, false);
+  assert.equal(refused.length, 1);
+  assert.match(refused[0] ?? "", /only 40 XLM of the 100 XLM limit is free right now/);
+  assert.match(refused[0] ?? "", /fit at ledger 1900, before the approvals expire at ledger 2500/);
+  assert.match(refused[0] ?? "", /allowFitsLater/);
+  // The explicit option lets it through.
+  assert.deepEqual(spendingRefusals(later, 2500, true), []);
+  // The approvals lapse before the room is back: refused either way, without the option's advice.
+  for (const allow of [false, true]) {
+    const early = spendingRefusals(later, 1500, allow);
+    assert.equal(early.length, 1);
+    assert.doesNotMatch(early[0] ?? "", /allowFitsLater/);
+  }
+  // More than the whole limit never fits.
+  const never = [{ ruleId: 0, fit: checkPayoutFits(room, 101n) }];
+  assert.equal(spendingRefusals(never, 9_999_999, true).length, 1);
+});
+
 test("lifecycle: chunks run in order, never twice, and a partial run stays partial", async () => {
   let p = await smartProposal(3);
   const [a, b] = keys as [Keypair, Keypair, Keypair];
@@ -802,6 +834,15 @@ test("a rule whose end has passed holds the proposal, and extending the rule lif
     ["rule-expired"],
     "the view names what holds it",
   );
+  // The screen says why, in the words execute uses, and a proposal that is not held says nothing.
+  const said = heldReasons(view);
+  assert.equal(said.length, 1);
+  assert.match(
+    said[0] ?? "",
+    /^Held: rule 0 ".*" expired at ledger 4999000\. The approvals are kept/,
+  );
+  assert.ok(renderView(view).includes(said[0] ?? "?"));
+  assert.doesNotMatch(renderView(inspectProposal(p, state([rule(keys)]))), /Held:/);
   const q = applyRevalidation(p, held, NOW);
   assert.equal(q.status, "collecting", "not invalidated, and the approvals are kept");
   assert.equal(q.approvals.length, 4);

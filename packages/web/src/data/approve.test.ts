@@ -4,12 +4,16 @@ import { classicSigningText, confirmScreen, TESTNET } from "@motion-carried/core
 import { TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   type ApproveView,
+  approveWithPasskey,
   approveWithPaste,
+  approveWithWallet,
   confirmed,
   confirmFacts,
   loadApprove,
   signingExport,
 } from "./approve.js";
+import { runIndependent } from "./independent.js";
+import { checkerBytes, testChecker } from "./test-checker.js";
 import { classicTreasury, fakePool, ID, testApp } from "./test-support.js";
 
 const plan = (over: Partial<ApproveView["plan"]> = {}): ApproveView["plan"] => ({
@@ -41,16 +45,58 @@ test("the facts a signer confirms on name the payee in full, the amount, the fin
   const screen = await confirmScreen(undefined, () => fakePool({}) as never, TESTNET, proposal, {
     notRead: "this test reads nothing",
   });
-  const facts = confirmFacts(screen);
+  const independent = await runIndependent(testChecker(), proposal);
+  const facts = confirmFacts(screen, independent);
   assert.ok(
     facts.some((f) => f.includes(payee) && f.includes("5")),
     "payee in full with the amount",
   );
   assert.ok(facts.some((f) => /^Fingerprint to compare on another device: [0-9a-f ]+$/.test(f)));
   assert.ok(
-    facts.some(
-      (f) => f.includes(`carried verify ${proposal.id}`) && /not run in the browser/.test(f),
-    ),
+    facts.some((f) => /Independent check in this browser .*2 of 2 comparisons agree/.test(f)),
+  );
+  assert.ok(facts.some((f) => /does not guard against this site serving a changed page/.test(f)));
+});
+
+test("a check that disagreed stops every way of signing, with the sentence the command line gives", async () => {
+  const { proposal, payee } = classicTreasury();
+  const changed = checkerBytes();
+  const at = Math.floor(changed.length / 2);
+  changed[at] = (changed[at] ?? 0) ^ 1;
+  const independent = await runIndependent(
+    testChecker(async () => changed),
+    proposal,
+  );
+  assert.match(
+    independent.blocked ?? "",
+    /^The independent check disagrees with this proposal \(1 mismatch\)\. Nothing was signed\./,
+  );
+  const app = testApp(fakePool({}));
+  const view = {
+    proposal,
+    independent,
+    passkeys: [],
+    state: undefined,
+    facts: [],
+  } as unknown as ApproveView;
+  await assert.rejects(approveWithPaste(app, view, "AAAA"), /Nothing was signed/);
+  await assert.rejects(approveWithWallet(app, view, {} as never, payee), /Nothing was signed/);
+  await assert.rejects(approveWithPasskey(app, view, {} as never), /Nothing was signed/);
+  // The same view with a check that agreed gets past the gate, to the next refusal.
+  const fine = await runIndependent(testChecker(), proposal);
+  await assert.rejects(
+    approveWithPaste(app, { ...view, independent: fine }, ""),
+    /Paste the signed result first/,
+  );
+});
+
+test("a check that did not run does not stop a signature", async () => {
+  const { proposal } = classicTreasury();
+  const independent = await runIndependent(undefined, proposal);
+  const view = { proposal, independent } as unknown as ApproveView;
+  await assert.rejects(
+    approveWithPaste(testApp(fakePool({})), view, ""),
+    /Paste the signed result first/,
   );
 });
 
@@ -84,7 +130,10 @@ test("what a wallet is asked to sign is the network and each chunk's unsigned tr
 test("a pasted result is verified: the right signature is taken in, any other text is refused and nothing is made of it", async () => {
   const { proposal, signers, horizon } = classicTreasury();
   const app = testApp(fakePool({}), { horizon });
-  const view = { proposal } as ApproveView;
+  const view = {
+    proposal,
+    independent: await runIndependent(testChecker(), proposal),
+  } as ApproveView;
   const [text] = classicSigningText(proposal);
   const tx = TransactionBuilder.fromXDR(text?.txXdr ?? "", TESTNET.passphrase);
   tx.sign(signers[1] as never);

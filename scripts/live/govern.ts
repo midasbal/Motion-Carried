@@ -986,6 +986,10 @@ await step(
     );
     const hold = new RegExp(`Held: rule ${payoutRule} "[^"]*" expired at ledger ${expiryAt}\\.`);
     if (!hold.test(refused.message)) throw new Error(refused.message);
+    // The inspect screen gives the same reason, in the same words, as the refusal to execute.
+    const heldText = /Held: rule .*? lifts the hold\./.exec(refused.message)?.[0];
+    if (!hold.test(view.stdout) || !heldText || !view.stdout.includes(heldText))
+      throw new Error(`inspect does not give the reason execute gives: ${view.stdout.slice(-600)}`);
     const renew = ["govern", "expiry", T, "--rule", String(payoutRule), "--none"];
     const text1 = await carried([...renew, ...where, "--dry-run"]);
     if (!/RELEASED/.test(text(text1)))

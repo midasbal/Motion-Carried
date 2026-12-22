@@ -52,6 +52,7 @@ export * from "./govern/impact.js";
 export * from "./govern/smart.js";
 export * from "./govern/smart-text.js";
 export * from "./govern/types.js";
+export * from "./independent.js";
 export * from "./network.js";
 export * from "./payout/book.js";
 export * from "./payout/compose.js";
@@ -70,6 +71,7 @@ export { BEHIND_PAUSES_MS, NodeBehind, type ReadPacing } from "./read-after-writ
 export { type Recognised, recognise } from "./recognise.js";
 export { ReadRefused } from "./refused.js";
 export {
+  heldReasons,
   type IndependentCheck,
   type IndependentReport,
   type RenderOptions,

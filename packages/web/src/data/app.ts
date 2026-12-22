@@ -1,5 +1,6 @@
 import { webSettings } from "@motion-carried/core";
 import { type AppEnv, makeAppEnv } from "./env.js";
+import { browserIndependent } from "./independent-asset.js";
 import { browserSentNotes } from "./sent-notes.js";
 import { failureText } from "./text.js";
 import { type KeyValueStore, storageOrRefusal, TokenStore } from "./tokens.js";
@@ -18,6 +19,7 @@ function start(): App {
       env: makeAppEnv(webSettings(import.meta.env), tokens, {
         notes: browserSentNotes(local),
         origin: window.location.origin,
+        independent: browserIndependent,
       }),
     };
   } catch (e) {

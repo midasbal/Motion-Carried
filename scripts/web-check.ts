@@ -68,12 +68,32 @@ export function policyOf(vercel: unknown): string | undefined {
   return undefined;
 }
 
+/** The `script-src` the site is served with: scripts of its own origin, and WebAssembly compiled, nothing else. */
+export const SCRIPT_SRC = "script-src 'self' 'wasm-unsafe-eval'";
+
+/** A directive of a policy, as the policy writes it. */
+const directive = (csp: string, name: string): string | undefined =>
+  csp
+    .split(";")
+    .map((d) => d.trim())
+    .find((d) => d === name || d.startsWith(`${name} `));
+
+/**
+ * Code a script of the build runs from a string: `eval(`, `new Function(` and `Function(` that are
+ * not a method or part of a longer name (`invokeHostFunction(` and `x.eval(` are not). The policy
+ * does not allow them, so one of the build's own would fail on the page; the libraries the build
+ * bundles contain none, and this finds the day one starts to.
+ */
+const DYNAMIC_CODE = /(?<![\w$.])(?:eval|Function)\s*\(|\bnew\s+Function\s*\(/g;
+
 export interface BuiltApp {
   /** The page that loads the app. */
   readonly html: string;
   /** Every script and style file of the build, by name. */
   readonly scripts: Readonly<Record<string, string>>;
   readonly styles: Readonly<Record<string, string>>;
+  /** Every WebAssembly file of the build, by name, with its sha256. */
+  readonly wasm: Readonly<Record<string, string>>;
 }
 
 /** What is wrong with the policy file or the build, in sentences; empty when all is as it should be. */
@@ -82,10 +102,45 @@ export function problemsOf(
   vercel: unknown,
   origins: WebOrigins,
   labOff: boolean,
+  /** The sha256 of the independent checker file, as contracts/artifacts/digest_check.toolchain.json records it. */
+  recordedWasmSha256: string,
 ): string[] {
   const out: string[] = [];
   const expected = contentSecurityPolicy(origins);
   const sent = policyOf(vercel);
+  for (const [who, csp] of [
+    ["the policy this build is checked against", expected],
+    ["vercel.json", sent],
+  ] as const) {
+    if (csp !== undefined && directive(csp, "script-src") !== SCRIPT_SRC) {
+      out.push(
+        `${who} has ${directive(csp, "script-src") ?? "no script-src"}, not ${SCRIPT_SRC}: the page may compile WebAssembly and nothing more.`,
+      );
+    }
+  }
+  const names = Object.keys(app.wasm);
+  if (names.length !== 1) {
+    out.push(
+      `The build must contain exactly the independent checker WebAssembly file, and has ${names.length === 0 ? "none" : `${names.length}: ${names.join(", ")}`}.`,
+    );
+  }
+  for (const [name, hash] of Object.entries(app.wasm)) {
+    if (hash !== recordedWasmSha256) {
+      out.push(
+        `${name} has sha256 ${hash}, not the ${recordedWasmSha256} that contracts/artifacts/digest_check.toolchain.json records. The page checks the file against the record before it runs it, so this build would refuse its own checker.`,
+      );
+    }
+  }
+  for (const [name, text] of Object.entries(app.scripts)) {
+    const found = [
+      ...new Set([...text.matchAll(DYNAMIC_CODE)].map((m) => m[0].replace(/\s+/g, " "))),
+    ];
+    if (found.length > 0) {
+      out.push(
+        `${name} runs code from a string (${found.join(", ")}), which the Content-Security-Policy does not allow.`,
+      );
+    }
+  }
   if (sent === undefined) {
     out.push("vercel.json sends no Content-Security-Policy.");
   } else if (sent !== expected) {

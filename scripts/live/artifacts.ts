@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   BATCH_WASM_HASHES,
   deployContract,
@@ -10,6 +12,15 @@ import {
   PINNED_TESTNET_CONTRACTS,
   uploadWasm,
 } from "@motion-carried/core";
+import {
+  buildWasm,
+  loadWasm,
+  probe,
+  readRecord,
+  rebuildSkip,
+  sourceStampOf,
+  wasmFile,
+} from "./digest-wasm.js";
 import { contractsDir, repoPath } from "./repo.js";
 import { explorer, finish, funded, network, Skip, server, step } from "./support.js";
 import { probeToolchain, readRecorded, toolchainSkip } from "./toolchain.js";
@@ -87,5 +98,55 @@ await step("the test-only fee token is not a contract the registry trusts", asyn
     throw new Error("the test token's hash is trusted by the registry");
   return `its hash ${hash.slice(0, 16)}... is not pinned; it is labelled test only in its source and only the live checks deploy it`;
 });
+
+await step(
+  "the independent checker the web app loads is the recorded file: its hash, no imports, the source's own stamp, and the digest of a recorded proposal",
+  async () => {
+    const bytes = readFileSync(wasmFile);
+    const record = readRecord();
+    if (sha256(bytes) !== record.sha256)
+      throw new Error(`the file hashes to ${sha256(bytes)}, the record says ${record.sha256}`);
+    if (sourceStampOf() !== record.sourceStamp)
+      throw new Error(
+        "the checker's source is not the source the file was built from: run npm run digest:wasm",
+      );
+    const { imports, ask } = await loadWasm(bytes);
+    if (imports.length > 0) throw new Error(`the file imports ${imports.join(", ")}`);
+    if (ask("version") !== record.sourceStamp)
+      throw new Error("the file's own version is not the recorded source stamp");
+    // A recorded proposal: its signature payload and the digest the account's signers approve.
+    const digest = ask(
+      "digest CANE2KKRBAG3B7GDOXKTZ7NQLQWFQWXRTKS7FRXGZ63Z6GNXI2XKEP63 0 f710d1b8de705fe5942903125dcb93a9068861f5ef7c2dba17bf1e8c93d6ed8b",
+    );
+    if (digest !== "55cb7cf71898a3f997c36dcaf8558c4c15ab82f2245de21ec3fee4657c174a30")
+      throw new Error(`the digest of the recorded proposal is ${digest}`);
+    if (!ask("nonsense").startsWith("error: "))
+      throw new Error("a request it cannot read was not refused");
+    return `${bytes.length} bytes, sha256 ${record.sha256}, no imports, stamp ${record.sourceStamp.slice(0, 16)}..., the recorded digest 55cb7cf7...`;
+  },
+);
+
+await step(
+  "a fresh build of the independent checker reproduces the shipped WebAssembly file byte for byte, on the compiler that built it",
+  async () => {
+    const record = readRecord();
+    if (!existsSync(repoPath("contracts", "Cargo.toml")))
+      throw new Skip("the contracts' source is not here, so the build was not reproduced");
+    const why = rebuildSkip(record, probe());
+    if (why) skipForTooling(why);
+    const scratch = mkdtempSync(join(tmpdir(), "carried-digest-wasm-"));
+    try {
+      const fresh = sha256(buildWasm(scratch));
+      const shipped = sha256(readFileSync(wasmFile));
+      if (fresh !== shipped || fresh !== record.sha256)
+        throw new Error(
+          `a fresh build gives ${fresh}, the shipped file is ${shipped}, the record says ${record.sha256}`,
+        );
+      return `with rustc ${record.builtWith.rustc}, a fresh build gives ${fresh}, the shipped file and the recorded hash`;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
 
 finish("Contract artifacts");

@@ -5,11 +5,13 @@ import {
   type NetworkConfig,
   type PasskeyOrigins,
   PoolClient,
+  type Proposal,
   passkeyOriginsWith,
   poolKey,
   type SentNotes,
   type WebSettings,
 } from "@motion-carried/core";
+import { type BrowserChecker, type IndependentResult, runIndependent } from "./independent.js";
 import type { TokenStore } from "./tokens.js";
 
 /** What every loader works with: the configured network and pool, the chain readers and the tokens held. */
@@ -26,6 +28,8 @@ export interface AppEnv {
   readonly notes: SentNotes;
   /** Unix seconds. */
   readonly now: () => number;
+  /** The independent check of a proposal, run in this browser by the second implementation; never throws. */
+  readonly independent: (p: Proposal) => Promise<IndependentResult>;
   /**
    * A client for the configured pool. With `check` (the default) every answer is verified and every
    * executed chunk is checked against the chain, as the command line does; the read tokens saved for
@@ -40,6 +44,8 @@ export interface AppEnvOptions {
   readonly origin?: string;
   readonly now?: () => number;
   readonly fetch?: typeof fetch;
+  /** The independent check; without one every check reports that it did not run. */
+  readonly independent?: BrowserChecker;
 }
 
 export function makeAppEnv(
@@ -72,6 +78,7 @@ export function makeAppEnv(
     tokens,
     notes: options.notes,
     now,
+    independent: (p) => runIndependent(options.independent, p),
     client(check = true, only) {
       if (poolUrl === undefined) {
         throw new Error(

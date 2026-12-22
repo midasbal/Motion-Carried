@@ -477,29 +477,44 @@ await step(
     if (report.ok || blocked?.severity !== "fail")
       throw new Error("the check before drafting did not block the payout");
     assertSays(blocked.message);
-    // And the drafting itself, for approvals that lapse within the hour: no proposal comes out.
+    // And the drafting itself, with the default expiry: the payout would fit before the approvals
+    // expire, and the library still refuses it, naming the numbers and the ledger.
+    const draftParams = {
+      account,
+      creator: sourceAccount,
+      sourceAccount,
+      token: C.nativeAsset,
+      lines,
+      payoutRuleId: payoutId,
+      batch: { contract: batch, ruleId: batchId },
+      now: Math.floor(Date.now() / 1000),
+      directory: TESTNET_POLICIES,
+      units: { [C.nativeAsset]: XLM_UNIT },
+    };
     let refused = "";
     try {
-      await createSmartPayout(server, network, {
-        account,
-        creator: sourceAccount,
-        sourceAccount,
-        token: C.nativeAsset,
-        lines,
-        payoutRuleId: payoutId,
-        batch: { contract: batch, ruleId: batchId },
-        now: Math.floor(Date.now() / 1000),
-        expiryAheadLedgers: 720,
-        directory: TESTNET_POLICIES,
-        units: { [C.nativeAsset]: XLM_UNIT },
-      });
+      await createSmartPayout(server, network, draftParams);
     } catch (e) {
       if (!(e instanceof PayoutRefused)) throw e;
       refused = e.message;
     }
-    if (!refused) throw new Error("the payout was drafted");
+    if (!refused) throw new Error("the payout was drafted without allowFitsLater");
     assertSays(refused);
-    return `${chunks.length} chunks, not drafted: ${blocked.message}`;
+    if (
+      !/before the approvals expire at ledger \d+/.test(refused) ||
+      !refused.includes("allowFitsLater")
+    )
+      throw new Error(`the refusal does not say it fits before the approvals expire: ${refused}`);
+    // The explicit option drafts the same payout, which then waits for the room.
+    const later = await createSmartPayout(server, network, {
+      ...draftParams,
+      allowFitsLater: true,
+    });
+    if (later.chunks.length !== chunks.length)
+      throw new Error(
+        `allowFitsLater drafted ${later.chunks.length} chunks, expected ${chunks.length}`,
+      );
+    return `${chunks.length} chunks, refused by default (${blocked.message}); drafted with allowFitsLater`;
   },
 );
 await step(

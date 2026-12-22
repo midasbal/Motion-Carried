@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ChainRecording, replayHorizon, replayRpc } from "@motion-carried/core";
 import { loadFixture } from "@motion-carried/core/fixtures";
+import { nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { MemoryBooks } from "./memory.js";
 import { type BooksEnv, bookStatement, syncBook } from "./sync.js";
 import type { BookRegistration } from "./types.js";
@@ -118,6 +119,113 @@ test("a second RPC that returns the same movements is recorded as agreeing, and 
   const c2 = differ.crossChecks.find((c) => c.id === "second-rpc");
   assert.equal(c2?.ok, false);
   assert.match(c2?.text ?? "", /differs/);
+});
+
+/** An RPC that replays the events and answers every balance read with one number at one ledger. */
+function rpcWithBalance(
+  events: Parameters<typeof replayRpc>[0],
+  balance: bigint,
+  ledger = 6320065,
+): ReturnType<typeof replayRpc> {
+  const base = replayRpc(events, { latestLedger: 6320065, oldestLedger: 6319000 });
+  const answer = { results: [{ xdr: nativeToScVal(balance, { type: "i128" }).toXDR("base64") }] };
+  return {
+    url: base.url,
+    call: <T>(method: string, params?: unknown): Promise<T> =>
+      method === "simulateTransaction"
+        ? Promise.resolve({ ...answer, latestLedger: ledger } as T)
+        : base.call<T>(method, params),
+  };
+}
+
+/** The same events with the amount of the first plain transfer changed by one base unit. */
+function withChangedAmount(events: Parameters<typeof replayRpc>[0]): typeof events {
+  let done = false;
+  return events.map((e) => {
+    const value = scValToNative(xdr.ScVal.fromXDR(e.value, "base64"));
+    if (done || typeof value !== "bigint") return e;
+    done = true;
+    return { ...e, value: nativeToScVal(value + 1n, { type: "i128" }).toXDR("base64") };
+  });
+}
+
+async function secondRpcVerdict(rpc2: ReturnType<typeof replayRpc>, balance = 500n) {
+  const store = new MemoryBooks();
+  const id = idOf("A");
+  const acct = rec.accounts[id];
+  assert.ok(acct);
+  const { state } = await store.registerBook(reg(id, "smart", 6319900, true));
+  const synced = await syncBook(
+    envOf({ rpc: rpcWithBalance(acct.events, balance), rpc2 }),
+    store,
+    state,
+  );
+  const check = synced.crossChecks.find((c) => c.id === "second-rpc");
+  assert.ok(check, "the second RPC was compared");
+  return { check, events: acct.events };
+}
+
+test("a second RPC with the same movements, amounts and closing balance agrees, and the sentence says what was compared", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const { check } = await secondRpcVerdict(rpcWithBalance(acct.events, 500n));
+  assert.equal(check.ok, true, check.text);
+  assert.match(check.text, /exactly the same \d+ movements?, with the same amounts, for ledgers/);
+  assert.match(check.text, /the same closing balance of \d+ assets? at ledger 6320065/);
+});
+
+test("a second RPC that returns the same movement ids with one amount different fails, naming the movement and both amounts", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const changed = withChangedAmount(acct.events);
+  assert.deepEqual(
+    changed.map((e) => e.id),
+    acct.events.map((e) => e.id),
+    "the ids are the same",
+  );
+  const { check } = await secondRpcVerdict(rpcWithBalance(changed, 500n));
+  assert.equal(check.ok, false);
+  assert.match(
+    check.text,
+    /movement \S+ has a different amount: -?\d+ base units here, -?\d+ there/,
+  );
+  assert.doesNotMatch(check.text, /only here/);
+});
+
+test("a second RPC that differs only in the closing balance fails, naming the asset, the ledger and both balances", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const { check } = await secondRpcVerdict(rpcWithBalance(acct.events, 501n));
+  assert.equal(check.ok, false);
+  assert.match(
+    check.text,
+    /the closing balance of native at ledger 6320065: 500 base units here, 501 there/,
+  );
+  assert.doesNotMatch(check.text, /different amount|only here/);
+});
+
+test("two RPCs that answer one ledger apart are compared when nothing moved between them, and a difference still fails", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const last = Math.max(...acct.events.map((e) => e.ledger));
+  assert.ok(last < 6320064, "the recorded events end before the two ledgers");
+  const agreed = await secondRpcVerdict(rpcWithBalance(acct.events, 500n, 6320064));
+  assert.equal(agreed.check.ok, true, agreed.check.text);
+  assert.match(
+    agreed.check.text,
+    /same closing balance of \d+ assets? at ledgers 6320065 here and 6320064 there, with nothing moving between them/,
+  );
+  const differed = await secondRpcVerdict(rpcWithBalance(acct.events, 501n, 6320064));
+  assert.equal(differed.check.ok, false);
+  assert.match(differed.check.text, /500 base units here, 501 there/);
+});
+
+test("closing balances read at different ledgers are not compared, and the sentence says so", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const { check } = await secondRpcVerdict(rpcWithBalance(acct.events, 999n, 6320070));
+  assert.equal(check.ok, true, check.text);
+  assert.match(check.text, /no closing balance was compared this time/);
 });
 
 test("a classic treasury's effects are compared with the RPC's contract events", async () => {

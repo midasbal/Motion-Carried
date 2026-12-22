@@ -21,6 +21,7 @@ import {
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, keyLines, missingKeyLines } from "./decode-compare.js";
 import { startPool, stopPools } from "./localpool.js";
+import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
 import {
   confirmationAnswers,
@@ -394,6 +395,37 @@ async function confirmTyped(
   return names;
 }
 
+/** What the build records about the independent checker file: the page must say it ran this one. */
+const recordedChecker = JSON.parse(
+  readFileSync(repoPath("contracts", "artifacts", "digest_check.toolchain.json"), "utf8"),
+) as { sha256: string };
+
+const BROWSER_CHECK = new RegExp(
+  `Independent check in this browser \\(a second implementation written in Rust, compiled to WebAssembly, loaded from this site, sha256 ${recordedChecker.sha256.slice(0, 12)}\\): (\\d+) of \\1 comparisons agree\\.`,
+);
+
+/** The facts of the approve section say the browser's independent check ran, with the recorded file, and every comparison agreed. */
+async function browserCheckAgreed(t: Tab): Promise<string> {
+  const facts = await linesOf(t, tid("confirm-facts"));
+  const found = BROWSER_CHECK.exec(facts);
+  if (!found || Number(found[1]) < 2)
+    throw new Error(
+      `the approve section does not say the browser's independent check agreed: ${facts.slice(0, 900)}`,
+    );
+  if (!/does not guard against this site serving a changed page/.test(facts))
+    throw new Error(
+      "the approve section does not say what the browser check does not guard against",
+    );
+  if (
+    await t.evaluate<boolean>(
+      `document.querySelector(${json(tid("independent-blocked"))}) !== null`,
+    )
+  )
+    throw new Error("the page blocks approval although the check agreed");
+  if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+  return `${found[1]} of ${found[1]} comparisons agree`;
+}
+
 const approvalsInPool = async (proposal: string): Promise<number> =>
   (await client().fetch(proposal)).proposal.approvals.length;
 
@@ -436,6 +468,7 @@ try {
       const t = await proposalPage(proposal);
       await awaitState(t, APPROVE, ["idle"]);
       const compared = await compareFacts(t, proposal, payees.smart.publicKey());
+      const browserCheck = await browserCheckAgreed(t);
       const button = `${APPROVE} ${tid("approve-passkey")}`;
       const locked = await t.evaluate<boolean>(
         `document.querySelector(${json(button)})?.disabled === true`,
@@ -465,7 +498,12 @@ try {
       );
       if (!status.includes("ready") || approvers !== 2)
         throw new Error(`the page shows "${status}" with ${approvers} approvals, not ready with 2`);
-      return `facts: ${compared}; typed ${typed.join(", ") || "nothing"}; page said "${said.slice(0, 80)}"; after the command line's approval the page shows ready with 2 approvals`;
+      const readPage = await wordsOf(after, tid("independent"));
+      if (!BROWSER_CHECK.test(readPage))
+        throw new Error(
+          `the proposal page does not show the agreeing check: ${readPage.slice(0, 300)}`,
+        );
+      return `facts: ${compared}; the browser's independent check: ${browserCheck}; typed ${typed.join(", ") || "nothing"}; page said "${said.slice(0, 80)}"; after the command line's approval the page shows ready with 2 approvals`;
     },
   );
 
@@ -590,6 +628,7 @@ try {
       );
 
       const right = await prepare();
+      const classicCheck = await browserCheckAgreed(right.t);
       const said = await paste(
         right.t,
         signedExport(right.exported, network.passphrase, secondSigner),
@@ -599,7 +638,7 @@ try {
         throw new Error(`the right paste was not accepted: ${said.slice(0, 200)}`);
       const after = await approvalsInPool(proposal);
       if (after <= before) throw new Error("the pool holds no new approval");
-      return `another network refused: "${sentence1}"; another transaction refused: "${sentence2}"; both left the pool at ${before} approvals; the right paste was accepted: "${said.slice(0, 100)}" (${after})`;
+      return `another network refused: "${sentence1}"; another transaction refused: "${sentence2}"; both left the pool at ${before} approvals; the right paste was accepted: "${said.slice(0, 100)}" (${after}); the browser's independent check: ${classicCheck}`;
     },
   );
 
@@ -751,6 +790,93 @@ try {
         throw new Error("the attested file is not the uploaded pack");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       return `attested on the page and saved; the command line: ${vouched[0].text.slice(0, 90)}...`;
+    },
+  );
+
+  await step(
+    "a checker file that is not the recorded one is not trusted: the same build is served with one byte of the WebAssembly file changed, the approve section says the file is not the recorded one, every approve button stays disabled after the confirmation is typed, and nothing is posted to the pool",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const bob = as("bob");
+      const proposed = await run(
+        [
+          "propose",
+          "smart",
+          ...where,
+          "--treasury",
+          treasury,
+          "--rule",
+          String(need(payoutRule, "the payout rule")),
+          "--payee",
+          `${payees.smart.publicKey()}:1`,
+          "--label",
+          "altered checker",
+          ...bob.args,
+          "--yes",
+        ],
+        bob.stdin,
+      );
+      const proposal = proposed.id as string;
+      const before = await approvalsInPool(proposal);
+      if (before !== 0) throw new Error(`the new proposal holds ${before} approvals, not 0`);
+
+      // The same build and policy, on the same address, with one byte of the checker file changed.
+      const dist = scratch.path("app");
+      const wasmName = readdirSync(join(dist, "assets")).find((f) => f.endsWith(".wasm"));
+      if (!wasmName) throw new Error("the build holds no WebAssembly file");
+      await need(app, "the app server").close();
+      app = await serveApp(
+        dist,
+        contentSecurityPolicy(
+          webOrigins({
+            ...process.env,
+            VITE_POOL_URL: pool.url,
+            VITE_NETWORK: "testnet",
+            VITE_LAB: "off",
+          }),
+        ),
+        appPort,
+        (path, body) => {
+          if (!path.endsWith(wasmName)) return body;
+          const changed = Buffer.from(body);
+          const at = Math.floor(changed.length / 2);
+          changed[at] = (changed[at] ?? 0) ^ 1;
+          return changed;
+        },
+      );
+      const t = await proposalPage(proposal);
+      await awaitState(t, APPROVE, ["idle"]);
+      const facts = await linesOf(t, tid("confirm-facts"));
+      if (
+        !/Independent check in this browser: FAILED\. The checker file is not the recorded one/.test(
+          facts,
+        )
+      )
+        throw new Error(
+          `the approve section does not say the file is not the recorded one: ${facts.slice(0, 900)}`,
+        );
+      const blocked = await wordsOf(t, tid("independent-blocked"));
+      if (
+        !/Approving is blocked here\. The independent check disagrees.*Nothing was signed/.test(
+          blocked,
+        )
+      )
+        throw new Error(`the page does not say why approving is blocked: ${blocked.slice(0, 300)}`);
+      await confirmTyped(t, APPROVE, proposal.slice(0, 12), [payees.smart.publicKey()]);
+      const enabled = await t.evaluate<string[]>(
+        `[...document.querySelectorAll(${json(`${APPROVE} button`)})].filter((b) => !b.disabled).map((b) => b.textContent)`,
+      );
+      if (enabled.length > 0)
+        throw new Error(`these buttons are enabled with a changed checker: ${enabled.join(", ")}`);
+      const buttons = await t.evaluate<number>(
+        `document.querySelectorAll(${json(`${APPROVE} button`)}).length`,
+      );
+      if (buttons < 2)
+        throw new Error(`the approve section shows ${buttons} buttons, not the approve ones`);
+      const after = await approvalsInPool(proposal);
+      if (after !== before) throw new Error(`the pool holds ${after} approvals, not ${before}`);
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+      return `the page says "${blocked.slice(0, 120)}"; ${buttons} approve buttons stay disabled after the confirmation; the pool still holds ${after} approvals`;
     },
   );
 } finally {

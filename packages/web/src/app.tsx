@@ -1,6 +1,7 @@
 import { type ComponentType, lazy, Suspense } from "react";
 import { app } from "./data/app.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
+import { InspectPage } from "./pages/inspect.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import type { PageProps } from "./pages/props.js";
@@ -15,6 +16,8 @@ interface Route {
   readonly Page: ComponentType<PageProps>;
   /** The lab pages sign and fund on the test network and do not use the app's configuration. */
   readonly lab?: true;
+  /** The page reads the main network by itself and needs nothing from the app's configuration. */
+  readonly standalone?: true;
 }
 
 const routes: Route[] = [
@@ -23,6 +26,7 @@ const routes: Route[] = [
   { path: "/proposal/:id", Page: ProposalPageView },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
+  { path: "/inspect", Page: InspectPage, standalone: true },
 ];
 if (LAB_ENABLED) {
   routes.push(
@@ -47,7 +51,8 @@ function Header() {
     <header>
       <nav>
         <strong>Motion Carried</strong> <Link href="/">Verify</Link>{" "}
-        <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>
+        <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
+        <Link href="/inspect">Inspect a mainnet account</Link>
         {LAB_ENABLED && (
           <>
             {" "}
@@ -76,7 +81,7 @@ export function App() {
   const path = usePath();
   const found = findRoute(routes, path);
   let page = <NotFound />;
-  if (found?.route.lab) {
+  if (found?.route.lab || found?.route.standalone) {
     page = <found.route.Page app={undefined as never} params={found.params} />;
   } else if (found && "problem" in app) {
     page = (

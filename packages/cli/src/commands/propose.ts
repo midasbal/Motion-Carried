@@ -74,7 +74,7 @@ export const propose: Command = {
   summary: "Draft a payout for a treasury, show it, and post it to the pool",
   usage: "carried propose <smart|classic> --treasury ADDRESS --payee ADDRESS:AMOUNT ... --key NAME",
   description:
-    "Builds the payout locally (a smart treasury's call tree is recorded against the chain; a classic one is a transaction on the next sequence numbers), decodes it, asks you to confirm, then signs a creator proof with your key and posts it. Amounts are in whole units (12.5 means twelve and a half). A smart treasury needs --rule, the id of the context rule that approves payouts.",
+    "Builds the payout locally (a smart treasury's call tree is recorded against the chain; a classic one is a transaction on the next sequence numbers), decodes it, asks you to confirm, then signs a creator proof with your key and posts it. Amounts are in whole units (12.5 means twelve and a half). A smart treasury needs --rule, the id of the context rule that approves payouts. A payout that does not fit the spending room now is refused, even when it would fit before the approvals expire: run it again once the room is back.",
   positionals: [
     { name: "kind", help: "smart (a C address treasury) or classic (a G address multisig)" },
   ],
@@ -241,6 +241,8 @@ export const propose: Command = {
         now,
         directory: TESTNET_POLICIES,
         units: NATIVE_UNITS,
+        // The command refuses a payout that fits only later, as its check above does.
+        allowFitsLater: false,
         ...(o.label ? { label: o.label as string } : {}),
       });
       p = drafted.proposal;

@@ -10,6 +10,7 @@ publish = false
 [lib]
 name = "digest_check"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "digest-check"

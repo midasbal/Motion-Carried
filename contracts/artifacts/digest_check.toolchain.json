@@ -1,0 +1,11 @@
+{
+  "file": "digest_check.wasm",
+  "sha256": "c9c17340ab700fbcf1470106567f9de1c1c0a11e5d1c88baa2c5f6d47db31c51",
+  "sourceStamp": "dbe1e096e2621eacc26bbfe5dd62fd1bb15c9e5be4c91eef87139f397e5e47a7",
+  "builtWith": {
+    "rustc": "1.100.1",
+    "target": "wasm32-unknown-unknown",
+    "command": "cargo build --release --locked --target wasm32-unknown-unknown -p motion-carried-digest-check --lib",
+    "paths": "the cargo home, the rust sysroot and the contracts folder are written as /cargo, /rustc-home and /src, so the file does not depend on where they are"
+  }
+}

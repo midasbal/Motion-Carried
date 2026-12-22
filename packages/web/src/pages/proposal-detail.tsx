@@ -42,8 +42,16 @@ export function ProposalDetail({
       </p>
       <p data-testid="status">Status: {page.status}</p>
       <Screen testid="decode" text={page.decode} />
+      {page.held.length > 0 && (
+        <ul data-testid="held" data-state="held">
+          {page.held.map((h) => (
+            <li key={h}>{h}</li>
+          ))}
+        </ul>
+      )}
       <p data-testid="recomputed">{page.recomputed}</p>
       <p data-testid="independent">{page.independent}</p>
+      <p data-testid="independent-scope">{page.independentScope}</p>
       {page.notes.length > 0 && (
         <ul data-testid="notes">
           {page.notes.map((n) => (

@@ -381,6 +381,7 @@ const MIME: Record<string, string> = {
   ".css": "text/css",
   ".svg": "image/svg+xml",
   ".json": "application/json",
+  ".wasm": "application/wasm",
   ".txt": "text/plain",
   ".ico": "image/x-icon",
   ".png": "image/png",
@@ -413,6 +414,8 @@ export function serveApp(
   dir: string,
   contentSecurityPolicy?: string,
   port = 0,
+  /** Change what a file's answer holds, by the path asked for: a claim that serves a file altered on purpose. */
+  alter?: (path: string, body: Buffer) => Buffer,
 ): Promise<AppServer> {
   const root = normalize(dir);
   const server: Server = createServer((req, res) => {
@@ -431,7 +434,8 @@ export function serveApp(
       "content-type": MIME[extname(file)] ?? "application/octet-stream",
       ...(contentSecurityPolicy ? { "content-security-policy": contentSecurityPolicy } : {}),
     });
-    res.end(readFileSync(file));
+    const body = readFileSync(file);
+    res.end(alter ? alter(path, body) : body);
   });
   return new Promise((resolve) => {
     server.listen(port, "127.0.0.1", () => {

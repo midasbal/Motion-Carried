@@ -207,7 +207,8 @@ function ApproveBody(props: {
   onSubmit: (view: ApproveView) => void;
 }) {
   const { view, typed, phase } = props;
-  const ok = confirmed(view.plan, typed) && phase !== "working";
+  const blocked = view.independent.blocked;
+  const ok = confirmed(view.plan, typed) && phase !== "working" && blocked === undefined;
   const smart = view.proposal.kind === "smart";
   return (
     <div>
@@ -217,6 +218,11 @@ function ApproveBody(props: {
           <li key={f.key}>{f.line}</li>
         ))}
       </ul>
+      {blocked !== undefined && (
+        <p role="alert" data-testid="independent-blocked">
+          Approving is blocked here. {blocked}
+        </p>
+      )}
       <Confirmation view={view} typed={typed} setTyped={props.setTyped} />
       <p>
         {view.passkeys.length > 0 && (

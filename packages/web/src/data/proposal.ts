@@ -1,5 +1,6 @@
 import {
   approverName,
+  heldReasons,
   PoolError,
   type PoolProposal,
   plain,
@@ -46,12 +47,14 @@ export interface ProposalPage {
   readonly approvals: readonly ApprovalRow[];
   /** What could not be read or checked. */
   readonly notes: readonly string[];
+  /** Why the proposal is held, when it is, in the words `carried execute` uses; empty otherwise. */
+  readonly held: readonly string[];
+  /** What the independent check run in this browser found, in the command line's words. */
   readonly independent: string;
+  /** What that check guards against and what it does not. */
+  readonly independentScope: string;
   readonly recomputed: string;
 }
-
-export const INDEPENDENT_NOT_RUN = (id: string): string =>
-  `Independent check (second implementation in Rust): not run in the browser; run carried verify ${id} to run it.`;
 
 export const STATE_TEXT = {
   pending: "not sent",
@@ -83,6 +86,7 @@ export async function pageOfProposal(
           notRead: `this app is built for the ${app.network.name} and the proposal is for the ${p.network}`,
         },
   );
+  const independent = await app.independent(p);
   const number =
     verified.number === undefined
       ? ""
@@ -113,11 +117,13 @@ export async function pageOfProposal(
       ...(s.ran ? { ran: plain(s.ran) } : {}),
       revived: s.revived,
     })),
+    held: heldReasons(screen.view),
     notes: [
       ...screen.notes.map((n) => plain(n)),
       ...(verified.unverified ?? []).map((u) => plain(`Chunk ${u.chunk + 1}: ${u.reason}`)),
     ],
-    independent: INDEPENDENT_NOT_RUN(p.id),
+    independent: independent.text,
+    independentScope: independent.scope,
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
   };
 }

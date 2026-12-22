@@ -4,14 +4,13 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  decodedPayments,
-  type IndependentCheck,
+  compareIndependent,
   type IndependentReport,
-  isClassicChunk,
-  isSmartChunk,
-  networkByName,
+  independentDisagreement,
+  independentNotRun,
+  independentRequests,
   type Proposal,
-  paymentsText,
+  VERSION_REQUEST,
 } from "@motion-carried/core";
 import { UsageError } from "./args.js";
 
@@ -38,6 +37,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** packages/cli/dist or src to the repository root. */
 export const repositoryRoot = join(here, "..", "..", "..");
 
+// The request lines are built in core, where the browser builds the same ones.
+export {
+  classicRequest,
+  digestRequest,
+  entryRequest,
+  paidClassicRequest,
+  paidEntryRequest,
+} from "@motion-carried/core";
+
 export function digestBinaryPath(explicit?: string): string | undefined {
   // A path given on purpose is the only one tried: it must not quietly fall back to another binary.
   const candidates = explicit
@@ -54,13 +62,14 @@ export function digestBinaryPath(explicit?: string): string | undefined {
   return undefined;
 }
 
-/** The stamp a checker built from the source files that are here would report. */
+/** The stamp a checker built from the source files that are here would report: the hash of lib.rs, main.rs and wasm.rs, in that order. */
 export function currentSourceStamp(root: string = repositoryRoot): string | undefined {
   try {
     const dir = join(root, "contracts", "digest-check", "src");
     return createHash("sha256")
       .update(readFileSync(join(dir, "lib.rs")))
       .update(readFileSync(join(dir, "main.rs")))
+      .update(readFileSync(join(dir, "wasm.rs")))
       .digest("hex");
   } catch {
     return undefined;
@@ -109,61 +118,6 @@ export function askChecker(
   });
 }
 
-const hexOf = (text: string): string => Buffer.from(text, "utf8").toString("hex");
-
-export const entryRequest = (p: {
-  passphrase: string;
-  ruleIds: readonly number[];
-  accountEntry: string;
-}): string =>
-  `entry ${hexOf(p.passphrase)} ${p.ruleIds.length === 0 ? "-" : p.ruleIds.join(",")} ${p.accountEntry}`;
-
-export const digestRequest = (
-  account: string,
-  ruleIds: readonly number[],
-  payloadHex: string,
-): string => `digest ${account} ${ruleIds.length === 0 ? "-" : ruleIds.join(",")} ${payloadHex}`;
-
-export const classicRequest = (passphrase: string, envelope: string): string =>
-  `classic ${hexOf(passphrase)} ${envelope}`;
-
-export const paidEntryRequest = (accountEntry: string): string => `paid-entry ${accountEntry}`;
-
-export const paidClassicRequest = (envelope: string): string => `paid-classic ${envelope}`;
-
-/** One line about two lists of payments: how many agree, or the first place they differ. */
-function paidDetail(typescript: string, rust: string): string {
-  if (typescript === rust) {
-    const n = rust.split(";").length;
-    return `${n} payment${n === 1 ? "" : "s"}, the same token, payee and amount in both decodes`;
-  }
-  const a = typescript.split(";");
-  const b = rust.split(";");
-  const at = a.findIndex((x, i) => x !== b[i]);
-  const i = at === -1 ? a.length : at;
-  const said = (x: string | undefined): string =>
-    x === undefined || x === "-" ? "no payment" : x.split("|").join(" ");
-  return `payment ${i + 1}: the TypeScript decode reads ${said(a[i])}, the Rust checker reads ${said(b[i])}`;
-}
-
-/** What the TypeScript decode says a chunk pays, or why it could not say. */
-function typescriptPaid(signable: Proposal["chunks"][number]["signable"]): string {
-  try {
-    return paymentsText(decodedPayments(signable));
-  } catch (e) {
-    return `error: ${e instanceof Error ? e.message : String(e)}`;
-  }
-}
-
-const NOT_RUN = (reason: string): IndependentReport => ({
-  available: false,
-  checks: [],
-  failed: 0,
-  reason,
-});
-
-const ruleCount = (n: string | undefined, want: number): boolean => Number(n) === want;
-
 /** Recompute every chunk's payload, digest or transaction hash with the second implementation. */
 export async function independentCheck(
   p: Proposal,
@@ -171,31 +125,15 @@ export async function independentCheck(
   /** The stamp the checker must report; the repository's own source by default. */
   expectedStamp: string | undefined = currentSourceStamp(),
 ): Promise<IndependentReport> {
-  if (!bin) return NOT_RUN("it is not built");
-  const requests: string[] = ["version"];
-  for (const c of p.chunks) {
-    const s = c.signable;
-    if (isSmartChunk(s)) {
-      requests.push(
-        entryRequest({
-          passphrase: networkByName(s.network).passphrase,
-          ruleIds: s.ruleIds,
-          accountEntry: s.accountEntry,
-        }),
-        paidEntryRequest(s.accountEntry),
-      );
-    } else if (isClassicChunk(s)) {
-      requests.push(classicRequest(s.networkPassphrase, s.txXdr), paidClassicRequest(s.txXdr));
-    }
-  }
+  if (!bin) return independentNotRun("it is not built");
   let answers: string[];
   try {
-    answers = await askChecker(bin, requests);
+    answers = await askChecker(bin, [VERSION_REQUEST, ...independentRequests(p)]);
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     // It could not even be started: nothing ran. Anything else is the checker failing on this proposal.
     if (/ENOENT|EACCES|ENOEXEC|spawn/.test(reason))
-      return NOT_RUN(`it could not be started (${reason})`);
+      return independentNotRun(`it could not be started (${reason})`);
     return {
       available: true,
       checks: [{ chunk: 0, what: "recompute", ok: false, detail: `the checker failed: ${reason}` }],
@@ -204,78 +142,16 @@ export async function independentCheck(
   }
   const stamp = answers[0] ?? "";
   if (!/^[0-9a-f]{64}$/.test(stamp)) {
-    return NOT_RUN(
+    return independentNotRun(
       "it was built from older source than this repository has (run `npm run digest:build`)",
     );
   }
   if (expectedStamp !== undefined && stamp !== expectedStamp) {
-    return NOT_RUN(
+    return independentNotRun(
       "it was built from other source than this repository has (run `npm run digest:build`)",
     );
   }
-  const checks: IndependentCheck[] = [];
-  const row = (
-    chunk: number,
-    what: string,
-    recorded: string,
-    recomputed: string | undefined,
-  ): void => {
-    const ok = recomputed === recorded;
-    checks.push({
-      chunk,
-      what,
-      ok,
-      detail: ok
-        ? `${recorded.length > 20 ? `${recorded.slice(0, 16)}...` : recorded} matches`
-        : `recorded ${recorded}, recomputed ${recomputed}`,
-    });
-  };
-  p.chunks.forEach((c, i) => {
-    const s = c.signable;
-    // Two requests a chunk, after the version line: the hashes, then what it pays.
-    const answer = answers[2 * i + 1] ?? "";
-    const rust = answers[2 * i + 2] ?? "";
-    if (answer.startsWith("error")) {
-      checks.push({
-        chunk: i,
-        what: "recompute",
-        ok: false,
-        detail: `the checker refused it: ${answer}`,
-      });
-    } else if (isSmartChunk(s)) {
-      const [payload, digest, account, expiry, contexts] = answer.split(" ");
-      row(i, "signature payload", s.payload, payload);
-      row(i, "digest every signer approves", s.digest, digest);
-      row(i, "account, read from the signed entry", s.account, account);
-      row(i, "expiry ledger, read from the signed entry", String(s.expiryLedger), expiry);
-      checks.push({
-        chunk: i,
-        what: "rule ids, one per authorization context",
-        ok: ruleCount(contexts, s.ruleIds.length),
-        detail: ruleCount(contexts, s.ruleIds.length)
-          ? `${s.ruleIds.length} of ${s.ruleIds.length}`
-          : `${s.ruleIds.length} rule ids for ${contexts} contexts`,
-      });
-    } else if (isClassicChunk(s)) {
-      row(i, "transaction hash", s.txHash, answer);
-    }
-    const typescript = typescriptPaid(s);
-    // Nothing is claimed about a chunk that pays nothing by either reading.
-    if (typescript !== "-" || rust !== "-") {
-      const ok = typescript === rust && !rust.startsWith("error");
-      checks.push({
-        chunk: i,
-        what: "what is paid (token, payee, amount)",
-        ok,
-        detail: rust.startsWith("error")
-          ? `the checker could not read it: ${rust}`
-          : typescript.startsWith("error")
-            ? `the TypeScript decode failed: ${typescript.slice(7)}`
-            : paidDetail(typescript, rust),
-      });
-    }
-  });
-  return { available: true, checks, failed: checks.filter((c) => !c.ok).length };
+  return compareIndependent(p, answers.slice(1));
 }
 
 /**
@@ -284,11 +160,8 @@ export async function independentCheck(
  * the independent check to be required.
  */
 export function refuseOnIndependent(r: IndependentReport, required: boolean): void {
-  if (r.available && r.failed > 0) {
-    throw new UsageError(
-      `The independent check disagrees with this proposal (${r.failed} mismatch${r.failed === 1 ? "" : "es"}). Nothing was signed. Run carried verify on the proposal and do not sign it.`,
-    );
-  }
+  const disagrees = independentDisagreement(r);
+  if (disagrees !== undefined) throw new UsageError(disagrees);
   if (!r.available && required) {
     throw new UsageError(
       `--require-independent: the independent check did not run${r.reason ? ` (${r.reason})` : ""}. Nothing was signed. Build it with: npm run digest:build`,

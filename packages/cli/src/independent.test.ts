@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -509,4 +509,15 @@ test("a checker that never answers becomes a failed check within the time given"
   const started = Date.now();
   await assert.rejects(askChecker(hung, ["version"], 0.3), /did not answer within 0.3 seconds/);
   assert.ok(Date.now() - started < 5000);
+});
+
+test("the source stamp is the hash of lib.rs, main.rs and wasm.rs, and is the one the shipped WebAssembly file records", async () => {
+  const dir = `${repositoryRoot}/contracts/digest-check/src`;
+  const hash = createHash("sha256");
+  for (const f of ["lib.rs", "main.rs", "wasm.rs"]) hash.update(readFileSync(`${dir}/${f}`));
+  assert.equal(currentSourceStamp(), hash.digest("hex"));
+  const record = JSON.parse(
+    readFileSync(`${repositoryRoot}/contracts/artifacts/digest_check.toolchain.json`, "utf8"),
+  ) as { sourceStamp: string };
+  assert.equal(currentSourceStamp(), record.sourceStamp);
 });

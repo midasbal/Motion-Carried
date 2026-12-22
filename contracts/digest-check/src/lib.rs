@@ -23,6 +23,9 @@
 //! how an amount reads in a token's decimals, and that the account contract itself computes the same
 //! digest (a read-only simulation of `auth_digest` checks that separately).
 
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
 use sha2::{Digest, Sha256};
 use stellar_xdr::{
     Asset, Hash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
@@ -46,13 +49,14 @@ fn limits() -> Limits {
 /// The longest request line this program answers.
 const MAX_LINE: usize = 1 << 21;
 
-/// A stamp of the source this binary was built from: sha256 of `lib.rs` then `main.rs`, embedded at
+/// A stamp of the source this binary was built from: sha256 of `lib.rs`, `main.rs` then `wasm.rs`, embedded at
 /// build time. The caller computes the same hash over the files it sees and refuses a binary whose
 /// stamp differs, so a checker built before the last change is never mistaken for the current one.
 pub fn source_stamp() -> String {
     let mut h = Sha256::new();
     h.update(include_str!("lib.rs").as_bytes());
     h.update(include_str!("main.rs").as_bytes());
+    h.update(include_str!("wasm.rs").as_bytes());
     hex::encode(h.finalize())
 }
 
@@ -584,10 +588,11 @@ mod tests {
     }
 
     #[test]
-    fn the_stamp_is_the_hash_of_the_two_source_files() {
+    fn the_stamp_is_the_hash_of_the_three_source_files() {
         let mut h = Sha256::new();
         h.update(include_str!("lib.rs").as_bytes());
         h.update(include_str!("main.rs").as_bytes());
+        h.update(include_str!("wasm.rs").as_bytes());
         assert_eq!(answer("version").unwrap(), hex::encode(h.finalize()));
     }
 

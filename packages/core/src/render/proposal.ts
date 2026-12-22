@@ -54,13 +54,13 @@ export interface IndependentCheck {
   readonly detail: string;
 }
 
-/** What the independent Rust check found. It only runs where the program can start a process, never in a browser. */
+/** What the independent Rust check found: the native program on the command line, the same program compiled to WebAssembly in the browser. */
 export interface IndependentReport {
   /** The checker ran and its answers were read. False when there is none, or it is stale. */
   readonly available: boolean;
   readonly checks: readonly IndependentCheck[];
   readonly failed: number;
-  /** Why it did not run, when it did not: no binary, an out-of-date binary. */
+  /** Why it did not run, when it did not: no binary, an out-of-date binary, WebAssembly not available. */
   readonly reason?: string;
 }
 
@@ -74,6 +74,17 @@ export interface RenderOptions {
   readonly independent?: IndependentReport;
   /** Names of keys this machine knows, shown beside an approver's address. */
   readonly names?: AddressNames;
+}
+
+/**
+ * Why a proposal is held, one sentence each, as `carried execute` says it: a rule whose end has
+ * passed, a spending limit that is used up, a time not yet reached. Empty when nothing holds it.
+ */
+export function heldReasons(view: Pick<ProposalView, "holds">): string[] {
+  return (view.holds ?? []).map((h) => {
+    const text = t(h.message);
+    return text.startsWith("Held:") ? text : `Held: ${text}`;
+  });
 }
 
 export function renderView(view: ProposalView, opts: RenderOptions = {}): string {
@@ -133,6 +144,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(
       `Checked against the chain now: ${view.revalidation.ready ? "ready to execute" : "not ready"}.`,
     );
+    for (const reason of heldReasons(view)) l.push(reason);
     if (view.laterChunksNote) l.push(t(view.laterChunksNote));
   }
   if (opts.independent) l.push("", ...renderIndependent(opts.independent));

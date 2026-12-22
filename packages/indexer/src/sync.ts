@@ -8,6 +8,7 @@ import {
   horizonTip,
   type JsonGet,
   type JsonRpc,
+  type MovementJson,
   movementFromJson,
   movementToJson,
   type NetworkConfig,
@@ -315,7 +316,93 @@ async function crossCheckClassic(
   });
 }
 
-/** Ask a second RPC for the same events and compare ids with what is stored, over the last day or so. */
+/** Whether a token's balance can be proved: native, a Stellar Asset Contract, or a verified token contract. */
+const provableAsset = (env: BooksEnv, a: AssetKey): boolean =>
+  !a.startsWith("contract:") || env.verifiedTokens?.has(a.slice(9)) === true;
+
+/** The first thing that differs between two records of one movement, as a sentence; none when they agree. */
+function movementDifference(mine: MovementJson, theirs: MovementJson): string | undefined {
+  const same = (x: string | undefined, y: string | undefined): boolean => (x ?? "") === (y ?? "");
+  const where = `movement ${mine.id}`;
+  if (mine.delta !== theirs.delta)
+    return `${where} has a different amount: ${mine.delta} base units here, ${theirs.delta} there`;
+  if (mine.asset !== theirs.asset)
+    return `${where} is of a different asset: ${mine.asset} here, ${theirs.asset} there`;
+  if (mine.kind !== theirs.kind)
+    return `${where} is a different kind of movement: ${mine.kind} here, ${theirs.kind} there`;
+  if (!same(mine.counterparty, theirs.counterparty))
+    return `${where} has a different counterparty: ${mine.counterparty ?? "none"} here, ${theirs.counterparty ?? "none"} there`;
+  if (!same(mine.muxedId, theirs.muxedId))
+    return `${where} has a different muxed id: ${mine.muxedId ?? "none"} here, ${theirs.muxedId ?? "none"} there`;
+  return undefined;
+}
+
+/** What reading the same balances from both RPCs found. */
+interface BalanceComparison {
+  /** Assets whose two answers were at the same ledger and were compared. */
+  readonly compared: number;
+  /** Where the first compared pair was read: "ledger 5", or "ledgers 5 and 7, with nothing moving between them". */
+  readonly where?: string;
+  /** Assets that could not be compared: a read failed, or the two answered at different ledgers. */
+  readonly skipped: number;
+  readonly differing: readonly string[];
+}
+
+/**
+ * The closing balance of each asset from both RPCs. A pair is compared when both were read at one
+ * ledger, or when `quiet` says the asset did not move between the two ledgers (two nodes rarely
+ * answer at exactly the same ledger); any other pair is left out and counted as skipped.
+ */
+async function compareBalances(
+  env: BooksEnv,
+  rpc: NonNullable<BooksEnv["rpc"]>,
+  rpc2: NonNullable<BooksEnv["rpc2"]>,
+  treasury: string,
+  assets: readonly AssetKey[],
+  quiet: (asset: AssetKey, after: number, through: number) => boolean,
+): Promise<BalanceComparison> {
+  const one = (await readSmartBalances(rpc, env.network.passphrase, treasury, assets)).balances;
+  const two = (await readSmartBalances(rpc2, env.network.passphrase, treasury, assets)).balances;
+  const differing: string[] = [];
+  let compared = 0;
+  let where: string | undefined;
+  for (const b of two) {
+    const a = one.find((x) => x.asset === b.asset);
+    if (!a || a.error || b.error) continue;
+    const low = Math.min(a.ledger, b.ledger);
+    const high = Math.max(a.ledger, b.ledger);
+    if (a.ledger !== b.ledger && !quiet(a.asset, low, high)) continue;
+    const at =
+      a.ledger === b.ledger
+        ? `ledger ${a.ledger}`
+        : `ledgers ${a.ledger} here and ${b.ledger} there, with nothing moving between them`;
+    compared += 1;
+    where ??= at;
+    if (a.balance !== b.balance) {
+      differing.push(
+        `the closing balance of ${a.asset} at ${at}: ${a.balance} base units here, ${b.balance} there`,
+      );
+    }
+  }
+  return {
+    compared,
+    ...(where === undefined ? {} : { where }),
+    skipped: assets.length - compared,
+    differing,
+  };
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** The most differences a verdict spells out; the rest are counted. */
+const MOST_DIFFERENCES_SAID = 3;
+
+/**
+ * Ask a second RPC for the same events and compare them with what is stored, over the last day or
+ * so: the same movements by id, and for each of them the amount, asset, kind and counterparty; and
+ * the closing balance of every asset the two RPCs answered at one ledger. A difference in any of
+ * these fails the check, and its sentence says which movement or balance and what each RPC said.
+ */
 async function crossCheckSecondRpc(
   env: BooksEnv,
   store: BooksStore,
@@ -333,23 +420,73 @@ async function crossCheckSecondRpc(
     const lo = scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : start;
     const hi = Math.min(scan.throughLedger, state.throughLedger);
     if (lo > hi) return state; // the second RPC holds nothing inside the range the books cover
-    const mine = (
-      await store.movementsOf(reg.network, reg.treasury, { limit: MAX_MOVEMENTS_PER_BOOK })
-    )
-      .filter((m) => m.source === "events" && m.ledger >= lo && m.ledger <= hi)
-      .map((m) => m.id);
-    const theirs = scan.movements.filter((m) => m.ledger >= lo && m.ledger <= hi).map((m) => m.id);
-    const a = new Set(mine);
-    const b = new Set(theirs);
-    const onlyMine = mine.filter((x) => !b.has(x));
-    const onlyTheirs = theirs.filter((x) => !a.has(x));
+    const stored = await store.movementsOf(reg.network, reg.treasury, {
+      limit: MAX_MOVEMENTS_PER_BOOK,
+    });
+    const mine = new Map(
+      stored
+        .filter((m) => m.source === "events" && m.ledger >= lo && m.ledger <= hi)
+        .map((m) => [m.id, m] as const),
+    );
+    const theirs = new Map(
+      scan.movements
+        .filter((m) => m.ledger >= lo && m.ledger <= hi)
+        .map((m) => [m.id, movementToJson(m)] as const),
+    );
+    const onlyMine = [...mine.keys()].filter((x) => !theirs.has(x));
+    const onlyTheirs = [...theirs.keys()].filter((x) => !mine.has(x));
+    const differences: string[] = [];
+    for (const [id, m] of mine) {
+      const t = theirs.get(id);
+      const d = t ? movementDifference(m, t) : undefined;
+      if (d) differences.push(d);
+    }
+    let balances: BalanceComparison = { compared: 0, skipped: 0, differing: [] };
+    let balanceFailure: string | undefined;
+    if (env.rpc) {
+      const assets = [
+        "native",
+        ...new Set(stored.map((m) => m.asset).filter((a) => a !== "native")),
+      ].filter((a) => provableAsset(env, a));
+      try {
+        // Nothing moved between two ledgers when both RPCs' records cover them and show no movement of the asset.
+        const covered = Math.max(state.throughLedger, scan.throughLedger);
+        const known = [...stored, ...scan.movements.map(movementToJson)];
+        const quiet = (asset: AssetKey, after: number, through: number): boolean =>
+          through <= covered &&
+          !known.some((m) => m.asset === asset && m.ledger > after && m.ledger <= through);
+        balances = await compareBalances(env, env.rpc, env.rpc2, reg.treasury, assets, quiet);
+      } catch (e) {
+        balanceFailure = e instanceof Error ? e.message : String(e);
+      }
+    }
+    const problems = [
+      ...(onlyMine.length > 0 || onlyTheirs.length > 0
+        ? [
+            `${plural(onlyMine.length, "movement", "movements")} only here, ${plural(onlyTheirs.length, "movement", "movements")} only there`,
+          ]
+        : []),
+      ...differences.slice(0, MOST_DIFFERENCES_SAID),
+      ...(differences.length > MOST_DIFFERENCES_SAID
+        ? [`${differences.length - MOST_DIFFERENCES_SAID} more movements differ in their details`]
+        : []),
+      ...balances.differing,
+    ];
+    const ok = problems.length === 0;
+    const balanceSaid =
+      balances.compared > 0
+        ? `the same closing balance of ${plural(balances.compared, "asset", "assets")} at ${balances.where}`
+        : `no closing balance was compared this time (${balanceFailure ? `the read failed: ${balanceFailure}` : "the two RPCs answered at different ledgers or one could not be read"})`;
+    const skipped =
+      ok && balances.compared > 0 && balances.skipped > 0
+        ? ` ${plural(balances.skipped, "asset was", "assets were")} not compared because the two RPCs answered at different ledgers or one could not be read.`
+        : "";
     check = {
       id: "second-rpc",
-      ok: onlyMine.length === 0 && onlyTheirs.length === 0,
-      text:
-        onlyMine.length === 0 && onlyTheirs.length === 0
-          ? `A second RPC (${env.rpc2.url}) returned exactly the same ${b.size} movement${b.size === 1 ? "" : "s"} for ledgers ${lo} to ${hi}.`
-          : `A second RPC (${env.rpc2.url}) differs for ledgers ${lo} to ${hi}: ${onlyMine.length} movement${onlyMine.length === 1 ? "" : "s"} only here, ${onlyTheirs.length} only there.`,
+      ok,
+      text: ok
+        ? `A second RPC (${env.rpc2.url}) returned exactly the same ${plural(theirs.size, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}`
+        : `A second RPC (${env.rpc2.url}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.`,
       checkedAt: env.now(),
       fromLedger: lo,
       toLedger: hi,
@@ -383,8 +520,8 @@ export interface StatementOptions {
 /**
  * The statement of one registered treasury, proved against the chain as it is now. The balance is
  * read first, at the ledger the chain answers for; the books are brought up to at least that ledger;
- * only then are movements summed, up to that same ledger. The balance is also read from the second
- * RPC when there is one, and the two answers are compared in the notes.
+ * only then are movements summed, up to that same ledger. The second RPC, when there is one, is
+ * compared by `crossCheckSecondRpc` (movements, amounts and closing balances), and its verdict is in the notes.
  */
 export async function bookStatement(
   env: BooksEnv,
@@ -413,8 +550,6 @@ export async function bookStatement(
       // Every smart treasury holds XLM; other tokens are the ones that moved or that a checkpoint names.
       // A token contract that is not an asset's own contract is not read: it cannot be proved, and
       // each read is a simulation that a stranger's fake token would make the pool pay for.
-      const provable = (a: AssetKey): boolean =>
-        !a.startsWith("contract:") || env.verifiedTokens?.has(a.slice(9)) === true;
       loaded ??= await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK });
       const assets = [
         ...new Set([
@@ -422,7 +557,7 @@ export async function bookStatement(
           ...Object.keys(opts.checkpoint?.balances ?? {}),
           ...loaded.map((m) => m.asset),
         ]),
-      ].filter(provable);
+      ].filter((a) => provableAsset(env, a));
       const read = await readSmartBalances(env.rpc, env.network.passphrase, treasury, assets);
       balances = read.balances;
       decimals = read.decimals;
@@ -430,29 +565,6 @@ export async function bookStatement(
       if (state.throughLedger < readAt && opts.sync !== false) {
         state = await syncBook(env, store, state);
         loaded = undefined; // the catch-up may have stored more
-      }
-      if (env.rpc2) {
-        try {
-          const two = await readSmartBalances(env.rpc2, env.network.passphrase, treasury, assets);
-          const pairs = two.balances.flatMap((b) => {
-            const mine = balances.find((x) => x.asset === b.asset);
-            return mine && !mine.error && !b.error && mine.ledger === b.ledger
-              ? [[mine, b] as const]
-              : [];
-          });
-          const differing = pairs.filter(([a, b]) => a.balance !== b.balance);
-          notes.push(
-            differing.length > 0
-              ? `The two RPCs report different balances for ${differing.map(([a]) => a.asset).join(", ")} at the same ledger.`
-              : pairs.length > 0
-                ? `A second RPC (${env.rpc2.url}) reported the same balance for ${pairs.length} asset${pairs.length === 1 ? "" : "s"} at the same ledger.`
-                : "A second RPC answered at different ledgers from the first, so its balances were not comparable this time.",
-          );
-        } catch (e) {
-          notes.push(
-            `The second RPC could not be read for balances (${e instanceof Error ? e.message : String(e)}).`,
-          );
-        }
       }
     }
   }

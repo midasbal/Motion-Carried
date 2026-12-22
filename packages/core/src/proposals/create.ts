@@ -32,7 +32,7 @@ import {
 } from "../classic/proposal.js";
 import type { NetworkConfig } from "../network.js";
 import { newProposal, type Proposal } from "./model.js";
-import { checkSpending } from "./spending.js";
+import { checkSpending, spendingRefusals } from "./spending.js";
 import { readSmartState } from "./state.js";
 
 export interface SmartCreateParams {
@@ -53,12 +53,19 @@ export interface SmartCreateParams {
   readonly units?: Readonly<Record<string, { symbol?: string; decimals?: number }>>;
   /** The treasury's batch payout contracts, so a batch error code is named for what it is. */
   readonly batchContracts?: readonly string[];
+  /**
+   * Draft a payout that does not fit the spending room now but would fit before the approvals
+   * expire. Off by default: a payout that does not fit now is refused. `carried propose` never
+   * sets it.
+   */
+  readonly allowFitsLater?: boolean;
 }
 
 /**
  * Draft a smart-account proposal of one or several chunks. Each chunk is its own signable
  * authorization. The spending headroom check runs over all chunks together, against the live
- * headroom, before the proposal exists; a payout that cannot fit is refused.
+ * headroom, before the proposal exists; a payout that does not fit the room now is refused, unless
+ * `allowFitsLater` is set and it would fit before the approvals expire.
  */
 export async function createSmartProposal(
   server: rpc.Server,
@@ -124,10 +131,8 @@ export async function createSmartProposalChecked(
   });
   const check = checkSpending(chunks, state.rules, state.headroom ?? {}, p.units ?? {});
   const expiry = Math.min(...chunks.map((c) => c.expiryLedger));
-  const problems = check.problems.filter(
-    (x) => x.fit.fitsFromLedger === null || x.fit.fitsFromLedger > expiry,
-  );
-  if (problems.length > 0) throw new PayoutRefused(problems.map((x) => x.fit.message));
+  const refusals = spendingRefusals(check.problems, expiry, p.allowFitsLater === true);
+  if (refusals.length > 0) throw new PayoutRefused(refusals);
   const proposal = newProposal({
     kind: "smart",
     network: network.name,
@@ -159,6 +164,8 @@ export interface SmartPayoutParams {
   readonly expiryAheadLedgers?: number;
   readonly directory: PolicyDirectory;
   readonly units?: Readonly<Record<string, { symbol?: string; decimals?: number }>>;
+  /** See SmartCreateParams: a payout that fits only later is refused unless this is set. */
+  readonly allowFitsLater?: boolean;
 }
 
 /** Split a payout into chunks and draft it as one proposal. Recipient checks run first. */
@@ -209,6 +216,7 @@ export async function createSmartPayoutChecked(
     ...(p.expiryAheadLedgers === undefined ? {} : { expiryAheadLedgers: p.expiryAheadLedgers }),
     ...(p.units === undefined ? {} : { units: p.units }),
     ...(p.batch ? { batchContracts: [p.batch.contract] } : {}),
+    ...(p.allowFitsLater === undefined ? {} : { allowFitsLater: p.allowFitsLater }),
   });
 }
 

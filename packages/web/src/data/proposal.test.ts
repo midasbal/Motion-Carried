@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadProposal, missingProposalText } from "./proposal.js";
-import { fakePool, ID, POOL_ERROR, TOKEN, testApp } from "./test-support.js";
+import type { PoolProposal } from "@motion-carried/core";
+import { loadProposal, missingProposalText, pageOfProposal } from "./proposal.js";
+import { classicTreasury, fakePool, ID, POOL_ERROR, TOKEN, testApp } from "./test-support.js";
 
 test("a proposal the pool does not have is a sentence, with the pointer to the tokens page when none is held", async () => {
   const app = testApp(fakePool({ [`/v1/proposals/${ID}`]: POOL_ERROR("not_found", "no") }));
@@ -35,4 +36,12 @@ test("with a token held the sentence no longer sends the person to the tokens pa
 test("any other failure of the pool is raised, not turned into a missing proposal", async () => {
   const app = testApp(fakePool({ [`/v1/proposals/${ID}`]: POOL_ERROR("bad_request", "refused") }));
   await assert.rejects(loadProposal(app, ID), /refused/);
+});
+
+test("a proposal that nothing holds has no held reasons, and the screen text says none", async () => {
+  const { proposal, horizon } = classicTreasury();
+  const app = testApp(fakePool({}), { horizon });
+  const page = await pageOfProposal(app, { proposal } as PoolProposal, "a test");
+  assert.deepEqual(page.held, []);
+  assert.doesNotMatch(page.decode, /Held:/);
 });

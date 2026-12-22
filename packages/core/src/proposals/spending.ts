@@ -36,6 +36,32 @@ export interface SpendingCheck {
 }
 
 /**
+ * The sentences that refuse a payout against the room under its limits. By default every payout
+ * that does not fit the room now is refused. With `allowFitsLater`, one that would fit before the
+ * approvals expire (at `expiryLedger`) is let through; one that fits only after that, or never in
+ * one window, is still refused.
+ */
+export function spendingRefusals(
+  problems: SpendingCheck["problems"],
+  expiryLedger: number,
+  allowFitsLater: boolean,
+): string[] {
+  const out: string[] = [];
+  for (const x of problems) {
+    const at = x.fit.fitsFromLedger;
+    if (at !== null && at <= expiryLedger) {
+      if (allowFitsLater) continue;
+      out.push(
+        `${x.fit.message} It would fit at ledger ${at}, before the approvals expire at ledger ${expiryLedger}, but a proposal is drafted only when it fits now. Draft it again after ledger ${at}, or pass allowFitsLater to draft it now and let it wait.`,
+      );
+    } else {
+      out.push(x.fit.message);
+    }
+  }
+  return out;
+}
+
+/**
  * Compare the whole of a payout with the live headroom of each limited rule. Budget is used
  * at authorization, so the check covers every chunk together: a payout that would stop partway
  * is refused up front.
