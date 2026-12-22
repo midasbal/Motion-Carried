@@ -8,7 +8,7 @@ import { assembleProposal, type SmartCall, type SmartProposal } from "../account
 import { type PolicyView, type RuleView, scopeScVal } from "../accounts/rules.js";
 import { delegatedSigner } from "../accounts/signers.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
-import { TESTNET } from "../network.js";
+import { MAINNET, TESTNET } from "../network.js";
 import { u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import {
@@ -108,15 +108,16 @@ const codes = (f: readonly Finding[], severity?: string): string[] =>
 
 // ---------------------------------------------------------------- the pin
 
-test("the policy is pinned by its code hash and has no address until it is deployed", () => {
+test("the policy is pinned by its code hash and has an address on the test network only", () => {
   assert.equal(
     STANDING_ORDER_WASM_HASH,
     "855c61b7dd0ab3f9a8865b8b1420563079aca861f76cfa698530add8bb02865a",
   );
   assert.ok(isStandingOrderWasm(STANDING_ORDER_WASM_HASH.toUpperCase()));
   assert.ok(!isStandingOrderWasm("00".repeat(32)));
-  assert.equal(standingOrderPolicy(TESTNET), undefined);
-  assert.match(notDeployedMessage(TESTNET), /standing order policy is not deployed on testnet yet/);
+  assert.match(standingOrderPolicy(TESTNET) ?? "", /^C[A-Z2-7]{55}$/);
+  assert.equal(standingOrderPolicy(MAINNET), undefined);
+  assert.match(notDeployedMessage(MAINNET), /standing order policy is not deployed on mainnet yet/);
 });
 
 // ---------------------------------------------------------------- terms
@@ -380,7 +381,13 @@ const textOf = (d: ReturnType<typeof describeProposal>): string =>
 test("a rule that creates an order reads as a standing order, with its terms, its end and what anyone may do", () => {
   const d = decode(addOrderCall(TERMS));
   const text = textOf(d);
-  assert.match(text, /Add a new rule named "rent-acme"\. Scope: only calls to contract C/);
+  assert.ok(
+    text.includes(
+      `Add a new rule named "rent-acme". Scope: only calls to the token USDC (contract ${TOKEN}); no expiry. Approved under rule 1.`,
+    ),
+    text,
+  );
+  assert.ok(!text.includes(" . "), "no stray space and full stop");
   assert.match(text, /Signers: none/);
   assert.ok(
     text.includes(

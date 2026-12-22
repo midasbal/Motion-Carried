@@ -50,8 +50,35 @@ test("the recorded toolchain belongs to the shipped file, which is the one the r
 });
 
 test("the shipped contract files are plain files, not executable", () => {
-  for (const name of ["digest_check.wasm", "motion_carried_batch.wasm"]) {
+  for (const name of [
+    "digest_check.wasm",
+    "motion_carried_batch.wasm",
+    "motion_carried_standing_order.wasm",
+  ]) {
     const mode = statSync(repoPath("contracts", "artifacts", name)).mode & 0o777;
     assert.equal(mode & 0o111, 0, `${name} has mode ${mode.toString(8)}`);
   }
+});
+
+test("the shipped contract files carry no local path or user name in their strings, and the policy file is the recorded one", () => {
+  for (const name of [
+    "digest_check.wasm",
+    "motion_carried_batch.wasm",
+    "motion_carried_standing_order.wasm",
+  ]) {
+    const text = readFileSync(repoPath("contracts", "artifacts", name)).toString("latin1");
+    const strings = text.match(/[\x20-\x7e]{4,}/g) ?? [];
+    const leaks = strings.filter((s) =>
+      /\/root|\/home\/|\/Users\/|full-orbit|\.cargo|rustup/.test(s),
+    );
+    assert.deepEqual(leaks, [], name);
+  }
+  const policy = readFileSync(
+    repoPath("contracts", "artifacts", "motion_carried_standing_order.wasm"),
+  );
+  const record = readRecorded(
+    repoPath("contracts", "artifacts", "motion_carried_standing_order.toolchain.json"),
+  );
+  assert.equal(createHash("sha256").update(policy).digest("hex"), record.sha256);
+  assert.equal(policy.length, 15_567);
 });

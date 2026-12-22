@@ -448,7 +448,10 @@ test("a new rule shows its scope, signers, policy parameters and expiry, and fla
     ]),
   );
   const text = limited.lines.map((l) => l.text).join("\n");
-  assert.match(text, /named "spender"\. Scope: only calls to contract C/);
+  assert.match(
+    text,
+    /named "spender"\. Scope: only calls to the token XLM \(contract C[A-Z2-7]{55}\); valid until/,
+  );
   assert.match(text, /valid until ledger 5000000 \(about 13\.9 hours from now\)/);
   assert.ok(text.includes(`Ed25519 key ${"31".repeat(32)}`));
   assert.ok(text.includes(`account ${PAYEE}`));

@@ -59,6 +59,7 @@
     "live:books": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/books.js",
     "live:artifacts": "tsc -b && node scripts/dist/live/artifacts.js",
     "live:health": "tsc -b && node scripts/dist/live/health.js",
+    "live:orders": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/orders.js",
     "live:govern": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/govern.js",
     "live:checkfix": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/check-fix.js",
     "live:authority": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/authority.js",

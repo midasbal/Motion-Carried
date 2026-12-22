@@ -10,6 +10,8 @@ import {
   isKnownBatchWasm,
   lookupWasm,
   PINNED_TESTNET_CONTRACTS,
+  STANDING_ORDER_WASM_HASH,
+  standingOrderPolicy,
   uploadWasm,
 } from "@motion-carried/core";
 import {
@@ -87,6 +89,34 @@ await step(
       throw new Error(`a fresh build gives ${fresh}, the shipped file is ${shipped}`);
     const t = recorded.builtWith;
     return `with rustc ${t.rustc} and stellar ${t.stellar}, a fresh build gives ${fresh}, the same as the shipped file and the pinned hash`;
+  },
+);
+
+await step(
+  "the standing order policy file in the repository has exactly the pinned code hash",
+  async () => {
+    const bytes = readFileSync(
+      repoPath("contracts", "artifacts", "motion_carried_standing_order.wasm"),
+    );
+    const hash = sha256(bytes);
+    if (hash !== STANDING_ORDER_WASM_HASH)
+      throw new Error(`the file hashes to ${hash}, the product pins ${STANDING_ORDER_WASM_HASH}`);
+    return `sha256 ${hash}, ${bytes.length} bytes, equals the pinned hash`;
+  },
+);
+
+await step(
+  "the pinned standing order policy address, read from the test network, runs the pinned code",
+  async () => {
+    const policy = standingOrderPolicy(network);
+    if (policy === undefined)
+      throw new Error("no standing order policy address is pinned for the test network");
+    const onChain = await fetchContractWasmHash(server, policy);
+    if (onChain !== STANDING_ORDER_WASM_HASH)
+      throw new Error(
+        `the chain says ${policy} runs ${onChain}, the product pins ${STANDING_ORDER_WASM_HASH}`,
+      );
+    return `contract ${policy} runs code ${onChain}, the pinned build`;
   },
 );
 

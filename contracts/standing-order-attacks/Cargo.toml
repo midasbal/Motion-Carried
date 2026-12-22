@@ -1,0 +1,15 @@
+[package]
+name = "motion-carried-standing-order-attacks"
+description = "An independent attack suite for the standing order policy, run against its built wasm."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "standing_order_attacks"
+doctest = false
+
+[dependencies]
+soroban-sdk = { version = "=30.0.0", features = ["testutils"] }

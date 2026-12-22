@@ -165,8 +165,20 @@ interface NewRule {
   readonly callToken: string | undefined;
 }
 
+/**
+ * What a rule scoped to one contract covers, in words: the treasury itself, a token by its code
+ * (XLM for the network's own asset) with its address, or any other contract by its address.
+ */
+function onlyCallsTo(contract: string, account: string, units: TokenUnits): string {
+  if (contract === account) return `only calls to the treasury itself (${contract})`;
+  const symbol = units[contract]?.symbol;
+  return symbol === undefined
+    ? `only calls to contract ${contract}`
+    : `only calls to the token ${symbol} (contract ${contract})`;
+}
+
 /** The `ContextRuleType` argument: Default, CallContract(c), CreateContract(hash) or an external ref. */
-function readScope(v: xdr.ScVal | undefined, account: string): NewRule {
+function readScope(v: xdr.ScVal | undefined, account: string, units: TokenUnits): NewRule {
   try {
     const raw = v ? (scValToNative(v) as unknown) : undefined;
     if (Array.isArray(raw)) {
@@ -182,7 +194,7 @@ function readScope(v: xdr.ScVal | undefined, account: string): NewRule {
         case "CallContract": {
           const c = String(raw[1]);
           return {
-            scope: `only calls to ${c === account ? "the treasury itself" : "contract"} ${c}`,
+            scope: onlyCallsTo(c, account, units),
             scopeValues: [fullValue("contract", c)],
             scopeRef: { kind: "call", contract: c },
             isDefault: false,
@@ -520,7 +532,7 @@ function describeNewOrder(
 
 const describeAddContextRule: Describer = (env) => {
   const a = env.args;
-  const scope = readScope(a[0], env.account);
+  const scope = readScope(a[0], env.account, env.units);
   const name = a[1] ? show(a[1]) : "(unnamed)";
   const signers: SignerReading[] = [];
   try {
@@ -530,7 +542,7 @@ const describeAddContextRule: Describer = (env) => {
   }
   env.push(
     "governance",
-    `Add a new rule named ${name}. Scope: ${scope.scope}. ${validUntilText(a[2], env.dctx)}.${env.under}`,
+    `Add a new rule named ${name}. Scope: ${scope.scope}; ${validUntilText(a[2], env.dctx)}.${env.under}`,
     scope.scopeValues,
   );
   for (const s of signers) env.push("governance", `Signer: ${s.text}`, [s.value], 1);

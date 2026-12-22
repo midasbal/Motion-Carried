@@ -4,6 +4,7 @@ import {
   Operation,
   type rpc,
   scValToNative,
+  type Transaction,
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
@@ -16,6 +17,7 @@ import {
   simulate,
   waitForTransaction,
 } from "../chain.js";
+import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { ArchivedEntryError } from "../rent/archived.js";
 import { planRestore, runRestore } from "../rent/restore.js";
@@ -23,7 +25,12 @@ import { readEntries } from "../rent/ttl.js";
 import { address, i128 } from "../scval.js";
 import { keypairSigner } from "../signer.js";
 import { prepareSorobanTransaction, sendSoroban } from "../soroban-send.js";
-import { type OrderPayment, withRuleSignature } from "./authorize.js";
+import {
+  freshNonce,
+  type OrderPayment,
+  orderAuthorization,
+  withRuleSignature,
+} from "./authorize.js";
 import { dateText, payeeWords } from "./describe.js";
 import { OrderRefused, readHeldOrder } from "./read.js";
 import type { OrderState } from "./terms.js";
@@ -50,6 +57,87 @@ export interface TriggerEnv {
   readonly restore?: boolean;
   /** Called with each thing done, so a command can print it as it happens. */
   readonly note?: (line: string) => void;
+  /**
+   * Called with the transaction and its authorization entry just before it is sent, so a check can
+   * keep them: after the send the transaction is signed, and a copy of it or of the entry sent again
+   * must be refused by the network.
+   */
+  readonly onPrepared?: (sent: {
+    readonly transaction: Transaction;
+    readonly entry: xdr.SorobanAuthorizationEntry;
+  }) => void;
+}
+
+/** What building and asking about a payment needs: a network, and the account whose sequence the transaction takes. */
+export interface TransferEnv {
+  readonly server: rpc.Server;
+  readonly network: NetworkConfig;
+  readonly payer: Pick<Keypair, "publicKey">;
+}
+
+/** The one transaction of an order's payment: the token's transfer from the treasury, with the given authorization. */
+async function transferTransaction(
+  env: TransferEnv,
+  payment: OrderPayment,
+  auth: xdr.SorobanAuthorizationEntry[],
+): Promise<Transaction> {
+  const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: new Address(payment.token).toScAddress(),
+      functionName: "transfer",
+      args: [address(payment.account), address(payment.payee), i128(payment.amount)],
+    }),
+  );
+  const source = await freshAccount(env.server, env.payer.publicKey());
+  return new TransactionBuilder(source, {
+    fee: (await inclusionFee(env.server)).toString(),
+    networkPassphrase: env.network.passphrase,
+  })
+    .addOperation(Operation.invokeHostFunction({ func, auth }))
+    .setTimeout(120)
+    .build() as Transaction;
+}
+
+/** What the network says to a payment under an order's rule, without sending anything. */
+export type OrderDryRun =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      /** The contract's own error code, when the refusal is one. */
+      readonly code?: number;
+      readonly archived?: boolean;
+    };
+
+/**
+ * Ask the network whether it would run this payment: the transfer with the order's authorization
+ * (the rule's id and no signature) is simulated with that authorization enforced, so the account
+ * and the policy judge it exactly as they would in a ledger. Any payment can be asked, the order's
+ * own or another payee's or amount: the answer is the contract's, with its typed error. Nothing is
+ * signed or sent.
+ */
+export async function simulateOrderPayment(
+  env: TransferEnv,
+  payment: OrderPayment,
+): Promise<OrderDryRun> {
+  const expiry = (await env.server.getLatestLedger()).sequence + AUTHORIZATION_LEDGERS;
+  const entry = orderAuthorization(payment, freshNonce(), expiry);
+  const tx = await transferTransaction(env, payment, [entry]);
+  try {
+    const sim = await simulate(env.server, tx, { what: "This payment", target: payment.account });
+    if (!("error" in sim)) return { ok: true };
+    // The host reports a refusal inside the account's check only as a generic auth error: the
+    // policy's own code is in the diagnostic events.
+    const why = explainError(contractErrorFromEvents(sim.events) ?? sim.error);
+    return {
+      ok: false,
+      error: why.code === undefined ? why.message : `${why.name} (${why.code}): ${why.message}`,
+      ...(why.code === undefined ? {} : { code: why.code }),
+    };
+  } catch (e) {
+    if (e instanceof ArchivedEntryError) return { ok: false, error: e.message, archived: true };
+    throw e;
+  }
 }
 
 export interface TriggerResult {
@@ -188,24 +276,7 @@ export async function triggerOrder(
   const payeeBefore = await balanceOf(env, order.token, payeeBase);
   const treasuryBefore = await balanceOf(env, order.token, account);
 
-  const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
-    new xdr.InvokeContractArgs({
-      contractAddress: new Address(order.token).toScAddress(),
-      functionName: "transfer",
-      args: [address(account), address(order.payee), i128(order.amount)],
-    }),
-  );
-  const build = async (auth: xdr.SorobanAuthorizationEntry[]) => {
-    const source = await freshAccount(env.server, env.payer.publicKey());
-    const op = Operation.invokeHostFunction({ func, auth });
-    return new TransactionBuilder(source, {
-      fee: (await inclusionFee(env.server)).toString(),
-      networkPassphrase: env.network.passphrase,
-    })
-      .addOperation(op)
-      .setTimeout(120)
-      .build();
-  };
+  const build = (auth: xdr.SorobanAuthorizationEntry[]) => transferTransaction(env, payment, auth);
 
   let restored = 0;
   const recordAndPrepare = async () => {
@@ -226,7 +297,9 @@ export async function triggerOrder(
     }
     const expiry = (await env.server.getLatestLedger()).sequence + AUTHORIZATION_LEDGERS;
     const entry = withRuleSignature(mine[0] as xdr.SorobanAuthorizationEntry, payment, expiry);
-    return prepareSorobanTransaction(env.server, await build([entry]));
+    const ready = await prepareSorobanTransaction(env.server, await build([entry]));
+    env.onPrepared?.({ transaction: ready, entry });
+    return ready;
   };
   let prepared: Awaited<ReturnType<typeof recordAndPrepare>>;
   try {

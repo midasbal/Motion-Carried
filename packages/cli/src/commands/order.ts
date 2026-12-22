@@ -17,7 +17,9 @@ import {
   readContractDecimals,
   readTokenUnits,
   readWasmHashes,
+  requirePoliciesReadable,
   STANDING_ORDER_WASM_HASH,
+  simulateOrderPayment,
   standingOrderPolicy,
   stateText,
   statusOf,
@@ -168,6 +170,12 @@ export const orderCreate: Command = {
     }
     return runGovern(ctx, args, "order-create", async (run) => {
       const o = args.options;
+      try {
+        await requirePoliciesReadable(ctx.rpc(), run.rules);
+      } catch (e) {
+        if (e instanceof OrderRefused) throw new UsageError(e.message);
+        throw e;
+      }
       const token = tokenOf(o.token as string | undefined);
       const to = (o.to as string | undefined)?.trim();
       if (!to) throw new UsageError("Name the payee with --to G... (or a C or M address).");
@@ -315,11 +323,19 @@ export const orderList: Command = {
 export const orderTrigger: Command = {
   name: "order trigger",
   summary: "Send a due payment of a standing order (anyone may; no signature is asked for it)",
-  usage: "carried order trigger <treasury> --rule NAME_OR_ID --key NAME [--yes]",
+  usage: "carried order trigger <treasury> --rule NAME_OR_ID (--key NAME [--yes] | --dry-run)",
   description:
     "Sends the order's next payment: a transaction from the key you give, which pays the fee, whose one operation is the order's transfer, authorized with no signature by the order's rule. It checks that the order is the pinned policy's, has payments left and is due; runs the payee check; restores archived entries the payment needs (it says what that cost); sends it through the one sender; and reports success only when the payee's balance rose by exactly the amount, the treasury's fell by it and the order's counters moved by one payment. The payment goes only to the order's payee, whoever sends it.",
   positionals: TREASURY,
-  options: { ...RULE, ...KEY_OPTIONS, ...CONFIRM_OPTIONS },
+  options: {
+    ...RULE,
+    "dry-run": {
+      type: "boolean",
+      help: "ask the network whether it would run the next payment now, with its own typed answer, and send nothing; no key is needed",
+    },
+    ...KEY_OPTIONS,
+    ...CONFIRM_OPTIONS,
+  },
   examples: ["carried order trigger CABC... --rule rent-acme --key alice"],
   run: async (args, ctx) => {
     const treasury = treasuryOf(ctx, args.positionals[0]);
@@ -348,6 +364,32 @@ export const orderTrigger: Command = {
         { keep: "\n " },
       )}\n\n`,
     );
+    if (args.options["dry-run"] === true) {
+      const verdict = await simulateOrderPayment(
+        {
+          server: ctx.rpc(),
+          network: ctx.network,
+          payer: { publicKey: () => TESTNET_READ_SOURCE },
+        },
+        {
+          account: treasury,
+          token: held.order.token,
+          payee: held.order.payee,
+          amount: held.order.amount,
+          ruleId: rule.id,
+        },
+      );
+      const said = verdict.ok
+        ? `The network would run payment ${number} of ${held.order.payments} of rule ${rule.id} now. Nothing was sent.`
+        : `The network would refuse payment ${number} of rule ${rule.id}: ${verdict.error.split("\n")[0]}. Nothing was sent.`;
+      emit(ctx, plain(said, { keep: " " }), {
+        treasury,
+        rule: rule.id,
+        wouldRun: verdict.ok,
+        ...(verdict.ok ? {} : { error: verdict.error }),
+      });
+      return verdict.ok ? 0 : 1;
+    }
     await confirmAction(
       {
         verb: "send",
@@ -387,6 +429,7 @@ export const orderTrigger: Command = {
         treasury,
         rule.id,
       );
+      if (result.preflightText) ctx.io.err(`${result.preflightText}\n`);
       const said = plain(triggerLine(result, amount), { keep: " " });
       emit(ctx, said, {
         treasury,

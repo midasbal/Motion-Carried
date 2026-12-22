@@ -18,12 +18,13 @@ export const isStandingOrderWasm = (hash: string): boolean =>
   hash.trim().toLowerCase() === STANDING_ORDER_WASM_HASH;
 
 /**
- * The shared deployment of the policy on each network. Empty until the deployment round: the
- * contract is built and tested but not deployed, so no address is pinned. Every path that needs
- * an address says so through `notDeployedMessage` and never guesses one.
+ * The shared deployment of the policy on each network. Testnet: one instance of the pinned build,
+ * deployed by a throwaway key; a claim reads it from the network and checks the code it runs.
+ * Mainnet has none (the product only reads there). A network with no address says so through
+ * `notDeployedMessage` and never guesses one.
  */
 const DEPLOYMENTS: Readonly<Record<string, string>> = {
-  testnet: "",
+  testnet: "CD52FNCPNXNVLVORXSEAFEKERU2UPPUPCH5SFGXJAUVR2OQSAOZBZ2VM",
   mainnet: "",
 };
 

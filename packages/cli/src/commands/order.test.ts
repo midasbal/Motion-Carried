@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { notDeployedMessage, TESTNET } from "@motion-carried/core";
+import { MAINNET, notDeployedMessage } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { Io } from "../io.js";
 import { run } from "../main.js";
@@ -56,10 +56,10 @@ test("every order command is listed in help under its own heading", async () => 
 
 test("creating an order where the policy is not deployed says so plainly, before anything is read", async () => {
   const h = fakeIo();
-  assert.equal(await run(create, h.io), 2);
+  assert.equal(await run([...create, "--network", "mainnet"], h.io), 2);
   const said = h.text();
-  assert.ok(said.includes(notDeployedMessage(TESTNET)), said);
-  assert.match(said, /not deployed on testnet yet/);
+  assert.ok(said.includes(notDeployedMessage(MAINNET)), said);
+  assert.match(said, /not deployed on mainnet yet/);
 });
 
 test("the order commands that read the network refuse --offline, and sending refuses the main network", async () => {

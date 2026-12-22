@@ -74,3 +74,38 @@ export function statusOf(order: OrderState, closeTime: number): OrderStatus {
   if (now < order.nextDue) return "waiting";
   return now >= order.nextDue + overdueGraceSeconds(order.periodSeconds) ? "overdue" : "due";
 }
+
+/**
+ * Creating an order fails closed: the defense against an unsigned rule beside an order depends on
+ * knowing what every policy on the treasury is, and a policy is known by its code. When the code of
+ * any policy this product does not know by address cannot be read, nothing is built. A screen that
+ * only shows the treasury keeps the unknown-policy warning instead.
+ */
+export async function requirePoliciesReadable(
+  server: rpc.Server,
+  rules: readonly RuleView[],
+): Promise<void> {
+  const where = new Map<string, string[]>();
+  for (const r of rules) {
+    for (const p of r.policies) {
+      if (p.kind !== "unknown") continue;
+      where.set(p.address, [...(where.get(p.address) ?? []), `rule ${r.id} "${r.name}"`]);
+    }
+  }
+  if (where.size === 0) return;
+  let found: Readonly<Record<string, string>> = {};
+  try {
+    found = await readWasmHashes(server, [...where.keys()], { fresh: true });
+  } catch {
+    // every policy counts as unread below
+  }
+  const unread = [...where].filter(([a]) => found[a] === undefined);
+  if (unread.length === 0) return;
+  throw new OrderRefused(
+    `The code of ${unread.length === 1 ? "this policy" : "these policies"} on the treasury could not be read from the network: ${unread
+      .map(([a, rules]) => `${a} (${rules.join(", ")})`)
+      .join(
+        "; ",
+      )}. A standing order is only safe beside rules that are known, so nothing was built. Try again in a moment.`,
+  );
+}
