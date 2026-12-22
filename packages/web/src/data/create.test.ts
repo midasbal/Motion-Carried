@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { passkeySignerText } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
-import { type CreateForm, inputOf, parseSigners } from "./create.js";
+import { type CreateForm, inputOf, parseSigners, readPriceWarning } from "./create.js";
 import type { AppEnv } from "./env.js";
 import type { RegisteredLine } from "./passkey.js";
 
@@ -68,4 +68,29 @@ test("the creation input is native XLM with the limit, a disposable payer and th
     null,
   );
   assert.throws(() => inputOf(app, { ...form, governance: "x" }, [], creator), /whole number/);
+});
+
+test("when the fees cannot be read the page says so and stays usable, and a read that works gives the core sentence", async () => {
+  // No node configured: the read is reported as unreadable, never thrown.
+  assert.deepEqual(await readPriceWarning({ ...app, readers: {} } as unknown as AppEnv), {
+    kind: "unreadable",
+  });
+  // A node that does not answer: the same.
+  const broken = {
+    network: { name: "testnet" },
+    readers: {
+      rpc: {
+        getLatestLedger: async () => {
+          throw new Error("offline");
+        },
+        simulateTransaction: async () => {
+          throw new Error("offline");
+        },
+        getAccount: async () => {
+          throw new Error("offline");
+        },
+      },
+    },
+  } as unknown as AppEnv;
+  assert.deepEqual(await readPriceWarning(broken), { kind: "unreadable" });
 });

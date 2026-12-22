@@ -4,12 +4,11 @@ import { blockedByPrices, NEEDS } from "./plan.js";
 import { priceBlock, priceRefusalIn } from "./price-block.js";
 
 const SENTENCE =
-  "The test network's storage is over its target, so its fees for writing and keeping data are far above their usual level: a deployment costs 266.7 times and keeping an entry longer 99.9 times what this product's cost figures were measured at on 19 December 2026 (read 2026-12-22T15:00:00Z). Creating this treasury is estimated at 900 XLM and the paying account can spend 50 XLM. Nothing was sent: fund the account with more, or wait for the fees to fall.";
+  "Creating this treasury costs about 388.80 XLM now (about 418 times its usual cost), and your account can spend 99.00 XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far dearer. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.";
 
 test("the product's refusal is found inside a command's output and kept to its sentence", () => {
   const found = priceRefusalIn(`{"error":{"code":"usage","message":"${SENTENCE}"}}\n`);
-  assert.ok(found?.startsWith("The test network's storage is over its target"), found);
-  assert.ok(found?.endsWith("Nothing was sent"), found);
+  assert.equal(found, SENTENCE);
   assert.equal(priceRefusalIn("The paying account can spend 5 XLM."), undefined);
   assert.equal(priceBlock.reason, undefined, "nothing is remembered until a run notes it");
 });
@@ -22,7 +21,7 @@ test("a set that needs a new smart treasury is blocked only when no root can fun
     const why = blockedByPrices(set, extreme);
     assert.match(
       why ?? "",
-      /storage is over its target.*deployment costs 3000 times.*Nothing was sent/,
+      /about 3000 times their usual level.*holding more data than it is meant to.*Nothing was sent\./,
       set,
     );
   }

@@ -339,7 +339,7 @@ test("the paying account's spendable balance and the refusal before anything is 
   assert.equal(spendableStroops(account, 10_000_000n), 50_000_000n);
   const plan = buildCreatePlan(input());
   const cost = estimateCreateCost(plan, { deploy: 1_000_000n });
-  assert.match(fundsProblem(cost, 5_000_000n) ?? "", /Nothing was sent/);
+  assert.match(fundsProblem(cost, 5_000_000n) ?? "", /nothing was sent/);
   assert.equal(fundsProblem(cost, cost.total), undefined);
   assert.equal(spendableStroops({ ...account, balances: [] }), 0n);
 });

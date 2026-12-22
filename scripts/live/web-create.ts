@@ -1,5 +1,7 @@
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  HIGH_PRICE_FACTOR,
+  measurePriceFactor,
   PoolClient,
   parsePasskeySignerText,
   passkeyOriginsWith,
@@ -189,6 +191,26 @@ try {
       await t.goto(`${origin}/create`);
       await t.waitReady();
       await t.waitForSelector(tid("create-add-passkey"));
+      // The page reads the fees once when it opens: far above their usual level it says so above the form
+      // before any passkey is registered, and at ordinary fees it says nothing.
+      const priceNow = await measurePriceFactor(server, network, TESTNET_READ_SOURCE);
+      if (priceNow.deploy >= HIGH_PRICE_FACTOR || priceNow.rent >= HIGH_PRICE_FACTOR) {
+        const warned = await t.waitForSelector(tid("create-price-warning"), 30_000);
+        const sentence = warned ? await t.text(tid("create-price-warning")) : "";
+        if (
+          !/times their usual level\. The test network is holding more data than it is meant to/.test(
+            sentence,
+          ) ||
+          /[\u2013\u2014]/.test(sentence)
+        ) {
+          throw new Error(
+            `the page should warn about fees ${priceNow.deploy} times usual, it said: ${sentence}`,
+          );
+        }
+        console.log(
+          `  the page warned at deploy ${priceNow.deploy}, rent ${priceNow.rent}: ${sentence}`,
+        );
+      }
       for (const name of ["ana", "ben", "cy"]) {
         const before = await signerCount(t);
         await t.fill(tid("create-passkey-name"), name);

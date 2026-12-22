@@ -25,8 +25,10 @@ import {
   plain,
   planOrStop,
   prepareCreate,
+  priceWarning,
   proposerMessage,
   proposerProofFromAssertion,
+  readNetworkPrices,
   runCreate,
   signerId,
   TESTNET_CONTRACTS,
@@ -317,4 +319,23 @@ export async function postRemoval(
   );
   const posted = await app.client().create(draftOf(draft.removal.proposal), proof);
   return { id: posted.proposal.id };
+}
+
+/** What the page learns about the network's fees when it opens: a warning to show, none, or that they could not be read. */
+export type PriceRead =
+  | { readonly kind: "warning"; readonly text: string }
+  | { readonly kind: "ordinary" }
+  | { readonly kind: "unreadable" };
+
+/** Read the fees once (a simulated deployment and extension, nothing sent) and say what the person should know before starting. */
+export async function readPriceWarning(app: AppEnv): Promise<PriceRead> {
+  const rpc = app.readers.rpc;
+  if (rpc === undefined || app.network.name !== "testnet") return { kind: "unreadable" };
+  try {
+    const { prices, largestStep } = await readNetworkPrices(rpc, app.network);
+    const text = priceWarning(prices, largestStep);
+    return text === undefined ? { kind: "ordinary" } : { kind: "warning", text };
+  } catch {
+    return { kind: "unreadable" };
+  }
 }

@@ -8,14 +8,14 @@ import { PRICE_REFUSAL_MARK } from "@motion-carried/core";
  */
 export const priceBlock: { reason: string | undefined } = { reason: undefined };
 
-/** The sentence of the product's refusal inside some output, or undefined when there is none. */
+/** The product's refusal inside some output (it starts "Creating this treasury costs" and ends "nothing was sent."), or undefined when there is none. */
 export function priceRefusalIn(output: string): string | undefined {
   if (!output.includes(PRICE_REFUSAL_MARK)) return undefined;
   const line = output.split("\n").find((l) => l.includes(PRICE_REFUSAL_MARK)) ?? output;
-  const start = line.indexOf("The test network's");
-  const text = (start >= 0 ? line.slice(start) : line).replace(/\\n/g, " ");
-  const end = text.indexOf("Nothing was sent");
-  return (end >= 0 ? text.slice(0, end + "Nothing was sent".length) : text.slice(0, 600)).trim();
+  const start = line.indexOf("Creating this treasury costs");
+  const text = start >= 0 ? line.slice(start) : line;
+  const end = text.indexOf("nothing was sent");
+  return (end >= 0 ? text.slice(0, end + "nothing was sent.".length) : text.slice(0, 700)).trim();
 }
 
 /** Remember a refusal seen in a command's output, for the set that is running. */

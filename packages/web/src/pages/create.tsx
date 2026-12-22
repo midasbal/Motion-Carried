@@ -9,16 +9,18 @@ import {
   uniqueFindings,
 } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type CreateForm,
   createRefusal,
   draftRemoval,
   fundTreasury,
   newCreator,
+  type PriceRead,
   planCreate,
   postRemoval,
   proposerOf,
+  readPriceWarning,
   runPlan,
 } from "../data/create.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
@@ -72,6 +74,18 @@ export function CreatePage({ app }: PageProps) {
   // The paying key lives only here: in memory, made when the plan is first checked, never saved.
   const creator = useRef<Keypair | undefined>(undefined);
   const refusal = createRefusal(app);
+  // The fees are read once when the page opens, before anyone registers a passkey or starts a prompt.
+  const [prices, setPrices] = useState<PriceRead | undefined>();
+  useEffect(() => {
+    if (refusal) return;
+    let current = true;
+    void readPriceWarning(app).then((r) => {
+      if (current) setPrices(r);
+    });
+    return () => {
+      current = false;
+    };
+  }, [app, refusal]);
 
   function edit<K extends keyof CreateForm>(key: K, value: CreateForm[K]): void {
     setForm((f) => ({ ...f, [key]: value }));
@@ -183,6 +197,17 @@ export function CreatePage({ app }: PageProps) {
     <main data-state={refusal ? "unavailable" : "ready"}>
       <h1>Create a treasury</h1>
       {refusal && <p role="alert">{refusal}</p>}
+      {prices?.kind === "warning" && (
+        <p role="alert" data-testid="create-price-warning">
+          {prices.text}
+        </p>
+      )}
+      {prices?.kind === "unreadable" && (
+        <p data-testid="create-price-unreadable">
+          The network's fees could not be read just now. The plan shows the cost before anything is
+          sent.
+        </p>
+      )}
       {!refusal && (
         <section data-testid="create" data-state={phase}>
           <p>

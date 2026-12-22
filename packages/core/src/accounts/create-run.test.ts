@@ -7,11 +7,15 @@ import {
   type CreateInput,
   estimateCreateCost,
   fundsProblem,
+  MAX_STEP_STROOPS,
   type PlanSigner,
   PRICE_REFUSAL_MARK,
   planBody,
   pricesElevated,
+  priceWarning,
   renderCreatePlan,
+  typicalLargestStep,
+  xlmText,
 } from "./create-plan.js";
 import { CreateStopped, explainStop, prepareCreate, recoveryText } from "./create-run.js";
 import { SetupFailed } from "./setup.js";
@@ -133,7 +137,7 @@ test("the cost of the calls after the deployment follows what a deployment costs
   assert.ok(rent(measured) > rent(calm) * 10n, "the measured rent rate is used");
 });
 
-test("when the network's fees are far above their usual level the refusal is one sentence with the cause and the measured numbers", () => {
+test("the refusals read as plain sentences: amounts to two decimals, how many times the usual cost, the cause, what to do", () => {
   const plan = buildCreatePlan({
     ...input(
       [0, 1, 2, 3].map((n) => passkey(n, true)),
@@ -141,24 +145,64 @@ test("when the network's fees are far above their usual level the refusal is one
     ),
     extendDays: 90,
   });
-  const cost = estimateCreateCost(plan, { deploy: 400_000_000n });
-  const prices = { deploy: 266.7, rent: 99.9, readAt: "2026-12-22T15:00:00Z" };
-  const short = fundsProblem(cost, 50n * 10n ** 7n, prices) ?? "";
-  assert.ok(short.includes(PRICE_REFUSAL_MARK), short);
-  assert.match(short, /deployment costs 266\.7 times and keeping an entry longer 99\.9 times/);
-  assert.match(short, /read 2026-12-22T15:00:00Z/);
-  assert.match(short, /Nothing was sent/);
-  assert.ok(!short.includes("txInsufficientBalance"));
-  // The plan screen says it too, and at ordinary prices nothing changes.
+  const prices = { deploy: 473.2, rent: 99.9, readAt: "2026-12-22T15:00:00Z" };
+  const cost = estimateCreateCost(plan, { deploy: 700_000_000n });
+  // (a) the paying account holds too little
+  const poor = fundsProblem(cost, 990_000_000n, prices) ?? "";
+  assert.equal(
+    poor,
+    `Creating this treasury costs about ${xlmText(cost.total)} XLM now (about 473 times its usual cost), and your account can spend 99.00 XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far dearer. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.`,
+  );
+  assert.ok(poor.includes(PRICE_REFUSAL_MARK));
+  assert.ok(!/measured|19 December|txInsufficient|stroops/.test(poor));
+  assert.ok(!poor.includes(": "), "no chain of colons");
+  // at ordinary prices the sentence is plain and carries no cause
+  const ordinary = fundsProblem(cost, 990_000_000n, { deploy: 1.4, readAt: "x" }) ?? "";
+  assert.match(
+    ordinary,
+    /^Creating this treasury costs about [\d,.]+ XLM now, and your account can spend 99\.00 XLM\. Add funds to the account and run this again; nothing was sent\.$/,
+  );
+  // (b) a step no single transaction can carry
+  const huge = estimateCreateCost(plan, { deploy: 7_000_000_000n });
+  assert.ok(huge.largestStep.stroops > MAX_STEP_STROOPS);
+  const stuck = fundsProblem(huge, 10n ** 14n, prices) ?? "";
+  assert.match(
+    stuck,
+    /one step of it, adding the rule "[^"]+", would need about [\d,.]+ XLM in a single transaction, more than the 429\.50 XLM a single transaction can carry\./,
+  );
+  assert.match(
+    stuck,
+    /No account can pay for that step now, so only waiting for the fees to fall helps, and nothing was sent\.$/,
+  );
+  assert.ok(stuck.includes(PRICE_REFUSAL_MARK));
+  // enough funds and an ordinary step: no refusal
+  assert.equal(fundsProblem(cost, 10n ** 14n, prices), undefined);
   assert.ok(renderCreatePlan(plan, cost, 10n ** 10n, prices).includes(PRICE_REFUSAL_MARK));
   assert.ok(
     !renderCreatePlan(plan, cost, 10n ** 10n, { deploy: 1.2, readAt: "x" }).includes(
       PRICE_REFUSAL_MARK,
     ),
   );
-  assert.ok(
-    !(fundsProblem(cost, 1n, { deploy: 2, readAt: "x" }) ?? "").includes(PRICE_REFUSAL_MARK),
-  );
   assert.equal(pricesElevated({ deploy: 9.9, rent: 1, readAt: "x" }), false);
   assert.equal(pricesElevated({ deploy: 1, rent: 10, readAt: "x" }), true);
+});
+
+test("the warning before a creation starts: silent at ordinary fees, a sentence when they are far above usual, another when a step would not fit one transaction", () => {
+  assert.equal(priceWarning({ deploy: 3, readAt: "x" }, 10_000_000n), undefined);
+  const high = priceWarning({ deploy: 473.2, readAt: "x" }, 2_000_000_000n) ?? "";
+  assert.match(
+    high,
+    /^Fees on the test network are about 473 times their usual level\. The test network is holding more data than it is meant to/,
+  );
+  assert.match(high, /wait for the fees to fall if you can/);
+  const stuck = priceWarning({ deploy: 4000, readAt: "x" }, 5_000_000_000n) ?? "";
+  assert.match(
+    stuck,
+    /one step of creating a treasury would now cost about 500\.00 XLM, more than the 429\.50 XLM a single transaction can carry/,
+  );
+  assert.match(stuck, /No treasury can be created until the fees fall\.$/);
+  // the estimate the warning uses is the plan's own scaling of the first rule's call
+  assert.ok(typicalLargestStep(473_000_000n) > MAX_STEP_STROOPS / 20n);
+  assert.ok(typicalLargestStep(8_000_000_000n) > MAX_STEP_STROOPS);
+  assert.equal(typicalLargestStep(1_000_000n), 6_000_000n);
 });

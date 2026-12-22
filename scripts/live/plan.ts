@@ -8,6 +8,7 @@
  * just what it needs. A set that asks for more than planned falls back to the faucet, so a wrong
  * count costs a faucet call, never a failed run.
  */
+import { PRICE_REFUSAL_MARK } from "@motion-carried/core";
 import { STORY_NEEDS } from "./story-plan.js";
 
 /**
@@ -301,5 +302,5 @@ export function blockedByPrices(set: string, prices: Prices): string | undefined
   if (!need) return undefined;
   const biggest = Math.max(0, ...SIZES.filter((k) => need[k] > 0).map((k) => sizeXlm(k, prices)));
   if (biggest <= PLAN_CEILING) return undefined;
-  return `The test network's storage is over its target, so its fees are far above their usual level: a deployment costs ${prices.deploy} times and keeping an entry longer ${prices.rent} times what this product's cost figures were measured at on 19 December 2026. This set creates a new smart treasury and would need an account of ${biggest} XLM, more than the ${PLAN_CEILING} XLM one faucet root holds. Nothing was sent.`;
+  return `Fees on the test network are about ${Math.round(prices.deploy)} times their usual level, and this set creates a new smart treasury, which would need an account of ${biggest.toLocaleString("en-US")} XLM, more than the ${PLAN_CEILING.toLocaleString("en-US")} XLM one faucet root holds. The test network is ${PRICE_REFUSAL_MARK}, which makes every write and every day of storage far dearer. Nothing was sent.`;
 }
