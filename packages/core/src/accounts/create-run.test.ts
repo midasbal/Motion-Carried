@@ -6,8 +6,12 @@ import {
   buildCreatePlan,
   type CreateInput,
   estimateCreateCost,
+  fundsProblem,
   type PlanSigner,
+  PRICE_REFUSAL_MARK,
   planBody,
+  pricesElevated,
+  renderCreatePlan,
 } from "./create-plan.js";
 import { CreateStopped, explainStop, prepareCreate, recoveryText } from "./create-run.js";
 import { SetupFailed } from "./setup.js";
@@ -127,4 +131,34 @@ test("the cost of the calls after the deployment follows what a deployment costs
     extendRate: { perEntryPerDay: 1_000_000n, fixed: 10_000n },
   });
   assert.ok(rent(measured) > rent(calm) * 10n, "the measured rent rate is used");
+});
+
+test("when the network's fees are far above their usual level the refusal is one sentence with the cause and the measured numbers", () => {
+  const plan = buildCreatePlan({
+    ...input(
+      [0, 1, 2, 3].map((n) => passkey(n, true)),
+      creator,
+    ),
+    extendDays: 90,
+  });
+  const cost = estimateCreateCost(plan, { deploy: 400_000_000n });
+  const prices = { deploy: 266.7, rent: 99.9, readAt: "2026-12-22T15:00:00Z" };
+  const short = fundsProblem(cost, 50n * 10n ** 7n, prices) ?? "";
+  assert.ok(short.includes(PRICE_REFUSAL_MARK), short);
+  assert.match(short, /deployment costs 266\.7 times and keeping an entry longer 99\.9 times/);
+  assert.match(short, /read 2026-12-22T15:00:00Z/);
+  assert.match(short, /Nothing was sent/);
+  assert.ok(!short.includes("txInsufficientBalance"));
+  // The plan screen says it too, and at ordinary prices nothing changes.
+  assert.ok(renderCreatePlan(plan, cost, 10n ** 10n, prices).includes(PRICE_REFUSAL_MARK));
+  assert.ok(
+    !renderCreatePlan(plan, cost, 10n ** 10n, { deploy: 1.2, readAt: "x" }).includes(
+      PRICE_REFUSAL_MARK,
+    ),
+  );
+  assert.ok(
+    !(fundsProblem(cost, 1n, { deploy: 2, readAt: "x" }) ?? "").includes(PRICE_REFUSAL_MARK),
+  );
+  assert.equal(pricesElevated({ deploy: 9.9, rent: 1, readAt: "x" }), false);
+  assert.equal(pricesElevated({ deploy: 1, rent: 10, readAt: "x" }), true);
 });

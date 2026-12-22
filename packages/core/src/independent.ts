@@ -1,7 +1,7 @@
 import { toHex, utf8 } from "./bytes.js";
 import { networkByName } from "./network.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "./proposals/model.js";
-import { decodedPayments, paymentsText } from "./proposals/payments.js";
+import { decodedPayments, paymentsText, unreadablePayment } from "./proposals/payments.js";
 import type { IndependentCheck, IndependentReport } from "./render/proposal.js";
 
 /**
@@ -150,7 +150,8 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
     const typescript = typescriptPaid(s);
     // Nothing is claimed about a chunk that pays nothing by either reading.
     if (typescript !== "-" || rust !== "-") {
-      const ok = typescript === rust && !rust.startsWith("error");
+      const unreadable = typescript === rust ? unreadablePayment(rust) : undefined;
+      const ok = typescript === rust && !rust.startsWith("error") && unreadable === undefined;
       checks.push({
         chunk: i,
         what: "what is paid (token, payee, amount)",
@@ -159,7 +160,9 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
           ? `the checker could not read it: ${rust}`
           : typescript.startsWith("error")
             ? `the TypeScript decode failed: ${typescript.slice(7)}`
-            : paidDetail(typescript, rust),
+            : unreadable !== undefined
+              ? `both decodes agree, and ${unreadable}: do not sign it`
+              : paidDetail(typescript, rust),
       });
     }
   });

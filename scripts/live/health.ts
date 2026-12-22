@@ -75,7 +75,7 @@ const MAINNET_CLASSIC_ACCOUNT = "GDSTRSHXHGJ7ZIVRBXEYE5Q74XUVCUSEKEBR7UCHEUUEK72
 /** A public Soroban RPC for mainnet reads: the product has no default, a reader names one. */
 const MAINNET_RPC = "https://mainnet.sorobanrpc.com";
 
-const payer = await funded("small");
+const payer = await funded("creator");
 const payerAddress = payer.publicKey();
 let treasury = "";
 let batch = "";

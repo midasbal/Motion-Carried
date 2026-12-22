@@ -225,13 +225,9 @@ fn paid_line(paid: &Json) -> String {
         .join(";")
 }
 
-/// What the checker must say to the paid request: the reference reading, unless the file records
-/// that the checkers read this input differently (`divergence`).
-fn paid_answer(vector: &Json, expected: &Json) -> String {
-    match vector.get("divergence") {
-        Some(d) => d.get("checker").unwrap().text().to_string(),
-        None => paid_line(expected.get("paid").unwrap()),
-    }
+/// What the checker must say to the paid request: the reference reading.
+fn paid_answer(_vector: &Json, expected: &Json) -> String {
+    paid_line(expected.get("paid").unwrap())
 }
 
 fn refused(expected: &Json, request: &str) -> bool {

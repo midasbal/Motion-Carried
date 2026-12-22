@@ -205,7 +205,7 @@ const impactOf = (dry: Json, id: string): { effect: string; detail: string } | u
 
 // ------------------------------------------------------------------ the funder and the keys
 
-const root = await funded("small");
+const root = await funded("standard");
 const payees = Array.from({ length: 7 }, () => Keypair.random());
 await setup(
   "payee accounts, made by a helper key (carried has no command to create a plain account)",
@@ -574,6 +574,7 @@ await step(
       "treasury",
       "create",
       "smart",
+      "--no-extend",
       "--name",
       "handover treasury",
       "--signer",
@@ -868,6 +869,7 @@ await step(
       "treasury",
       "create",
       "smart",
+      "--no-extend",
       "--name",
       "bridge treasury",
       "--signer",

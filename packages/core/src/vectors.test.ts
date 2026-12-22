@@ -8,11 +8,11 @@ import {
   paidClassicRequest,
   paidEntryRequest,
 } from "./independent.js";
+import { unreadablePayment } from "./proposals/payments.js";
 import {
   type ClassicInput,
   type DigestInput,
   expectedAnswers,
-  paidLine,
   referenceAnswer,
   type SmartInput,
   type Vector,
@@ -137,11 +137,32 @@ test("the vectors recorded on the test network carry the answers recorded with t
   assert.equal(seen, 3);
 });
 
-test("a recorded divergence is a real one: the checkers read what the library reads differently", () => {
-  const divergent = file.vectors.filter((v) => v.divergence);
-  assert.ok(divergent.length >= 4);
-  for (const v of divergent) {
-    assert.notEqual(v.divergence?.checker, paidLine(v.expected.paid ?? []), v.id);
-    assert.ok(v.divergence?.why, v.id);
+test("a payment that cannot be read is written with a question mark by the library, as the checkers write it, and is refused in one sentence", () => {
+  const forms = [
+    "unreadable-payee-symbol",
+    "unreadable-batch-item-without-payee",
+    "unreadable-batch-token-not-address",
+    "unreadable-batch-list-not-a-list",
+  ];
+  for (const tag of forms) {
+    const v = file.vectors.find((x) => x.tags.includes(tag));
+    assert.ok(v, tag);
+    const rows = (v.expected.paid ?? []).map((p) => `${p.token}|${p.payee}|${p.amount}`).join(";");
+    assert.match(rows, /\?/, tag);
+    assert.match(
+      unreadablePayment(rows) ?? "",
+      /^payment \d+ cannot be read: its (token|payee|amount) is not /,
+      tag,
+    );
   }
+  assert.equal(unreadablePayment("C1|G2|5;C1|G3|7"), undefined);
+  assert.equal(unreadablePayment("-"), undefined);
+  assert.equal(
+    unreadablePayment("C1|G2|5;C1|?|7"),
+    "payment 2 cannot be read: its payee is not an address",
+  );
+  assert.equal(
+    unreadablePayment("C1|G2|?"),
+    "payment 1 cannot be read: its amount is not a number",
+  );
 });

@@ -265,3 +265,32 @@ test("reads run with a limit and come back in the order they were asked", async 
   assert.equal(peak, 3);
   assert.deepEqual(await mapLimit([], 4, async (n: number) => n), []);
 });
+
+test("a part whose fee would not fit the 32 bit fee field is split in halves like any other refused part", async () => {
+  // Each entry costs 1.5 billion stroops (150 XLM): three together, with the margin, are over the most one transaction can declare.
+  const server = {
+    simulateTransaction: async (tx: Transaction) => {
+      const fp = dataOf(tx).resources.footprint;
+      const asked = [...fp.readOnly, ...fp.readWrite];
+      return {
+        minResourceFee: String(BigInt(asked.length) * 1_500_000_000n),
+        transactionData: new SorobanDataBuilder().setFootprint(asked, []),
+        events: [],
+      };
+    },
+  } as unknown as rpc.Server;
+  const keys = [k(1), k(2), k(3), k(4), k(5)];
+  const txs = await packTransactions(server, TESTNET, { kind: "extend", extendTo: 100 }, keys);
+  assert.ok(txs.length >= 3, `${txs.length} transactions`);
+  for (const t of txs) {
+    assert.ok(t.keys.length <= 2, "no part holds three entries");
+    assert.ok(
+      t.resourceFee * 12n <= 4_294_967_295n * 10n,
+      "each fits the fee field with its margin",
+    );
+  }
+  assert.equal(
+    txs.reduce((n, t) => n + t.keys.length, 0),
+    5,
+  );
+});

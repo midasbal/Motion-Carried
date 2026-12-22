@@ -22,9 +22,12 @@ import {
   type CreatePlan,
   CreateRefused,
   createSetupParams,
+  DEPLOY_FEE_MEASURED,
   estimateCreateCost,
   fundsProblem,
+  type NetworkPrices,
   renderCreatePlan,
+  SETUP_FEE_ESTIMATES,
   spendableStroops,
 } from "./create-plan.js";
 import {
@@ -67,6 +70,8 @@ export interface PreparedCreate {
   readonly plan: CreatePlan;
   readonly cost: CostEstimate;
   readonly spendable: bigint;
+  /** What the network charges now against what the figures were measured at (see `NetworkPrices`). */
+  readonly prices: NetworkPrices;
   /** The plan with its costs, as the command line prints it. */
   readonly text: string;
   /** Set when the paying account cannot cover the creation. */
@@ -180,12 +185,27 @@ export async function prepareCreate(
     payer as unknown as Parameters<typeof spendableStroops>[0],
     await readBaseReserve(env.horizon),
   );
-  const short = fundsProblem(cost, spendable);
+  const prices: NetworkPrices = {
+    deploy: Math.round((Number(simulated.deploy) / Number(DEPLOY_FEE_MEASURED)) * 10) / 10,
+    ...(extendRate
+      ? {
+          rent:
+            Math.round(
+              (Number(extendRate.perEntryPerDay) /
+                Number(SETUP_FEE_ESTIMATES.extendPerEntryPerDay)) *
+                10,
+            ) / 10,
+        }
+      : {}),
+    readAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+  };
+  const short = fundsProblem(cost, spendable, prices);
   return {
     plan,
     cost,
     spendable,
-    text: renderCreatePlan(plan, cost, spendable),
+    prices,
+    text: renderCreatePlan(plan, cost, spendable, prices),
     ...(short ? { short } : {}),
   };
 }

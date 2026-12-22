@@ -27,6 +27,7 @@ import { confirmationAnswers } from "./signing-pages.js";
 import {
   allOnChain,
   createAccounts,
+  creationXlm,
   explorer,
   finish,
   funded,
@@ -92,7 +93,7 @@ const cliEnv = { MOTION_CARRIED_PASSKEY_ORIGINS: origin };
 const run = (args: readonly string[], stdin?: readonly string[]) =>
   carriedOk(args, { env: cliEnv, ...(stdin ? { stdin } : {}) });
 
-const funder = await funded("small");
+const funder = await funded("standard");
 const classicAccount = Keypair.random();
 const c1 = Keypair.random();
 const secondSigner = Keypair.random();
@@ -142,7 +143,7 @@ await setup(
         { stdin: [key.secret(), PASS] },
       );
     }
-    await createAccounts(funder, [deployer], "150");
+    await createAccounts(funder, [deployer], await creationXlm(funder));
     return "5 keys in a throwaway keystore";
   },
 );

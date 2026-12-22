@@ -12,12 +12,14 @@ import {
   addr,
   amountOf,
   amountText,
+  batchPayees,
   type CallEnv,
   type DecodeContext,
   type DecodedLine,
   type DecodedWarning,
   type DecodeKind,
   type Effect,
+  isAddressValue,
   ledgerText,
   newPieces,
   type Pieces,
@@ -212,7 +214,13 @@ const describeTransfer: Describer = (env) => {
   const known = env.units[env.contract]?.symbol !== undefined;
   const amount = amountOf(a[2]);
   const to = addr(a[1]);
-  const pays = { token: env.contract, payee: to, amount: amount?.toString() ?? "?" };
+  // A payee that is not an address is a payment nobody can read: it is recorded as `?`, the way
+  // the independent checker reads it, and the check then refuses it in one sentence.
+  const pays = {
+    token: env.contract,
+    payee: isAddressValue(a[1]) ? to : "?",
+    amount: amount?.toString() ?? "?",
+  };
   if (known) {
     const { name, unit } = tokenText(env.contract, env.units);
     env.push(
@@ -269,7 +277,7 @@ function readPayments(v: xdr.ScVal | undefined): readonly DeclaredPayment[] | un
   if (!v) return [];
   try {
     const list = scValToNative(v) as unknown;
-    return Array.isArray(list) ? (list as DeclaredPayment[]) : [];
+    return Array.isArray(list) ? (list as DeclaredPayment[]) : undefined;
   } catch {
     return undefined;
   }
@@ -278,6 +286,11 @@ function readPayments(v: xdr.ScVal | undefined): readonly DeclaredPayment[] | un
 const describeBatchTransfer: Describer = (env) => {
   const a = env.args;
   const token = addr(a[0]);
+  // What the payments record: a token that is not an address, a list that is not a list and an
+  // item without an address for a payee are payments nobody can read, recorded as `?` the way the
+  // independent checker reads them, and the check then refuses them in one sentence.
+  const paidToken = isAddressValue(a[0]) ? token : "?";
+  const payees = batchPayees(a[2]);
   const { name, unit } = tokenText(token, env.units);
   const shown = { ...unit, symbol: name };
   const payments = readPayments(a[2]);
@@ -286,6 +299,8 @@ const describeBatchTransfer: Describer = (env) => {
       "payout",
       `Batch payout through ${env.contract}: the payment list cannot be read.${env.under}`,
       [fullValue("contract", env.contract, "batch contract"), tokenValue(token, env.units)],
+      0,
+      { token: paidToken, payee: "?", amount: "?" },
     );
     return;
   }
@@ -296,20 +311,20 @@ const describeBatchTransfer: Describer = (env) => {
     `Batch payout through ${env.contract}: ${payments.length} payments of ${name}, ${formatUnits(total, shown)} in total.${env.under}`,
     [fullValue("contract", env.contract, "batch contract"), tokenValue(token, env.units)],
   );
-  const lines = payments.map((p) => ({
-    to: String(p.to),
+  const lines = payments.map((p, i) => ({
+    to: payees?.[i] ?? "?",
     amount: typeof p.amount === "bigint" ? p.amount : 0n,
   }));
   payments.forEach((p, i) => {
     const amount = typeof p.amount === "bigint" ? formatUnits(p.amount, shown) : "?";
     env.push(
       "payout",
-      `  ${i + 1}. ${amount} to ${payeeText(String(p.to))}`,
-      [recipient(String(p.to))],
+      `  ${i + 1}. ${amount} to ${payeeText(payees?.[i] ?? "?")}`,
+      [recipient(payees?.[i] ?? "?")],
       0,
       {
-        token,
-        payee: String(p.to),
+        token: paidToken,
+        payee: payees?.[i] ?? "?",
         amount: typeof p.amount === "bigint" ? p.amount.toString() : "?",
       },
     );

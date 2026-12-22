@@ -585,7 +585,7 @@ export interface CostEstimate {
 }
 
 /** What deploying the account cost in the measured setup (the first call of the list above), stroops, rounded up. */
-const DEPLOY_FEE_MEASURED = 1_500_000n;
+export const DEPLOY_FEE_MEASURED = 1_500_000n;
 
 /** The fees of the plan: the deployments from simulation, the later calls from `SETUP_FEE_ESTIMATES`. */
 export function estimateCreateCost(
@@ -667,9 +667,43 @@ export function spendableStroops(
   return spendable < 0n ? 0n : spendable;
 }
 
+/**
+ * What the network charges now against what the cost figures here were measured at (19 December
+ * 2026), as read when the plan was made: a deployment (simulated) and keeping an entry longer
+ * (simulated), each as a multiple, and when it was read.
+ */
+export interface NetworkPrices {
+  readonly deploy: number;
+  /** Absent when the rent price could not be read. */
+  readonly rent?: number;
+  readonly readAt: string;
+}
+
+/** From this multiple on, a price is far above its usual level and the plan says so. */
+export const HIGH_PRICE_FACTOR = 10;
+
+/** The words every front end and the demo recognize the refusal by. */
+export const PRICE_REFUSAL_MARK = "storage is over its target";
+
+export const pricesElevated = (p: NetworkPrices | undefined): boolean =>
+  p !== undefined && (p.deploy >= HIGH_PRICE_FACTOR || (p.rent ?? 0) >= HIGH_PRICE_FACTOR);
+
+/** One sentence: the cause and the measured numbers. */
+export function priceSentence(p: NetworkPrices): string {
+  const rent = p.rent === undefined ? "" : ` and keeping an entry longer ${p.rent} times`;
+  return `The test network's ${PRICE_REFUSAL_MARK}, so its fees for writing and keeping data are far above their usual level: a deployment costs ${p.deploy} times${rent} what this product's cost figures were measured at on 19 December 2026 (read ${p.readAt}).`;
+}
+
 /** A sentence when the paying account cannot cover the plan, else undefined. */
-export function fundsProblem(cost: CostEstimate, spendable: bigint): string | undefined {
+export function fundsProblem(
+  cost: CostEstimate,
+  spendable: bigint,
+  prices?: NetworkPrices,
+): string | undefined {
   if (spendable >= cost.total) return undefined;
+  if (pricesElevated(prices)) {
+    return `${priceSentence(prices as NetworkPrices)} Creating this treasury is estimated at ${lumens(cost.total)} and the paying account can spend ${lumens(spendable < 0n ? 0n : spendable)}. Nothing was sent: fund the account with more, or wait for the fees to fall.`;
+  }
   return `The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)} (its balance after the reserve the network keeps and its open offers) and the plan is estimated at ${lumens(cost.total)}. Fund it and run the same command again. Nothing was sent.`;
 }
 
@@ -678,6 +712,7 @@ export function renderCreatePlan(
   plan: CreatePlan,
   cost?: CostEstimate,
   spendable?: bigint,
+  prices?: NetworkPrices,
 ): string {
   const lines = [planBody(plan), "", "Findings:"];
   if (plan.findings.length === 0) lines.push("  none.");
@@ -694,6 +729,7 @@ export function renderCreatePlan(
       "  The deployments are read from a simulation; the later calls cannot be simulated before the",
       "  account exists, so they are ESTIMATED from fees measured on testnet. The charge is usually lower.",
     );
+    if (pricesElevated(prices)) lines.push(`  ${priceSentence(prices as NetworkPrices)}`);
     if (spendable !== undefined) {
       lines.push(`  The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)}.`);
     }

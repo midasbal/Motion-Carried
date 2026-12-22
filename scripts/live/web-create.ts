@@ -25,6 +25,7 @@ import { confirmationAnswers } from "./signing-pages.js";
 import {
   allOnChain,
   createAccounts,
+  creationXlm,
   explorer,
   finish,
   funded,
@@ -86,7 +87,7 @@ const run = (args: readonly string[], stdin?: readonly string[]) =>
 const client = (): PoolClient =>
   new PoolClient({ baseUrl: pool.url, chain: false, passkey: passkeyOriginsWith([origin]) });
 
-const funder = await funded("small");
+const funder = await funded("standard");
 const payee = Keypair.random();
 let app: AppServer | undefined;
 let browser: Browser | undefined;
@@ -176,7 +177,7 @@ try {
       ["key", "import", "executor", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
       { stdin: [runner.secret(), LIVE_PASSPHRASE] },
     );
-    return `${explorer(await createAccounts(funder, [payee]))} ${explorer(await createAccounts(funder, [runner], "20"))}`;
+    return `${explorer(await createAccounts(funder, [payee]))} ${explorer(await createAccounts(funder, [runner], await creationXlm(funder)))}`;
   });
 
   // ------------------------------------------------------------------ the claims

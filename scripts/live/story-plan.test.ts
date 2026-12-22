@@ -2,7 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NEEDS, PLAN, PLAN_CEILING, planFor, planTotal, SIZE_XLM, type Size } from "./plan.js";
+import {
+  BASELINE_PRICES,
+  NEEDS,
+  PLAN,
+  PLAN_CEILING,
+  planFor,
+  planTotal,
+  SIZE_XLM,
+  type Size,
+  sizeXlm,
+} from "./plan.js";
 import { STORY_NEEDS, STORY_SPENDS_XLM, storyHeader } from "./story-plan.js";
 
 test("the story's planned accounts are the funded() calls in story.ts", () => {
@@ -10,8 +20,10 @@ test("the story's planned accounts are the funded() calls in story.ts", () => {
     fileURLToPath(new URL("../../live/story.ts", import.meta.url)),
     "utf8",
   );
-  const counted: Record<Size, number> = { small: 0, standard: 0, medium: 0, large: 0 };
-  for (const m of source.matchAll(/\bfunded\(\s*(?:"(small|standard|medium|large)")?\s*\)/g))
+  const counted: Record<Size, number> = { small: 0, standard: 0, medium: 0, large: 0, creator: 0 };
+  for (const m of source.matchAll(
+    /\bfunded\(\s*(?:"(small|standard|medium|large|creator)")?\s*\)/g,
+  ))
     counted[(m[1] ?? "small") as Size]++;
   assert.deepEqual(counted, STORY_NEEDS);
   assert.deepEqual(planFor(["story"]), STORY_NEEDS);
@@ -19,7 +31,7 @@ test("the story's planned accounts are the funded() calls in story.ts", () => {
 });
 
 test("the story asks for little and runs only when named", () => {
-  assert.ok(planTotal(STORY_NEEDS) <= SIZE_XLM.large);
+  assert.ok(planTotal(STORY_NEEDS) <= 2 * SIZE_XLM.creator);
   assert.ok(planTotal(STORY_NEEDS) <= PLAN_CEILING);
   // A full run leaves the story out, so its account is not in the full plan.
   assert.equal(
@@ -28,10 +40,19 @@ test("the story asks for little and runs only when named", () => {
   );
 });
 
-test("the story's one account covers what it hands out, the rent of the extension and room for fees", () => {
+test("the story's one account covers what it hands out and, at any price, the creation and its extension", () => {
   const handedOut = Object.values(STORY_SPENDS_XLM).reduce((a, b) => a + b, 0);
-  assert.equal(handedOut, 149);
-  assert.ok(handedOut + 60 <= SIZE_XLM.large, "60 XLM are kept for the deployments and fees");
+  assert.equal(handedOut, 29);
+  assert.ok(
+    handedOut + 20 <= SIZE_XLM.creator,
+    "20 XLM are kept for the fees of what the story does",
+  );
+  for (const prices of [BASELINE_PRICES, { deploy: 293.2, rent: 72 }]) {
+    // What the creation plan printed for a creation with a backup key: about 0.93 XLM for each unit
+    // of the deploy factor and 9 for each unit of the rent factor for the extension.
+    const needed = handedOut + 0.93 * 1.1 * prices.deploy + 9 * prices.rent;
+    assert.ok(sizeXlm("creator", prices) >= needed, `at ${prices.deploy} and ${prices.rent}`);
+  }
 });
 
 test("the header opens the table with the run time, the faucet calls and the requirements", () => {

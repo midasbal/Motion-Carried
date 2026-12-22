@@ -5,6 +5,7 @@ import { startPool, stopPools } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
 import {
   createAccounts,
+  creationXlm,
   explorer,
   finish,
   funded,
@@ -28,7 +29,7 @@ const as = keystoreAs(keys);
 const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 
-const funder = await funded("small");
+const funder = await funded("standard");
 const deployer = Keypair.random();
 const payee = Keypair.random();
 const addresses: Record<string, string> = {};
@@ -49,7 +50,7 @@ await setup("three keys, a deployer and a payee", async () => {
     });
     addresses[name] = made.publicKey as string;
   }
-  await createAccounts(funder, [deployer], "30");
+  await createAccounts(funder, [deployer], await creationXlm(funder));
   await carriedOk(
     ["key", "import", "deployer", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
     { stdin: [deployer.secret(), PASS] },
@@ -64,6 +65,7 @@ await setup(
       "treasury",
       "create",
       "smart",
+      "--no-extend",
       ...where,
       "--name",
       "attention",

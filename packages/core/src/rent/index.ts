@@ -4,6 +4,7 @@ export * from "./extend.js";
 export * from "./health.js";
 export * from "./own.js";
 export * from "./price.js";
+export * from "./rate.js";
 export * from "./render.js";
 export * from "./restore.js";
 export {

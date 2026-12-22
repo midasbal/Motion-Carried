@@ -231,17 +231,9 @@ const paymentStruct = (to: string, amount: xdr.ScVal): xdr.ScVal =>
     new xdr.ScMapEntry({ key: sc.symbol("to"), val: sc.address(to) }),
   ]);
 
-/** Where the native and WebAssembly checkers read a payment list differently from the library. */
-interface Divergence {
-  /** What they answer to the request for what is paid. */
-  readonly checker: string;
-  readonly why: string;
-}
-
 interface Built<I> {
   readonly input: I;
   readonly tags: string[];
-  readonly divergence?: Divergence;
 }
 
 export interface SmartContext {
@@ -289,19 +281,20 @@ export interface SmartChoices {
   readonly differs?: Differs;
 }
 
-const UNREADABLE_AGREED = [
+// Calls that look like payments but are not well formed: every implementation writes `?` for the
+// part it cannot read (a payee that is a symbol, a batch item without a payee, a batch token that
+// is not an address, a list that is not a list, an amount that is not a number), or reads no payment.
+const UNREADABLE = [
   "amount-string",
   "two-arguments",
   "four-arguments",
   "self-call",
-] as const;
-const UNREADABLE_DIVERGENT = [
   "payee-symbol",
   "batch-item-without-payee",
   "batch-token-not-address",
   "batch-list-not-a-list",
 ] as const;
-type Unreadable = (typeof UNREADABLE_AGREED)[number] | (typeof UNREADABLE_DIVERGENT)[number];
+type Unreadable = (typeof UNREADABLE)[number];
 const AMOUNT_KINDS = ["u128", "i64", "u64", "i128-negative", "i128-zero", "u128-max"] as const;
 type AmountKind = (typeof AMOUNT_KINDS)[number];
 const DIFFERS = ["amount", "dropped", "extra", "other-source", "other-token"] as const;
@@ -317,7 +310,6 @@ export function smartChunk(
   const { account, token } = ctx;
   let root: Call;
   let tokenDecimals: number | undefined;
-  let divergence: Divergence | undefined;
   switch (scenario) {
     case "transfer": {
       const to = payee(r);
@@ -418,20 +410,9 @@ export function smartChunk(
     }
     case "unreadable": {
       // Calls that look like payments but are not well formed: both readers must say the same.
-      const how = choose.unreadable ?? r.pick(UNREADABLE_AGREED);
+      const how = choose.unreadable ?? r.pick(UNREADABLE);
       tags.push(`unreadable-${how}`);
       const to = payee(r).address;
-      // What the native and WebAssembly checkers say when the TypeScript reading differs.
-      if (how === "payee-symbol") {
-        divergence = { checker: `${token}|?|5`, why: "the payee is a symbol, not an address" };
-      } else if (how === "batch-item-without-payee") {
-        divergence = { checker: `${token}|?|7`, why: "a batch item has no payee" };
-      } else if (how === "batch-token-not-address") {
-        divergence = { checker: `?|${to}|9`, why: "the batch token is a symbol, not an address" };
-      } else if (how === "batch-list-not-a-list") {
-        divergence = { checker: `${token}|?|?`, why: "the batch payment list is not a list" };
-      }
-
       switch (how) {
         case "payee-symbol":
           root = transfer(token, account, to, sc.i128(5n));
@@ -521,7 +502,7 @@ export function smartChunk(
     accountEntry: entryOf(account, root, choices),
     ...(tokenDecimals === undefined ? {} : { tokenDecimals }),
   };
-  return { input, tags, ...(divergence ? { divergence } : {}) };
+  return { input, tags };
 }
 
 // ---------------------------------------------------------------- classic transactions
@@ -708,7 +689,6 @@ export interface GeneratedVector {
   readonly tags: string[];
   readonly proposal?: string;
   readonly chunk?: number;
-  readonly divergence?: Divergence;
 }
 
 /** A proposal of one to four chunks for one treasury: smart or classic. */
@@ -793,12 +773,11 @@ function curated(r: Rng): GeneratedVector[] {
       kind: "smart",
       input: c.input,
       tags: [...c.tags, ...extra],
-      ...(c.divergence ? { divergence: c.divergence } : {}),
     });
   };
   // Every scenario of the smart kind at least once, in a fixed order.
   for (const s of [...new Set(SCENARIOS)]) add(smartChunk(r, smartCtx, s));
-  for (const unreadable of [...UNREADABLE_AGREED, ...UNREADABLE_DIVERGENT]) {
+  for (const unreadable of UNREADABLE) {
     add(smartChunk(r, smartCtx, "unreadable", { unreadable }));
   }
   for (const amountKind of AMOUNT_KINDS)
@@ -910,15 +889,6 @@ export function toVectors(cases: readonly GeneratedVector[]): Vector[] {
       tags,
       input: c.input,
       expected: referenceAnswer(c.kind, c.input),
-      ...(c.divergence
-        ? {
-            divergence: {
-              request: "paid" as const,
-              checker: c.divergence.checker,
-              why: c.divergence.why,
-            },
-          }
-        : {}),
     };
   });
 }

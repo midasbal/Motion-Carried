@@ -16,6 +16,7 @@ export * from "./accounts/passkey.js";
 export * from "./accounts/passkey-signer.js";
 export * from "./accounts/payout.js";
 export * from "./accounts/pins.js";
+export * from "./accounts/price-factor.js";
 export * from "./accounts/proposal.js";
 export * from "./accounts/reconcile.js";
 export * from "./accounts/registry.js";

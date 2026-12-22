@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { activeSet } from "./claims.js";
+import { noteRefusalIn } from "./price-block.js";
 import { cliMain } from "./repo.js";
 import { type Scratch, scratchDir } from "./scratch.js";
 import { requireTerminal } from "./tooling.js";
@@ -111,6 +112,7 @@ export function carried(args: readonly string[], opts: CarriedOptions = {}): Pro
           // not JSON: left empty
         }
       }
+      noteRefusalIn(`${stderr}\n${stdout}`);
       resolve({ code: code ?? 1, stdout, stderr, json });
     });
   });

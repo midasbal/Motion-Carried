@@ -32,6 +32,7 @@ import {
 import {
   allOnChain,
   createAccounts,
+  creationXlm,
   explorer,
   finish,
   funded,
@@ -95,7 +96,7 @@ const cliEnv = { MOTION_CARRIED_PASSKEY_ORIGINS: origin };
 const run = (args: readonly string[], stdin?: readonly string[]) =>
   carriedOk(args, { env: cliEnv, ...(stdin ? { stdin } : {}) });
 
-const funder = await funded("small");
+const funder = await funded("standard");
 const classicAccount = Keypair.random();
 const secondSigner = Keypair.random();
 const payees = { smart: Keypair.random(), classic: Keypair.random() } as const;
@@ -187,7 +188,7 @@ await setup(
   "`carried treasury create smart` takes the signer line with two keys of this machine, and the faucet funds the treasury at its address",
   async () => {
     const deployer = Keypair.random();
-    await createAccounts(funder, [deployer], "150");
+    await createAccounts(funder, [deployer], await creationXlm(funder));
     await carriedOk(
       ["key", "import", "deployer", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
       { stdin: [deployer.secret(), PASS] },

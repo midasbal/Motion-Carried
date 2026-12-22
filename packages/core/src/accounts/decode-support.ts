@@ -145,6 +145,26 @@ export function addr(v: xdr.ScVal | undefined): string {
   }
 }
 
+/** True when the value is an address (an account or a contract), which is what a payee and a token must be. */
+export function isAddressValue(v: xdr.ScVal | undefined): boolean {
+  return v?.type === "scvAddress";
+}
+
+/**
+ * The payee of each item of a batch payment list as an address, or undefined where the item has
+ * none or it is not an address. Undefined as a whole when the argument is not a list.
+ */
+export function batchPayees(v: xdr.ScVal | undefined): (string | undefined)[] | undefined {
+  if (v?.type !== "scvVec") return undefined;
+  return (v.vec ?? []).map((item) => {
+    if (item.type !== "scvMap") return undefined;
+    const to = (item.map ?? []).find(
+      (e) => e.key.type === "scvSymbol" && e.key.sym.toString() === "to",
+    );
+    return to?.val.type === "scvAddress" ? Address.fromScVal(to.val).toString() : undefined;
+  });
+}
+
 /** Compact, honest text for any value: bigints as digits, bytes as hex. Never shortened. */
 export function show(v: xdr.ScVal): string {
   let native: unknown;

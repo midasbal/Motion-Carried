@@ -83,17 +83,6 @@ export interface VectorExpected {
   readonly muxedIds?: readonly (string | null)[];
 }
 
-/**
- * A known difference: the native and WebAssembly checkers answer `request` with `checker` where the
- * library's reading is `expected`. Kept in the file so a change on either side is noticed.
- */
-export interface VectorDivergence {
-  readonly request: "paid";
-  /** The checker's answer line to the paid request. */
-  readonly checker: string;
-  readonly why: string;
-}
-
 export interface Vector {
   readonly id: string;
   readonly kind: VectorKind;
@@ -103,7 +92,6 @@ export interface Vector {
   readonly tags: readonly string[];
   readonly input: DigestInput | SmartInput | ClassicInput;
   readonly expected: VectorExpected;
-  readonly divergence?: VectorDivergence;
 }
 
 /** The id of a muxed address (M...), as a decimal string, or null for any other address. */
@@ -266,10 +254,9 @@ export const paidLine = (paid: readonly VectorPaid[]): string =>
 /**
  * What a checker's answers to `vectorRequests(v)` must be, as one string for each request (or
  * `error` for a refusal that may be worded in any way). Compare these, not the structured fields,
- * when asking a checker over its line protocol. A vector with a known divergence is answered by the
- * checkers as `divergence.checker` says.
+ * when asking a checker over its line protocol.
  */
-export function expectedAnswers(v: Pick<Vector, "kind" | "expected" | "divergence">): string[] {
+export function expectedAnswers(v: Pick<Vector, "kind" | "expected">): string[] {
   const e = v.expected;
   const refused = (r: VectorRequest): boolean => e.refused?.includes(r) ?? false;
   const out: string[] = [];
@@ -280,7 +267,7 @@ export function expectedAnswers(v: Pick<Vector, "kind" | "expected" | "divergenc
     else if (v.kind === "smart") {
       out.push(`${e.payload} ${e.digest} ${e.account} ${e.expiryLedger} ${e.contexts}`);
     } else out.push(e.txHash as string);
-    out.push(refused("paid") ? "error" : (v.divergence?.checker ?? paidLine(e.paid ?? [])));
+    out.push(refused("paid") ? "error" : paidLine(e.paid ?? []));
   }
   return out;
 }

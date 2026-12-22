@@ -1,11 +1,21 @@
-import { newFundedKeypair } from "@motion-carried/core";
+import { measurePriceFactor, newFundedKeypair } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { describeError } from "./checks.js";
 import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
 import { installCrashNet } from "./crash-net.js";
 import { EXIT, parseArgs } from "./demo-args.js";
 import { type DigestState, ensureDigestCheck } from "./digest-build.js";
-import { planCount, planFor, planTotal, splitPlan } from "./plan.js";
+import {
+  BASELINE_PRICES,
+  blockedByPrices,
+  PLAN_CEILING,
+  type Prices,
+  planCount,
+  planFor,
+  planTotal,
+  priceLine,
+  splitPlan,
+} from "./plan.js";
 import {
   chainReviver,
   REVIVED_DAYS,
@@ -15,6 +25,7 @@ import {
   sharedProblem,
   unreachableProblem,
 } from "./preflight.js";
+import { priceBlock } from "./price-block.js";
 import { storyHeader, toolingLine } from "./story-plan.js";
 import {
   directFaucetCalls,
@@ -55,6 +66,7 @@ let started = Date.now();
 let claimsStarted = started;
 let claimsEnded = 0;
 let digest: DigestState = { built: false, reason: "not checked yet" };
+let pricesHeader = "";
 mode.demo = true;
 
 /** Print the one table of what exists and return the exit status. */
@@ -69,15 +81,18 @@ function printReport(): number {
     slow: 8,
     setups: setupResults(),
     header: isStory
-      ? storyHeader({
-          seconds: (end - started) / 1000,
-          prefundSeconds: (claimsStarted - started) / 1000,
-          faucet: { fallbacks: faucetCallsAfterPrefund(), direct: directFaucetCalls() },
-          digest,
-          toolSkips: toolingSkips(),
-          poolBuild: mode.poolBuild,
-        })
-      : [toolingLine(toolingSkips())],
+      ? [
+          ...(pricesHeader ? [pricesHeader] : []),
+          ...storyHeader({
+            seconds: (end - started) / 1000,
+            prefundSeconds: (claimsStarted - started) / 1000,
+            faucet: { fallbacks: faucetCallsAfterPrefund(), direct: directFaucetCalls() },
+            digest,
+            toolSkips: toolingSkips(),
+            poolBuild: mode.poolBuild,
+          }),
+        ]
+      : [...(pricesHeader ? [pricesHeader] : []), toolingLine(toolingSkips())],
   });
 }
 
@@ -106,17 +121,29 @@ if (missing || (archived && network.name !== "testnet"))
 
 started = Date.now();
 const plan = planFor(chosen.map((s) => s.name));
-const parts = splitPlan(plan);
-const roots: Keypair[] = [];
-for (const [i] of parts.entries()) {
-  roots.push(
-    await newFundedKeypair(network, {
-      attempts: 6,
-      onRetry: (why) => console.log(`The faucet did not answer (${why}); trying again.`),
-    }).catch((e: unknown) =>
-      stop(`The test network's faucet is not answering: ${describeError(e)}`, EXIT.unreachable),
-    ),
+const makeRoot = async (): Promise<Keypair> =>
+  newFundedKeypair(network, {
+    attempts: 6,
+    onRetry: (why) => console.log(`The faucet did not answer (${why}); trying again.`),
+  }).catch((e: unknown) =>
+    stop(`The test network's faucet is not answering: ${describeError(e)}`, EXIT.unreachable),
   );
+// The first root is made before anything is sized, because the price of a deployment is read
+// with an account that exists; the accounts of the plan are then sized from that price, and as
+// many more roots are made as the plan needs.
+const roots: Keypair[] = [await makeRoot()];
+const prices: Prices = await measurePriceFactor(server, network, (roots[0] as Keypair).publicKey())
+  .then((p) => ({ deploy: p.deploy, rent: p.rent }))
+  .catch((e: unknown) => {
+    console.log(
+      `The network's prices could not be measured (${describeError(e)}): accounts are sized for the prices of 19 December 2026.`,
+    );
+    return BASELINE_PRICES;
+  });
+mode.prices = prices;
+const parts = splitPlan(plan, PLAN_CEILING, prices);
+while (roots.length < parts.length) roots.push(await makeRoot());
+for (const [i] of parts.entries()) {
   console.log(
     `Root account ${(roots[i] as Keypair).publicKey()}: made once from the faucet, it pays for ${parts.length > 1 ? `part ${i + 1} of ${parts.length} of ` : ""}the accounts below.`,
   );
@@ -136,11 +163,14 @@ if (archived) {
     Date.now() - t0,
   );
 }
+pricesHeader = priceLine(prices, plan, parts.length);
+console.log(pricesHeader);
 console.log(
-  `Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000${parts.length > 1 ? ` for each of ${parts.length} roots` : ""}.`,
+  `Planned ${planCount(plan)} accounts, ${planTotal(plan, prices)} XLM in all (a root holds ${PLAN_CEILING} of the faucet's 10,000 at most): ${parts.length} root${parts.length > 1 ? "s" : ""}.`,
 );
 const fundings = [];
-for (const [i, part] of parts.entries()) fundings.push(await prefund(roots[i] as Keypair, part));
+for (const [i, part] of parts.entries())
+  fundings.push(await prefund(roots[i] as Keypair, part, prices));
 const funding = {
   hashes: fundings.flatMap((f) => f.hashes),
   created: fundings.reduce((n, f) => n + f.created, 0),
@@ -154,6 +184,13 @@ claimsStarted = Date.now();
 for (const s of chosen) {
   const t0 = Date.now();
   beginSet(s.name);
+  priceBlock.reason = undefined;
+  const blocked = blockedByPrices(s.name, prices);
+  if (blocked) {
+    console.log(`\n--- ${s.name}: ${s.title}\n--- ${s.name} skipped: ${blocked}`);
+    record(s.name, `${s.title}: the set needs a new smart treasury`, "SKIP", blocked, 0);
+    continue;
+  }
   console.log(`\n--- ${s.name}: ${s.title}`);
   try {
     await import(s.module);

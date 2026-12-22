@@ -80,6 +80,13 @@ function assertFootprintWithin(
   }
 }
 
+/** The most a transaction can declare as its fee: the field is an unsigned 32 bit number. */
+export const MAX_TRANSACTION_FEE = 4_294_967_295n;
+
+/** What a transaction of this resource fee declares: the margin on top, and room for the inclusion bid. */
+const declaredFee = (resourceFee: bigint): bigint =>
+  (resourceFee * BigInt(100 + RENT_FEE_MARGIN_PERCENT) + 99n) / 100n + 10_000_000n;
+
 /** Simulate one transaction that extends or restores the keys, and price it. Throws PriceRefused with the network's reason when it is refused. */
 export async function priceTransaction(
   server: rpc.Server,
@@ -101,6 +108,13 @@ export async function priceTransaction(
   if (!data) throw new Error("the simulation returned no resources");
   assertFootprintWithin(operation, keys, data);
   const resourceFee = BigInt(sim.minResourceFee);
+  // The fee a transaction declares is a 32 bit number (about 429 XLM): a part whose price, with
+  // the margin sent on top of it, does not fit is refused like any other, so it is split in halves.
+  if (declaredFee(resourceFee) > MAX_TRANSACTION_FEE) {
+    throw new PriceRefused(
+      `the fee this transaction would bid, ${declaredFee(resourceFee)} stroops, is more than any transaction can declare (${MAX_TRANSACTION_FEE})`,
+    );
+  }
   return {
     operation,
     keys: keys.map((k) => k.toXDR("base64")),

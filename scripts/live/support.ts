@@ -7,6 +7,7 @@ import {
   i128,
   invokeAsSource,
   loadClassicAccount,
+  measurePriceFactor,
   type NetworkConfig,
   newFundedKeypair,
   type SmartProposal,
@@ -26,7 +27,17 @@ import {
   type Status,
   setupResults,
 } from "./claims.js";
-import { type Plan, planCount, SIZE_XLM, type Size, submitInHalves } from "./plan.js";
+import {
+  BASELINE_PRICES,
+  creationKeyXlm,
+  type Plan,
+  type Prices,
+  planCount,
+  type Size,
+  sizeXlm,
+  submitInHalves,
+} from "./plan.js";
+import { noteRefusalIn, priceBlock } from "./price-block.js";
 import { ClassicOutcomeUnknown, setupFee, submitClassic } from "./submit.js";
 
 export const network: NetworkConfig = TESTNET;
@@ -54,7 +65,26 @@ export class Skip extends Error {}
  * `demo`: true while `npm run demo` runs the scripts as one run; each then ends by returning, not
  * by exiting.
  */
-export const mode = { demo: false, poolBuild: undefined as string | undefined };
+export const mode = {
+  demo: false,
+  poolBuild: undefined as string | undefined,
+  /** What the run measured the test network's prices to be (the demo does it once, at its start). */
+  prices: undefined as Prices | undefined,
+};
+
+/**
+ * The balance a key needs to create one treasury at the prices of this moment, as the text an
+ * account creation takes: the prices are read again each time (they move while a run goes on),
+ * from `payer`, an account that exists; if they cannot be read, the ones the run measured at its
+ * start. Never below what the creation plan will ask of the key.
+ */
+export async function creationXlm(payer: Keypair): Promise<string> {
+  const now = await measurePriceFactor(server, network, payer.publicKey()).then(
+    (p) => ({ deploy: p.deploy, rent: p.rent }),
+    () => mode.prices ?? BASELINE_PRICES,
+  );
+  return String(creationKeyXlm(now));
+}
 
 /** Scripts whose file name differs from the set name `npm run demo -- --list` prints: run alone they use the set name too, so a claim has one id everywhere. */
 const SET_OF_FILE: Readonly<Record<string, string>> = {
@@ -124,6 +154,11 @@ export async function attempt(
     return { status: onDone, detail, ms: Date.now() - t0 };
   } catch (e) {
     if (e instanceof Skip) return { status: "SKIP", detail: e.message, ms: Date.now() - t0 };
+    // The product refused to create a treasury because the network's fees are far above their
+    // usual level: the claim is skipped with that sentence, never passed and never failed.
+    noteRefusalIn(describeError(e));
+    if (priceBlock.reason)
+      return { status: "SKIP", detail: priceBlock.reason, ms: Date.now() - t0 };
     return { status: "FAIL", detail: describeError(e), ms: Date.now() - t0 };
   }
 }
@@ -170,6 +205,12 @@ export async function setup(
     return true;
   } catch (e) {
     const text = describeError(e);
+    noteRefusalIn(text);
+    if (priceBlock.reason) {
+      recordSetup(setName(), title, true, `SKIPPED: ${priceBlock.reason}`);
+      console.log(`setup    SKIPPED ${title}  ${priceBlock.reason}`);
+      return false;
+    }
     recordSetup(setName(), title, false, text);
     console.log(`SETUP FAILED ${title}  ${text}`);
     return false;
@@ -249,7 +290,13 @@ export function finish(title: string): never {
  */
 export type { Size };
 
-const prefunded: Record<Size, Keypair[]> = { small: [], standard: [], medium: [], large: [] };
+const prefunded: Record<Size, Keypair[]> = {
+  small: [],
+  standard: [],
+  medium: [],
+  large: [],
+  creator: [],
+};
 let faucetFallbacks = 0;
 let directFaucet = 0;
 
@@ -300,14 +347,18 @@ async function accountExists(
 export async function prefund(
   root: Keypair,
   plan: Plan,
+  prices: Prices = BASELINE_PRICES,
 ): Promise<{ hashes: string[]; created: number; wanted: number }> {
   const accounts: { kp: Keypair; size: Size }[] = [];
   // Largest first: if the root runs short, it is the small accounts that fall back to the faucet.
-  for (const size of ["large", "medium", "standard", "small"] as const) {
+  for (const size of (["creator", "large", "medium", "standard", "small"] as Size[]).sort(
+    (a, b) => sizeXlm(b, prices) - sizeXlm(a, prices),
+  )) {
     for (let i = 0; i < plan[size]; i++) accounts.push({ kp: Keypair.random(), size });
   }
   const horizon = createHorizon(network);
   const hashes: string[] = [];
+  let created = 0;
   const submit = async (batch: readonly (typeof accounts)[number][]): Promise<void> => {
     const info = await loadClassicAccount(horizon, root.publicKey());
     const b = new TransactionBuilder(new Account(root.publicKey(), info.sequence), {
@@ -318,7 +369,7 @@ export async function prefund(
       b.addOperation(
         Operation.createAccount({
           destination: a.kp.publicKey(),
-          startingBalance: String(SIZE_XLM[a.size]),
+          startingBalance: String(sizeXlm(a.size, prices)),
         }),
       );
     }
@@ -344,8 +395,8 @@ export async function prefund(
       giveUp: (e) => (silent = e instanceof ClassicOutcomeUnknown),
     });
     for (const a of made) prefunded[a.size].push(a.kp);
+    created += made.length;
   }
-  const created = (Object.keys(prefunded) as Size[]).reduce((n, k) => n + prefunded[k].length, 0);
   if (created < planCount(plan)) {
     console.log(
       `Only ${created} of ${planCount(plan)} planned accounts were created; the rest come from the faucet one by one.`,
