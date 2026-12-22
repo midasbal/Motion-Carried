@@ -1,0 +1,15 @@
+{
+  "file": "motion_carried_standing_order.wasm",
+  "sha256": "aa9fe741142a631071fd34d73ac224159c4c3b7007ea146eb9a2a3f05b1695f7",
+  "sizeBytes": 15163,
+  "builtWith": {
+    "rustc": "1.100.1",
+    "stellar": "30.0.1",
+    "sorobanSdk": "30.0.0",
+    "target": "wasm32v1-none",
+    "command": "stellar contract build --package motion-carried-standing-order",
+    "rustflags": "--remap-path-prefix=<cargo home>=/cargo --remap-path-prefix=<rust sysroot>=/rustc-home --remap-path-prefix=<contracts folder>=/src",
+    "paths": "the cargo home, the rust sysroot and the contracts folder are written as /cargo, /rustc-home and /src, so the file does not depend on where they are"
+  },
+  "reproduced": "built twice, from two folders and two target directories: identical bytes"
+}

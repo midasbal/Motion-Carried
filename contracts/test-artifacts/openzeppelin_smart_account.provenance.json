@@ -1,0 +1,13 @@
+{
+  "file": "openzeppelin_smart_account.wasm",
+  "sha256": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1",
+  "sizeBytes": 48273,
+  "source": "the account contract the product deploys for every smart treasury, read from the network by the hash pinned in packages/core/src/testnet-contracts.ts",
+  "network": "testnet",
+  "readAtLedger": 6388542,
+  "readOn": "2026-12-22",
+  "readWith": "getLedgerEntries on the contract code entry, read only; the sha256 of the bytes was compared with the pin before the file was written",
+  "upstream": "OpenZeppelin stellar-accounts 0.8.0, smart account (digest scheme preimage-v1)",
+  "license": "MIT, Copyright (c) 2024 OpenZeppelin",
+  "use": "tests only: the standing order crate's tests register it to run the real __check_auth, and take the account's own types from its contract spec; the crate's tests check the hash before using the file"
+}

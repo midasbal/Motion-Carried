@@ -1,0 +1,375 @@
+#![no_std]
+//! Standing order: an account policy that lets anyone send one exact payment to one payee once
+//! every period, for a fixed number of payments.
+//!
+//! One context rule on a smart account, scoped to one token, with no signers and this policy as
+//! its only policy. The rule authorizes exactly `transfer(account, payee, amount)` on the token,
+//! no sooner than `next_due`, and never more than `payments` times. Nobody holds a key for it:
+//! the payee, a keeper or a stranger sends the transaction, and nothing but that payment is
+//! possible. The account's own governance creates the order by adding the rule and ends it by
+//! removing the rule (or setting its end); the policy has no other entry point that changes an
+//! order, no admin, no upgrade path and no call to any other contract.
+//!
+//! Time is the ledger's close time in seconds. After a payment the next one is due one full
+//! period after the close time it was sent at, so two payments are never closer than a period,
+//! and a missed period is not caught up.
+//!
+//! The policy writes when the account asks it to authorize, before the transfer runs, and a
+//! failed transaction reverts that write with the rest. A payment that is declared in an
+//! authorization but never executed would still use its slot; the guard below allows one
+//! standing order payment per account per ledger, which closes that for an authorization that
+//! declares payments of two orders.
+
+use soroban_sdk::{
+    auth::{Context, ContractContext},
+    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error,
+    symbol_short, Address, Env, MuxedAddress, TryFromVal, Vec,
+};
+
+// The types the account hands to a policy come from the pinned account contract's own spec.
+mod account {
+    soroban_sdk::contractimport!(file = "../test-artifacts/openzeppelin_smart_account.wasm");
+}
+use account::{ContextRule, ContextRuleType, Signer};
+
+/// The shortest time between two payments: one minute.
+pub const MIN_PERIOD_SECONDS: u64 = 60;
+/// The longest: two years.
+pub const MAX_PERIOD_SECONDS: u64 = 2 * 365 * 24 * 3_600;
+/// How far in the future the first payment may be due: two years.
+pub const MAX_START_SECONDS: u64 = 2 * 365 * 24 * 3_600;
+/// The most payments one order holds.
+pub const MAX_PAYMENTS: u32 = 1_000;
+
+/// Time to live is counted in ledgers, by protocol, while the period is in seconds. The entry is
+/// kept alive for the period at this many seconds per ledger, which is twice as fast as ledgers
+/// close today (the network's target is five seconds), so the order outlives its period even if
+/// validators vote for faster ledgers; it is then clamped to the network's maximum.
+pub const ASSUMED_FASTEST_LEDGER_SECONDS: u64 = 2;
+/// Extra ledgers on top of the period, fourteen days at five seconds a ledger.
+pub const TTL_MARGIN_LEDGERS: u32 = 14 * 17_280;
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StandingOrderParams {
+    /// The only recipient, matched exactly, memo id included.
+    pub payee: MuxedAddress,
+    /// The exact amount of every payment, in the token's base units.
+    pub amount: i128,
+    /// The least time between two payments, in seconds of ledger close time.
+    pub period_seconds: u64,
+    /// How many payments in all.
+    pub payments: u32,
+    /// The close time from which the first payment may be sent.
+    pub first_due: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Order {
+    pub token: Address,
+    pub payee: MuxedAddress,
+    pub amount: i128,
+    pub period_seconds: u64,
+    /// How many payments the order was created with.
+    pub payments: u32,
+    pub payments_left: u32,
+    /// The close time from which the next payment may be sent.
+    pub next_due: u64,
+}
+
+#[contracttype]
+pub enum StorageKey {
+    /// One order per account and rule. Persistent: the counters must survive.
+    Order(Address, u32),
+    /// The ledger of an account's last payment. Temporary: it only has to live through a ledger.
+    LastPayment(Address),
+}
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum Error {
+    /// No order is stored for this account and rule.
+    NotInstalled = 3300,
+    /// An order is already stored for this account and rule.
+    AlreadyInstalled = 3301,
+    /// The rule is not scoped to one token's contract.
+    OnlyCallContractAllowed = 3302,
+    /// The call is not a `transfer` of the order's token from the account.
+    NotAllowed = 3303,
+    /// The recipient is not the order's payee.
+    WrongPayee = 3304,
+    /// The amount is not the order's amount.
+    WrongAmount = 3305,
+    /// A parameter is outside its bounds.
+    InvalidOrder = 3306,
+    /// The rule has signers.
+    RuleHasSigners = 3307,
+    /// The rule has a policy besides this one.
+    RuleHasOtherPolicies = 3308,
+    /// Every payment of the order has been made.
+    Finished = 3309,
+    /// The next payment is not due yet.
+    NotDue = 3310,
+    /// The account already made a standing order payment in this ledger.
+    OncePerLedger = 3311,
+    /// A time or amount calculation overflowed.
+    MathOverflow = 3312,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StandingOrderAdded {
+    #[topic]
+    pub smart_account: Address,
+    #[topic]
+    pub context_rule_id: u32,
+    pub token: Address,
+    pub payee: MuxedAddress,
+    pub amount: i128,
+    pub period_seconds: u64,
+    pub payments: u32,
+    pub first_due: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StandingOrderPaid {
+    #[topic]
+    pub smart_account: Address,
+    #[topic]
+    pub context_rule_id: u32,
+    pub payee: MuxedAddress,
+    pub amount: i128,
+    pub payment_number: u32,
+    pub payments_left: u32,
+    pub next_due: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StandingOrderRemoved {
+    #[topic]
+    pub smart_account: Address,
+    #[topic]
+    pub context_rule_id: u32,
+    pub payments_made: u32,
+}
+
+fn fail(e: &Env, error: Error) -> ! {
+    panic_with_error!(e, error)
+}
+
+/// Keep the order's entry alive for its period at the assumed fastest ledger rate, plus a margin,
+/// never beyond the network's maximum.
+fn keep_alive(e: &Env, key: &StorageKey, period_seconds: u64) {
+    let ledgers =
+        u32::try_from(period_seconds / ASSUMED_FASTEST_LEDGER_SECONDS).unwrap_or(u32::MAX);
+    let want = ledgers
+        .saturating_add(TTL_MARGIN_LEDGERS)
+        .min(e.storage().max_ttl());
+    e.storage().persistent().extend_ttl(key, want, want);
+}
+
+fn load(e: &Env, key: &StorageKey) -> Order {
+    let order: Order = e
+        .storage()
+        .persistent()
+        .get(key)
+        .unwrap_or_else(|| fail(e, Error::NotInstalled));
+    keep_alive(e, key, order.period_seconds);
+    order
+}
+
+#[contract]
+pub struct StandingOrder;
+
+#[contractimpl]
+impl StandingOrder {
+    /// Called by the account when a rule carrying this policy is added.
+    pub fn install(
+        e: Env,
+        params: StandingOrderParams,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
+        smart_account.require_auth();
+
+        let ContextRuleType::CallContract(token) = &context_rule.context_type else {
+            fail(&e, Error::OnlyCallContractAllowed)
+        };
+        let this = e.current_contract_address();
+        if token == &smart_account || token == &this {
+            fail(&e, Error::InvalidOrder)
+        }
+        if !context_rule.signers.is_empty() {
+            fail(&e, Error::RuleHasSigners)
+        }
+        if context_rule.policies.len() != 1 || context_rule.policies.get(0) != Some(this) {
+            fail(&e, Error::RuleHasOtherPolicies)
+        }
+        let key = StorageKey::Order(smart_account.clone(), context_rule.id);
+        if e.storage().persistent().has(&key) {
+            fail(&e, Error::AlreadyInstalled)
+        }
+
+        if params.amount <= 0
+            || params.payments == 0
+            || params.payments > MAX_PAYMENTS
+            || params.period_seconds < MIN_PERIOD_SECONDS
+            || params.period_seconds > MAX_PERIOD_SECONDS
+        {
+            fail(&e, Error::InvalidOrder)
+        }
+        let now = e.ledger().timestamp();
+        let latest_start = now
+            .checked_add(MAX_START_SECONDS)
+            .unwrap_or_else(|| fail(&e, Error::MathOverflow));
+        if params.first_due > latest_start {
+            fail(&e, Error::InvalidOrder)
+        }
+        // The last payment can be due no sooner than this, and the whole order's total must be a number.
+        let span = params
+            .period_seconds
+            .checked_mul(u64::from(params.payments - 1))
+            .and_then(|s| params.first_due.checked_add(s));
+        if span.is_none()
+            || params
+                .amount
+                .checked_mul(i128::from(params.payments))
+                .is_none()
+        {
+            fail(&e, Error::MathOverflow)
+        }
+
+        let order = Order {
+            token: token.clone(),
+            payee: params.payee.clone(),
+            amount: params.amount,
+            period_seconds: params.period_seconds,
+            payments: params.payments,
+            payments_left: params.payments,
+            next_due: params.first_due,
+        };
+        e.storage().persistent().set(&key, &order);
+        keep_alive(&e, &key, order.period_seconds);
+
+        StandingOrderAdded {
+            smart_account,
+            context_rule_id: context_rule.id,
+            token: order.token,
+            payee: order.payee,
+            amount: order.amount,
+            period_seconds: order.period_seconds,
+            payments: order.payments,
+            first_due: order.next_due,
+        }
+        .publish(&e);
+    }
+
+    /// Called by the account, from its `__check_auth`, for every context the rule is named for.
+    /// Refuses by panicking. The signers are ignored on purpose: a signer pays nothing a stranger
+    /// cannot.
+    pub fn enforce(
+        e: Env,
+        context: Context,
+        _authenticated_signers: Vec<Signer>,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
+        smart_account.require_auth();
+
+        let key = StorageKey::Order(smart_account.clone(), context_rule.id);
+        let mut order = load(&e, &key);
+
+        let Context::Contract(ContractContext {
+            contract,
+            fn_name,
+            args,
+        }) = context
+        else {
+            fail(&e, Error::NotAllowed)
+        };
+        if contract != order.token
+            || fn_name != symbol_short!("transfer")
+            || args.len() != 3
+            || context_rule.context_type != ContextRuleType::CallContract(order.token.clone())
+        {
+            fail(&e, Error::NotAllowed)
+        }
+        let from = Address::try_from_val(&e, &args.get_unchecked(0))
+            .unwrap_or_else(|_| fail(&e, Error::NotAllowed));
+        if from != smart_account {
+            fail(&e, Error::NotAllowed)
+        }
+        let to = MuxedAddress::try_from_val(&e, &args.get_unchecked(1))
+            .unwrap_or_else(|_| fail(&e, Error::NotAllowed));
+        if to != order.payee {
+            fail(&e, Error::WrongPayee)
+        }
+        let amount = i128::try_from_val(&e, &args.get_unchecked(2))
+            .unwrap_or_else(|_| fail(&e, Error::NotAllowed));
+        if amount != order.amount {
+            fail(&e, Error::WrongAmount)
+        }
+
+        if order.payments_left == 0 {
+            fail(&e, Error::Finished)
+        }
+        let now = e.ledger().timestamp();
+        if now < order.next_due {
+            fail(&e, Error::NotDue)
+        }
+        let ledger = e.ledger().sequence();
+        let last = StorageKey::LastPayment(smart_account.clone());
+        if e.storage().temporary().get::<_, u32>(&last) == Some(ledger) {
+            fail(&e, Error::OncePerLedger)
+        }
+
+        order.payments_left -= 1;
+        order.next_due = now
+            .checked_add(order.period_seconds)
+            .unwrap_or_else(|| fail(&e, Error::MathOverflow));
+        e.storage().persistent().set(&key, &order);
+        keep_alive(&e, &key, order.period_seconds);
+        e.storage().temporary().set(&last, &ledger);
+
+        StandingOrderPaid {
+            smart_account,
+            context_rule_id: context_rule.id,
+            payee: order.payee,
+            amount: order.amount,
+            payment_number: order.payments - order.payments_left,
+            payments_left: order.payments_left,
+            next_due: order.next_due,
+        }
+        .publish(&e);
+    }
+
+    /// Called by the account when the rule or the policy is removed. Never fails for a missing
+    /// order: the account ignores a failure here anyway.
+    pub fn uninstall(e: Env, context_rule: ContextRule, smart_account: Address) {
+        smart_account.require_auth();
+
+        let key = StorageKey::Order(smart_account.clone(), context_rule.id);
+        let order: Option<Order> = e.storage().persistent().get(&key);
+        if let Some(order) = order {
+            e.storage().persistent().remove(&key);
+            StandingOrderRemoved {
+                smart_account,
+                context_rule_id: context_rule.id,
+                payments_made: order.payments - order.payments_left,
+            }
+            .publish(&e);
+        }
+    }
+
+    /// The stored order of an account's rule. Read only.
+    pub fn get_order(e: Env, context_rule_id: u32, smart_account: Address) -> Order {
+        load(&e, &StorageKey::Order(smart_account, context_rule_id))
+    }
+}
+
+#[cfg(test)]
+mod test;
