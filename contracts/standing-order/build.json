@@ -1,7 +1,7 @@
 {
   "file": "motion_carried_standing_order.wasm",
-  "sha256": "aa9fe741142a631071fd34d73ac224159c4c3b7007ea146eb9a2a3f05b1695f7",
-  "sizeBytes": 15163,
+  "sha256": "855c61b7dd0ab3f9a8865b8b1420563079aca861f76cfa698530add8bb02865a",
+  "sizeBytes": 15567,
   "builtWith": {
     "rustc": "1.100.1",
     "stellar": "30.0.1",

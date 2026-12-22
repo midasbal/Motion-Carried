@@ -34,17 +34,13 @@ use account::{ContextRule, ContextRuleType, Signer};
 
 /// The shortest time between two payments: one minute.
 pub const MIN_PERIOD_SECONDS: u64 = 60;
-/// The longest: two years.
-pub const MAX_PERIOD_SECONDS: u64 = 2 * 365 * 24 * 3_600;
-/// How far in the future the first payment may be due: two years.
-pub const MAX_START_SECONDS: u64 = 2 * 365 * 24 * 3_600;
 /// The most payments one order holds.
 pub const MAX_PAYMENTS: u32 = 1_000;
 
-/// Time to live is counted in ledgers, by protocol, while the period is in seconds. The entry is
-/// kept alive for the period at this many seconds per ledger, which is twice as fast as ledgers
-/// close today (the network's target is five seconds), so the order outlives its period even if
-/// validators vote for faster ledgers; it is then clamped to the network's maximum.
+/// Time to live is counted in ledgers, by protocol, while periods are in seconds. An entry is
+/// kept alive for a span of seconds at this many seconds per ledger, which is 2.5 times faster
+/// than ledgers close today (the network's target is five seconds), so the order outlives its next
+/// due time even if validators vote for faster ledgers.
 pub const ASSUMED_FASTEST_LEDGER_SECONDS: u64 = 2;
 /// Extra ledgers on top of the period, fourteen days at five seconds a ledger.
 pub const TTL_MARGIN_LEDGERS: u32 = 14 * 17_280;
@@ -116,6 +112,10 @@ pub enum Error {
     OncePerLedger = 3311,
     /// A time or amount calculation overflowed.
     MathOverflow = 3312,
+    /// The period, or the wait until the first payment, is longer than the network lets an entry
+    /// live (at the assumed fastest ledger rate and with the margin), so the order could not be kept
+    /// alive until its next due time.
+    BeyondEntryLifetimeLimit = 3313,
 }
 
 #[contractevent]
@@ -161,25 +161,33 @@ fn fail(e: &Env, error: Error) -> ! {
     panic_with_error!(e, error)
 }
 
-/// Keep the order's entry alive for its period at the assumed fastest ledger rate, plus a margin,
-/// never beyond the network's maximum.
-fn keep_alive(e: &Env, key: &StorageKey, period_seconds: u64) {
-    let ledgers =
-        u32::try_from(period_seconds / ASSUMED_FASTEST_LEDGER_SECONDS).unwrap_or(u32::MAX);
-    let want = ledgers
-        .saturating_add(TTL_MARGIN_LEDGERS)
+/// How many ledgers an entry must live to cover `seconds` of close time: the span at the assumed
+/// fastest ledger rate, rounded up, plus the margin. No overflow is possible in a u64.
+fn ledgers_to_cover(seconds: u64) -> u64 {
+    seconds.div_ceil(ASSUMED_FASTEST_LEDGER_SECONDS) + u64::from(TTL_MARGIN_LEDGERS)
+}
+
+/// Whether the network lets an entry live long enough to cover `seconds`. The limit is read from
+/// the host every time, never typed here.
+fn fits_network_lifetime(e: &Env, seconds: u64) -> bool {
+    ledgers_to_cover(seconds) <= u64::from(e.storage().max_ttl())
+}
+
+/// Keep the order's entry alive for `seconds` of close time (see `ledgers_to_cover`), never beyond
+/// the network's maximum. Orders are only accepted when their spans fit, so the clamp only matters
+/// if the network lowers its maximum afterwards.
+fn keep_alive(e: &Env, key: &StorageKey, seconds: u64) {
+    let want = u32::try_from(ledgers_to_cover(seconds))
+        .unwrap_or(u32::MAX)
         .min(e.storage().max_ttl());
     e.storage().persistent().extend_ttl(key, want, want);
 }
 
-fn load(e: &Env, key: &StorageKey) -> Order {
-    let order: Order = e
-        .storage()
+fn read_order(e: &Env, key: &StorageKey) -> Order {
+    e.storage()
         .persistent()
         .get(key)
-        .unwrap_or_else(|| fail(e, Error::NotInstalled));
-    keep_alive(e, key, order.period_seconds);
-    order
+        .unwrap_or_else(|| fail(e, Error::NotInstalled))
 }
 
 #[contract]
@@ -218,16 +226,14 @@ impl StandingOrder {
             || params.payments == 0
             || params.payments > MAX_PAYMENTS
             || params.period_seconds < MIN_PERIOD_SECONDS
-            || params.period_seconds > MAX_PERIOD_SECONDS
         {
             fail(&e, Error::InvalidOrder)
         }
-        let now = e.ledger().timestamp();
-        let latest_start = now
-            .checked_add(MAX_START_SECONDS)
-            .unwrap_or_else(|| fail(&e, Error::MathOverflow));
-        if params.first_due > latest_start {
-            fail(&e, Error::InvalidOrder)
+        // The entry must be able to live until the next due time: until the first payment now, and
+        // for a period after every payment. A first payment already due waits no time.
+        let wait = params.first_due.saturating_sub(e.ledger().timestamp());
+        if !fits_network_lifetime(&e, wait) || !fits_network_lifetime(&e, params.period_seconds) {
+            fail(&e, Error::BeyondEntryLifetimeLimit)
         }
         // The last payment can be due no sooner than this, and the whole order's total must be a number.
         let span = params
@@ -253,7 +259,7 @@ impl StandingOrder {
             next_due: params.first_due,
         };
         e.storage().persistent().set(&key, &order);
-        keep_alive(&e, &key, order.period_seconds);
+        keep_alive(&e, &key, wait.max(order.period_seconds));
 
         StandingOrderAdded {
             smart_account,
@@ -281,7 +287,7 @@ impl StandingOrder {
         smart_account.require_auth();
 
         let key = StorageKey::Order(smart_account.clone(), context_rule.id);
-        let mut order = load(&e, &key);
+        let mut order = read_order(&e, &key);
 
         let Context::Contract(ContractContext {
             contract,
@@ -365,9 +371,10 @@ impl StandingOrder {
         }
     }
 
-    /// The stored order of an account's rule. Read only.
+    /// The stored order of an account's rule. A pure read: it writes nothing, not even a time to
+    /// live extension. Anyone can extend the entry with the network's own extend operation.
     pub fn get_order(e: Env, context_rule_id: u32, smart_account: Address) -> Order {
-        load(&e, &StorageKey::Order(smart_account, context_rule_id))
+        read_order(&e, &StorageKey::Order(smart_account, context_rule_id))
     }
 }
 
