@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { repoPath } from "./live/repo.js";
 
@@ -71,5 +72,66 @@ test("the web page and the command line make a treasury through the same core fu
     for (const name of CREATION) {
       assert.doesNotMatch(text, new RegExp(`\\b${name}\\b`), `the ${who} uses ${name}`);
     }
+  }
+});
+
+/** Every source file of the product and its live checks, without tests, builds and installed code. */
+function productSources(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      if (name === "node_modules" || name === "dist" || name === "test") continue;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(path);
+    }
+  };
+  for (const pkg of readdirSync(repoPath("packages"))) walk(repoPath("packages", pkg, "src"));
+  walk(repoPath("scripts"));
+  return out;
+}
+
+test("every Soroban transaction is built, signed and sent by the one sender, so none can skip the fee-bump that a fee over the plain limit needs", () => {
+  const files = productSources().map((path) => ({
+    name: relative(repoPath(), path).split("\\").join("/"),
+    text: readFileSync(path, "utf8"),
+  }));
+  const only = (pattern: RegExp, allowed: readonly string[], what: string): void => {
+    const found = files.filter((f) => pattern.test(f.text)).map((f) => f.name);
+    for (const name of found) assert.ok(allowed.includes(name), `${what} is used in ${name}`);
+    for (const name of allowed) assert.ok(found.includes(name), `${name} no longer ${what}`);
+  };
+  // Only the network layer talks to the node's send call, and only the sender calls that layer.
+  only(/\.sendTransaction\(/, ["packages/core/src/send.ts"], "sends to the node");
+  only(
+    /\bsendRetrying\(/,
+    ["packages/core/src/send.ts", "packages/core/src/soroban-send.ts"],
+    "retries a send",
+  );
+  // The SDK's own preparation refuses a fee that does not fit, so it is called in the sender and nowhere else.
+  only(/\.prepareTransaction\(/, ["packages/core/src/soroban-send.ts"], "prepares a transaction");
+  // A transaction with Soroban data that goes anywhere is built there; the two others only simulate.
+  only(
+    /\.setSorobanData\(/,
+    [
+      "packages/core/src/soroban-send.ts",
+      "packages/core/src/rent/price.ts",
+      "packages/core/src/rent/ttl.ts",
+    ],
+    "attaches Soroban data",
+  );
+  for (const name of ["packages/core/src/rent/price.ts", "packages/core/src/rent/ttl.ts"]) {
+    const text = files.find((f) => f.name === name)?.text ?? "";
+    assert.match(text, /simulat/i, `${name} attaches Soroban data only to read prices`);
+  }
+  // The front ends call core's functions for every send and never the sender's parts.
+  for (const f of files.filter(
+    (x) => x.name.startsWith("packages/web/") || x.name.startsWith("packages/cli/"),
+  )) {
+    assert.doesNotMatch(
+      f.text,
+      /\b(sendSoroban|signSoroban|buildSorobanTransaction|prepareSorobanTransaction|FORCE_WRAP_SWITCH|forceWrap)\b/,
+      f.name,
+    );
   }
 });

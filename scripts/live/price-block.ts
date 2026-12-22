@@ -10,12 +10,14 @@ export const priceBlock: { reason: string | undefined } = { reason: undefined };
 
 /** The product's refusal inside some output (it starts "Creating this treasury costs" and ends "nothing was sent."), or undefined when there is none. */
 export function priceRefusalIn(output: string): string | undefined {
-  if (!output.includes(PRICE_REFUSAL_MARK)) return undefined;
-  const line = output.split("\n").find((l) => l.includes(PRICE_REFUSAL_MARK)) ?? output;
-  const start = line.indexOf("Creating this treasury costs");
-  const text = start >= 0 ? line.slice(start) : line;
-  const end = text.indexOf("nothing was sent");
-  return (end >= 0 ? text.slice(0, end + "nothing was sent.".length) : text.slice(0, 700)).trim();
+  // The plan screen carries the cause on a line of its own; only the refusal itself names the cost and says nothing was sent.
+  for (const line of output.split("\n")) {
+    const start = line.indexOf("Creating this treasury costs");
+    if (start < 0 || !line.includes(PRICE_REFUSAL_MARK)) continue;
+    const end = line.indexOf("nothing was sent.", start);
+    if (end >= 0) return line.slice(start, end + "nothing was sent.".length);
+  }
+  return undefined;
 }
 
 /** Remember a refusal seen in a command's output, for the set that is running. */

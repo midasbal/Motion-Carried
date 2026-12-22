@@ -11,7 +11,6 @@ import { classicSpendable, type SpendableRecord } from "../classic/spendable.js"
 import { approxTime } from "../format.js";
 import type { GovernFinding } from "../govern/types.js";
 import { planToken } from "../plan-token.js";
-import { MAX_TRANSACTION_FEE } from "../rent/price.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { signDelegated, signDelegatedAsClassic, signEd25519 } from "./approvals.js";
 import { sha256 } from "./digest.js";
@@ -581,21 +580,10 @@ export interface CostLine {
   readonly simulated: boolean;
 }
 
-/** The dearest single transaction of a creation, as the fee it would declare, in stroops. */
-export interface StepBid {
-  readonly step: string;
-  readonly stroops: bigint;
-}
-
 export interface CostEstimate {
   readonly lines: readonly CostLine[];
   readonly total: bigint;
-  /** The dearest transaction of the creation. The rent extension is not counted: it is split into as many as it takes. */
-  readonly largestStep: StepBid;
 }
-
-/** What a step that cannot be simulated declares, over its estimate (a live creation on 22 December 2026 declared 1.13 times the estimate for the dearest step). */
-const ESTIMATED_STEP_MARGIN_PERCENT = 120n;
 
 /** What deploying the account cost in the measured setup (the first call of the list above), stroops, rounded up. */
 export const DEPLOY_FEE_MEASURED = 1_500_000n;
@@ -611,13 +599,8 @@ export function estimateCreateCost(
   },
 ): CostEstimate {
   const lines: CostLine[] = [];
-  const steps: StepBid[] = [{ step: "deploying the account", stroops: simulated.deploy }];
-  if (simulated.batchDeploy) {
-    steps.push({ step: "deploying the batch contract", stroops: simulated.batchDeploy });
-  }
-  const margin = (x: bigint): bigint => (x * ESTIMATED_STEP_MARGIN_PERCENT) / 100n;
   // The later calls cannot be simulated before the account exists, so they are the fees measured on
-  // 19 December scaled by how much dearer a deployment is now than it was then: on 22 December 2026
+  // 19 December scaled by how much more a deployment costs now than it did then: on 22 December 2026
   // deploying cost about 7 times its measured price and every call after it about 6 times its own.
   const scale = (x: bigint): bigint =>
     simulated.deploy > DEPLOY_FEE_MEASURED ? (x * simulated.deploy) / DEPLOY_FEE_MEASURED : x;
@@ -633,24 +616,24 @@ export function estimateCreateCost(
   const extra = n > 3n ? (n - 3n) * SETUP_FEE_ESTIMATES.perExtraSigner : 0n;
   const delegated = BigInt(plan.input.signers.filter((s) => s.ref.kind === "delegated").length);
   const nested = plan.mode === "full" ? delegated * SETUP_FEE_ESTIMATES.perDelegatedSigner : 0n;
-  // Whoever adds the first rule also pays the shared policy contracts' rent (see the allowance below).
-  let first = true;
   for (const r of plan.rules) {
-    const stroops = scale(SETUP_FEE_ESTIMATES.addRule + extra + nested);
-    lines.push({ text: `add the rule "${r.name}"`, stroops, simulated: false });
-    steps.push({
-      step: `adding the rule "${r.name}"`,
-      stroops: margin(first ? stroops + scale(SETUP_FEE_ESTIMATES.sharedRentAllowance) : stroops),
+    lines.push({
+      text: `add the rule "${r.name}"`,
+      stroops: scale(SETUP_FEE_ESTIMATES.addRule + extra + nested),
+      simulated: false,
     });
-    first = false;
   }
   if (plan.mode === "full") {
-    const prove = scale(SETUP_FEE_ESTIMATES.prove + nested);
-    const remove = scale(SETUP_FEE_ESTIMATES.removeRule0 + nested);
-    lines.push({ text: "prove the governance rule", stroops: prove, simulated: false });
-    lines.push({ text: "remove rule 0", stroops: remove, simulated: false });
-    steps.push({ step: "proving the governance rule", stroops: margin(prove) });
-    steps.push({ step: "removing the first rule", stroops: margin(remove) });
+    lines.push({
+      text: "prove the governance rule",
+      stroops: scale(SETUP_FEE_ESTIMATES.prove + nested),
+      simulated: false,
+    });
+    lines.push({
+      text: "remove rule 0",
+      stroops: scale(SETUP_FEE_ESTIMATES.removeRule0 + nested),
+      simulated: false,
+    });
   }
   lines.push({
     text: "allowance for the shared policy contracts' own rent, paid by whoever touches them first",
@@ -670,8 +653,7 @@ export function estimateCreateCost(
       simulated: false,
     });
   }
-  const largestStep = steps.reduce((a, b) => (b.stroops > a.stroops ? b : a));
-  return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n), largestStep };
+  return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n) };
 }
 
 /**
@@ -705,7 +687,7 @@ export const HIGH_PRICE_FACTOR = 10;
 export const PRICE_REFUSAL_MARK = "holding more data than it is meant to";
 
 /** The cause, in words for a person. */
-const PRICE_CAUSE = `The test network is ${PRICE_REFUSAL_MARK}, which makes every write and every day of storage far dearer.`;
+export const PRICE_CAUSE = `The test network is ${PRICE_REFUSAL_MARK}, which makes every write and every day of storage far more expensive.`;
 
 export const pricesElevated = (p: NetworkPrices | undefined): boolean =>
   p !== undefined && (p.deploy >= HIGH_PRICE_FACTOR || (p.rent ?? 0) >= HIGH_PRICE_FACTOR);
@@ -717,9 +699,6 @@ export const xlmText = (stroops: bigint): string =>
     maximumFractionDigits: 2,
   });
 
-/** The most a transaction from this product can declare as its fee (a 32 bit number, 429.4967295 XLM): the network's field for a plain transaction. */
-export const MAX_STEP_STROOPS = MAX_TRANSACTION_FEE;
-
 const timesText = (p: NetworkPrices | undefined): string =>
   pricesElevated(p) ? ` (about ${Math.round(p?.deploy ?? 1)} times its usual cost)` : "";
 
@@ -729,37 +708,17 @@ export function priceNotice(p: NetworkPrices): string {
 }
 
 /**
- * What a creation's dearest step would declare when it can only be estimated from the price of a
- * deployment: the first rule's call (it also pays the shared policy contracts' rent) with the
- * margin of the estimates, or the deployment itself when that is dearer.
- */
-export function typicalLargestStep(deploy: bigint): bigint {
-  const scaled =
-    deploy > DEPLOY_FEE_MEASURED
-      ? ((SETUP_FEE_ESTIMATES.addRule + SETUP_FEE_ESTIMATES.sharedRentAllowance) * deploy) /
-        DEPLOY_FEE_MEASURED
-      : SETUP_FEE_ESTIMATES.addRule + SETUP_FEE_ESTIMATES.sharedRentAllowance;
-  const rule = (scaled * ESTIMATED_STEP_MARGIN_PERCENT) / 100n;
-  return rule > deploy ? rule : deploy;
-}
-
-/**
  * The warning shown before anyone starts a creation, or nothing when the fees are ordinary: the
- * fees are far above their usual level, or one step of a creation would cost more than a single
- * transaction can carry.
+ * fees are far above their usual level, so a creation costs far more than usual.
  */
-export function priceWarning(p: NetworkPrices, largestStep: bigint): string | undefined {
-  if (largestStep > MAX_STEP_STROOPS) {
-    return `Fees on the test network are about ${Math.round(p.deploy)} times their usual level, and one step of creating a treasury would now cost about ${xlmText(largestStep)} XLM, more than the ${xlmText(MAX_STEP_STROOPS)} XLM a single transaction can carry. ${PRICE_CAUSE} No treasury can be created until the fees fall.`;
-  }
+export function priceWarning(p: NetworkPrices): string | undefined {
   if (!pricesElevated(p)) return undefined;
   return `${priceNotice(p)} Creating a treasury costs far more than usual right now, so wait for the fees to fall if you can; the plan shows the exact cost before anything is sent.`;
 }
 
 /**
- * A sentence for a person when the creation cannot go ahead because of what it costs, else
- * undefined: a step that no single transaction can carry (only waiting helps), or a paying
- * account that holds too little (add funds or wait). Nothing has been sent in either case.
+ * A sentence for a person when the paying account holds less than the creation costs (add funds or
+ * wait for the fees to fall), else undefined. Nothing has been sent.
  */
 export function fundsProblem(
   cost: CostEstimate,
@@ -768,9 +727,6 @@ export function fundsProblem(
 ): string | undefined {
   const now = `Creating this treasury costs about ${xlmText(cost.total)} XLM now${timesText(prices)}`;
   const cause = pricesElevated(prices) ? ` ${PRICE_CAUSE}` : "";
-  if (cost.largestStep.stroops > MAX_STEP_STROOPS) {
-    return `${now}, and one step of it, ${cost.largestStep.step}, would need about ${xlmText(cost.largestStep.stroops)} XLM in a single transaction, more than the ${xlmText(MAX_STEP_STROOPS)} XLM a single transaction can carry.${cause} No account can pay for that step now, so only waiting for the fees to fall helps, and nothing was sent.`;
-  }
   if (spendable >= cost.total) return undefined;
   const help = pricesElevated(prices)
     ? "Add funds to the account or wait for the fees to fall, then run this again; nothing was sent."

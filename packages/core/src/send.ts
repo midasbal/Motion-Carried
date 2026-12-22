@@ -1,4 +1,4 @@
-import type { Horizon, rpc, Transaction } from "@stellar/stellar-sdk";
+import type { FeeBumpTransaction, Horizon, rpc, Transaction } from "@stellar/stellar-sdk";
 
 /** The network did not accept the transaction, so nothing was sent and sending again is safe. */
 export class SubmissionRefused extends Error {
@@ -61,7 +61,7 @@ async function untilNotBusy<T>(
  */
 export function sendRetrying(
   server: Pick<rpc.Server, "sendTransaction">,
-  tx: Transaction,
+  tx: Transaction | FeeBumpTransaction,
   pacing: SendPacing = {},
 ): Promise<rpc.Api.SendTransactionResponse> {
   return untilNotBusy(async () => {

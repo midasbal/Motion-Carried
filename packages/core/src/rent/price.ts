@@ -16,7 +16,9 @@ import {
   waitForTransaction,
 } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
-import { type SendPacing, sendRetrying } from "../send.js";
+import type { SendPacing } from "../send.js";
+import { keypairSigner } from "../signer.js";
+import { buildSorobanTransaction, sendSoroban } from "../soroban-send.js";
 import { firstLine, simulationAccount } from "./ttl.js";
 import { BASE_FEE_STROOPS } from "./types.js";
 
@@ -189,17 +191,17 @@ export async function sendPriced(
   assertSigningAllowed(network);
   const resource = declaredResourceFee(priced);
   const data = new SorobanDataBuilder(priced.data).setResourceFee(resource).build();
-  const tx = new TransactionBuilder(await freshAccount(server, payer.publicKey()), {
-    // The builder adds the declared resource fee to this inclusion bid.
-    fee: (await inclusionFee(server)).toString(),
-    networkPassphrase: network.passphrase,
-  })
-    .addOperation(operationOf(priced.operation))
-    .setSorobanData(data)
-    .setTimeout(TRANSACTION_WAIT_SECONDS)
-    .build();
-  tx.sign(payer);
-  const sent = await sendRetrying(server, tx, pacing);
+  const tx = buildSorobanTransaction({
+    account: await freshAccount(server, payer.publicKey()),
+    passphrase: network.passphrase,
+    operation: operationOf(priced.operation),
+    data,
+    inclusionFee: await inclusionFee(server),
+    timeoutSeconds: TRANSACTION_WAIT_SECONDS,
+  });
+  const { sent } = await sendSoroban(server, keypairSigner(payer), tx, network.passphrase, {
+    ...(pacing === undefined ? {} : { pacing }),
+  });
   refuseUnlessAccepted(sent);
   const outcome = await waitForTransaction(server, sent.hash);
   const charged = (outcome.raw as { resultXdr?: { feeCharged?: bigint | number | string } })

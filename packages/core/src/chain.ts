@@ -15,8 +15,9 @@ import { contractErrorFromEvents, type ExplainedError, explainError } from "./er
 import type { NetworkConfig } from "./network.js";
 import { assertSigningAllowed, isTransient } from "./network.js";
 import { archivedReadError } from "./rent/archived.js";
-import { NetworkBusy, sendRetrying } from "./send.js";
-import { asTxSigner, signWith, type TxSigner } from "./signer.js";
+import { NetworkBusy } from "./send.js";
+import { asTxSigner, type TxSigner } from "./signer.js";
+import { prepareSorobanTransaction, sendSoroban } from "./soroban-send.js";
 
 /** A source account that can be cloned, so building a transaction never advances a shared sequence number. */
 export async function freshAccount(server: rpc.Server, publicKey: string): Promise<Account> {
@@ -147,12 +148,12 @@ export async function invokeAsSource(
     )
     .setTimeout(120)
     .build();
-  const prepared = await signWith(
+  const { sent } = await sendSoroban(
+    server,
     source,
-    await server.prepareTransaction(built),
+    await prepareSorobanTransaction(server, built),
     network.passphrase,
   );
-  const sent = await sendRetrying(server, prepared);
   refuseUnlessAccepted(sent);
   return waitForTransaction(server, sent.hash);
 }
@@ -170,12 +171,23 @@ const SUBMISSION_CODES: Readonly<Record<string, string>> = {
   txSorobanInvalid: "the network found the transaction's contract data invalid",
 };
 
+/** The result code of a refused transaction; for a fee-bump whose inner transaction failed, the code of the inner one. */
+export function resultCodeOf(errorResult: xdr.TransactionResult): string {
+  const outer = errorResult.result;
+  if (outer.type === "txFeeBumpInnerFailed") {
+    const inner = (outer.value as { result?: { result?: { type?: string } } } | undefined)?.result
+      ?.result?.type;
+    if (inner !== undefined) return inner;
+  }
+  return outer.type;
+}
+
 /**
  * A refused submission in words: the result code's name and what it means when it is a common one,
  * with the result XDR kept for anyone who needs the detail.
  */
 export function submissionRefusal(errorResult: xdr.TransactionResult): string {
-  const code = errorResult.result.type;
+  const code = resultCodeOf(errorResult);
   const meaning = SUBMISSION_CODES[code];
   return `${meaning ? `${meaning} (${code})` : `result code ${code}`}; result XDR ${errorResult.toXDR("base64")}`;
 }

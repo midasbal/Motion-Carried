@@ -8,12 +8,12 @@
  * just what it needs. A set that asks for more than planned falls back to the faucet, so a wrong
  * count costs a faucet call, never a failed run.
  */
-import { PRICE_REFUSAL_MARK } from "@motion-carried/core";
+import { PRICE_CAUSE } from "@motion-carried/core";
 import { STORY_NEEDS } from "./story-plan.js";
 
 /**
  * `creator` is an account that creates a treasury and keeps its 90 day rent extension (the story,
- * the health set); every other size is for accounts that pay for nothing as dear as that.
+ * the health set); every other size is for accounts that pay for nothing as costly as that.
  */
 export type Size = "small" | "standard" | "medium" | "large" | "creator";
 
@@ -29,7 +29,7 @@ export const SIZE_XLM: Record<Size, number> = {
 };
 
 /**
- * How much dearer the test network is than when the costs of creating a treasury were measured
+ * How much more the test network charges than when the costs of creating a treasury were measured
  * (core's `measurePriceFactor`): what writing and deploying costs, and what keeping entries longer
  * costs. One of each means the prices of 19 December 2026.
  */
@@ -96,7 +96,7 @@ export const PLAN_CEILING = 9_600;
  * What the full run asks its roots for in all, at the prices of 19 December 2026 (the first
  * measurement), in XLM, and how many roots that takes: the figures the README and AGENTS.md state.
  * plan.test.ts checks both against the needs below, so a set that asks for more cannot leave the
- * text stale. At dearer prices the plan is larger and takes more roots (see `sizeXlm`).
+ * text stale. At higher prices the plan is larger and takes more roots (see `sizeXlm`).
  */
 export const FULL_PLAN_XLM = 10_950;
 export const FULL_ROOTS = 2;
@@ -164,12 +164,14 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // one is archived: well under 50 XLM.
   health: need(0, 0, 0, 0, 1),
   mainnet: need(0),
+  // Two standard accounts: the payers of a plain and a wrapped creation made side by side (each about 330 XLM at the prices of 22 December 2026); the wrapped one also funds a payee and its treasury.
+  "fee-bump": need(0, 2),
   // The story run (npm run demo -- --only story): counted by reading story.ts, see story-plan.ts.
   story: STORY_NEEDS,
 };
 
 /** Sets that run only when named with --only: their claims already run inside the sets they borrow from. */
-export const STANDALONE: readonly string[] = ["story"];
+export const STANDALONE: readonly string[] = ["story", "fee-bump"];
 
 /** The accounts to create for the named sets. An unknown name asks for nothing. */
 export function planFor(sets: readonly string[]): Plan {
@@ -290,6 +292,7 @@ export const NEW_SMART_TREASURY_SETS: readonly string[] = [
   "attend",
   "health",
   "story",
+  "fee-bump",
 ];
 
 /**
@@ -302,5 +305,5 @@ export function blockedByPrices(set: string, prices: Prices): string | undefined
   if (!need) return undefined;
   const biggest = Math.max(0, ...SIZES.filter((k) => need[k] > 0).map((k) => sizeXlm(k, prices)));
   if (biggest <= PLAN_CEILING) return undefined;
-  return `Fees on the test network are about ${Math.round(prices.deploy)} times their usual level, and this set creates a new smart treasury, which would need an account of ${biggest.toLocaleString("en-US")} XLM, more than the ${PLAN_CEILING.toLocaleString("en-US")} XLM one faucet root holds. The test network is ${PRICE_REFUSAL_MARK}, which makes every write and every day of storage far dearer. Nothing was sent.`;
+  return `Fees on the test network are about ${Math.round(prices.deploy)} times their usual level, and this set creates a new smart treasury, which would need an account of ${biggest.toLocaleString("en-US")} XLM, more than the ${PLAN_CEILING.toLocaleString("en-US")} XLM one faucet root holds. ${PRICE_CAUSE} Nothing was sent.`;
 }

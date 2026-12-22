@@ -67,6 +67,7 @@
     "live:attend": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/attend.js",
     "live:web-sign": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-sign.js",
     "live:web-propose": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-propose.js",
+    "live:fee-bump": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/fee-bump.js",
     "live:web-create": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-create.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },

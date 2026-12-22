@@ -12,6 +12,7 @@ import { fromBase64, toHex } from "../bytes.js";
 import {
   freshAccount,
   inclusionFee,
+  resultCodeOf,
   simulate,
   submissionRefusal,
   type TxOutcome,
@@ -21,8 +22,15 @@ import type { ClassicAccountInfo } from "../classic/threshold.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig, networkByName } from "../network.js";
 import { ExecutionRefused } from "../refused.js";
-import { type SendPacing, SubmissionRefused, sendRetrying } from "../send.js";
-import { acceptSigned, asTxSigner, signWith, type TxSigner } from "../signer.js";
+import { type SendPacing, SubmissionRefused } from "../send.js";
+import { acceptSigned, asTxSigner, type TxSigner } from "../signer.js";
+import {
+  buildSorobanTransaction,
+  isOversize,
+  type SorobanSent,
+  sendSignedSoroban,
+  sendSoroban,
+} from "../soroban-send.js";
 import {
   type Approval,
   approvalSigner,
@@ -270,18 +278,17 @@ export async function prepareExecution(
   checkDelegates(approvals, options);
   const auth = await assembleAuthEntries(proposal, approvals);
   const func = hostFunctionFor(proposal);
-  const build = (account: Account, fee: bigint, data?: xdr.SorobanTransactionData): Transaction => {
-    const b = new TransactionBuilder(account, {
-      fee: fee.toString(),
+  const operation = Operation.invokeHostFunction({ func, auth });
+  // The simulation only reads, so its transaction is a plain one with a bid that always fits.
+  const probe = (account: Account): Transaction =>
+    new TransactionBuilder(account, {
+      fee: "10000000",
       networkPassphrase: network.passphrase,
     })
-      .addOperation(Operation.invokeHostFunction({ func, auth }))
-      .setTimeout(options.timeoutSeconds ?? 120);
-    if (data) b.setSorobanData(data);
-    return b.build();
-  };
-  const probe = build(await freshAccount(server, options.payer), 10_000_000n);
-  const sim = await simulate(server, probe, {
+      .addOperation(operation)
+      .setTimeout(options.timeoutSeconds ?? 120)
+      .build();
+  const sim = await simulate(server, probe(await freshAccount(server, options.payer)), {
     what: "This call",
     target: proposal.account,
     authMode: "enforce",
@@ -329,7 +336,15 @@ export async function prepareExecution(
   const resources = measured;
   // The builder adds the declared resource fee to the fee given, so this is the inclusion bid alone.
   const bid = await inclusionFee(server);
-  const make = (account: Account): Transaction => build(account, bid, data);
+  const make = (account: Account): Transaction =>
+    buildSorobanTransaction({
+      account,
+      passphrase: network.passphrase,
+      operation,
+      data,
+      inclusionFee: bid,
+      timeoutSeconds: options.timeoutSeconds ?? 120,
+    });
   return new ReadyToSubmit(ISSUER, {
     network,
     proposalDigest: toHex(verified.digest),
@@ -368,17 +383,15 @@ interface Stale {
  */
 async function sendSigned(
   server: rpc.Server,
-  signed: Transaction,
-  beforeSend: ((hash: string) => void | Promise<void>) | undefined,
+  send: () => Promise<SorobanSent>,
   timing: SubmitTiming,
 ): Promise<TxOutcome | Stale> {
-  await beforeSend?.(toHex(signed.hash()));
-  const sent = await sendRetrying(server, signed, timing.pacing);
+  const { sent } = await send();
   if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
     return waitForTransaction(server, sent.hash, timing.pollAttempts, timing.pollIntervalMs);
   }
   const refusal = sent.errorResult ? submissionRefusal(sent.errorResult) : "unknown error";
-  if (sent.errorResult?.result.type === "txBadSeq") return { refusal };
+  if (sent.errorResult && resultCodeOf(sent.errorResult) === "txBadSeq") return { refusal };
   throw new SubmissionRefused(refusal);
 }
 
@@ -398,7 +411,16 @@ export async function submitSignedExecution(
 ): Promise<TxOutcome> {
   assertSigningAllowed(network);
   const signed = acceptSigned(expected, signedXdr, expected.source, network.passphrase);
-  const out = await sendSigned(server, signed, beforeSend, timing);
+  if (isOversize(signed)) {
+    throw new SubmissionRefused(
+      "this transaction's fee is above what a single transaction can carry, so it has to be wrapped in a fee-bump signed by the account that pays, which a signature made outside this program cannot be. Send it from this program instead",
+    );
+  }
+  const out = await sendSigned(
+    server,
+    () => sendSignedSoroban(server, signed, { beforeSend, pacing: timing.pacing }),
+    timing,
+  );
   if ("refusal" in out) {
     throw new SubmissionRefused(
       "the executor account's sequence number moved after the transaction was exported, so the network would not take it. Nothing was sent: export it again",
@@ -431,8 +453,11 @@ export async function submitExecution(
   for (let rebuilt = 0; ; rebuilt++) {
     const out = await sendSigned(
       server,
-      await signWith(signer, tx, ready.network.passphrase),
-      beforeSend,
+      () =>
+        sendSoroban(server, signer, tx, ready.network.passphrase, {
+          beforeSend,
+          pacing: timing.pacing,
+        }),
       timing,
     );
     if (!("refusal" in out)) return out;

@@ -332,8 +332,7 @@ export async function readPriceWarning(app: AppEnv): Promise<PriceRead> {
   const rpc = app.readers.rpc;
   if (rpc === undefined || app.network.name !== "testnet") return { kind: "unreadable" };
   try {
-    const { prices, largestStep } = await readNetworkPrices(rpc, app.network);
-    const text = priceWarning(prices, largestStep);
+    const text = priceWarning(await readNetworkPrices(rpc, app.network));
     return text === undefined ? { kind: "ordinary" } : { kind: "warning", text };
   } catch {
     return { kind: "unreadable" };

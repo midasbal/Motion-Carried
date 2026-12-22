@@ -38,6 +38,12 @@ export const SETS: readonly SetSpec[] = [
   { name: "health", title: "health, extend and restore", module: "./health.js" },
   { name: "mainnet", title: "mainnet, read only", module: "./mainnet.js" },
   {
+    name: "fee-bump",
+    title: "a fee-bump when the fee needs one",
+    module: "./fee-bump.js",
+    standalone: true,
+  },
+  {
     name: "story",
     title: "the story: create, refuse, pay, verify, prove",
     module: "./story.js",

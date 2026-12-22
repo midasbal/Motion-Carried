@@ -37,6 +37,7 @@ import {
   estimateSmartAccountDeploy,
 } from "./deploy.js";
 import { formatUnits } from "./headroom.js";
+import { readNetworkPrices } from "./price-factor.js";
 import { BATCH_WASM_HASHES } from "./registry.js";
 import { type RuleView, requirementText } from "./rules.js";
 import {
@@ -185,20 +186,24 @@ export async function prepareCreate(
     payer as unknown as Parameters<typeof spendableStroops>[0],
     await readBaseReserve(env.horizon),
   );
-  const prices: NetworkPrices = {
-    deploy: Math.round((Number(simulated.deploy) / Number(DEPLOY_FEE_MEASURED)) * 10) / 10,
-    ...(extendRate
-      ? {
-          rent:
-            Math.round(
-              (Number(extendRate.perEntryPerDay) /
-                Number(SETUP_FEE_ESTIMATES.extendPerEntryPerDay)) *
-                10,
-            ) / 10,
-        }
-      : {}),
-    readAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
-  };
+  // How far above its usual level the network is says the same whatever the plan: it is read from
+  // one reference deployment, not from this plan's own (a rule with more signers costs more at any price).
+  const prices: NetworkPrices = await readNetworkPrices(env.rpc, env.network, deployer).catch(
+    () => ({
+      deploy: Math.round((Number(simulated.deploy) / Number(DEPLOY_FEE_MEASURED)) * 10) / 10,
+      ...(extendRate
+        ? {
+            rent:
+              Math.round(
+                (Number(extendRate.perEntryPerDay) /
+                  Number(SETUP_FEE_ESTIMATES.extendPerEntryPerDay)) *
+                  10,
+              ) / 10,
+          }
+        : {}),
+      readAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+    }),
+  );
   const short = fundsProblem(cost, spendable, prices);
   return {
     plan,

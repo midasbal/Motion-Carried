@@ -11,6 +11,7 @@ import {
   planTotal,
   SIZE_XLM,
   type Size,
+  STANDALONE,
   sizeXlm,
 } from "./plan.js";
 import { STORY_NEEDS, STORY_SPENDS_XLM, storyHeader } from "./story-plan.js";
@@ -36,7 +37,7 @@ test("the story asks for little and runs only when named", () => {
   // A full run leaves the story out, so its account is not in the full plan.
   assert.equal(
     planTotal(PLAN),
-    planTotal(planFor(Object.keys(NEEDS).filter((n) => n !== "story"))),
+    planTotal(planFor(Object.keys(NEEDS).filter((n) => !STANDALONE.includes(n)))),
   );
 });
 

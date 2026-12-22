@@ -286,8 +286,8 @@ test("create classic: the code is a hash of the plan, so the account's last char
   const token = await dry(["--fee", "100"]);
   assert.match(token, /^[0-9a-f]{8}$/);
   assert.equal(await dry(["--fee", "100"]), token, "the same plan gives the same code");
-  const dearer = await dry(["--fee", "200"]);
-  assert.notEqual(dearer, token, "a different fee is a different plan");
+  const higher = await dry(["--fee", "200"]);
+  assert.notEqual(higher, token, "a different fee is a different plan");
 
   const attempt = async (expect: string, extra: string[]): Promise<ReturnType<typeof standIn>> => {
     const s = standIn(kp.publicKey());

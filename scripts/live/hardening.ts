@@ -1,6 +1,7 @@
 import {
   address,
   buildClassicProposal,
+  buildSorobanTransaction,
   TESTNET_CONTRACTS as C,
   checkClassicThreshold,
   createHorizon,
@@ -10,6 +11,7 @@ import {
   freshAccount,
   i128,
   invokeAsSource,
+  keypairSigner,
   loadClassicAccount,
   mergeClassicSignatures,
   nonceConsumed,
@@ -18,7 +20,7 @@ import {
   prepareExecution,
   readAccountRules,
   scopeScVal,
-  sendRetrying,
+  sendSoroban,
   signClassic,
   signerScVal,
   spendingLimitParams,
@@ -97,27 +99,27 @@ await observed(
         args: [address(payer.publicKey())],
       }),
     );
-    const make = (account: Account, fee: string, data?: xdr.SorobanTransactionData) => {
-      const b = new TransactionBuilder(account, { fee, networkPassphrase: network.passphrase })
-        .addOperation(Operation.invokeHostFunction({ func, auth: [entry] }))
-        .setTimeout(120);
-      if (data) b.setSorobanData(data);
-      return b.build();
-    };
+    const operation = Operation.invokeHostFunction({ func, auth: [entry] });
+    const probe = (account: Account) =>
+      new TransactionBuilder(account, { fee: "10000000", networkPassphrase: network.passphrase })
+        .addOperation(operation)
+        .setTimeout(120)
+        .build();
     const sim = await server.simulateTransaction(
-      make(await freshAccount(server, payer.publicKey()), "10000000"),
+      probe(await freshAccount(server, payer.publicKey())),
       undefined,
       "enforce",
     );
     if ("error" in sim) return `RESULT simulation refused: ${sim.error}`;
-    const fee = BigInt(sim.minResourceFee) * 2n + 100_000n;
-    const tx = make(
-      await freshAccount(server, payer.publicKey()),
-      fee.toString(),
-      sim.transactionData.setResourceFee(BigInt(sim.minResourceFee) * 2n).build(),
-    );
-    tx.sign(payer);
-    const sent = await sendRetrying(server, tx);
+    const tx = buildSorobanTransaction({
+      account: await freshAccount(server, payer.publicKey()),
+      passphrase: network.passphrase,
+      operation,
+      data: sim.transactionData.setResourceFee(BigInt(sim.minResourceFee) * 2n).build(),
+      inclusionFee: 100_000n,
+      timeoutSeconds: 120,
+    });
+    const { sent } = await sendSoroban(server, keypairSigner(payer), tx, network.passphrase);
     if (sent.status === "ERROR")
       return `RESULT submission refused: ${sent.errorResult?.toXDR("base64")}`;
     const out = await waitForTransaction(server, sent.hash);

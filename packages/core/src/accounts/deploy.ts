@@ -21,8 +21,8 @@ import {
 } from "../chain.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import { address, i128, scMap, scStruct, u32, vec } from "../scval.js";
-import { sendRetrying } from "../send.js";
-import { asTxSigner, signWith, type TxSigner } from "../signer.js";
+import { asTxSigner, type TxSigner } from "../signer.js";
+import { prepareSorobanTransaction, sendSoroban } from "../soroban-send.js";
 import { assertPinned, chainReader, type PinTarget, type WasmHashReader } from "./pins.js";
 import { requireSupportedWasm } from "./registry.js";
 import { type SignerRef, signerScVal } from "./signers.js";
@@ -60,8 +60,12 @@ async function sendPrepared(
     .addOperation(operation)
     .setTimeout(120)
     .build();
-  const prepared = await signWith(source, await server.prepareTransaction(tx), network.passphrase);
-  const sent = await sendRetrying(server, prepared);
+  const { sent } = await sendSoroban(
+    server,
+    source,
+    await prepareSorobanTransaction(server, tx),
+    network.passphrase,
+  );
   refuseUnlessAccepted(sent);
   const out = await waitForTransaction(server, sent.hash);
   if (out.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} failed`);

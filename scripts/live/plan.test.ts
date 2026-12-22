@@ -18,6 +18,7 @@ import {
   priceLine,
   ROOT_KEEPS,
   SIZE_XLM,
+  STANDALONE,
   sizeXlm,
   splitPlan,
   submitInHalves,
@@ -78,7 +79,7 @@ test("a subset of sets is planned from the sets' own needs", () => {
   assert.equal(planFor(["nope"]).small, 0);
   // The story set borrows claims of the other sets: a full run leaves it out.
   assert.equal(
-    planCount(planFor(Object.keys(NEEDS).filter((n) => n !== "story"))),
+    planCount(planFor(Object.keys(NEEDS).filter((n) => !STANDALONE.includes(n)))),
     planCount(PLAN),
   );
 });
@@ -184,7 +185,7 @@ test("the accounts follow the prices measured: never below what their creations 
       "no more roots than needed",
     );
   }
-  // Dearer prices ask for more XLM, and for more roots.
+  // Higher prices ask for more XLM, and for more roots.
   assert.ok(planTotal(PLAN, today) > planTotal(PLAN));
   assert.ok(splitPlan(PLAN, PLAN_CEILING, today).length > splitPlan(PLAN).length);
 });

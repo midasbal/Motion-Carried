@@ -41,6 +41,9 @@ export interface Pool {
  * refresh.ts and sweep.ts, the shared state in context.ts, and the wire format is described once,
  * at the top of the core package's pool/wire.ts.
  */
+/** A request slower than this is written to the log. */
+const SLOW_REQUEST_MS = 8_000;
+
 export function createPool(opts: PoolOptions): Pool {
   const ctx: PoolContext = makeContext(opts);
 
@@ -69,7 +72,16 @@ export function createPool(opts: PoolOptions): Pool {
   }
 
   async function handle(req: Request, rc: RequestContext = {}): Promise<Response> {
-    return withCors(req, await handleInner(req, rc), ctx.allowedOrigins);
+    const started = Date.now();
+    const answer = withCors(req, await handleInner(req, rc), ctx.allowedOrigins);
+    const took = Date.now() - started;
+    // A request that waits on a node that is behind can take half a minute; say so, so a slow answer has a reason on record.
+    if (took >= SLOW_REQUEST_MS) {
+      console.error(
+        `slow request: ${req.method} ${new URL(req.url).pathname} took ${(took / 1000).toFixed(1)} s`,
+      );
+    }
+    return answer;
   }
 
   async function handleInner(req: Request, rc: RequestContext): Promise<Response> {

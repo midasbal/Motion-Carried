@@ -88,6 +88,7 @@ export * from "./rent/index.js";
 export * from "./scval.js";
 export * from "./send.js";
 export * from "./signer.js";
+export * from "./soroban-send.js";
 export * from "./testnet.js";
 export * from "./testnet-contracts.js";
 export * from "./text.js";

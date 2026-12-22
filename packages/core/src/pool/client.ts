@@ -68,14 +68,18 @@ export interface PoolClientOptions {
    * holds. They go in one `Authorization: Bearer` value, at most READ_TOKENS_PER_REQUEST of them.
    */
   readonly readTokens?: (treasury: string | undefined) => readonly string[];
-  /** How long one request may take, in milliseconds, answer included. Default 20 seconds. */
+  /** How long one request may take, in milliseconds, answer included. Default 40 seconds. */
   readonly timeoutMs?: number;
   /** The most bytes of one answer that are read. Default 16 MiB. */
   readonly maxResponseBytes?: number;
 }
 
-/** How long one request to a pool may take before the client gives up. */
-export const POOL_TIMEOUT_MS = 20_000;
+/**
+ * How long one request to a pool may take before the client gives up. A pool that waits for a
+ * node that is behind (up to about 26 seconds, see `BEHIND_PAUSES_MS`) answers later than a shorter
+ * window, and the creation page then reports a proposal it could have posted as unreachable.
+ */
+export const POOL_TIMEOUT_MS = 40_000;
 /** The most a client reads from one answer, so a pool cannot make it buffer without end. */
 export const POOL_RESPONSE_BYTES = 16 * 1024 * 1024;
 
