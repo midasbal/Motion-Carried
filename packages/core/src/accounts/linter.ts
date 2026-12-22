@@ -1,6 +1,8 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { utf8 } from "../bytes.js";
 import { approxTime } from "../format.js";
+import { isOrderRule } from "../orders/describe.js";
+import { orderFindings } from "../orders/lint.js";
 import { knownVerifierWasm } from "./registry.js";
 import {
   approvalsRequired,
@@ -55,6 +57,8 @@ export interface LintContext {
    * expired governance rule counts as active and the account can look sound when it is locked.
    */
   readonly ledger?: number;
+  /** Close time (seconds) of that ledger, to date a rule's end; without it an order's rule end is not compared with its due time. */
+  readonly closeTime?: number;
 }
 
 const expired = (r: RuleView, ledger: number | undefined): boolean =>
@@ -288,7 +292,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
     const token = l.scope.contract;
     const lApprovals = approvalsRequired(l);
     for (const r of active) {
-      if (r.id === l.id || hasLimit(r)) continue;
+      if (r.id === l.id || hasLimit(r) || isOrderRule(r)) continue;
       if (r.scope.kind === "default") {
         add(
           "default-bypasses-limit",
@@ -342,7 +346,10 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
   }
   const payouts = active.filter(
     (r) =>
-      r.scope.kind === "call" && r.scope.contract !== ctx.account && !batches.has(r.scope.contract),
+      r.scope.kind === "call" &&
+      r.scope.contract !== ctx.account &&
+      !batches.has(r.scope.contract) &&
+      !isOrderRule(r),
   );
   for (const g of governance.filter((r) => r.scope.kind === "call")) {
     const gA = approvalsRequired(g);
@@ -458,7 +465,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
   // A rule with no limit that can call a token contract can call approve there. The spending limit
   // policy only watches transfers, so an approved spender then moves funds with transfer_from and no limit.
   for (const r of active) {
-    if (hasLimit(r)) continue;
+    if (hasLimit(r) || isOrderRule(r)) continue;
     const reachesToken =
       r.scope.kind === "default" ||
       (r.scope.kind === "call" &&
@@ -488,6 +495,7 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
       );
     }
   }
+  out.push(...orderFindings(rules, ctx));
   return out;
 }
 

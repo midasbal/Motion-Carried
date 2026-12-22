@@ -48,6 +48,8 @@ export interface DecodedLine {
 /** Live facts the decode can use when the caller has them; everything is optional. */
 export interface DecodeContext {
   readonly ledger?: number;
+  /** Close time (seconds) of that ledger, to give a ledger a date. */
+  readonly closeTime?: number;
   readonly ledgerSeconds?: number;
   readonly rules?: readonly RuleView[];
   readonly headroom?: Readonly<Record<number, Headroom>>;
@@ -300,6 +302,14 @@ export function signerConcern(s: SignerRef): SignerConcern | undefined {
 }
 
 // ---------------------------------------------------------------- wording
+
+/** The code hash a map of hashes holds for an address, comparing addresses as the chain does. */
+export function codeHashOf(address: string, hashes: WasmHashes | undefined): string | undefined {
+  if (!hashes) return undefined;
+  const key = address.trim().toUpperCase();
+  for (const [a, h] of Object.entries(hashes)) if (a.trim().toUpperCase() === key) return h;
+  return undefined;
+}
 
 export const liveRule = (id: number | undefined, dctx: DecodeContext): RuleView | undefined =>
   id === undefined ? undefined : dctx.rules?.find((r) => r.id === id);

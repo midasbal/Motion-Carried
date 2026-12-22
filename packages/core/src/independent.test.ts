@@ -204,3 +204,45 @@ test("two lists of payments are described by how many agree or by the first plac
     "payment 2: the TypeScript decode reads c d 2, the Rust checker reads c d 3",
   );
 });
+
+/** A smart chunk whose entry is the one of a published vector: the recorded hashes are its own. */
+function chunkOfVector(tag: string): Proposal {
+  const file = JSON.parse(
+    readFileSync(new URL("../../../contracts/digest-check/vectors.json", import.meta.url), "utf8"),
+  ) as { vectors: { tags: string[]; input: { accountEntry: string } }[] };
+  const v = file.vectors.find((x) => x.tags.includes(tag));
+  assert.ok(v, tag);
+  const base = smart("smart-ed25519.json");
+  return asProposal({ ...base, accountEntry: v.input.accountEntry });
+}
+
+test("the order terms of a rule change are read by both programs and compared as a row of their own", async () => {
+  for (const tag of ["order-add", "order-remove", "order-malformed-field-missing"]) {
+    const p = chunkOfVector(tag);
+    const answers = await answersFor(p);
+    const rows = compareIndependent(p, answers).checks.filter((c) =>
+      c.what.startsWith("standing order"),
+    );
+    assert.equal(rows.length, 1, tag);
+    assert.equal(rows[0]?.ok, true, tag);
+  }
+  const p = chunkOfVector("order-add");
+  const answers = [...(await answersFor(p))];
+  answers[2] = (answers[2] as string).replace(/\|\d+\|\d+\|\d+\|-$/, "|1|1|1|-");
+  const bad = compareIndependent(p, answers).checks.filter((c) =>
+    c.what.startsWith("standing order"),
+  );
+  assert.equal(bad[0]?.ok, false);
+  assert.match(bad[0]?.detail ?? "", /TypeScript decode reads add\|.*Rust checker reads add\|/);
+  assert.match(independentDisagreement(compareIndependent(p, answers)) ?? "", /disagrees/);
+});
+
+test("a chunk that holds no order change adds no order row", async () => {
+  const p = asProposal(smart("smart-ed25519.json"));
+  const answers = await answersFor(p);
+  assert.equal(answers[2], "-");
+  assert.equal(
+    compareIndependent(p, answers).checks.some((c) => c.what.startsWith("standing order")),
+    false,
+  );
+});

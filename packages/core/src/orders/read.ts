@@ -1,0 +1,76 @@
+import type { rpc } from "@stellar/stellar-sdk";
+import { type RuleView, readRule } from "../accounts/rules.js";
+import { TESTNET_POLICIES } from "../accounts/template.js";
+import { readWasmHashes } from "../accounts/wasm-hashes.js";
+import { readContract } from "../chain.js";
+import type { NetworkConfig } from "../network.js";
+import { ExecutionRefused } from "../refused.js";
+import { address, u32 } from "../scval.js";
+import { isStandingOrderWasm } from "./pin.js";
+import { type OrderState, readOrderState } from "./terms.js";
+
+/** A refusal to read or send an order, in a sentence for a person. */
+export class OrderRefused extends ExecutionRefused {
+  constructor(message: string) {
+    super(message, "standing order");
+    this.name = "OrderRefused";
+  }
+}
+
+/** An order as the treasury holds it: its rule, the policy deployment it is on, and its state. */
+export interface HeldOrder {
+  readonly rule: RuleView;
+  readonly policy: string;
+  readonly order: OrderState;
+}
+
+/**
+ * The order on one rule of a treasury, read from the chain: the rule must exist, have no signers and
+ * one policy, that policy must run the pinned standing order code (read fresh, never remembered),
+ * and the policy must report the order.
+ */
+export async function readHeldOrder(
+  server: rpc.Server,
+  network: NetworkConfig,
+  account: string,
+  ruleId: number,
+  source: string,
+): Promise<HeldOrder> {
+  const rule = await readRule(server, network, TESTNET_POLICIES, account, ruleId, source);
+  if (!rule) throw new OrderRefused(`The treasury has no rule ${ruleId}.`);
+  const only = rule.policies[0];
+  if (rule.signers.length !== 0 || rule.policies.length !== 1 || !only) {
+    throw new OrderRefused(
+      `Rule ${ruleId} ("${rule.name}") is not a standing order: a standing order's rule has no signers and exactly one policy.`,
+    );
+  }
+  const hashes = await readWasmHashes(server, [only.address], { fresh: true });
+  const code = hashes[only.address];
+  if (code === undefined || !isStandingOrderWasm(code)) {
+    throw new OrderRefused(
+      `Rule ${ruleId} ("${rule.name}") is not a standing order of the pinned policy: its policy ${only.address} ${code === undefined ? "could not be read from the network" : `runs code ${code}`}.`,
+    );
+  }
+  const state = await readContract(server, network, source, only.address, "get_order", [
+    u32(ruleId),
+    address(account),
+  ]);
+  return { rule, policy: only.address, order: readOrderState(state) };
+}
+
+/** Where an order stands against the network's clock. */
+export type OrderStatus = "waiting" | "due" | "overdue" | "finished";
+
+/** How long after it is due an order may wait before it is called overdue: a quarter of its period, between an hour and a day. */
+export function overdueGraceSeconds(periodSeconds: bigint): bigint {
+  const quarter = periodSeconds / 4n;
+  return quarter < 3_600n ? 3_600n : quarter > 86_400n ? 86_400n : quarter;
+}
+
+/** The order's status at a close time (seconds). */
+export function statusOf(order: OrderState, closeTime: number): OrderStatus {
+  if (order.paymentsLeft === 0) return "finished";
+  const now = BigInt(closeTime);
+  if (now < order.nextDue) return "waiting";
+  return now >= order.nextDue + overdueGraceSeconds(order.periodSeconds) ? "overdue" : "due";
+}

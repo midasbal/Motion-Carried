@@ -347,6 +347,107 @@ pub fn paid_by_entry(entry_xdr_base64: &str) -> Result<Vec<Paid>, Error> {
     Ok(out)
 }
 
+/// What an order-shaped rule change in an entry's call tree says, read from the bytes: one item for
+/// every `add_context_rule` of the account whose policies carry a standing order's five install
+/// fields, one for every `remove_context_rule`. This does not know which code a policy runs; it reads
+/// the shape, which is what the TypeScript decode reads first, and the two must agree on it.
+///
+/// Items are joined with `;`, fields with `|`:
+///   add|<name hex>|<policy>|<payee>|<amount>|<period seconds>|<payments>|<first due>|<ends at ledger or ->
+///   unreadable|<policy>    a policy whose parameters name a payee but are not exactly the five fields
+///   remove|<rule id or ?>
+const ORDER_FIELDS: [&str; 5] = ["amount", "first_due", "payee", "payments", "period_seconds"];
+
+fn order_symbol(v: &ScVal) -> Option<String> {
+    match v {
+        ScVal::Symbol(s) => Some(String::from_utf8_lossy(s.0.as_slice()).into_owned()),
+        _ => None,
+    }
+}
+
+/// The fields of an order's install parameters, if they are exactly the five, each of its type.
+fn order_params(v: &ScVal) -> Option<[String; 5]> {
+    let ScVal::Map(Some(map)) = v else {
+        return None;
+    };
+    if map.0.len() != ORDER_FIELDS.len() {
+        return None;
+    }
+    let mut out: [Option<String>; 5] = Default::default();
+    for e in map.0.iter() {
+        let key = order_symbol(&e.key)?;
+        let at = ORDER_FIELDS.iter().position(|k| *k == key)?;
+        if out[at].is_some() {
+            return None;
+        }
+        out[at] = Some(match (&key[..], &e.val) {
+            ("amount", ScVal::I128(p)) => ((i128::from(p.hi) << 64) | i128::from(p.lo)).to_string(),
+            ("first_due", ScVal::U64(n)) | ("period_seconds", ScVal::U64(n)) => n.to_string(),
+            ("payments", ScVal::U32(n)) => n.to_string(),
+            ("payee", ScVal::Address(a)) => a.to_string(),
+            _ => return None,
+        });
+    }
+    let [Some(amount), Some(first_due), Some(payee), Some(payments), Some(period)] = out else {
+        return None;
+    };
+    Some([amount, first_due, payee, payments, period])
+}
+
+fn names_a_payee(v: &ScVal) -> bool {
+    matches!(v, ScVal::Map(Some(m)) if m.0.iter().any(|e| order_symbol(&e.key).as_deref() == Some("payee")))
+}
+
+fn order_items(inv: &SorobanAuthorizedInvocation, account: &str, out: &mut Vec<String>) {
+    if let Some((contract, function, args)) = call(inv) {
+        if contract == account && function == "add_context_rule" && args.len() == 5 {
+            let name = match &args[1] {
+                ScVal::String(s) => hex::encode(s.0.as_slice()),
+                _ => UNREADABLE.into(),
+            };
+            let ends = match &args[2] {
+                ScVal::Void => "-".to_string(),
+                ScVal::U32(n) => n.to_string(),
+                _ => UNREADABLE.into(),
+            };
+            if let ScVal::Map(Some(policies)) = &args[4] {
+                for e in policies.0.iter() {
+                    let policy = address_text(Some(&e.key));
+                    if let Some([amount, first_due, payee, payments, period]) = order_params(&e.val) {
+                        out.push(format!(
+                            "add|{name}|{policy}|{payee}|{amount}|{period}|{payments}|{first_due}|{ends}"
+                        ));
+                    } else if names_a_payee(&e.val) {
+                        out.push(format!("unreadable|{policy}"));
+                    }
+                }
+            }
+        } else if contract == account && function == "remove_context_rule" && args.len() == 1 {
+            out.push(match &args[0] {
+                ScVal::U32(n) => format!("remove|{n}"),
+                _ => format!("remove|{UNREADABLE}"),
+            });
+        }
+    }
+    for child in inv.sub_invocations.iter() {
+        order_items(child, account, out);
+    }
+}
+
+/// The order-shaped rule changes of an authorization entry, in the form described above; `-` for none.
+pub fn orders_by_entry(entry_xdr_base64: &str) -> Result<String, Error> {
+    let entry = SorobanAuthorizationEntry::from_xdr_base64(entry_xdr_base64, limits())
+        .map_err(|e| format!("entry: {e}"))?;
+    let account = match &entry.credentials {
+        SorobanCredentials::Address(c) => c.address.to_string(),
+        SorobanCredentials::AddressV2(c) => c.address.to_string(),
+        _ => return Err("these credentials name no account".into()),
+    };
+    let mut out = Vec::new();
+    order_items(&entry.root_invocation, &account, &mut out);
+    Ok(if out.is_empty() { "-".into() } else { out.join(";") })
+}
+
 fn asset_text(asset: &Asset) -> String {
     let coded = |code: &[u8], issuer: String| {
         let end = code.iter().position(|b| *b == 0).unwrap_or(code.len());
@@ -430,6 +531,7 @@ fn pass_of(pass_hex: &str) -> Result<String, Error> {
 ///   classic <passphraseHex> <envelopeB64>                -> <txHashHex>
 ///   paid-entry <entryB64>                                -> <token|payee|amount;...> or -
 ///   paid-classic <envelopeB64>                           -> <token|payee|amount;...> or -
+///   orders-entry <entryB64>                              -> the standing order rule changes (see `orders_by_entry`) or -
 ///
 /// For `entry` the account and the expiry are read from the entry, not given; the answer reports
 /// them so the caller compares them with what it recorded. The rule ids must be as many as the
@@ -474,6 +576,7 @@ pub fn answer(line: &str) -> Result<String, Error> {
         }
         ["paid-entry", entry] => Ok(paid_line(&paid_by_entry(entry)?)),
         ["paid-classic", envelope] => Ok(paid_line(&paid_by_transaction(envelope)?)),
+        ["orders-entry", entry] => orders_by_entry(entry),
         _ => Err("unknown request".into()),
     }
 }

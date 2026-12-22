@@ -20,6 +20,8 @@ import {
 } from "../accounts/rules.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import { approxTime } from "../format.js";
+import { ordersOf, spendingPowerText, stateText } from "../orders/describe.js";
+import type { OrderState } from "../orders/terms.js";
 import type { SmartState } from "../proposals/revalidate.js";
 import {
   type CapabilitySeed,
@@ -32,12 +34,15 @@ import {
 } from "./facts.js";
 import { reaches } from "./groups.js";
 import type {
+  AuthorityCapability,
   AuthorityMap,
+  AuthorityRoute,
   MapSigner,
   MapSignerKind,
   RouteMember,
   RoutePeople,
   RouteSpendLimit,
+  SpendingPower,
 } from "./types.js";
 
 /** Everything the map needs to read a smart treasury, as the CLI has it after reading the chain. */
@@ -246,6 +251,89 @@ function peopleOf(
   return { shared: check.shared, fewestPeople: null, alone };
 }
 
+/** What a standing order's rule is on the map: usable until its last payment, and needing nobody. */
+function orderRoute(rule: RuleView, order: OrderState, state: SmartState): AuthorityRoute {
+  const units = state.units ?? {};
+  const amount = (n: bigint): string => tokenAmount(order.token, n, units);
+  const text = stateText(order, amount);
+  const dead =
+    ruleUnusable(rule, state.ledger) ??
+    (order.paymentsLeft === 0 ? "all its payments have been sent" : undefined);
+  return {
+    id: `rule:${rule.id}`,
+    title: ruleLabel(rule),
+    ruleId: rule.id,
+    scope: `calls to the token contract ${order.token}, only the transfer this order declares`,
+    status: dead === undefined ? "usable" : "unusable",
+    ...(dead === undefined ? {} : { why: dead }),
+    requirement: text,
+    need: 0,
+    unit: "approvals",
+    members: [],
+    validUntil: rule.validUntil,
+    grants: [`order:${rule.id}`],
+    notes: [
+      "Nobody signs for this rule: it keeps paying whatever signers are lost, until governance removes the rule. It is not counted against any payout limit.",
+    ],
+    order: {
+      token: order.token,
+      payee: order.payee,
+      amount: order.amount.toString(),
+      display: amount(order.amount),
+      periodSeconds: order.periodSeconds.toString(),
+      payments: order.payments,
+      paymentsLeft: order.paymentsLeft,
+      nextDue: order.nextDue.toString(),
+      text,
+    },
+    fewest: dead === undefined ? 0 : null,
+    groups: [],
+    groupCount: dead === undefined ? 1 : 0,
+    groupsExact: true,
+    aloneKeys: [],
+  };
+}
+
+/** What anyone may get done under an order: one payment, with no key needed for it. */
+function orderCapability(route: AuthorityRoute): AuthorityCapability {
+  const o = route.order as NonNullable<AuthorityRoute["order"]>;
+  const possible = route.status === "usable";
+  return {
+    id: `order:${route.ruleId}`,
+    title: `Send the next payment of the standing order "${route.title}" (${o.display} to ${o.payee}; anyone may send it, no signature is asked)`,
+    kind: "standing-order",
+    routes: [route.id],
+    unlimited: false,
+    complete: true,
+    possible,
+    fewest: possible ? 0 : null,
+    groups: [],
+    groupCount: possible ? 1 : 0,
+    groupsExact: true,
+    aloneKeys: [],
+    lossStopsKeys: [],
+  };
+}
+
+/** For each token a live order pays: the payout limit per period plus each order's amount per period. */
+function spendingPower(
+  state: SmartState,
+  orders: ReadonlyMap<number, OrderState>,
+): SpendingPower[] {
+  const tokens = [
+    ...new Set([...orders.values()].filter((o) => o.paymentsLeft > 0).map((o) => o.token)),
+  ];
+  return tokens.flatMap((token) => {
+    const text = spendingPowerText(
+      state.rules,
+      token,
+      (n) => tokenAmount(token, n, state.units ?? {}),
+      5,
+    );
+    return text === undefined ? [] : [{ token, text }];
+  });
+}
+
 /** The authority map of a smart treasury. */
 export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
   const { account, state } = input;
@@ -270,14 +358,23 @@ export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
   const holders = holdersOf([...signers.values()]);
 
   const seeds = new Map<string, CapabilitySeed>([[GOVERNANCE.id, GOVERNANCE]]);
+  const orders = new Map(ordersOf(state.rules).map((o) => [o.rule.id, o.order] as const));
   for (const r of state.rules) {
+    if (orders.has(r.id)) continue;
     const seed = seedFor(r.scope, account, kindOf, state);
     if (seed) seeds.set(seed.id, seed);
     if (r.scope.kind === "default") seeds.set(ANY_CALL.id, ANY_CALL);
   }
   const allIds = [...seeds.keys()];
 
+  const orderRoutes = new Map<number, AuthorityRoute>();
   const routes = state.rules.map((rule) => {
+    const held = orders.get(rule.id);
+    if (held) {
+      const route = orderRoute(rule, held, state);
+      orderRoutes.set(rule.id, route);
+      return route;
+    }
     const reading = readRequirement(rule);
     const dead = ruleUnusable(rule, state.ledger);
     const own = seedFor(rule.scope, account, kindOf, state);
@@ -323,19 +420,24 @@ export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
     return completeRoute(seed, holders);
   });
 
-  const capabilities = [...seeds.values()].map((seed) =>
-    capabilityOf(
-      seed,
-      routes.filter((r) => r.grants.includes(seed.id)),
-      holders,
+  const capabilities: AuthorityCapability[] = [
+    ...[...seeds.values()].map((seed) =>
+      capabilityOf(
+        seed,
+        routes.filter((r) => r.grants.includes(seed.id)),
+        holders,
+      ),
     ),
-  );
+    ...[...orderRoutes.values()].map(orderCapability),
+  ];
+  const power = spendingPower(state, orders);
   const list = [...signers.values()];
   const unknown = routes.filter((r) => r.status === "unknown");
   return {
     kind: "smart",
     account,
     ledger: state.ledger,
+    ...(power.length > 0 ? { spendingPower: power } : {}),
     signers: list,
     routes,
     capabilities,

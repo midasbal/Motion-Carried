@@ -1,11 +1,16 @@
 import { scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { toHex } from "../bytes.js";
 import { approxTime, type DecodedValue, fullValue } from "../format.js";
+import { dateText, ordersOf, stateText, termsText, unsignedWarning } from "../orders/describe.js";
+import { orderFindings } from "../orders/lint.js";
+import { isStandingOrderWasm } from "../orders/pin.js";
+import { type OrderTerms, readOrderParams } from "../orders/terms.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
   addr,
   amountOf,
   type CallEnv,
+  codeHashOf,
   type DecodeContext,
   type Effect,
   liveRule,
@@ -56,6 +61,8 @@ interface PolicyReading {
   readonly params: string;
   /** For a threshold policy: the number the parameters ask for. */
   readonly threshold?: number;
+  /** For a standing order policy: the order the parameters ask for. */
+  readonly order?: OrderTerms;
 }
 
 /** Read the install parameters of a policy the way the account stores them. */
@@ -64,8 +71,32 @@ function readPolicy(
   params: xdr.ScVal | undefined,
   token: string | undefined,
   env: CallEnv,
+  orderShape = false,
 ): PolicyReading {
   const name = KNOWN_POLICIES[policy];
+  const code = codeHashOf(policy, env.dctx.wasmHashes);
+  if (!name && code !== undefined && isStandingOrderWasm(code)) {
+    const terms = readOrderParams(params);
+    if (terms && token !== undefined && orderShape) {
+      return {
+        name: "standing order",
+        known: true,
+        order: terms,
+        params: `${termsText(terms, (n) => tokenAmount(token, n, env.units))}.`,
+      };
+    }
+    return {
+      name: `unknown policy ${policy}`,
+      known: false,
+      params: `this is the standing order code, but ${
+        terms && orderShape
+          ? "it is on a rule with no single token to pay"
+          : terms
+            ? "the rule is not one the policy accepts (it needs no signers, no other policy and a scope of one token)"
+            : "its parameters are not an order"
+      }: parameters ${params ? show(params) : "(none)"}`,
+    };
+  }
   if (!name) {
     return {
       name: `unknown policy ${policy}`,
@@ -395,7 +426,9 @@ const describeRemovePolicy: Describer = (env) => {
   const found = rule?.policies.find((p) => p.policyId === policyId);
   const label = ruleLabelOf(a[0], env.dctx);
   if (found) {
-    const name = KNOWN_POLICIES[found.address] ?? "unknown policy";
+    const name =
+      KNOWN_POLICIES[found.address] ??
+      (found.kind === "standing-order" ? "standing order policy" : "unknown policy");
     env.push(
       "governance",
       `Remove the ${name} at ${found.address} (policy number ${policyId}) from ${label}.${env.under}`,
@@ -427,6 +460,64 @@ const describeRemovePolicy: Describer = (env) => {
   env.into.uncheckedGovernance = true;
 };
 
+/**
+ * The lines and the warnings of a rule that creates a standing order: when the rule ends beside
+ * when the first payment is due, what anyone may now do, and what the treasury can pay out
+ * without anyone signing for each payment.
+ */
+function describeNewOrder(
+  env: CallEnv,
+  order: OrderTerms,
+  token: string,
+  validUntil: xdr.ScVal | undefined,
+): void {
+  const amount = (n: bigint): string => tokenAmount(token, n, env.units);
+  const until = validUntil && validUntil.type !== "scvVoid" ? wholeNumber(validUntil) : undefined;
+  const { ledger, closeTime } = env.dctx;
+  const seconds = env.dctx.ledgerSeconds ?? 5;
+  const ends =
+    until !== undefined && ledger !== undefined && closeTime !== undefined && until >= ledger
+      ? BigInt(closeTime) + BigInt(until - ledger) * BigInt(seconds)
+      : undefined;
+  const lastDue = order.firstDue + BigInt(order.payments - 1) * order.periodSeconds;
+  const first = `the first payment is due from ${dateText(order.firstDue)}`;
+  if (until === undefined) {
+    env.push(
+      "governance",
+      `The rule ends: never (the order stops by itself after its last payment); ${first}.`,
+      [],
+      1,
+    );
+  } else {
+    const when =
+      ends !== undefined
+        ? `ledger ${until}, expected ${dateText(ends)}`
+        : ledger !== undefined && until < ledger
+          ? `ledger ${until} (already passed)`
+          : `ledger ${until} (its date is not known here)`;
+    env.push("governance", `The rule ends: at ${when}; ${first}.`, [], 1);
+    if ((ledger !== undefined && until < ledger) || (ends !== undefined && ends < order.firstDue)) {
+      env.warn(
+        "warning",
+        "standing-order-ends-before-first-payment",
+        `The rule ends at ledger ${until}${ends !== undefined ? ` (expected ${dateText(ends)})` : ""}, before the first payment is due (${dateText(order.firstDue)}). The order would be accepted and could never pay. Give the rule a later end, or none.`,
+      );
+    } else if (ends !== undefined && ends < lastDue) {
+      const payable = (ends - order.firstDue) / order.periodSeconds + 1n;
+      env.warn(
+        "warning",
+        "standing-order-ends-before-last-payment",
+        `The rule ends at ledger ${until} (expected ${dateText(ends)}), before the last payment is due (${dateText(lastDue)}). Only ${payable} of the ${order.payments} payments could be made.`,
+      );
+    }
+  }
+  env.warn(
+    "warning",
+    "standing-order-unsigned",
+    unsignedWarning(order, token, amount, env.dctx.rules ?? [], seconds),
+  );
+}
+
 const describeAddContextRule: Describer = (env) => {
   const a = env.args;
   const scope = readScope(a[0], env.account);
@@ -445,9 +536,12 @@ const describeAddContextRule: Describer = (env) => {
   for (const s of signers) env.push("governance", `Signer: ${s.text}`, [s.value], 1);
   if (signers.length === 0) env.push("governance", "Signers: none", [], 1);
   warnAddedSigners(env, signers, `the new rule ${name}`);
-  const readings = mapEntries(a[4]).map((e) => {
+  const policyEntries = mapEntries(a[4]);
+  const orderShape =
+    signers.length === 0 && scope.callToken !== undefined && policyEntries.length === 1;
+  const readings = policyEntries.map((e) => {
     const policy = addr(e.key);
-    return { policy, ...readPolicy(policy, e.val, scope.callToken, env) };
+    return { policy, ...readPolicy(policy, e.val, scope.callToken, env, orderShape) };
   });
   for (const r of readings) {
     env.push(
@@ -457,6 +551,10 @@ const describeAddContextRule: Describer = (env) => {
       1,
     );
     notePolicy(env, r.policy, r.known);
+  }
+  const orderReading = readings.find((r) => r.order !== undefined);
+  if (orderReading?.order && scope.callToken !== undefined) {
+    describeNewOrder(env, orderReading.order, scope.callToken, a[2]);
   }
   if (readings.length === 0) env.push("governance", "Policies: none", [], 1);
   if (scope.isDefault && signers.length > 0) {
@@ -470,10 +568,27 @@ const describeAddContextRule: Describer = (env) => {
   }
   if (scope.scopeRef !== undefined) {
     const until = a[2] && a[2].type !== "scvVoid" ? wholeNumber(a[2]) : undefined;
+    const token = scope.callToken;
     const policies: PolicyView[] = readings.map((r) => ({
       address: r.policy,
-      kind: policyKind(TESTNET_POLICIES, r.policy),
+      kind:
+        r.order !== undefined && token !== undefined
+          ? "standing-order"
+          : policyKind(TESTNET_POLICIES, r.policy),
       ...(r.threshold === undefined ? {} : { threshold: r.threshold }),
+      ...(r.order !== undefined && token !== undefined
+        ? {
+            order: {
+              token,
+              payee: r.order.payee,
+              amount: r.order.amount,
+              periodSeconds: r.order.periodSeconds,
+              payments: r.order.payments,
+              paymentsLeft: r.order.payments,
+              nextDue: r.order.firstDue,
+            },
+          }
+        : {}),
     }));
     env.into.effects.push({
       kind: "add-rule",
@@ -491,7 +606,20 @@ const describeAddContextRule: Describer = (env) => {
 
 const describeRemoveContextRule: Describer = (env) => {
   const a = env.args;
+  const live = liveRule(wholeNumber(a[0]), env.dctx);
+  const held = live ? ordersOf([live])[0] : undefined;
   env.push("governance", `Remove ${ruleLabelOf(a[0], env.dctx)}.${env.under}`);
+  if (held) {
+    const amount = (n: bigint): string => tokenAmount(held.order.token, n, env.units);
+    env.push(
+      "governance",
+      held.order.paymentsLeft === 0
+        ? `This removes a standing order that has finished: all ${held.order.payments} payments were made.`
+        : `This cancels the standing order on that rule: ${held.order.paymentsLeft} of its ${held.order.payments} payments (${amount(held.order.amount * BigInt(held.order.paymentsLeft))}) will never be sent. It was: ${stateText(held.order, amount)}.`,
+      [],
+      1,
+    );
+  }
   const ruleId = wholeNumber(a[0]);
   if (ruleId !== undefined) env.into.effects.push({ kind: "remove-rule", ruleId });
   env.into.uncheckedGovernance = true;
@@ -952,6 +1080,16 @@ export function finishGovernance(
     ...looseningFindings(before, after, amountText),
   ]) {
     warn(f.severity, f.code, f.message);
+  }
+  const defense = (rules: readonly RuleView[]) =>
+    orderFindings(rules, {
+      account,
+      ...(dctx.ledger === undefined ? {} : { ledger: dctx.ledger }),
+      ...(dctx.closeTime === undefined ? {} : { closeTime: dctx.closeTime }),
+    }).filter((f) => f.severity === "error");
+  const defended = new Set(defense(before).map((f) => `${f.code}:${f.ruleIds.join(",")}`));
+  for (const f of defense(after)) {
+    if (!defended.has(`${f.code}:${f.ruleIds.join(",")}`)) warn("critical", f.code, f.message);
   }
   for (const b of before) {
     const now = afterById.get(b.id);

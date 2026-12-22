@@ -56,6 +56,23 @@ export interface RouteSpendLimit {
   readonly period: string;
 }
 
+/** What a standing order's rule lets anyone send, as the policy reports it. */
+export interface RouteOrder {
+  readonly token: string;
+  readonly payee: string;
+  /** Base units, as text. */
+  readonly amount: string;
+  /** The amount in token units with its symbol when the decimals are known, else base units. */
+  readonly display: string;
+  readonly periodSeconds: string;
+  readonly payments: number;
+  readonly paymentsLeft: number;
+  /** The close time from which the next payment may be sent, seconds, as text. */
+  readonly nextDue: string;
+  /** "anyone may send exactly X to P, no sooner than every N, M left, ...", the sentence everywhere else uses. */
+  readonly text: string;
+}
+
 /**
  * One way to get something authorized: a context rule of a smart treasury, or one threshold of a
  * classic account. A rule that covers several capabilities (a Default rule) is one route that
@@ -87,6 +104,8 @@ export interface AuthorityRoute {
   /** Shared keys among its signers, only where there are any. */
   readonly people?: RoutePeople;
   readonly notes: readonly string[];
+  /** Set for a standing order's rule: nobody signs for it, anyone may send the payment it allows. */
+  readonly order?: RouteOrder;
   /** The fewest signers that can meet it alone (null when it cannot be met). */
   readonly fewest: number | null;
   readonly groups: readonly (readonly string[])[];
@@ -113,7 +132,9 @@ export type AuthorityCapabilityKind =
   | "any-call"
   | "payments"
   | "signers"
-  | "low";
+  | "low"
+  /** A payment anyone may send under a standing order: no signature is asked for it. */
+  | "standing-order";
 
 /** Something the treasury's signers can get done, and who can do it. */
 export interface AuthorityCapability {
@@ -160,11 +181,19 @@ export interface ThresholdRow {
   readonly operations: readonly string[];
 }
 
+/** What a treasury can pay out of one token without anyone signing for each payment: the limit plus every order. */
+export interface SpendingPower {
+  readonly token: string;
+  readonly text: string;
+}
+
 export interface AuthorityMap {
   readonly kind: "classic" | "smart";
   readonly account: string;
   /** Smart treasury: the ledger the rules were judged at. */
   readonly ledger?: number;
+  /** Smart treasury with standing orders: what it can pay out of each token they pay, per period. */
+  readonly spendingPower?: readonly SpendingPower[];
   readonly signers: readonly MapSigner[];
   readonly routes: readonly AuthorityRoute[];
   readonly capabilities: readonly AuthorityCapability[];

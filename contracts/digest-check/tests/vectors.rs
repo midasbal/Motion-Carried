@@ -295,6 +295,9 @@ fn the_published_vectors_are_answered_as_published() {
                 check(id, "hashes", &line, want);
                 let want = (!refused(expected, "paid")).then(|| paid_answer(v, expected));
                 check(id, "paid", &format!("paid-entry {entry}"), want);
+                let want = (!refused(expected, "orders"))
+                    .then(|| expected.get("orders").unwrap().text().to_string());
+                check(id, "orders", &format!("orders-entry {entry}"), want);
             }
             "classic" => {
                 let pass = hex::encode(input.get("passphrase").unwrap().text());

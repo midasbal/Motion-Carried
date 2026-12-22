@@ -5,6 +5,7 @@ import {
   classicRequest,
   digestRequest,
   entryRequest,
+  ordersEntryRequest,
   paidClassicRequest,
   paidEntryRequest,
 } from "./independent.js";
@@ -99,6 +100,7 @@ test("the request lines in the format are the ones the product sends its checker
             accountEntry: i.accountEntry,
           }),
           paidEntryRequest(i.accountEntry),
+          ordersEntryRequest(i.accountEntry),
         ],
         v.id,
       );

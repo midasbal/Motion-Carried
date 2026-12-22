@@ -4,6 +4,7 @@
 import type { rpc, xdr } from "@stellar/stellar-sdk";
 import { projectRules, ruleUnusable } from "../accounts/decode-governance.js";
 import { type Effect, signerConcern } from "../accounts/decode-support.js";
+import { policiesMap } from "../accounts/deploy.js";
 import {
   formatUnits,
   type Headroom,
@@ -24,14 +25,18 @@ import {
   type PolicyDirectory,
   type RuleView,
   ruleLabel,
+  scopeScVal,
 } from "../accounts/rules.js";
 import { type SignerRef, signerId, signerScVal } from "../accounts/signers.js";
 import { thresholdDrift } from "../accounts/weakening.js";
 import { readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
+import { unsignedWarning } from "../orders/describe.js";
+import { type NewOrder, orderCreateProblems, orderRuleOf } from "../orders/plan.js";
+import { orderParamsScVal } from "../orders/terms.js";
 import type { Proposal } from "../proposals/model.js";
 import type { SmartState } from "../proposals/revalidate.js";
-import { address, i128, scMap, sym, u32, vec, voidVal } from "../scval.js";
+import { address, i128, scMap, sym, u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { IMPACT_CUT, impactOnProposals } from "./impact.js";
 import type { GovernFinding, ImpactReport } from "./types.js";
@@ -44,7 +49,15 @@ export type GovernOp =
   | { readonly kind: "set-limit"; readonly ruleId: number; readonly limit: bigint }
   /** `ledger` is the last ledger the rule is valid for; null removes the end. */
   | { readonly kind: "set-expiry"; readonly ruleId: number; readonly ledger: number | null }
-  | { readonly kind: "remove-rule"; readonly ruleId: number };
+  | { readonly kind: "remove-rule"; readonly ruleId: number }
+  /**
+   * Create a standing order: a new rule with no signers whose only policy is the order policy.
+   * `ruleId` is a placeholder (the account numbers the rule when it is created).
+   */
+  | ({ readonly kind: "add-order"; readonly ruleId: number } & NewOrder);
+
+/** The placeholder rule number of a rule that does not exist yet. */
+export const NEW_RULE_ID = -1;
 
 /** A change that cannot be made, with every reason, so a person fixes them all at once. */
 export class GovernRefused extends Error {
@@ -76,6 +89,8 @@ export interface SmartGovernInput {
   /** Token units by contract, to write a limit in whole units. */
   readonly units?: Readonly<Record<string, UnitFormat>>;
   readonly policies?: PolicyDirectory;
+  /** The network's longest time to keep a stored entry (state archival settings), for the lifetime limit of a new order. */
+  readonly maxEntryTtl?: number;
 }
 
 /** One call of the proposal, one chunk. */
@@ -122,6 +137,7 @@ const thresholdPolicyOf = (r: RuleView) => r.policies.filter((p) => p.kind === "
 
 /** What one change does, as the effects the decode of its call produces. Throws on a change that cannot be made. */
 function effectsOf(op: GovernOp, rules: readonly RuleView[], policies: PolicyDirectory): Effect[] {
+  if (op.kind === "add-order") return [{ kind: "add-rule", rule: orderRuleOf(op, NEW_RULE_ID) }];
   const rule = ruleById(rules, op.ruleId);
   if (!rule) throw new GovernRefused([`The treasury has no rule ${op.ruleId}.`]);
   switch (op.kind) {
@@ -170,6 +186,11 @@ export function describeOp(
   ledger: number,
   units: Readonly<Record<string, UnitFormat>> = {},
 ): string {
+  if (op.kind === "add-order") {
+    const unit = units[op.token];
+    const amount = unit ? formatUnits(op.terms.amount, unit) : `${op.terms.amount} base units`;
+    return `Create a standing order "${op.name}": ${op.terms.payments} payment${op.terms.payments === 1 ? "" : "s"} of ${amount} to ${op.terms.payee}`;
+  }
   const rule = ruleById(rules, op.ruleId);
   const r = rule ? ruleLabel(rule) : `rule ${op.ruleId}`;
   switch (op.kind) {
@@ -206,6 +227,8 @@ function validate(
   ops: readonly GovernOp[],
   state: SmartState,
   label: (s: SignerRef) => string,
+  account: string,
+  maxEntryTtl: number | undefined,
 ): string[] {
   const out: string[] = [];
   const rules = state.rules;
@@ -213,6 +236,18 @@ function validate(
   const addedTo = new Map<number, Set<string>>();
   const removedFrom = new Map<number, Set<string>>();
   for (const op of ops) {
+    if (op.kind === "add-order") {
+      out.push(...orderCreateProblems(op, state, account, maxEntryTtl));
+      if (rules.some((r) => r.name === op.name)) {
+        out.push(
+          `A rule named "${op.name}" already exists. Rule names must be unique: choose another name.`,
+        );
+      }
+      if (ops.filter((o) => o.kind === "add-order" && o.name === op.name).length > 1) {
+        out.push(`Two of the new orders are named "${op.name}".`);
+      }
+      continue;
+    }
     const rule = ruleById(rules, op.ruleId);
     if (!rule) {
       out.push(`The treasury has no rule ${op.ruleId}.`);
@@ -415,6 +450,8 @@ function priority(op: GovernOp, rules: readonly RuleView[]): number {
       return 5;
     case "remove-rule":
       return 7;
+    case "add-order":
+      return 4;
   }
 }
 
@@ -502,6 +539,14 @@ function chooseVia(
 // ---------------------------------------------------------------- findings on the result
 
 const keyOf = (f: Finding): string => `${f.code}|${f.ruleIds.join(",")}`;
+
+/** The shapes a treasury with standing orders must not have; creating an order refuses while any is present. */
+export const ORDER_DEFENSE: ReadonlySet<string> = new Set([
+  "order-unsigned-rule",
+  "order-unread-rule",
+  "order-two-policies",
+  "order-policy-scope",
+]);
 
 const CRITICAL_LINT = new Set([
   "governance-ended",
@@ -597,7 +642,7 @@ export function planSmartGovernance(
     spendingLimit: TESTNET_CONTRACTS.spendingLimitPolicy,
   };
   if (input.ops.length === 0) throw new GovernRefused(["There is nothing to change."]);
-  const problems = validate(input.ops, state, label);
+  const problems = validate(input.ops, state, label, account, input.maxEntryTtl);
   if (problems.length > 0) throw new GovernRefused(problems);
   const via = chooseVia(state, input.ops, account, input.via);
   const removed = new Set(input.ops.filter((o) => o.kind === "remove-rule").map((o) => o.ruleId));
@@ -698,6 +743,15 @@ export function planSmartGovernance(
       }
     }
   }
+  for (const o of input.ops) {
+    if (o.kind !== "add-order") continue;
+    const unit = input.units?.[o.token] ?? state.units?.[o.token] ?? {};
+    findings.push({
+      code: "standing-order-unsigned",
+      severity: "warning",
+      message: unsignedWarning(o.terms, o.token, (n) => formatUnits(n, unit), state.rules, 5),
+    });
+  }
   findings.push(...sharedSignerFindings(input.ops, afterRules, label));
   findings.push(...authorizerLeavesFindings(order, via, label));
   if (order.some((o, i) => o !== given[i])) {
@@ -713,12 +767,19 @@ export function planSmartGovernance(
     lintRules(rules, {
       account,
       ledger: state.ledger,
+      ...(state.closeTime === undefined ? {} : { closeTime: state.closeTime }),
       ...(input.batchContracts ? { batchContracts: input.batchContracts } : {}),
     });
   const was = new Set(ctxFor(state.rules).map(keyOf));
   const lint = ctxFor(afterRules).filter(
     (f) => f.severity !== "info" && f.code !== "no-governance" && !was.has(keyOf(f)),
   );
+  if (input.ops.some((o) => o.kind === "add-order")) {
+    // A treasury that would hold an order beside any of these cannot be made safe by reading a
+    // warning: the proposal is not built at all.
+    const defense = ctxFor(afterRules).filter((f) => ORDER_DEFENSE.has(f.code));
+    if (defense.length > 0) throw new GovernRefused(defense.map((f) => f.message));
+  }
   for (const f of lint) {
     findings.push({
       code: f.code,
@@ -965,6 +1026,19 @@ export function smartGovernCalls(
         break;
       case "remove-rule":
         calls.push({ contract: account, function: "remove_context_rule", args: [u32(op.ruleId)] });
+        break;
+      case "add-order":
+        calls.push({
+          contract: account,
+          function: "add_context_rule",
+          args: [
+            scopeScVal({ kind: "call", contract: op.token }),
+            xdrString(op.name),
+            op.validUntil === null ? voidVal() : u32(op.validUntil),
+            vec([]),
+            policiesMap([{ policy: op.policy, params: orderParamsScVal(op.terms) }]),
+          ],
+        });
         break;
     }
     before = step.rulesAfter;

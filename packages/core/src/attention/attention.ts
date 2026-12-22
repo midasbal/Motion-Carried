@@ -2,6 +2,8 @@ import { addressesBehind } from "../accounts/one-person.js";
 import { passkeyFingerprint } from "../accounts/passkey-signer.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import type { AuthorityMap } from "../authority/types.js";
+import { dateText, durationText } from "../orders/describe.js";
+import { statusOf } from "../orders/read.js";
 import type { Proposal } from "../proposals/model.js";
 import {
   type RevalidationFinding,
@@ -29,7 +31,12 @@ export type AttentionKind =
   | "expiring"
   | "rent"
   | "rule-ending"
-  | "single-key";
+  | "single-key"
+  /** A standing order's payment is due, or overdue, or about to be. */
+  | "order-due"
+  | "order-overdue"
+  /** The stored entry of a standing order is archived or close to it. */
+  | "order-entry";
 
 /** "now": something waits or is broken. "soon": it will. "risk": how the treasury is set up. */
 export type AttentionUrgency = "now" | "soon" | "risk";
@@ -63,6 +70,8 @@ export interface AttentionInput {
   readonly state?: RevalidationState;
   readonly health?: ContractHealth | ClassicHealth;
   readonly authority?: AuthorityMap;
+  /** The network's clock (ledger close time, seconds): without it no order is judged due or overdue. */
+  readonly closeTime?: number;
   /** The G address of the signer asking, to mark what waits on them. */
   readonly me?: string;
   /** How a signer is written; the default is the address, or the kind and the start of its key. */
@@ -227,6 +236,75 @@ function singleKeyItems(map: AuthorityMap): AttentionItem[] {
   ];
 }
 
+/** An order that falls due within this long is said to be coming. */
+const ORDER_COMING_SECONDS = 24 * 60 * 60;
+
+/** What waits on the standing orders: payments due, overdue and coming, and an order whose stored entry is going. */
+function orderItems(
+  treasury: string,
+  map: AuthorityMap,
+  closeTime: number | undefined,
+  health: ContractHealth | ClassicHealth | undefined,
+): AttentionItem[] {
+  const out: AttentionItem[] = [];
+  for (const route of map.routes) {
+    const o = route.order;
+    if (!o || route.status !== "usable" || route.ruleId === undefined) continue;
+    const name = `standing order "${route.title}" (rule ${route.ruleId})`;
+    const send = `anyone may send it: carried order trigger ${treasury} --rule ${route.ruleId} --key NAME`;
+    const next = BigInt(o.nextDue);
+    if (closeTime !== undefined) {
+      const status = statusOf(
+        {
+          token: o.token,
+          payee: o.payee,
+          amount: BigInt(o.amount),
+          periodSeconds: BigInt(o.periodSeconds),
+          payments: o.payments,
+          paymentsLeft: o.paymentsLeft,
+          nextDue: next,
+        },
+        closeTime,
+      );
+      if (status === "due" || status === "overdue") {
+        const late = BigInt(closeTime) - next;
+        out.push({
+          kind: status === "overdue" ? "order-overdue" : "order-due",
+          urgency: "now",
+          text: `${status === "overdue" ? "OVERDUE: " : ""}${name} has a payment due: ${o.display} to ${o.payee}, due from ${dateText(next)}${late > 0n ? ` (${durationText(late)} ago)` : ""}; ${send}`,
+        });
+      } else if (status === "waiting" && next - BigInt(closeTime) <= BigInt(ORDER_COMING_SECONDS)) {
+        out.push({
+          kind: "order-due",
+          urgency: "soon",
+          text: `${name} falls due from ${dateText(next)}: ${o.display} to ${o.payee}`,
+        });
+      }
+    }
+    const entry = health?.kind === "contract" ? orderEntryOf(health, route.ruleId) : undefined;
+    if (entry?.state === "archived" || entry?.state === "missing") {
+      out.push({
+        kind: "order-entry",
+        urgency: "now",
+        text: `The stored entry of the ${name} is ${entry.state === "archived" ? "archived" : "missing"}, so it cannot pay until that is put right: carried restore ${treasury} --key NAME`,
+      });
+    } else if (entry?.state === "expiring") {
+      out.push({
+        kind: "order-entry",
+        urgency: "soon",
+        text: `The stored entry of the ${name} runs out in ${entry.daysLeft === undefined ? "under 30 days" : `${entry.daysLeft.toFixed(1)} days`}: carried extend ${treasury} --key NAME`,
+      });
+    }
+  }
+  return out;
+}
+
+const orderEntryOf = (
+  health: ContractHealth,
+  ruleId: number,
+): ContractHealth["entries"][number] | undefined =>
+  health.entries.find((e) => e.label.startsWith(`standing order of rule ${ruleId} `));
+
 const ORDER: Record<AttentionUrgency, number> = { now: 0, soon: 1, risk: 2 };
 
 export function attentionOf(input: AttentionInput): Attention {
@@ -254,6 +332,12 @@ export function attentionOf(input: AttentionInput): Attention {
   }
   if (input.authority) {
     items.push(...singleKeyItems(input.authority));
+    items.push(...orderItems(input.treasury, input.authority, input.closeTime, input.health));
+    if (input.closeTime === undefined && input.authority.routes.some((r) => r.order)) {
+      notChecked.push(
+        "standing orders: the network's clock was not read, so no order was judged due or overdue",
+      );
+    }
     if (input.authority.routes.some((r) => r.status === "unknown")) {
       notChecked.push(
         "single points of failure: a rule has a policy this product cannot read, so it was not counted",

@@ -7,6 +7,7 @@ import { ContractReadError, simulateRead } from "../chain.js";
 import { mapLimit } from "../concurrency.js";
 import { short } from "../format.js";
 import type { NetworkConfig } from "../network.js";
+import { orderLedgerKey } from "../orders/keys.js";
 import { address as addressVal, u32 } from "../scval.js";
 import {
   ArchivedEntryError,
@@ -116,7 +117,20 @@ export function buildDependencies(input: DependencyInput): Dependency[] {
         : labelOfContract(subject),
   );
   const named = contractsOfRules(rules, subject);
-  for (const p of named.policies) set(p, "policy", pinnedContract(p)?.name ?? "policy contract");
+  const orderPolicies = new Set(
+    rules.flatMap((r) =>
+      r.policies.filter((p) => p.kind === "standing-order").map((p) => p.address),
+    ),
+  );
+  for (const p of named.policies) {
+    set(
+      p,
+      "policy",
+      orderPolicies.has(p)
+        ? "standing order policy"
+        : (pinnedContract(p)?.name ?? "policy contract"),
+    );
+  }
   for (const v of named.verifiers)
     set(v, "verifier", pinnedContract(v)?.name ?? "signature verifier");
   for (const c of named.scoped) {
@@ -159,6 +173,21 @@ export function buildDependencies(input: DependencyInput): Dependency[] {
         kind: "contract-code",
         codeHash: hash,
         keyXdr: codeKey(hash).toXDR("base64"),
+      });
+    }
+  }
+  // A standing order lives in one entry of its policy, keyed by the account and the rule. Its
+  // archival ends the order's payments, so it is kept alive with the rest, whether or not a read
+  // happened to touch it.
+  for (const rule of rules) {
+    for (const p of rule.policies) {
+      if (p.kind !== "standing-order") continue;
+      add({
+        label: `standing order of rule ${rule.id} (stored by the standing order policy)`,
+        role: "storage",
+        kind: "contract-data",
+        address: p.address,
+        keyXdr: orderLedgerKey(p.address, subject, rule.id).toXDR("base64"),
       });
     }
   }

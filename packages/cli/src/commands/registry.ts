@@ -32,6 +32,7 @@ import {
 import { governClassic } from "./govern-classic.js";
 import { health } from "./health.js";
 import { keyImport, keyList, keyNew, keyRemove, keyShow } from "./key.js";
+import { orderCancel, orderCreate, orderList, orderTrigger } from "./order.js";
 import { payeeAdd, payeeList, payeeRemove } from "./payee.js";
 import { preflight } from "./preflight.js";
 import { propose, rerun, revoke } from "./propose.js";
@@ -99,6 +100,10 @@ export const COMMANDS: readonly Command[] = [
   governLimit,
   governExpiry,
   governRemoveRule,
+  orderCreate,
+  orderList,
+  orderTrigger,
+  orderCancel,
   watch,
   webhookAdd,
   webhookList,

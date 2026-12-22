@@ -152,6 +152,7 @@ export function inspectProposal(
           ctx
             ? {
                 ledger: ctx.ledger,
+                ...(ctx.closeTime === undefined ? {} : { closeTime: ctx.closeTime }),
                 rules: rulesAhead ?? ctx.rules,
                 ...(ctx.headroom ? { headroom: ctx.headroom } : {}),
                 ...(ctx.wasmHashes ? { wasmHashes: ctx.wasmHashes } : {}),

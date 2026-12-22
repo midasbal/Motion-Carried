@@ -1,6 +1,6 @@
-import { Address, Contract, type rpc } from "@stellar/stellar-sdk";
-import { toHex } from "../bytes.js";
+import type { rpc } from "@stellar/stellar-sdk";
 import type { NetworkConfig } from "../network.js";
+import { isStandingOrderWasm } from "../orders/pin.js";
 import type { LintContext } from "./linter.js";
 import {
   isKnownBatchWasm,
@@ -9,6 +9,9 @@ import {
   requireSupportedWasm,
 } from "./registry.js";
 import { type PolicyDirectory, type RuleView, readRule } from "./rules.js";
+import { readWasmHashes, type WasmHashes } from "./wasm-hashes.js";
+
+export { readWasmHashes, type WasmHashes };
 
 /**
  * Enforcement of the pinned contract code. The registry says which wasm hash each shared policy,
@@ -16,9 +19,6 @@ import { type PolicyDirectory, type RuleView, readRule } from "./rules.js";
  * refuses (or, for the decode, warns) on any difference. A check that cannot read the chain counts
  * as a failure, not as a pass.
  */
-
-/** Wasm hash (lowercase hex) of the code each contract address runs, as read from the chain. */
-export type WasmHashes = Readonly<Record<string, string>>;
 
 /** What a pinned contract is relied on as. */
 export type PinRole = "policy" | "verifier" | "batch" | "account";
@@ -52,57 +52,6 @@ export class PinnedContractRefused extends Error {
 }
 
 const key = (address: string): string => address.trim().toUpperCase();
-
-/** Per node: addresses already read and when. Wasm hashes only change by an upgrade, so a short memory is enough. */
-const memory = new WeakMap<rpc.Server, Map<string, { hash: string; at: number }>>();
-const MEMORY_MS = 10 * 60 * 1000;
-
-/**
- * The wasm hash of each address, read in one request and remembered per node for ten minutes (the
- * decode and the health check can use the memory). An enforcement that must see the code as it is
- * right now asks with `fresh`, which skips the memory. An address that is not a wasm contract,
- * does not exist or cannot be read is left out of the answer.
- */
-export async function readWasmHashes(
-  server: rpc.Server,
-  addresses: readonly string[],
-  options: { readonly fresh?: boolean } = {},
-): Promise<WasmHashes> {
-  const mem = memory.get(server) ?? new Map<string, { hash: string; at: number }>();
-  memory.set(server, mem);
-  const now = Date.now();
-  const out: Record<string, string> = {};
-  const missing: string[] = [];
-  for (const address of new Set(addresses.map((a) => a.trim()))) {
-    const hit = options.fresh ? undefined : mem.get(key(address));
-    if (hit && now - hit.at < MEMORY_MS) out[address] = hit.hash;
-    else missing.push(address);
-  }
-  const valid = missing.filter((a) => {
-    try {
-      new Address(a);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  for (let i = 0; i < valid.length; i += 50) {
-    const chunk = valid.slice(i, i + 50);
-    const res = await server.getLedgerEntries(...chunk.map((a) => new Contract(a).getFootprint()));
-    for (const entry of res.entries) {
-      const data = entry.val.type === "contractData" ? entry.val.contractData : undefined;
-      if (data?.val.type !== "scvContractInstance") continue;
-      const exec = data.val.instance.executable;
-      if (exec.type !== "contractExecutableWasm") continue;
-      const address = Address.fromScAddress(data.contract).toString();
-      const hash = toHex(exec.wasmHash.value);
-      mem.set(key(address), { hash, at: now });
-      const asked = chunk.find((a) => key(a) === key(address));
-      if (asked !== undefined) out[asked] = hash;
-    }
-  }
-  return out;
-}
 
 /** The reader that asks this node. */
 export const chainReader =
@@ -147,6 +96,7 @@ export function pinProblem(target: PinTarget, hashes: WasmHashes): PinProblem | 
       return { ...base, kind: "not-reviewed", message: e instanceof Error ? e.message : String(e) };
     }
   }
+  if (role === "policy" && isStandingOrderWasm(found)) return undefined;
   const pinned = pinnedContract(address);
   if (!pinned || pinned.role !== role) {
     return {
@@ -244,11 +194,17 @@ export async function liveLintContext(
   rules: readonly RuleView[],
   read: WasmHashReader = chainReader(server),
 ): Promise<LintContext> {
-  const [ledger, batchContracts] = await Promise.all([
-    server.getLatestLedger().then((l) => l.sequence),
+  const [latest, batchContracts] = await Promise.all([
+    server.getLatestLedger(),
     detectBatchContracts(read, rules, account),
   ]);
-  return { account, batchContracts, ledger };
+  const closeTime = Number(latest.closeTime);
+  return {
+    account,
+    batchContracts,
+    ledger: latest.sequence,
+    ...(Number.isSafeInteger(closeTime) && closeTime > 0 ? { closeTime } : {}),
+  };
 }
 
 /**

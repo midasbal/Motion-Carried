@@ -10,6 +10,7 @@ import {
 import { fromHex, toHex } from "./bytes.js";
 import { parseClassicProposal } from "./classic/proposal.js";
 import { TESTNET } from "./network.js";
+import { orderChangesOfEntry } from "./orders/changes.js";
 import { decodedPayments } from "./proposals/payments.js";
 import { TESTNET_CONTRACTS } from "./testnet-contracts.js";
 
@@ -56,7 +57,7 @@ export type VectorMemo =
   | { readonly type: "text" | "id" | "hash" | "return"; readonly value: string };
 
 /** What each request line asks; a request an implementation refuses is named in `refused`. */
-export type VectorRequest = "digest" | "hashes" | "paid";
+export type VectorRequest = "digest" | "hashes" | "paid" | "orders";
 
 export interface VectorExpected {
   /** Requests that must be refused with an error; the fields that belong to them are absent. */
@@ -71,6 +72,8 @@ export interface VectorExpected {
   readonly expiryLedger?: number;
   /** smart: how many authorization contexts the call tree has. */
   readonly contexts?: number;
+  /** smart: the standing order rule changes the entry holds, in the checker's line (`-` for none). */
+  readonly orders?: string;
   /** classic: the transaction hash every signer signs, hex. */
   readonly txHash?: string;
   /** smart and classic: what is paid, in order; empty when nothing is. */
@@ -135,7 +138,7 @@ function digestAnswer(input: DigestInput): VectorExpected {
 function smartAnswer(input: SmartInput): VectorExpected {
   const entry = xdr.SorobanAuthorizationEntry.fromXDR(input.accountEntry, "base64");
   const creds = addressCredentials(entry);
-  if (!creds) return refusal("hashes", "paid");
+  if (!creds) return refusal("hashes", "paid", "orders");
   const contexts = summarizeContexts(entry);
   const account = Address.fromScAddress(creds.address).toString();
   const root = contexts[0] as (typeof contexts)[number];
@@ -154,7 +157,12 @@ function smartAnswer(input: SmartInput): VectorExpected {
     payee: p.payee,
     amount: p.amount,
   }));
-  const shared = { paid, ...withDisplay(paid, input.tokenDecimals), ...withMuxed(paid) };
+  const shared = {
+    paid,
+    orders: orderChangesOfEntry(input.accountEntry),
+    ...withDisplay(paid, input.tokenDecimals),
+    ...withMuxed(paid),
+  };
   if (contexts.length !== input.ruleIds.length) return { refused: ["hashes"], ...shared };
   const expiryLedger = creds.signatureExpirationLedger;
   const payload = signaturePayload(entry, expiryLedger, input.passphrase);
@@ -238,6 +246,7 @@ export function vectorRequests(v: Pick<Vector, "kind" | "input">): {
         line: `entry ${hex(i.passphrase)} ${ids(i.ruleIds)} ${i.accountEntry}`,
       },
       { request: "paid", line: `paid-entry ${i.accountEntry}` },
+      { request: "orders", line: `orders-entry ${i.accountEntry}` },
     ];
   }
   const i = v.input as ClassicInput;
@@ -268,6 +277,7 @@ export function expectedAnswers(v: Pick<Vector, "kind" | "expected">): string[] 
       out.push(`${e.payload} ${e.digest} ${e.account} ${e.expiryLedger} ${e.contexts}`);
     } else out.push(e.txHash as string);
     out.push(refused("paid") ? "error" : paidLine(e.paid ?? []));
+    if (v.kind === "smart") out.push(refused("orders") ? "error" : (e.orders ?? "-"));
   }
   return out;
 }

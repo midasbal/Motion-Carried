@@ -64,7 +64,7 @@ function ruleLines(
     `  ${route.title}`,
     `    covers:       ${route.scope ?? ""}`,
     `    valid until:  ${endText(route, map.ledger)}`,
-    `    needs:        ${route.status === "unknown" ? "unknown" : route.requirement}`,
+    `    needs:        ${route.status === "unknown" ? "unknown" : route.order ? `no signature: ${route.requirement}` : route.requirement}`,
     `    signers:      ${list(members, "none")}`,
     ...(route.limit
       ? [
@@ -86,6 +86,16 @@ function thresholdLines(map: AuthorityMap): string[] {
     `  ${t.category.padEnd(6)} threshold ${t.threshold}: a total weight of ${t.required} is needed for`,
     ...t.operations.map((o) => `           - ${o}`),
   ]);
+}
+
+function powerLines(map: AuthorityMap): string[] {
+  const rows = map.spendingPower ?? [];
+  if (rows.length === 0) return [];
+  return [
+    "Spending power without a signature for each payment:",
+    ...rows.map((r) => `  ${r.token}: the treasury can pay out ${r.text}`),
+    "",
+  ];
 }
 
 function limitText(cap: AuthorityCapability, routes: Map<string, AuthorityRoute>): string[] {
@@ -113,6 +123,12 @@ function capabilityLines(
       cap.complete
         ? "  Possible: no. No rule that covers it can authorize anything now."
         : "  Possible: cannot be told. Only a rule this product cannot read could grant it.",
+    );
+    return out;
+  }
+  if (cap.kind === "standing-order") {
+    out.push(
+      "  Possible: yes, now or when it falls due. No signer is needed: anyone may send it, and no lost key stops it. Only governance removing the rule does.",
     );
     return out;
   }
@@ -158,6 +174,7 @@ export function renderAuthorityMap(
       ? ["Rules:", ...map.routes.flatMap((r) => ["", ...ruleLines(map, handle, r)])]
       : ["Thresholds:", ...thresholdLines(map)]),
     "",
+    ...powerLines(map),
     account ? "What this account's signers can do:" : "What your team can do:",
     ...map.capabilities.flatMap((c) => ["", ...capabilityLines(c, routes, handle)]),
     "",

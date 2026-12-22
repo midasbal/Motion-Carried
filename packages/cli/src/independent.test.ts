@@ -382,8 +382,8 @@ test("a decode that reads another payee or amount than the checker stops a signa
   const proposal = { chunks: [{ signable: smart }] } as unknown as Proposal;
   const hashes = [smart.payload, smart.digest, smart.account, smart.expiryLedger, 1].join(" ");
   const paid = paymentsText(decodedPayments(smart));
-  const same = fakeChecker(stamp, [hashes, paid]);
-  const other = fakeChecker(stamp, [hashes, paid.replace(/250000000$/, "2500000000")]);
+  const same = fakeChecker(stamp, [hashes, paid, "-"]);
+  const other = fakeChecker(stamp, [hashes, paid.replace(/250000000$/, "2500000000"), "-"]);
   try {
     assert.equal((await independentCheck(proposal, same.bin)).failed, 0);
     const report = await independentCheck(proposal, other.bin);

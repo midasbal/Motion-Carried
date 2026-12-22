@@ -6,12 +6,14 @@ import {
   GovernRefused,
   isGovernanceScope,
   ledgerAfterDays,
+  lifetimeAdvice,
   liveLintContext,
   type PlanTextOptions,
   type Proposal,
   plain,
   planSmartGovernance,
   type RuleView,
+  readArchivalSettings,
   readContractDecimals,
   readOpenProposals,
   readRuleStructs,
@@ -44,7 +46,7 @@ import { emit, parseAmount, showAndConfirm } from "./shared.js";
 const RULE_HELP =
   "a rule, by its name or its number (carried check TREASURY lists them); repeat for several";
 
-const COMMON = {
+export const COMMON = {
   label: { type: "string", value: "TEXT", help: "a label shown to signers" },
   via: {
     type: "number",
@@ -59,10 +61,10 @@ const COMMON = {
   ...CONFIRM_OPTIONS,
 } as const;
 
-const NOTE =
+export const NOTE =
   "It is a governance proposal: it is posted to the pool, the signers approve it with carried approve, and it runs with carried execute, one transaction per call, in order. Before anything is created it prints the rules now and after, the state after every call, the findings, and what the change does to each open proposal of the treasury; a change that would lock the treasury is refused, and one that leaves governance one lost key from being frozen is CRITICAL (--yes and --expect are refused: the change id is typed on a terminal). The change id is a digest of the treasury and the calls; a script reads it from --dry-run --json and names it with --expect. The preview is read from the chain as it is now, and is advice: approvals and execution are checked again against the chain then.";
 
-function treasuryOf(ctx: Ctx, text: string | undefined): string {
+export function treasuryOf(ctx: Ctx, text: string | undefined): string {
   if (!text || !StrKey.isValidContract(text)) {
     throw new UsageError("Give the smart treasury's address (a C address) first.");
   }
@@ -94,7 +96,7 @@ export function ruleByToken(rules: readonly RuleView[], token: string): RuleView
   );
 }
 
-function rulesFrom(
+export function rulesFrom(
   rules: readonly RuleView[],
   tokens: readonly string[] | undefined,
 ): RuleView[] | undefined {
@@ -217,7 +219,7 @@ function planJson(plan: SmartGovernPlan): unknown {
   );
 }
 
-interface GovernRun {
+export interface GovernRun {
   readonly treasury: string;
   readonly state: SmartState;
   readonly rules: readonly RuleView[];
@@ -225,10 +227,10 @@ interface GovernRun {
   readonly named: Map<string, string>;
 }
 
-type BuildOps = (run: GovernRun) => Promise<GovernOp[]> | GovernOp[];
+export type BuildOps = (run: GovernRun) => Promise<GovernOp[]> | GovernOp[];
 
 /** One run of every govern command: read, plan, print, confirm, draft, post. */
-async function runGovern(
+export async function runGovern(
   ctx: Ctx,
   args: { positionals: string[]; options: Record<string, unknown> },
   verb: string,
@@ -248,6 +250,11 @@ async function runGovern(
   const lintCtx = await liveLintContext(ctx.rpc(), treasury, state.rules);
   const run: GovernRun = { treasury, state, rules: state.rules, keysDir, named: new Map() };
   const ops = await build(run);
+  // A new standing order is judged against what the network keeps a stored entry alive for.
+  const maxEntryTtl = ops.some((x) => x.kind === "add-order")
+    ? (await readArchivalSettings(ctx.rpc())).maxEntryTtl
+    : undefined;
+  if (maxEntryTtl !== undefined) ctx.io.err(`${lifetimeAdvice(maxEntryTtl)}\n\n`);
   const open = await openProposals(ctx, treasury);
   const label = labeller(keysDir, run.named);
   let plan: SmartGovernPlan;
@@ -262,6 +269,7 @@ async function runGovern(
         ...(open.cut ? { proposalsCut: true } : {}),
         batchContracts: lintCtx.batchContracts ?? [],
         units: NATIVE_UNITS,
+        ...(maxEntryTtl === undefined ? {} : { maxEntryTtl }),
         ...(o.via !== undefined ? { via: o.via as number } : {}),
       },
       label,
@@ -350,7 +358,7 @@ async function runGovern(
 
 // ---------------------------------------------------------------- the commands
 
-const TREASURY = [{ name: "treasury", help: "the smart treasury: a C address" }] as const;
+export const TREASURY = [{ name: "treasury", help: "the smart treasury: a C address" }] as const;
 
 const SIGNER_OPTIONS = {
   signer: {

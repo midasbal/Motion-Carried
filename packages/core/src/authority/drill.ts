@@ -97,15 +97,18 @@ function standing(map: AuthorityMap, lost: ReadonlySet<string>): DrillCapability
       (a, b) =>
         (a.need as number) - remainingIn(a, lost) - ((b.need as number) - remainingIn(b, lost)),
     )[0];
-    const [status, why] = usable.some((r) => reaches(requirementOf(r), (id) => !lost.has(id)))
-      ? (["remains", "enough of its signers are left"] as const)
-      : routes.some((r) => r.status === "unknown")
-        ? (["unknown", "only a rule this product cannot read could still grant it"] as const)
-        : closest
-          ? (["gone", shortfall(closest, lost)] as const)
-          : routes.length === 0
-            ? (["gone", "no rule covers it"] as const)
-            : (["gone", "every rule that covers it has ended or can never be met"] as const);
+    const [status, why] =
+      cap.kind === "standing-order" && usable.length > 0
+        ? (["remains", "it needs no signature, so no lost key stops it"] as const)
+        : usable.some((r) => reaches(requirementOf(r), (id) => !lost.has(id)))
+          ? (["remains", "enough of its signers are left"] as const)
+          : routes.some((r) => r.status === "unknown")
+            ? (["unknown", "only a rule this product cannot read could still grant it"] as const)
+            : closest
+              ? (["gone", shortfall(closest, lost)] as const)
+              : routes.length === 0
+                ? (["gone", "no rule covers it"] as const)
+                : (["gone", "every rule that covers it has ended or can never be met"] as const);
     return { id: cap.id, title: cap.title, wasPossible: cap.possible, status, why };
   });
 }
@@ -377,6 +380,12 @@ function summaryOf(
   for (const c of gone) out.push(`Gone: ${c.title} (${c.why}).`);
   for (const c of was.filter((x) => x.status === "unknown"))
     out.push(`Cannot be told: ${c.title} (${c.why}).`);
+  const orders = was.filter((c) => c.id.startsWith("order:"));
+  if (orders.length > 0) {
+    out.push(
+      `${orders.length === 1 ? "A standing order keeps" : `${orders.length} standing orders keep`} paying whatever signers are lost, because no signature is asked for a payment, until governance cancels ${orders.length === 1 ? "it" : "them"} (carried order cancel), which needs enough signers to be left.`,
+    );
+  }
   out.push(recovery.reason);
   if (remains.length === 0 && was.length > 0 && gone.length === was.length) {
     out.push("Nothing can be done with this treasury any more.");

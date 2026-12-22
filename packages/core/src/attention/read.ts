@@ -53,6 +53,13 @@ export async function readAttention(
       ),
     ),
   ]);
+  const closeTime = authority?.routes.some((r) => r.order)
+    ? await tried("standing orders due", async () =>
+        Number(
+          (await (readers.rpc as NonNullable<typeof readers.rpc>).getLatestLedger()).closeTime,
+        ),
+      )
+    : undefined;
   const first = proposals?.proposals[0];
   const read = first
     ? await readTreasuryState(readers, network, {
@@ -67,6 +74,7 @@ export async function readAttention(
     ...(read?.state ? { state: read.state } : {}),
     ...(health ? { health } : {}),
     ...(authority ? { authority } : {}),
+    ...(closeTime === undefined ? {} : { closeTime }),
     ...(options.me !== undefined ? { me: options.me } : {}),
     ...(options.labelOf ? { labelOf: options.labelOf } : {}),
     notChecked,

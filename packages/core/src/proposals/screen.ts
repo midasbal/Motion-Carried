@@ -1,3 +1,4 @@
+import { Address, xdr } from "@stellar/stellar-sdk";
 import { tokensNamed } from "../accounts/decode.js";
 import type { TokenUnits } from "../accounts/decode-support.js";
 import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
@@ -50,6 +51,39 @@ export interface ScreenOptions {
  * The treasury as it is now, for a decode that names live rules and limits. Without readers, or
  * for a smart treasury on a network whose policy contracts the product does not know, no state.
  */
+/**
+ * The policy contracts a smart proposal installs: the keys of the policies of an `add_context_rule`
+ * and the policy of an `add_policy`. Their code has to be read to tell what each one is (a standing
+ * order policy is known by its code, not by an address).
+ */
+export function policiesInstalledBy(p: Proposal): string[] {
+  const out = new Set<string>();
+  for (const c of p.chunks) {
+    if (!isSmartChunk(c.signable)) continue;
+    const { call } = c.signable as SmartProposal;
+    if (call.contract !== p.treasury) continue;
+    try {
+      const args = call.args.map((a) => xdr.ScVal.fromXDR(a, "base64"));
+      if (call.function === "add_context_rule" && args[4]?.type === "scvMap") {
+        for (const e of args[4].map ?? []) out.add(addrText(e.key));
+      } else if (call.function === "add_policy" && args[1]) {
+        out.add(addrText(args[1]));
+      }
+    } catch {
+      // an unreadable call is shown as such by the decode
+    }
+  }
+  return [...out].filter((a) => a !== "");
+}
+
+const addrText = (v: xdr.ScVal): string => {
+  try {
+    return Address.fromScVal(v).toString();
+  } catch {
+    return "";
+  }
+};
+
 export async function readTreasuryState(
   readers: ChainReaders | undefined,
   network: NetworkConfig,
@@ -65,7 +99,11 @@ export async function readTreasuryState(
           p.treasury,
           TESTNET_READ_SOURCE,
           TESTNET_POLICIES,
-          { units: NATIVE_UNITS, ...(readers.horizon ? { horizon: readers.horizon } : {}) },
+          {
+            units: NATIVE_UNITS,
+            ...(readers.horizon ? { horizon: readers.horizon } : {}),
+            alsoCheck: policiesInstalledBy(p),
+          },
         ),
       };
     }

@@ -5,6 +5,7 @@ import { formatUnits, type UnitFormat } from "../accounts/headroom.js";
 import { isGovernanceScope, type RuleView, requirementText, ruleLabel } from "../accounts/rules.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import { approxTime } from "../format.js";
+import { ordersOf, stateText } from "../orders/describe.js";
 import type { SmartGovernPlan } from "./smart.js";
 import type { GovernFinding, ImpactItem } from "./types.js";
 
@@ -60,6 +61,19 @@ export function ruleChanges(
     if (b && !a) {
       out.push(
         `  ${ruleLabel(b)}: REMOVED (it had ${b.signers.length} signers, needed ${requirementText(b)})`,
+      );
+      continue;
+    }
+    if (!b && a) {
+      const held = ordersOf([a])[0];
+      const amount = (n: bigint): string => {
+        const unit = held ? opts.units?.[held.order.token] : undefined;
+        return unit ? formatUnits(n, unit) : `${n} base units`;
+      };
+      out.push(
+        held
+          ? `  NEW standing order "${a.name}": ${stateText(held.order, amount)}; the rule ${endText(a, opts)}`
+          : `  NEW rule "${a.name}": ${ruleText(a, opts)}`,
       );
       continue;
     }

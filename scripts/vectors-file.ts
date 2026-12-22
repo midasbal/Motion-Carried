@@ -40,8 +40,10 @@ const FORMAT = {
     txHash:
       "kind classic: sha256 of the XDR of the TransactionSignaturePayload {network id = sha256(passphrase), tagged transaction = the envelope's transaction}, lowercase hex.",
     paid: "kinds smart and classic: every payment the signed bytes make, in the order they occur in the call tree (smart, depth first) or the operation list (classic). Each is {token, payee, amount}. smart: a transfer(from, to, amount) call of any contract that is not the account itself pays {token: that contract, payee: to, amount}; a batch_transfer(token, from, list of {to, amount}) call pays one entry for each item of its list with the token argument, and the transfers it authorizes under it are added only when they are not that very list (same order, each from the account, same payee and amount), so nothing the account would authorize goes unreported; a part that is not an address or an integer reads `?` (a payee that is a symbol, an item with no payee, a token that is not an address), and a list that is not a list pays one entry with `?` for payee and amount. The product refuses to sign a payment with a `?` in it. classic: a payment is {token: `native` or `CODE:ISSUER`, payee: the destination as written (G or M strkey), amount: stroops}; a create account operation is {token: `native`, payee: the new account, amount: its starting balance in stroops}. Anything else pays nothing. Amounts are decimal integers in base units, with a minus sign when negative, with no grouping.",
+    orders:
+      "kind smart: the standing order rule changes the entry holds, read by shape only, as the line the checker answers to `orders-entry`. Every call of the entry's call tree (all depths) on the entry's own account is read: `add_context_rule` with five arguments yields, for each policy of its fifth argument (a map from address to parameters) whose parameters are a map of exactly the five symbol keys amount (i128), first_due (u64), payee (address), payments (u32) and period_seconds (u64), `add|<name as hex>|<policy>|<payee>|<amount>|<period seconds>|<payments>|<first due>|<ends at ledger or ->`, and for each policy whose parameters are a map with a `payee` key but are not exactly that, `unreadable|<policy>`; `remove_context_rule` with one argument yields `remove|<rule id>`. The name is the rule name's UTF-8 bytes as lowercase hex (`?` when it is not a string); the end is the second argument as an unsigned 32 bit integer, or `-` when it is void (`?` for any other kind); a rule id that is not an unsigned 32 bit integer reads `?`. Items are joined with `;` in tree order, depth first; `-` when there are none. Nothing here says which code a policy runs: the checker reads the shape the policy of the standing order takes, and the product's decode reads the code.",
     refused:
-      "A list of requests the checker must refuse with an error (the wording is free): `digest` (kind digest), `hashes` (the hash fields of kind smart or classic), `paid`. Fields that belong to a refused request are absent. A vector with no `refused` is answered in full.",
+      "A list of requests the checker must refuse with an error (the wording is free): `digest` (kind digest), `hashes` (the hash fields of kind smart or classic), `paid`, `orders` (kind smart whose credentials name no account). Fields that belong to a refused request are absent. A vector with no `refused` is answered in full.",
     display:
       "Only with `tokenDecimals`: each paid amount as a decimal number with that many decimal places, trailing zeros of the fraction removed, no symbol (`12345678` with 7 decimals is `1.2345678`, `10000000` is `1`). Checked by the TypeScript library only; the checkers do not format amounts.",
     muxedIds:
@@ -58,6 +60,8 @@ const FORMAT = {
       paid_smart:
         "paid-entry <accountEntry>  ->  token|payee|amount;token|payee|amount;...  or - when nothing is paid",
       paid_classic: "paid-classic <envelope>  ->  the same form",
+      orders_smart:
+        "orders-entry <accountEntry>  ->  add|name|policy|payee|amount|period|payments|first due|end;unreadable|policy;remove|id;...  or - when the entry holds no order rule change",
     },
     refusal: "An answer that begins `error` is a refusal.",
   },
@@ -65,7 +69,7 @@ const FORMAT = {
     note: "Which implementation checks which field.",
     typescript: "every field of every vector",
     rust_and_wasm:
-      "digest, payload, account, expiryLedger, contexts, txHash, paid and refused; not display, muxedIds or memo",
+      "digest, payload, account, expiryLedger, contexts, txHash, paid, orders and refused; not display, muxedIds or memo",
   },
   tags: "Free text for people: what the vector exercises. Not part of the contract.",
 };

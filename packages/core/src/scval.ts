@@ -135,3 +135,7 @@ export function scMap(entries: ReadonlyArray<readonly [xdr.ScVal, xdr.ScVal]>): 
 export function scStruct(fields: Record<string, xdr.ScVal>): xdr.ScVal {
   return scMap(Object.entries(fields).map(([k, v]) => [sym(k), v] as const));
 }
+
+/** An unsigned 64 bit integer. */
+export const u64 = (n: bigint | number | string): xdr.ScVal =>
+  nativeToScVal(BigInt(n), { type: "u64" });

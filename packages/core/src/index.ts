@@ -58,6 +58,7 @@ export * from "./govern/smart-text.js";
 export * from "./govern/types.js";
 export * from "./independent.js";
 export * from "./network.js";
+export * from "./orders/index.js";
 export * from "./payout/book.js";
 export * from "./payout/compose.js";
 export * from "./payout/facts.js";

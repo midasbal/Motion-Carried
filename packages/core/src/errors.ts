@@ -22,6 +22,7 @@ interface Entry {
 const e = (name: string, origin: string, message: string): Entry => ({ name, origin, message });
 
 const ACCOUNT = "smart account";
+const ORDER = "standing order policy";
 const CONTRACT_ERRORS: ReadonlyMap<number, Entry> = new Map([
   [
     3000,
@@ -111,6 +112,44 @@ const CONTRACT_ERRORS: ReadonlyMap<number, Entry> = new Map([
     ),
   ],
   [3119, e("KeyDataInvalid", "webauthn verifier", "The passkey key data is malformed.")],
+  [3300, e("NotInstalled", ORDER, "No standing order is stored for this treasury and rule.")],
+  [3301, e("AlreadyInstalled", ORDER, "This rule already holds a standing order.")],
+  [
+    3302,
+    e("OnlyCallContractAllowed", ORDER, "A standing order works only on a rule for one token."),
+  ],
+  [3303, e("NotAllowed", ORDER, "The standing order does not allow this call.")],
+  [
+    3304,
+    e(
+      "WrongPayee",
+      ORDER,
+      "The payment goes to someone other than the order's payee (a memo id counts).",
+    ),
+  ],
+  [3305, e("WrongAmount", ORDER, "The payment is not exactly the order's amount.")],
+  [3306, e("InvalidOrder", ORDER, "The order's terms are not acceptable to the contract.")],
+  [3307, e("RuleHasSigners", ORDER, "A standing order's rule must have no signers.")],
+  [3308, e("RuleHasOtherPolicies", ORDER, "A standing order must be the only policy of its rule.")],
+  [3309, e("Finished", ORDER, "The standing order has made all of its payments.")],
+  [3310, e("NotDue", ORDER, "The standing order's next payment is not due yet.")],
+  [
+    3311,
+    e(
+      "OncePerLedger",
+      ORDER,
+      "A standing order payment was already made by this treasury in this ledger: try again in the next ledger.",
+    ),
+  ],
+  [3312, e("MathOverflow", ORDER, "A number in the standing order overflowed.")],
+  [
+    3313,
+    e(
+      "BeyondEntryLifetimeLimit",
+      ORDER,
+      "The network cannot keep the order's stored entry alive for that long: shorten the period or the wait for the first payment.",
+    ),
+  ],
   [
     3200,
     e(

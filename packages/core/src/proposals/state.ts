@@ -43,6 +43,8 @@ export async function readSmartState(
     readonly units?: Readonly<Record<string, UnitFormat>>;
     /** With Horizon, classic accounts used as Delegated signers are read too, so their thresholds can be rechecked. */
     readonly horizon?: Horizon.Server;
+    /** Contracts a proposal names that the treasury's rules do not (a policy about to be installed): their code is read too. */
+    readonly alsoCheck?: readonly string[];
   },
 ): Promise<SmartState> {
   // A contract with no live instance is either absent or archived. The rules read says which: an
@@ -64,16 +66,14 @@ export async function readSmartState(
       throw e;
     },
   );
-  const [ledger, found, rules] = await Promise.all([
-    server.getLatestLedger().then((l) => l.sequence),
-    wasm,
-    rulesRead,
-  ]);
+  const [latest, found, rules] = await Promise.all([server.getLatestLedger(), wasm, rulesRead]);
   if ("error" in found) {
     throw found.error instanceof ContractNotFound
       ? new AccountNotFound(account, "smart")
       : found.error;
   }
+  const ledger = latest.sequence;
+  const closeTime = Number(latest.closeTime);
   const wasmHash = found.hash;
   const headroom: Record<number, Headroom> = {};
   for (const rule of rules) {
@@ -105,12 +105,16 @@ export async function readSmartState(
   // node that cannot answer leaves it out: the decode then says the code was not checked.
   let wasmHashes: WasmHashes | undefined;
   try {
-    wasmHashes = await readWasmHashes(server, contractsToCheck(rules, account));
+    wasmHashes = await readWasmHashes(server, [
+      ...contractsToCheck(rules, account),
+      ...(opts.alsoCheck ?? []),
+    ]);
   } catch {
     wasmHashes = undefined;
   }
   return {
     ledger,
+    ...(Number.isSafeInteger(closeTime) && closeTime > 0 ? { closeTime } : {}),
     wasmHash,
     rules,
     headroom,

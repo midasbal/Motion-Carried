@@ -2223,3 +2223,116 @@ fn no_function_widens_an_order_and_nothing_calls_out() {
         "install, enforce and uninstall ask the account"
     );
 }
+
+// ------------------------------------------------------------------ vectors for the product
+//
+// `vectors.json` is read by the product's tests (packages/core) and checked here: the contract's
+// constants, the lifetime rule, the encoding of an order's storage key, and the authorization
+// entries this contract accepts for a fixed order (a payee with no memo id and one with a memo
+// id). The product's builders must produce the same bytes. To rewrite the file after a deliberate
+// change run: STANDING_ORDER_WRITE_VECTORS=1 cargo test --locked vectors (inside contracts/).
+
+use soroban_sdk::xdr::{Limits, WriteXdr};
+
+const FIXED_NONCE: i64 = 4_242;
+const MEMO_ID: u64 = 77;
+
+fn text_of(a: &Address) -> std::string::String {
+    let s = a.to_string();
+    let mut buf = [0u8; 64];
+    let n = s.len() as usize;
+    s.copy_into_slice(&mut buf[..n]);
+    std::str::from_utf8(&buf[..n]).unwrap().into()
+}
+
+fn scval_base64(env: &Env, val: Val) -> std::string::String {
+    xdr::ScVal::try_from_val(env, &val)
+        .unwrap()
+        .to_xdr_base64(Limits::none())
+        .unwrap()
+}
+
+/// One accepted authorization: the entry the account takes with no signature, for a fixed order.
+fn accepted_entry(memo: Option<u64>) -> std::string::String {
+    let w = World::real();
+    let to: MuxedAddress = match memo {
+        Some(id) => MuxedAddress::new(w.payee.clone(), id),
+        None => w.payee.clone().into(),
+    };
+    let mut p = params(&w.payee);
+    p.payee = to.clone();
+    let rule_id = w.add_order(&p, None);
+    set_time(&w.env, FIRST_DUE);
+    w.enforcing();
+    let invoke = w.invoke_of(&to, AMOUNT, &[]);
+    let mut entry = w.entry(&invoke, &[rule_id]);
+    let expiry = match &mut entry.credentials {
+        xdr::SorobanCredentials::Address(c) => {
+            c.nonce = FIXED_NONCE;
+            c.signature_expiration_ledger
+        }
+        _ => unreachable!("the entry is an address credential"),
+    };
+    assert!(
+        w.send(&entry, &to, AMOUNT),
+        "the real account must accept the fixed entry"
+    );
+    assert_eq!(w.order(rule_id).payments_left, PAYMENTS - 1);
+    let key: Val = StorageKey::Order(w.account.clone(), rule_id).into_val(&w.env);
+    std::format!(
+        "    {{\n      \"memoId\": {},\n      \"account\": \"{}\",\n      \"token\": \"{}\",\n      \"payee\": \"{}\",\n      \"policy\": \"{}\",\n      \"amount\": \"{}\",\n      \"ruleId\": {},\n      \"nonce\": {},\n      \"expirationLedger\": {},\n      \"entry\": \"{}\",\n      \"storageKey\": \"{}\"\n    }}",
+        memo.map_or(std::string::String::from("null"), |m| std::format!("{m}")),
+        text_of(&w.account),
+        text_of(&w.token),
+        text_of(&w.payee),
+        text_of(&w.policy),
+        AMOUNT,
+        rule_id,
+        FIXED_NONCE,
+        expiry,
+        entry.to_xdr_base64(Limits::none()).unwrap(),
+        scval_base64(&w.env, key),
+    )
+}
+
+fn vectors_text() -> std::string::String {
+    let spans: [u64; 10] = [
+        0, 1, 2, 3, 59, 60, 86_400, 2_592_000, 5_736_958, 5_736_959,
+    ];
+    let cover: std::vec::Vec<std::string::String> = spans
+        .iter()
+        .map(|s| {
+            std::format!(
+                "    {{ \"seconds\": {}, \"ledgers\": {} }}",
+                s,
+                ledgers_to_cover(*s)
+            )
+        })
+        .collect();
+    std::format!(
+        "{{\n  \"note\": \"Written by the contract's tests (cargo test vectors inside contracts/). The product's tests read it.\",\n  \"constants\": {{\n    \"assumedFastestLedgerSeconds\": {},\n    \"ttlMarginLedgers\": {},\n    \"minPeriodSeconds\": {},\n    \"maxPayments\": {}\n  }},\n  \"cover\": [\n{}\n  ],\n  \"authorizations\": [\n{},\n{}\n  ]\n}}\n",
+        ASSUMED_FASTEST_LEDGER_SECONDS,
+        TTL_MARGIN_LEDGERS,
+        MIN_PERIOD_SECONDS,
+        MAX_PAYMENTS,
+        cover.join(",\n"),
+        accepted_entry(None),
+        accepted_entry(Some(MEMO_ID)),
+    )
+}
+
+#[test]
+fn the_vectors_file_matches_what_this_contract_accepts_and_computes() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors.json");
+    let text = vectors_text();
+    if std::env::var("STANDING_ORDER_WRITE_VECTORS").is_ok() {
+        std::fs::write(path, &text).unwrap();
+    }
+    let on_disk = std::fs::read_to_string(path)
+        .expect("vectors.json is missing: run with STANDING_ORDER_WRITE_VECTORS=1");
+    assert_eq!(
+        on_disk, text,
+        "vectors.json differs from what the contract gives; rewrite it with STANDING_ORDER_WRITE_VECTORS=1 if the change is deliberate"
+    );
+    assert_eq!(ledgers_to_cover(60), 30 + u64::from(TTL_MARGIN_LEDGERS));
+}

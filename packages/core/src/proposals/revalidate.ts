@@ -38,6 +38,8 @@ import { spendingTotals } from "./spending.js";
 /** What a smart treasury looks like right now, as far as approvals are concerned. */
 export interface SmartState {
   readonly ledger: number;
+  /** Close time (seconds) of that ledger, when the node reported it. */
+  readonly closeTime?: number;
   /** Code hash of the account right now. */
   readonly wasmHash: string;
   readonly rules: readonly RuleView[];

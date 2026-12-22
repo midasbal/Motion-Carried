@@ -1,5 +1,6 @@
 import { toHex, utf8 } from "./bytes.js";
 import { networkByName } from "./network.js";
+import { orderChangesOfEntry } from "./orders/changes.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "./proposals/model.js";
 import { decodedPayments, paymentsText, unreadablePayment } from "./proposals/payments.js";
 import type { IndependentCheck, IndependentReport } from "./render/proposal.js";
@@ -36,12 +37,17 @@ export const classicRequest = (passphrase: string, envelope: string): string =>
 
 export const paidEntryRequest = (accountEntry: string): string => `paid-entry ${accountEntry}`;
 
+export const ordersEntryRequest = (accountEntry: string): string => `orders-entry ${accountEntry}`;
+
 export const paidClassicRequest = (envelope: string): string => `paid-classic ${envelope}`;
 
 /** The line that asks which source a checker was built from. */
 export const VERSION_REQUEST = "version";
 
-/** Two request lines for every chunk, in order: the hashes, then what the same bytes pay. */
+/**
+ * The request lines for every chunk, in order: the hashes, then what the same bytes pay, and for a
+ * smart chunk also the standing order rule changes it holds. See `requestsPerChunk`.
+ */
 export function independentRequests(p: Proposal): string[] {
   const requests: string[] = [];
   for (const c of p.chunks) {
@@ -54,12 +60,26 @@ export function independentRequests(p: Proposal): string[] {
           accountEntry: s.accountEntry,
         }),
         paidEntryRequest(s.accountEntry),
+        ordersEntryRequest(s.accountEntry),
       );
     } else if (isClassicChunk(s)) {
       requests.push(classicRequest(s.networkPassphrase, s.txXdr), paidClassicRequest(s.txXdr));
     }
   }
   return requests;
+}
+
+/** How many request lines a chunk has: three for a smart chunk, two for a classic one. */
+export const requestsPerChunk = (s: Proposal["chunks"][number]["signable"]): number =>
+  isSmartChunk(s) ? 3 : 2;
+
+/** What the TypeScript decode reads as standing order rule changes in a chunk, or why it could not say. */
+function typescriptOrders(accountEntry: string): string {
+  try {
+    return orderChangesOfEntry(accountEntry);
+  } catch (e) {
+    return `error: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 /** One line about two lists of payments: how many agree, or the first place they differ. */
@@ -118,11 +138,14 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
         : `recorded ${recorded}, recomputed ${recomputed}`,
     });
   };
+  let at = 0;
   p.chunks.forEach((c, i) => {
     const s = c.signable;
-    // Two requests a chunk: the hashes, then what it pays.
-    const answer = answers[2 * i] ?? "";
-    const rust = answers[2 * i + 1] ?? "";
+    // The hashes, then what it pays, then (smart chunks) the order rule changes.
+    const answer = answers[at] ?? "";
+    const rust = answers[at + 1] ?? "";
+    const rustOrders = answers[at + 2];
+    at += requestsPerChunk(s);
     if (answer.startsWith("error")) {
       checks.push({
         chunk: i,
@@ -146,6 +169,21 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
       });
     } else if (isClassicChunk(s)) {
       row(i, "transaction hash", s.txHash, answer);
+    }
+    if (isSmartChunk(s)) {
+      const ours = typescriptOrders(s.accountEntry);
+      // Nothing is claimed about a chunk that holds no order change by either reading.
+      if (ours !== "-" || (rustOrders ?? "-") !== "-") {
+        const ok = ours === rustOrders && !ours.startsWith("error");
+        checks.push({
+          chunk: i,
+          what: "standing order rule changes (payee, amount, period, payments, first due)",
+          ok,
+          detail: ok
+            ? `${ours.split(";").length} change${ours.includes(";") ? "s" : ""}, the same terms in both decodes`
+            : `the TypeScript decode reads ${ours}, the Rust checker reads ${rustOrders ?? "nothing"}`,
+        });
+      }
     }
     const typescript = typescriptPaid(s);
     // Nothing is claimed about a chunk that pays nothing by either reading.

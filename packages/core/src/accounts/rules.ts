@@ -11,8 +11,11 @@ import { fromHex, toHex } from "../bytes.js";
 import { ContractReadError, readContract, simulate } from "../chain.js";
 import { contractCodeOf, contractErrorFromEvents, explainError } from "../errors.js";
 import type { NetworkConfig } from "../network.js";
+import { isStandingOrderWasm } from "../orders/pin.js";
+import { type OrderState, readOrderState } from "../orders/terms.js";
 import { address, sym, u32, vec } from "../scval.js";
 import { type SignerRef, signerId } from "./signers.js";
+import { readWasmHashes } from "./wasm-hashes.js";
 
 /** The scope of a rule: which calls it can authorize. */
 export type Scope =
@@ -21,7 +24,13 @@ export type Scope =
   | { readonly kind: "create"; readonly wasmHash: string }
   | { readonly kind: "create-ref"; readonly owner: string; readonly tag: string };
 
-export type PolicyKind = "threshold" | "weighted-threshold" | "spending-limit" | "unknown";
+export type PolicyKind =
+  | "threshold"
+  | "weighted-threshold"
+  | "spending-limit"
+  /** A policy contract running the pinned standing order code, whatever its address. */
+  | "standing-order"
+  | "unknown";
 
 /** One signer of a weighted threshold policy and the weight its approval carries. */
 export interface SignerWeight {
@@ -41,6 +50,8 @@ export interface PolicyView {
   /** Spending limit policies: the cap per period, in token base units. */
   readonly limit?: bigint;
   readonly periodLedgers?: number;
+  /** Standing order policies: the order this rule holds, as the policy reports it. */
+  readonly order?: OrderState;
 }
 
 /** A rule as stored on the account, or as a template intends to create it. */
@@ -406,7 +417,53 @@ export async function readAccountRules(
   if (rules.length < count) {
     throw new Error(`The account reports ${count} rules but only ${rules.length} could be read`);
   }
-  return rules;
+  return withStandingOrders(server, network, source, account, rules);
+}
+
+/**
+ * Tell the standing order policies among the policies this product does not know by address: a
+ * policy is an order policy when the code it runs is the pinned build, wherever it is deployed.
+ * Each such rule gets its order, as the policy reports it. A node that cannot answer which code a
+ * policy runs leaves the policy as unknown, which the linter already warns about.
+ */
+async function withStandingOrders(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  account: string,
+  rules: RuleView[],
+): Promise<RuleView[]> {
+  const unknown = [
+    ...new Set(
+      rules.flatMap((r) => r.policies.filter((p) => p.kind === "unknown")).map((p) => p.address),
+    ),
+  ];
+  if (unknown.length === 0) return rules;
+  let hashes: Readonly<Record<string, string>>;
+  try {
+    hashes = await readWasmHashes(server, unknown);
+  } catch {
+    return rules;
+  }
+  const orderPolicies = new Set(unknown.filter((a) => isStandingOrderWasm(hashes[a] ?? "")));
+  if (orderPolicies.size === 0) return rules;
+  const out: RuleView[] = [];
+  for (const r of rules) {
+    const policies: PolicyView[] = [];
+    for (const p of r.policies) {
+      if (p.kind !== "unknown" || !orderPolicies.has(p.address)) {
+        policies.push(p);
+        continue;
+      }
+      const state = await readContract(server, network, source, p.address, "get_order", [
+        u32(r.id),
+        address(account),
+      ]);
+      policies.push({ ...p, kind: "standing-order", order: readOrderState(state) });
+    }
+    out.push({ ...r, policies });
+  }
+  return out;
 }
 
 export { signerId };

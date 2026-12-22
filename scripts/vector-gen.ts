@@ -735,6 +735,7 @@ export function differentialCases(
     out.push(...proposalCase(r, `d${i}`, r.chance(0.6) ? "smart" : "classic"));
   }
   for (let i = 0; i < digests; i++) out.push({ kind: "digest", ...digestCase(r) });
+  out.push(...orderCases(seed));
   return out;
 }
 
@@ -866,6 +867,227 @@ function curated(r: Rng): GeneratedVector[] {
   return out;
 }
 
+// ---------------------------------------------------------------- standing order rule changes
+
+const entry = (k: string, v: xdr.ScVal): xdr.ScMapEntry =>
+  new xdr.ScMapEntry({ key: sc.symbol(k), val: v });
+
+/** Install parameters as the policy declares them; `change` swaps in a field of another kind or drops one. */
+function orderParams(
+  r: Rng,
+  change: (fields: [string, xdr.ScVal][]) => [string, xdr.ScVal][],
+): xdr.ScVal {
+  const fields: [string, xdr.ScVal][] = [
+    ["amount", sc.i128(r.big(40) + 1n)],
+    ["first_due", sc.u64(BigInt(1_800_000_000 + r.range(0, 9_000_000)))],
+    ["payee", sc.address(gAddress(r))],
+    ["payments", xdr.ScVal.scvU32(r.range(1, 1000))],
+    ["period_seconds", sc.u64(BigInt(r.range(60, 5_000_000)))],
+  ];
+  return xdr.ScVal.scvMap(change(fields).map(([k, v]) => entry(k, v)));
+}
+
+const same = (f: [string, xdr.ScVal][]): [string, xdr.ScVal][] => f;
+const swap =
+  (key: string, val: xdr.ScVal) =>
+  (f: [string, xdr.ScVal][]): [string, xdr.ScVal][] =>
+    f.map(([k, v]) => (k === key ? [k, val] : [k, v]));
+
+function addRule(
+  account: string,
+  token: string,
+  o: {
+    readonly name?: xdr.ScVal;
+    readonly ends?: xdr.ScVal;
+    readonly policies: readonly [string, xdr.ScVal][];
+    readonly shape?: "args-4" | "policies-vec";
+  },
+): Call {
+  const scope = xdr.ScVal.scvVec([sc.symbol("CallContract"), sc.address(token)]);
+  const policies =
+    o.shape === "policies-vec"
+      ? xdr.ScVal.scvVec(o.policies.map(([a]) => sc.address(a)))
+      : xdr.ScVal.scvMap(
+          o.policies.map(([a, v]) => new xdr.ScMapEntry({ key: sc.address(a), val: v })),
+        );
+  const args = [
+    scope,
+    o.name ?? xdr.ScVal.scvString("rent"),
+    o.ends ?? xdr.ScVal.scvVoid(),
+    xdr.ScVal.scvVec([]),
+    policies,
+  ];
+  return {
+    contract: account,
+    function: "add_context_rule",
+    args: o.shape === "args-4" ? args.slice(0, 4) : args,
+  };
+}
+
+const removeRule = (account: string, id: xdr.ScVal): Call => ({
+  contract: account,
+  function: "remove_context_rule",
+  args: [id],
+});
+
+/**
+ * Rule changes that add or remove a standing order, well formed and not: both checkers read the same
+ * line from the bytes of each, by shape, whatever code the policy runs. Drawn from a generator of
+ * their own so the cases before them in the file do not move.
+ */
+export function orderCases(seed: string): GeneratedVector[] {
+  const r = new Rng(`${seed}-orders`);
+  const ctx = smartContext(r);
+  const { account, token } = ctx;
+  const policy = cAddress(r);
+  const ok = (): xdr.ScVal => orderParams(r, same);
+  const out: GeneratedVector[] = [];
+  const add = (root: Call, tag: string): void => {
+    const tags = ["order-change", tag];
+    const choices = entryChoices(r, tags);
+    out.push({
+      kind: "smart",
+      input: {
+        passphrase: r.pick(passphrases),
+        ruleIds: ruleIdsFor(r, countContexts(root)),
+        accountEntry: entryOf(account, root, choices),
+      },
+      tags,
+    });
+  };
+  add(addRule(account, token, { policies: [[policy, ok()]] }), "order-add");
+  add(
+    addRule(account, token, {
+      ends: xdr.ScVal.scvU32(r.range(1_000_000, 90_000_000)),
+      policies: [[policy, ok()]],
+    }),
+    "order-add-with-end",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, (f) => swap("payee", sc.address(cAddress(r)))(f))]],
+    }),
+    "order-add-contract-payee",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, swap("payee", sc.address(mAddress(r, U64_MAX))))]],
+    }),
+    "order-add-muxed-payee-max-id",
+  );
+  add(
+    addRule(account, token, {
+      policies: [
+        [
+          policy,
+          orderParams(r, (f) =>
+            swap(
+              "amount",
+              sc.i128((1n << 127n) - 1n),
+            )(
+              swap(
+                "period_seconds",
+                sc.u64(U64_MAX),
+              )(swap("first_due", sc.u64(0n))(swap("payments", xdr.ScVal.scvU32(U32_MAX))(f))),
+            ),
+          ),
+        ],
+      ],
+    }),
+    "order-add-extreme-values",
+  );
+  add(
+    addRule(account, token, {
+      policies: [
+        [policy, ok()],
+        [cAddress(r), xdr.ScVal.scvVoid()],
+        [cAddress(r), ok()],
+      ],
+    }),
+    "order-add-three-policies",
+  );
+  add(removeRule(account, xdr.ScVal.scvU32(r.range(0, 40))), "order-remove");
+  add(
+    {
+      contract: account,
+      function: "execute",
+      args: [],
+      subs: [
+        removeRule(account, xdr.ScVal.scvU32(7)),
+        addRule(account, token, { policies: [[policy, ok()]] }),
+      ],
+    },
+    "order-changes-under-execute",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, (f) => f.filter(([k]) => k !== "first_due"))]],
+    }),
+    "order-malformed-field-missing",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, (f) => [...f, ["memo", xdr.ScVal.scvU32(1)]])]],
+    }),
+    "order-malformed-extra-field",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, swap("payments", sc.u64(5n)))]],
+    }),
+    "order-malformed-payments-u64",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, swap("amount", sc.u128(5n)))]],
+    }),
+    "order-malformed-amount-u128",
+  );
+  add(
+    addRule(account, token, {
+      policies: [[policy, orderParams(r, swap("payee", sc.symbol("someone")))]],
+    }),
+    "order-malformed-payee-symbol",
+  );
+  add(
+    addRule(account, token, {
+      policies: [
+        [
+          policy,
+          orderParams(r, (f) => f.map(([k, v]) => (k === "payments" ? ["amount", v] : [k, v]))),
+        ],
+      ],
+    }),
+    "order-malformed-duplicate-key",
+  );
+  add(
+    addRule(account, token, { name: sc.symbol("rent"), policies: [[policy, ok()]] }),
+    "order-name-not-a-string",
+  );
+  add(
+    addRule(account, token, { ends: sc.u64(9n), policies: [[policy, ok()]] }),
+    "order-end-not-u32",
+  );
+  add(removeRule(account, sc.u64(3n)), "order-malformed-remove-id");
+  add(
+    addRule(account, token, { policies: [[policy, ok()]], shape: "args-4" }),
+    "order-add-four-arguments",
+  );
+  add(
+    addRule(account, token, { policies: [[policy, ok()]], shape: "policies-vec" }),
+    "order-policies-not-a-map",
+  );
+  add(
+    { ...addRule(account, token, { policies: [[policy, ok()]] }), contract: cAddress(r) },
+    "order-add-on-another-contract",
+  );
+  add(
+    { ...removeRule(account, xdr.ScVal.scvU32(2)), contract: cAddress(r) },
+    "order-remove-on-another-contract",
+  );
+  return out;
+}
+
 /** Everything in the published file, in order: curated cases, then seeded ones. */
 export function publishedCases(seed: string): GeneratedVector[] {
   const r = new Rng(seed);
@@ -873,6 +1095,7 @@ export function publishedCases(seed: string): GeneratedVector[] {
   for (let i = 0; i < 30; i++) out.push({ kind: "digest", ...digestCase(r) });
   for (let i = 0; i < 24; i++) out.push(...proposalCase(r, `s${pad(i, 2)}`, "smart"));
   for (let i = 0; i < 18; i++) out.push(...proposalCase(r, `c${pad(i, 2)}`, "classic"));
+  out.push(...orderCases(seed));
   return out;
 }
 

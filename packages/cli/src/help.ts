@@ -34,6 +34,10 @@ const GROUPS: { title: string; names: string[] }[] = [
       "govern classic",
     ],
   },
+  {
+    title: "Standing orders",
+    names: ["order create", "order list", "order trigger", "order cancel"],
+  },
   { title: "Run and move", names: ["execute", "export", "import"] },
   {
     title: "Treasuries and payees",
