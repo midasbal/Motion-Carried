@@ -10,6 +10,7 @@ import {
   isTransient,
   type NetworkConfig,
   nonceConsumed,
+  POOL_RETRY_PAUSE_MS,
   type PolicyDirectory,
   type ProposalKind,
   parseAccountEntry,
@@ -68,7 +69,7 @@ export async function retried<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (e) {
     if (!isTransient(e)) throw e;
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, POOL_RETRY_PAUSE_MS));
     return fn();
   }
 }

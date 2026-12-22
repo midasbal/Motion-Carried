@@ -340,7 +340,9 @@ test("the paying account's spendable balance and the refusal before anything is 
   const plan = buildCreatePlan(input());
   const cost = estimateCreateCost(plan, { deploy: 1_000_000n });
   assert.match(fundsProblem(cost, 5_000_000n) ?? "", /nothing was sent/);
-  assert.equal(fundsProblem(cost, cost.total), undefined);
+  // The total is not enough: a step must offer more than it is finally charged.
+  assert.match(fundsProblem(cost, cost.total) ?? "", /needs [\d,.]+ XLM to start it/);
+  assert.equal(fundsProblem(cost, cost.needed), undefined);
   assert.equal(spendableStroops({ ...account, balances: [] }), 0n);
 });
 

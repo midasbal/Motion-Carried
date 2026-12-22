@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
+import { RENT_FEE_MARGIN_PERCENT } from "../rent/price.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
+  amountToStart,
   buildCreatePlan,
   type CreateInput,
+  EXTENSION_BID_PERCENT,
   estimateCreateCost,
   fundsProblem,
   type PlanSigner,
@@ -138,7 +141,70 @@ test("the cost of the calls after the deployment follows what a deployment costs
   assert.ok(rent(measured) > rent(calm) * 10n, "the measured rent rate is used");
 });
 
-test("the refusal reads as a plain sentence: amounts to two decimals, how many times the usual cost, the cause, what to do", () => {
+const X = 10_000_000n;
+const xlm = (n: number): bigint => BigInt(Math.round(n * 100)) * (X / 100n);
+
+test("the amount needed to start follows the steps: the bids measured with fifteen signers per rule need more than their total charge", () => {
+  // Measured on 22 December 2026 at a deploy factor of 556.7: what each step offered and what it was charged.
+  const measured = [
+    { text: "deploy the account", bid: 264.37, charge: 229.87 },
+    { text: 'add rule "governance"', bid: 1031.0, charge: 747.09 },
+    { text: 'add rule "payout XLM"', bid: 56.51, charge: 40.93 },
+    { text: "prove the governance rule", bid: 89.39, charge: 64.76 },
+    { text: "remove rule 0", bid: 0.26, charge: 0.17 },
+  ].map((m) => ({ text: m.text, bid: xlm(m.bid), charge: xlm(m.charge) }));
+  const total = measured.reduce((a, m) => a + m.charge, 0n);
+  assert.equal(total, xlm(1082.82));
+  // The worst moment is the first rule: the deployment's charge is spent, and the rule offers 1,031.00.
+  assert.equal(amountToStart(measured), xlm(229.87 + 1031.0));
+  assert.ok(
+    amountToStart(measured) > total,
+    "1,260.87 is needed to start against 1,082.82 charged in all",
+  );
+  // An account holding the total stops after the deployment; the amount needed gets through every step.
+  let held = xlm(1100);
+  let reached = 0;
+  for (const m of measured) {
+    if (held < m.bid) break;
+    held -= m.charge;
+    reached++;
+  }
+  assert.equal(reached, 1, "1,100 XLM holds the total but is refused at the first rule");
+  assert.equal(amountToStart([]), 0n);
+  // Steps whose bid is below their charge (never) or a single step: the amount is the first bid.
+  assert.equal(amountToStart([{ text: "one", charge: 5n, bid: 7n }]), 7n);
+});
+
+test("the plan states the amount needed to start from the steps it estimates, the rent extension included", () => {
+  const plan = buildCreatePlan({
+    ...input(
+      [0, 1, 2, 3].map((n) => passkey(n, true)),
+      creator,
+    ),
+    extendDays: 90,
+  });
+  const cost = estimateCreateCost(plan, { deploy: 700_000_000n });
+  assert.equal(
+    cost.steps.reduce((a, st) => a + st.charge, 0n),
+    cost.total,
+    "the steps add up to the total",
+  );
+  assert.deepEqual(
+    cost.steps.map((st) => st.text.split(" ")[0]),
+    ["deploy", "add", "add", "prove", "remove", "extend"],
+  );
+  assert.ok(cost.needed > cost.total);
+  const last = cost.steps[cost.steps.length - 1];
+  assert.equal(last?.bid, ((last?.charge ?? 0n) * (100n + BigInt(RENT_FEE_MARGIN_PERCENT))) / 100n);
+  assert.equal(EXTENSION_BID_PERCENT, 100n + BigInt(RENT_FEE_MARGIN_PERCENT));
+  // The first rule carries the shared policy contracts' rent, so it is the dearest step to start.
+  const rule = cost.steps[1];
+  assert.ok((rule?.charge ?? 0n) > (cost.steps[2]?.charge ?? 0n));
+  const shown = renderCreatePlan(plan, cost, 10n ** 12n);
+  assert.ok(shown.includes("needed in the account to start"));
+});
+
+test("the refusal reads as a plain sentence and follows the amount needed to start", () => {
   const plan = buildCreatePlan({
     ...input(
       [0, 1, 2, 3].map((n) => passkey(n, true)),
@@ -148,24 +214,27 @@ test("the refusal reads as a plain sentence: amounts to two decimals, how many t
   });
   const prices = { deploy: 473.2, rent: 99.9, readAt: "2026-12-22T15:00:00Z" };
   const cost = estimateCreateCost(plan, { deploy: 700_000_000n });
-  const poor = fundsProblem(cost, 990_000_000n, prices) ?? "";
+  // An account holding the estimated total, but less than is needed to start, is refused.
+  const between = cost.total + (cost.needed - cost.total) / 2n;
+  assert.ok(between >= cost.total && between < cost.needed);
+  const refused = fundsProblem(cost, between, prices) ?? "";
   assert.equal(
-    poor,
-    `Creating this treasury costs about ${xlmText(cost.total)} XLM now (about 473 times its usual cost), and your account can spend 99.00 XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far more expensive. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.`,
+    refused,
+    `Creating this treasury costs about ${xlmText(cost.total)} XLM now (about 473 times its usual cost), and the paying account needs ${xlmText(cost.needed)} XLM to start it because a step must offer more than it is finally charged, but it can spend ${xlmText(between)} XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far more expensive. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.`,
   );
-  assert.ok(poor.includes(PRICE_REFUSAL_MARK));
-  assert.ok(!/measured|19 December|txInsufficient|stroops|dear/.test(poor));
-  assert.ok(!poor.includes(": "), "no chain of colons");
-  // at ordinary prices the sentence is plain and carries no cause
-  const ordinary = fundsProblem(cost, 990_000_000n, { deploy: 1.4, readAt: "x" }) ?? "";
+  assert.ok(refused.includes(PRICE_REFUSAL_MARK));
+  assert.ok(!/measured|19 December|txInsufficient|stroops|dear/.test(refused));
+  assert.ok(!refused.includes(": "), "no chain of colons");
+  // At ordinary prices the sentence carries no cause and no multiple.
+  const ordinary = fundsProblem(cost, between, { deploy: 1.4, readAt: "x" }) ?? "";
   assert.match(
     ordinary,
-    /^Creating this treasury costs about [\d,.]+ XLM now, and your account can spend 99\.00 XLM\. Add funds to the account and run this again; nothing was sent\.$/,
+    /^Creating this treasury costs about [\d,.]+ XLM now, and the paying account needs [\d,.]+ XLM to start it because a step must offer more than it is finally charged, but it can spend [\d,.]+ XLM\. Add funds to the account and run this again; nothing was sent\.$/,
   );
-  // a step that costs more than a plain transaction can carry is only a cost: with enough funds there is no refusal
+  // With what is needed there is no refusal, however large a step is: a step over a plain fee is only a cost.
+  assert.equal(fundsProblem(cost, cost.needed, prices), undefined);
   const huge = estimateCreateCost(plan, { deploy: 7_000_000_000n });
-  assert.equal(fundsProblem(huge, 10n ** 15n, prices), undefined);
-  assert.equal(fundsProblem(cost, 10n ** 14n, prices), undefined);
+  assert.equal(fundsProblem(huge, huge.needed, prices), undefined);
   assert.ok(renderCreatePlan(plan, cost, 10n ** 10n, prices).includes(PRICE_REFUSAL_MARK));
   assert.ok(
     !renderCreatePlan(plan, cost, 10n ** 10n, { deploy: 1.2, readAt: "x" }).includes(

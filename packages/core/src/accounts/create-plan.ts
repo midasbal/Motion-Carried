@@ -580,9 +580,49 @@ export interface CostLine {
   readonly simulated: boolean;
 }
 
+/** One transaction of the creation: what it is estimated to be charged, and what it offers (its bid). */
+export interface StartStep {
+  readonly text: string;
+  readonly charge: bigint;
+  readonly bid: bigint;
+}
+
 export interface CostEstimate {
   readonly lines: readonly CostLine[];
+  /** What the creation is estimated to be charged in all. */
   readonly total: bigint;
+  /** The steps in the order they are sent. */
+  readonly steps: readonly StartStep[];
+  /** What the paying account must hold to start: see `amountToStart`. */
+  readonly needed: bigint;
+}
+
+/**
+ * What a step offers over what it is estimated to be charged, in percent, for the steps that
+ * cannot be simulated first. The network refuses a step whose bid the balance cannot cover, and the
+ * bid is more than the charge (the part not used is given back). Measured on 22 December 2026 with
+ * fifteen signers per rule: the bids were 1.15 to 1.5 times the charges (264.37 against 229.87,
+ * 1,031.00 against 747.09, 56.51 against 40.93, 89.39 against 64.76, 0.26 against 0.17 XLM).
+ */
+export const STEP_BID_PERCENT = 140n;
+
+/** What the rent extension offers over its estimated charge: it is sent with 20 percent on its simulated fee. */
+export const EXTENSION_BID_PERCENT = 120n;
+
+/**
+ * The amount the paying account must hold to start: the largest, over the steps in order, of what
+ * the steps before are estimated to be charged plus this step's bid. An account with the total but
+ * not this amount stops half way, with a treasury that is built only in part.
+ */
+export function amountToStart(steps: readonly StartStep[]): bigint {
+  let charged = 0n;
+  let most = 0n;
+  for (const step of steps) {
+    const need = charged + step.bid;
+    if (need > most) most = need;
+    charged += step.charge;
+  }
+  return most;
 }
 
 /** What deploying the account cost in the measured setup (the first call of the list above), stroops, rounded up. */
@@ -599,6 +639,12 @@ export function estimateCreateCost(
   },
 ): CostEstimate {
   const lines: CostLine[] = [];
+  const steps: StartStep[] = [];
+  const asStep = (text: string, charge: bigint, percent: bigint, add = 0n): StartStep => ({
+    text,
+    charge: charge + add,
+    bid: ((charge + add) * percent) / 100n,
+  });
   // The later calls cannot be simulated before the account exists, so they are the fees measured on
   // 19 December scaled by how much more a deployment costs now than it did then: on 22 December 2026
   // deploying cost about 7 times its measured price and every call after it about 6 times its own.
@@ -610,50 +656,57 @@ export function estimateCreateCost(
       stroops: simulated.batchDeploy ?? 0n,
       simulated: true,
     });
+    // A deployment is sent with exactly the simulated fee as its bid.
+    steps.push(asStep("deploy the batch contract", simulated.batchDeploy ?? 0n, 100n));
   }
   lines.push({ text: "deploy the account", stroops: simulated.deploy, simulated: true });
+  steps.push(asStep("deploy the account", simulated.deploy, 100n));
   const n = BigInt(plan.input.signers.length);
   const extra = n > 3n ? (n - 3n) * SETUP_FEE_ESTIMATES.perExtraSigner : 0n;
   const delegated = BigInt(plan.input.signers.filter((s) => s.ref.kind === "delegated").length);
   const nested = plan.mode === "full" ? delegated * SETUP_FEE_ESTIMATES.perDelegatedSigner : 0n;
+  const allowance = scale(SETUP_FEE_ESTIMATES.sharedRentAllowance);
+  let first = true;
   for (const r of plan.rules) {
-    lines.push({
-      text: `add the rule "${r.name}"`,
-      stroops: scale(SETUP_FEE_ESTIMATES.addRule + extra + nested),
-      simulated: false,
-    });
+    const stroops = scale(SETUP_FEE_ESTIMATES.addRule + extra + nested);
+    lines.push({ text: `add the rule "${r.name}"`, stroops, simulated: false });
+    // Whoever adds the first rule also pays the shared policy contracts' own rent (the allowance below).
+    steps.push(
+      asStep(`add the rule "${r.name}"`, stroops, STEP_BID_PERCENT, first ? allowance : 0n),
+    );
+    first = false;
   }
   if (plan.mode === "full") {
-    lines.push({
-      text: "prove the governance rule",
-      stroops: scale(SETUP_FEE_ESTIMATES.prove + nested),
-      simulated: false,
-    });
-    lines.push({
-      text: "remove rule 0",
-      stroops: scale(SETUP_FEE_ESTIMATES.removeRule0 + nested),
-      simulated: false,
-    });
+    const prove = scale(SETUP_FEE_ESTIMATES.prove + nested);
+    const remove = scale(SETUP_FEE_ESTIMATES.removeRule0 + nested);
+    lines.push({ text: "prove the governance rule", stroops: prove, simulated: false });
+    lines.push({ text: "remove rule 0", stroops: remove, simulated: false });
+    steps.push(asStep("prove the governance rule", prove, STEP_BID_PERCENT));
+    steps.push(asStep("remove rule 0", remove, STEP_BID_PERCENT));
   }
   lines.push({
     text: "allowance for the shared policy contracts' own rent, paid by whoever touches them first",
-    stroops: scale(SETUP_FEE_ESTIMATES.sharedRentAllowance),
+    stroops: allowance,
     simulated: false,
   });
   const days = plan.input.extendDays;
   if (days !== undefined) {
     const added = BigInt(Math.max(0, Math.ceil(days) - NEW_INSTANCE_DAYS));
-    lines.push({
-      text: `extend the treasury's own entries to ${days} days (about ${ownEntryEstimate(plan)} entries)`,
-      stroops:
-        (simulated.extendRate?.fixed ?? SETUP_FEE_ESTIMATES.extendFixed) +
-        ownEntryEstimate(plan) *
-          added *
-          (simulated.extendRate?.perEntryPerDay ?? SETUP_FEE_ESTIMATES.extendPerEntryPerDay),
-      simulated: false,
-    });
+    const stroops =
+      (simulated.extendRate?.fixed ?? SETUP_FEE_ESTIMATES.extendFixed) +
+      ownEntryEstimate(plan) *
+        added *
+        (simulated.extendRate?.perEntryPerDay ?? SETUP_FEE_ESTIMATES.extendPerEntryPerDay);
+    const text = `extend the treasury's own entries to ${days} days (about ${ownEntryEstimate(plan)} entries)`;
+    lines.push({ text, stroops, simulated: false });
+    steps.push(asStep(text, stroops, EXTENSION_BID_PERCENT));
   }
-  return { lines, total: lines.reduce((a, l) => a + l.stroops, 0n) };
+  return {
+    lines,
+    total: lines.reduce((a, l) => a + l.stroops, 0n),
+    steps,
+    needed: amountToStart(steps),
+  };
 }
 
 /**
@@ -725,13 +778,17 @@ export function fundsProblem(
   spendable: bigint,
   prices?: NetworkPrices,
 ): string | undefined {
-  const now = `Creating this treasury costs about ${xlmText(cost.total)} XLM now${timesText(prices)}`;
+  if (spendable >= cost.needed) return undefined;
   const cause = pricesElevated(prices) ? ` ${PRICE_CAUSE}` : "";
-  if (spendable >= cost.total) return undefined;
   const help = pricesElevated(prices)
     ? "Add funds to the account or wait for the fees to fall, then run this again; nothing was sent."
     : "Add funds to the account and run this again; nothing was sent.";
-  return `${now}, and your account can spend ${xlmText(spendable)} XLM.${cause} ${help}`;
+  const now = `Creating this treasury costs about ${xlmText(cost.total)} XLM now${timesText(prices)}`;
+  const start =
+    cost.needed > cost.total
+      ? `, and the paying account needs ${xlmText(cost.needed)} XLM to start it because a step must offer more than it is finally charged, but it can spend ${xlmText(spendable)} XLM.`
+      : `, and your account can spend ${xlmText(spendable)} XLM.`;
+  return `${now}${start}${cause} ${help}`;
 }
 
 /** The full screen: the plan, the linter's findings, and the cost. */
@@ -753,6 +810,11 @@ export function renderCreatePlan(
     }
     lines.push(
       `  ${lumens(cost.total).padStart(14)}  total`,
+      ...(cost.needed > cost.total
+        ? [
+            `  ${lumens(cost.needed).padStart(14)}  needed in the account to start (a step must offer more than it is finally charged)`,
+          ]
+        : []),
       "  The deployments are read from a simulation; the later calls cannot be simulated before the",
       "  account exists, so they are ESTIMATED from fees measured on testnet. The charge is usually lower.",
     );

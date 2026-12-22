@@ -19,6 +19,7 @@ import { assertSigningAllowed, type NetworkConfig } from "../network.js";
 import type { SendPacing } from "../send.js";
 import { keypairSigner } from "../signer.js";
 import { buildSorobanTransaction, sendSoroban } from "../soroban-send.js";
+import { packByLimits, readTransactionLimits, type TransactionLimits } from "./limits.js";
 import { firstLine, simulationAccount } from "./ttl.js";
 import { BASE_FEE_STROOPS } from "./types.js";
 
@@ -82,13 +83,6 @@ function assertFootprintWithin(
   }
 }
 
-/** The most a transaction can declare as its fee: the field is an unsigned 32 bit number. */
-export const MAX_TRANSACTION_FEE = 4_294_967_295n;
-
-/** What a transaction of this resource fee declares: the margin on top, and room for the inclusion bid. */
-const declaredFee = (resourceFee: bigint): bigint =>
-  (resourceFee * BigInt(100 + RENT_FEE_MARGIN_PERCENT) + 99n) / 100n + 10_000_000n;
-
 /** Simulate one transaction that extends or restores the keys, and price it. Throws PriceRefused with the network's reason when it is refused. */
 export async function priceTransaction(
   server: rpc.Server,
@@ -110,13 +104,6 @@ export async function priceTransaction(
   if (!data) throw new Error("the simulation returned no resources");
   assertFootprintWithin(operation, keys, data);
   const resourceFee = BigInt(sim.minResourceFee);
-  // The fee a transaction declares is a 32 bit number (about 429 XLM): a part whose price, with
-  // the margin sent on top of it, does not fit is refused like any other, so it is split in halves.
-  if (declaredFee(resourceFee) > MAX_TRANSACTION_FEE) {
-    throw new PriceRefused(
-      `the fee this transaction would bid, ${declaredFee(resourceFee)} stroops, is more than any transaction can declare (${MAX_TRANSACTION_FEE})`,
-    );
-  }
   return {
     operation,
     keys: keys.map((k) => k.toXDR("base64")),
@@ -128,22 +115,27 @@ export async function priceTransaction(
 }
 
 /**
- * Pack the keys into as few transactions as the network's limits allow. All of them go in one
- * simulation first; one the network refuses (too many entries, too many bytes) is split in halves
- * and each half tried, down to a single entry, whose refusal is raised. No limit is assumed. Only a
- * refusal splits: a failure to reach the node, or an answer that does not match the plan, stops at once.
+ * Pack the keys into as few transactions as the network's limits allow. The keys are first cut at
+ * the limits read from the network's configuration (`packByLimits`), and each part is simulated;
+ * one the network still refuses (too many bytes read or written) is split in halves and each half
+ * tried, down to a single entry, whose refusal is raised. The fee is not a limit: a part that costs
+ * more than a plain transaction can declare is sent in a fee-bump. When the limits cannot be read,
+ * the simulation's refusals alone decide. Only a refusal splits: a failure to reach the node, or an
+ * answer that does not match the plan, stops at once.
  */
 export async function packTransactions(
   server: rpc.Server,
   network: NetworkConfig,
   operation: RentOperation,
   keys: readonly xdr.LedgerKey[],
+  limits?: TransactionLimits,
 ): Promise<PricedTx[]> {
   if (keys.length === 0) return [];
   const unique = new Map(keys.map((k) => [k.toXDR("base64"), k] as const));
   const sorted = [...unique.values()].sort((a, b) =>
     a.toXDR("base64").localeCompare(b.toXDR("base64")),
   );
+  const known = limits ?? (await readTransactionLimits(server).catch(() => undefined));
   const go = async (part: readonly xdr.LedgerKey[]): Promise<PricedTx[]> => {
     try {
       return [await priceTransaction(server, network, operation, part)];
@@ -153,7 +145,10 @@ export async function packTransactions(
       return [...(await go(part.slice(0, half))), ...(await go(part.slice(half)))];
     }
   };
-  return go(sorted);
+  const parts = known ? packByLimits(operation, sorted, known) : [sorted];
+  const priced: PricedTx[] = [];
+  for (const part of parts) priced.push(...(await go(part)));
+  return priced;
 }
 
 /** Extra room on the resource fee when sending: the price can move by a ledger or two between simulation and inclusion. */

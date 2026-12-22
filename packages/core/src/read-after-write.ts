@@ -12,6 +12,9 @@ export const BEHIND_PAUSES_MS: readonly number[] = [
   250, 500, 1000, 2000, 3000, 4000, 5000, 5000, 5000,
 ];
 
+/** The most time one read waits for a node that is behind: the sum of its pauses. */
+export const BEHIND_WAIT_MS: number = BEHIND_PAUSES_MS.reduce((a, b) => a + b, 0);
+
 /** A landed ledger holds reads back this long. A node further behind than that is broken, not late. */
 const HOLD_MS = 5 * 60_000;
 

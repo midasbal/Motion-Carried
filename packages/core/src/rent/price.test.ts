@@ -11,6 +11,7 @@ import {
 import { TransactionUnknown } from "../chain.js";
 import { mapLimit } from "../concurrency.js";
 import { MAINNET, TESTNET } from "../network.js";
+import { packByLimits, readTransactionLimits } from "./limits.js";
 import {
   maxFeeOf,
   type PricedTx,
@@ -266,12 +267,21 @@ test("reads run with a limit and come back in the order they were asked", async 
   assert.deepEqual(await mapLimit([], 4, async (n: number) => n), []);
 });
 
-test("a part whose fee would not fit the 32 bit fee field is split in halves like any other refused part", async () => {
-  // Each entry costs 1.5 billion stroops (150 XLM): three together, with the margin, are over the most one transaction can declare.
+const limits = {
+  footprintEntries: 400,
+  diskReadEntries: 200,
+  writeEntries: 200,
+  transactionBytes: 132_096,
+};
+
+/** A node whose every entry costs 150 XLM: three together are over what a plain transaction declares. */
+function costly(): { server: rpc.Server; sims: number[] } {
+  const sims: number[] = [];
   const server = {
     simulateTransaction: async (tx: Transaction) => {
       const fp = dataOf(tx).resources.footprint;
       const asked = [...fp.readOnly, ...fp.readWrite];
+      sims.push(asked.length);
       return {
         minResourceFee: String(BigInt(asked.length) * 1_500_000_000n),
         transactionData: new SorobanDataBuilder().setFootprint(asked, []),
@@ -279,18 +289,117 @@ test("a part whose fee would not fit the 32 bit fee field is split in halves lik
       };
     },
   } as unknown as rpc.Server;
-  const keys = [k(1), k(2), k(3), k(4), k(5)];
-  const txs = await packTransactions(server, TESTNET, { kind: "extend", extendTo: 100 }, keys);
-  assert.ok(txs.length >= 3, `${txs.length} transactions`);
-  for (const t of txs) {
-    assert.ok(t.keys.length <= 2, "no part holds three entries");
-    assert.ok(
-      t.resourceFee * 12n <= 4_294_967_295n * 10n,
-      "each fits the fee field with its margin",
-    );
-  }
-  assert.equal(
-    txs.reduce((n, t) => n + t.keys.length, 0),
-    5,
+  return { server, sims };
+}
+
+test("entries that fit one transaction by every limit are one transaction, whatever the fee", async () => {
+  const { server, sims } = costly();
+  const keys = Array.from({ length: 12 }, (_, i) => k(i + 1));
+  const txs = await packTransactions(
+    server,
+    TESTNET,
+    { kind: "extend", extendTo: 100 },
+    keys,
+    limits,
   );
+  assert.equal(txs.length, 1);
+  assert.equal(txs[0]?.keys.length, 12);
+  assert.ok(
+    (txs[0]?.resourceFee ?? 0n) > 4_294_967_295n,
+    "the fee is over what a plain transaction declares",
+  );
+  assert.deepEqual(sims, [12], "one simulation, nothing split");
+});
+
+test("entries over a real limit are split at that limit and at no other", () => {
+  const keys = Array.from({ length: 7 }, (_, i) => k(i + 1));
+  const sizes = (op: Parameters<typeof packByLimits>[0], l: typeof limits) =>
+    packByLimits(op, keys, l).map((p) => p.length);
+  const extend = { kind: "extend", extendTo: 5 } as const;
+  const restore = { kind: "restore" } as const;
+  assert.deepEqual(sizes(extend, { ...limits, footprintEntries: 3 }), [3, 3, 1]);
+  assert.deepEqual(
+    sizes(extend, { ...limits, writeEntries: 1, diskReadEntries: 1 }),
+    [7],
+    "an extension writes no entry of its own",
+  );
+  assert.deepEqual(sizes(restore, { ...limits, writeEntries: 2 }), [2, 2, 2, 1]);
+  assert.deepEqual(sizes(restore, { ...limits, diskReadEntries: 4 }), [4, 3]);
+  assert.deepEqual(sizes(restore, { ...limits, footprintEntries: 5 }), [5, 2]);
+  // The transaction's size is a limit too: each key is a few dozen bytes.
+  const size = keys[0]?.toXDR().length ?? 0;
+  assert.deepEqual(sizes(extend, { ...limits, transactionBytes: 4096 + 2 * size }), [2, 2, 2, 1]);
+  assert.deepEqual(sizes(extend, limits), [7]);
+});
+
+test("the limits are read from the network's configuration settings", async () => {
+  const entry = (setting: xdr.ConfigSettingEntry) => ({
+    key: "",
+    val: xdr.LedgerEntryData.configSetting(setting),
+  });
+  const server = {
+    getLedgerEntries: async () => ({
+      entries: [
+        entry(
+          xdr.ConfigSettingEntry.configSettingContractLedgerCostV0(
+            new xdr.ConfigSettingContractLedgerCostV0({
+              ledgerMaxDiskReadEntries: 2000,
+              ledgerMaxDiskReadBytes: 400000,
+              ledgerMaxWriteLedgerEntries: 2000,
+              ledgerMaxWriteBytes: 297000,
+              txMaxDiskReadEntries: 200,
+              txMaxDiskReadBytes: 200000,
+              txMaxWriteLedgerEntries: 150,
+              txMaxWriteBytes: 132096,
+              feeDiskReadLedgerEntry: 781n,
+              feeWriteLedgerEntry: 1250n,
+              feeDiskRead1Kb: 223n,
+              sorobanStateTargetSizeBytes: 7000000000n,
+              rentFee1KbSorobanStateSizeLow: -17000n,
+              rentFee1KbSorobanStateSizeHigh: 10000n,
+              sorobanStateRentFeeGrowthFactor: 5000,
+            }),
+          ),
+        ),
+        entry(
+          xdr.ConfigSettingEntry.configSettingContractLedgerCostExtV0(
+            new xdr.ConfigSettingContractLedgerCostExtV0({
+              txMaxFootprintEntries: 400,
+              feeWrite1Kb: 437n,
+            }),
+          ),
+        ),
+        entry(
+          xdr.ConfigSettingEntry.configSettingContractBandwidthV0(
+            new xdr.ConfigSettingContractBandwidthV0({
+              ledgerMaxTxsSizeBytes: 864000,
+              txMaxSizeBytes: 132096,
+              feeTxSize1Kb: 203n,
+            }),
+          ),
+        ),
+      ],
+    }),
+  };
+  assert.deepEqual(await readTransactionLimits(server as never), {
+    footprintEntries: 400,
+    diskReadEntries: 200,
+    writeEntries: 150,
+    transactionBytes: 132096,
+  });
+});
+
+test("a part the network still refuses after the limits is split in halves, and a part that costs more than a plain fee is not refused for it", async () => {
+  const keys = Array.from({ length: 5 }, (_, i) => k(i + 1));
+  const refused = pricing((asked) =>
+    asked.length > 2 ? "footprint too large" : new SorobanDataBuilder().setFootprint(asked, []),
+  );
+  const txs = await packTransactions(
+    refused.server,
+    TESTNET,
+    { kind: "extend", extendTo: 5 },
+    keys,
+    limits,
+  );
+  assert.deepEqual(txs.map((t) => t.keys.length).sort(), [1, 2, 2]);
 });

@@ -164,10 +164,21 @@ const REPEATABLE = new Set([
   "getHealth",
 ]);
 
+/** How many times a read that failed in a way worth repeating is asked again, and the first wait before that (it doubles each time). */
+export const RPC_READ_RETRIES = 5;
+export const RPC_READ_WAIT_MS = 600;
+
+/** The most time a read spends waiting between its asks when every one fails transiently: 600, 1200, 2400, 4800 and 9600 ms. */
+export function rpcRetryWaitMs(waitMs: number = RPC_READ_WAIT_MS): number {
+  let total = 0;
+  for (let attempt = 0; attempt < RPC_READ_RETRIES; attempt++) total += waitMs * 2 ** attempt;
+  return total;
+}
+
 /** Retry a transient failure of a read a few times with a growing wait, then give up with the original error. */
 export function retryingReads(
   server: rpc.Server,
-  waitMs = 600,
+  waitMs = RPC_READ_WAIT_MS,
   pacing: ReadPacing = {},
 ): rpc.Server {
   holdRpcReads(server, pacing);
@@ -185,7 +196,7 @@ export function retryingReads(
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.
             const lagging = prop === "getAccount" && attempt < 3 && NOT_FOUND.test(messageOf(e));
-            if (!lagging && (attempt >= 5 || !isTransient(e))) throw e;
+            if (!lagging && (attempt >= RPC_READ_RETRIES || !isTransient(e))) throw e;
             await new Promise((r) => setTimeout(r, waitMs * 2 ** attempt));
           }
         }

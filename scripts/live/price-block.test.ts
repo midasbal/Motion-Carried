@@ -4,7 +4,7 @@ import { blockedByPrices, NEEDS } from "./plan.js";
 import { priceBlock, priceRefusalIn } from "./price-block.js";
 
 const SENTENCE =
-  "Creating this treasury costs about 388.80 XLM now (about 418 times its usual cost), and your account can spend 99.00 XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far more expensive. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.";
+  "Creating this treasury costs about 388.80 XLM now (about 418 times its usual cost), and the paying account needs 412.30 XLM to start it because a step must offer more than it is finally charged, but it can spend 399.00 XLM. The test network is holding more data than it is meant to, which makes every write and every day of storage far more expensive. Add funds to the account or wait for the fees to fall, then run this again; nothing was sent.";
 
 test("the product's refusal is found inside a command's output and kept to its sentence", () => {
   const found = priceRefusalIn(`{"error":{"code":"usage","message":"${SENTENCE}"}}\n`);

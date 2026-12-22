@@ -1,13 +1,20 @@
 import type { PasskeyOrigins } from "../accounts/approvals.js";
 import type { Statement } from "../books/statement.js";
 import type { MovementJson } from "../books/types.js";
-import { createRpc, type NetworkConfig, type NetworkName, networkByName } from "../network.js";
+import {
+  createRpc,
+  type NetworkConfig,
+  type NetworkName,
+  networkByName,
+  rpcRetryWaitMs,
+} from "../network.js";
 import {
   type ApprovalSession,
   type ChunkRecord,
   isSmartChunk,
   type ProposalStatus,
 } from "../proposals/model.js";
+import { BEHIND_WAIT_MS } from "../read-after-write.js";
 import { createHorizon } from "../testnet.js";
 import { type ChunkConfirmation, confirmChunk } from "./confirm.js";
 import { verifyPoolProposal } from "./verify.js";
@@ -68,18 +75,38 @@ export interface PoolClientOptions {
    * holds. They go in one `Authorization: Bearer` value, at most READ_TOKENS_PER_REQUEST of them.
    */
   readonly readTokens?: (treasury: string | undefined) => readonly string[];
-  /** How long one request may take, in milliseconds, answer included. Default 40 seconds. */
+  /** How long one request may take, in milliseconds, answer included. Default `POOL_TIMEOUT_MS` (about 60 seconds). */
   readonly timeoutMs?: number;
   /** The most bytes of one answer that are read. Default 16 MiB. */
   readonly maxResponseBytes?: number;
 }
 
+/** The pause before the pool's one repeat of a read of the chain that failed in a way worth repeating. */
+export const POOL_RETRY_PAUSE_MS = 600;
+
 /**
- * How long one request to a pool may take before the client gives up. A pool that waits for a
- * node that is behind (up to about 26 seconds, see `BEHIND_PAUSES_MS`) answers later than a shorter
- * window, and the creation page then reports a proposal it could have posted as unreachable.
+ * Room on top of the pool's waits for the calls themselves, which answer in about two seconds when
+ * the node is well (a whole read of a treasury's state took 1.6 to 2.0 seconds when measured) and
+ * a few times that when it is not.
  */
-export const POOL_TIMEOUT_MS = 40_000;
+export const POOL_WINDOW_MARGIN_MS = 15_000;
+
+/**
+ * The longest a pool request waits on purpose, from the pool's own constants: a read of the chain
+ * that waits for a node that is behind (the pauses of `BEHIND_PAUSES_MS`, 25,750 ms), then fails
+ * in a way worth repeating and is asked again with growing waits (`rpcRetryWaitMs`, 18,600 ms), and
+ * the pool's own repeat after `POOL_RETRY_PAUSE_MS` (600 ms): 44,950 ms. Only the waits are counted;
+ * the calls themselves are covered by `POOL_WINDOW_MARGIN_MS`.
+ */
+export const poolWorstCaseMs = (): number =>
+  BEHIND_WAIT_MS + rpcRetryWaitMs() + POOL_RETRY_PAUSE_MS;
+
+/**
+ * How long one request to a pool may take before the client gives up: the pool's worst case and the
+ * margin, 59,950 ms. A pool that waits for a node that is behind answers later than a shorter
+ * window, and the creation page would report a proposal it could have posted as unreachable.
+ */
+export const POOL_TIMEOUT_MS = poolWorstCaseMs() + POOL_WINDOW_MARGIN_MS;
 /** The most a client reads from one answer, so a pool cannot make it buffer without end. */
 export const POOL_RESPONSE_BYTES = 16 * 1024 * 1024;
 
