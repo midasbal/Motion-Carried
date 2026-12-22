@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { passkeySignerText } from "@motion-carried/core";
+import { Keypair } from "@stellar/stellar-sdk";
+import { type CreateForm, inputOf, parseSigners } from "./create.js";
+import type { AppEnv } from "./env.js";
+import type { RegisteredLine } from "./passkey.js";
+
+const credential = (n: number) => {
+  const publicKey65 = new Uint8Array(65);
+  publicKey65[0] = 4;
+  publicKey65.fill(n, 1);
+  return { publicKey65, credentialId: new Uint8Array(16).fill(n) };
+};
+const lineOf = (n: number): RegisteredLine => {
+  const line = passkeySignerText(credential(n));
+  const fingerprint = /-([0-9a-f]{8})$/.exec(line)?.[1] as string;
+  return { name: `p${n}`, line, fingerprint, host: "localhost" };
+};
+const app = { network: { name: "testnet" } } as unknown as AppEnv;
+const form: CreateForm = {
+  name: "",
+  signers: "",
+  limit: "1000",
+  noLimit: false,
+  period: "day",
+  governance: "",
+  payout: "",
+};
+
+test("a passkey line registered in this browser is marked as held here, others are not", () => {
+  const mine = lineOf(1);
+  const other = lineOf(2);
+  const signers = parseSigners(`${mine.line}\n\n${other.line}`, [mine]);
+  assert.equal(signers.length, 2);
+  assert.equal(signers[0]?.here, true);
+  assert.equal(signers[1]?.here, undefined);
+  assert.match(signers[0]?.label ?? "", /^passkey [0-9a-f]{8}$/);
+});
+
+test("a wallet address, a key and a wrong line are read as the command line reads them", () => {
+  const g = Keypair.random().publicKey();
+  const [a, b] = parseSigners(`delegated:${g}\ned25519:${g}`, []);
+  assert.equal(a?.ref.kind, "delegated");
+  assert.equal(b?.ref.kind, "external");
+  assert.throws(() => parseSigners(g, []), /Signer 1: .*bare address/);
+  assert.throws(() => parseSigners("alice", []), /Signer 1: .*keystore/);
+  assert.throws(() => parseSigners("passkey:00ff-00000000", []), /Signer 1:/);
+});
+
+test("the creation input is native XLM with the limit, a disposable payer and the default horizon", () => {
+  const g = Keypair.random().publicKey();
+  const creator = Keypair.random().publicKey();
+  const input = inputOf(
+    app,
+    { ...form, name: "grants" },
+    parseSigners(`delegated:${g}`, []),
+    creator,
+  );
+  assert.equal(input.deployer.disposable, true);
+  assert.equal(input.deployer.address, creator);
+  assert.equal(input.tokens[0]?.limit, 10_000_000_000n);
+  assert.equal(input.extendDays, 90);
+  assert.equal(input.name, "grants");
+  assert.throws(() => inputOf(app, { ...form, limit: "" }, [], creator), /Give the most/);
+  assert.equal(
+    inputOf(app, { ...form, limit: "", noLimit: true }, [], creator).tokens[0]?.limit,
+    null,
+  );
+  assert.throws(() => inputOf(app, { ...form, governance: "x" }, [], creator), /whole number/);
+});

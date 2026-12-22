@@ -1,10 +1,11 @@
 import { newFundedKeypair } from "@motion-carried/core";
+import type { Keypair } from "@stellar/stellar-sdk";
 import { describeError } from "./checks.js";
 import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
 import { installCrashNet } from "./crash-net.js";
 import { EXIT, parseArgs } from "./demo-args.js";
 import { type DigestState, ensureDigestCheck } from "./digest-build.js";
-import { planCount, planFor, planTotal } from "./plan.js";
+import { planCount, planFor, planTotal, splitPlan } from "./plan.js";
 import {
   chainReviver,
   REVIVED_DAYS,
@@ -104,15 +105,23 @@ if (missing || (archived && network.name !== "testnet"))
   stop(sharedProblem(shared) as string, EXIT.sharedContracts);
 
 started = Date.now();
-const root = await newFundedKeypair(network, {
-  attempts: 6,
-  onRetry: (why) => console.log(`The faucet did not answer (${why}); trying again.`),
-}).catch((e: unknown) =>
-  stop(`The test network's faucet is not answering: ${describeError(e)}`, EXIT.unreachable),
-);
-console.log(
-  `Root account ${root.publicKey()}: made once from the faucet, it pays for every account below.`,
-);
+const plan = planFor(chosen.map((s) => s.name));
+const parts = splitPlan(plan);
+const roots: Keypair[] = [];
+for (const [i] of parts.entries()) {
+  roots.push(
+    await newFundedKeypair(network, {
+      attempts: 6,
+      onRetry: (why) => console.log(`The faucet did not answer (${why}); trying again.`),
+    }).catch((e: unknown) =>
+      stop(`The test network's faucet is not answering: ${describeError(e)}`, EXIT.unreachable),
+    ),
+  );
+  console.log(
+    `Root account ${(roots[i] as Keypair).publicKey()}: made once from the faucet, it pays for ${parts.length > 1 ? `part ${i + 1} of ${parts.length} of ` : ""}the accounts below.`,
+  );
+}
+const root = roots[0] as Keypair;
 if (archived) {
   const t0 = Date.now();
   const line = await reviveShared(network, shared, chainReviver(server, network, root)).catch(
@@ -127,11 +136,18 @@ if (archived) {
     Date.now() - t0,
   );
 }
-const plan = planFor(chosen.map((s) => s.name));
-console.log(`Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000.`);
-const funding = await prefund(root, plan);
 console.log(
-  `Created ${funding.created} of ${funding.wanted} accounts from the root in ${funding.hashes.length} transaction${funding.hashes.length === 1 ? "" : "s"}: ${funding.hashes.join(", ") || "none"}`,
+  `Planned ${planCount(plan)} accounts, ${planTotal(plan)} XLM of the faucet's 10,000${parts.length > 1 ? ` for each of ${parts.length} roots` : ""}.`,
+);
+const fundings = [];
+for (const [i, part] of parts.entries()) fundings.push(await prefund(roots[i] as Keypair, part));
+const funding = {
+  hashes: fundings.flatMap((f) => f.hashes),
+  created: fundings.reduce((n, f) => n + f.created, 0),
+  wanted: fundings.reduce((n, f) => n + f.wanted, 0),
+};
+console.log(
+  `Created ${funding.created} of ${funding.wanted} accounts from the root${parts.length > 1 ? "s" : ""} in ${funding.hashes.length} transaction${funding.hashes.length === 1 ? "" : "s"}: ${funding.hashes.join(", ") || "none"}.`,
 );
 
 claimsStarted = Date.now();
@@ -165,6 +181,6 @@ const faucetParts = [
   ...(fallbacks ? [`${fallbacks} more because a set needed more accounts than planned`] : []),
 ];
 console.log(
-  `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${1 + fallbacks + direct}, 1 for the root${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
+  `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${parts.length + fallbacks + direct}, ${parts.length} for the root${parts.length > 1 ? "s" : ""}${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
 );
 process.exit(code);

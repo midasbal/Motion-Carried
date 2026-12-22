@@ -100,7 +100,10 @@ test("an ended rule is marked expired and an unknown policy is shown as unknown,
 
 test("a passkey is listed with the id a person names it by, and one key in two slots is called one person", () => {
   const key = Keypair.random();
-  const passkey = externalSigner(C.webauthnVerifier, new Uint8Array([4, ...raw(7)]));
+  const passkey = externalSigner(
+    C.webauthnVerifier,
+    new Uint8Array([4, ...raw(7), ...raw(8), ...raw(9)]),
+  );
   const asKey = ed25519Signer(C.ed25519Verifier, key.rawPublicKey());
   const text = renderAuthorityMap(
     buildAuthorityMap(
@@ -116,7 +119,14 @@ test("a passkey is listed with the id a person names it by, and one key in two s
     ),
     "testnet",
   );
-  assert.ok(text.includes(`id ${signerId(passkey)}`));
+  // The passkey is named by "passkey" and its check; the raw id is not printed (it stays in the JSON map).
+  assert.match(text, /passkey [0-9a-f]{8}\b/);
+  assert.ok(!text.includes(signerId(passkey)));
+  assert.doesNotMatch(text, /\bid external:/);
+  const map = buildAuthorityMap(
+    input([rule(1, "governance", { kind: "call", contract: ACCOUNT }, [passkey], [thr(1)])]),
+  );
+  assert.ok(map.signers.some((s) => s.id === signerId(passkey)));
   assert.match(text, /one person: .*are the same key/);
 });
 

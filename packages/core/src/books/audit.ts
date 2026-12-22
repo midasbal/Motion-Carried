@@ -190,6 +190,7 @@ export function annotateStatement(
           signer: x.signer,
           kind: x.kind,
           ...(x.weight === undefined ? {} : { weight: x.weight }),
+          ...(x.label === undefined ? {} : { label: x.label }),
         }));
         return {
           ...l,
@@ -582,7 +583,12 @@ const outgoing = (l: StatementLine): boolean =>
 const approversText = (xs: readonly ApproverSummary[] | undefined): string =>
   canonicalJson(
     [...(xs ?? [])]
-      .map((x) => ({ signer: x.signer, kind: x.kind, weight: x.weight ?? null }))
+      .map((x) => ({
+        signer: x.signer,
+        kind: x.kind,
+        weight: x.weight ?? null,
+        label: x.label ?? null,
+      }))
       .sort((a, b) => (a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0)),
   );
 

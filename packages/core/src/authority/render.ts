@@ -45,7 +45,8 @@ function signerLines(map: AuthorityMap, handle: (id: string) => string): string[
     `Signers (${map.signers.length}):`,
     ...map.signers.flatMap((s) => [
       `  ${handle(s.id)}  ${s.label}${s.canApprove ? "" : "  (cannot approve)"}`,
-      ...(s.kind === "passkey" || s.kind === "verifier-key" ? [`         id ${s.id}`] : []),
+      // A passkey is named by its label ("passkey" and its check); the raw id stays in --json. A key behind a verifier this program does not know has no such name, so its id is shown.
+      ...(s.kind === "verifier-key" ? [`         id ${s.id}`] : []),
       ...(s.note ? [`         ${s.note}`] : []),
     ]),
   ];

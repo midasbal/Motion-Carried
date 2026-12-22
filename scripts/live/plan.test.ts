@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   FAUCET_GRANT,
   FULL_PLAN_XLM,
+  FULL_ROOTS,
   NEEDS,
   PLAN,
   PLAN_CEILING,
@@ -10,17 +11,30 @@ import {
   planFor,
   planTotal,
   ROOT_KEEPS,
+  splitPlan,
   submitInHalves,
 } from "./plan.js";
 
-test("the full funding plan fits the faucet grant with room for the root's reserve and fees", () => {
-  assert.ok(planTotal() <= PLAN_CEILING, `the plan asks for ${planTotal()} XLM`);
+test("the full funding plan is shared among as few roots as fit the faucet grant, each with room for its reserve and fees", () => {
+  const parts = splitPlan(PLAN);
+  assert.equal(parts.length, FULL_ROOTS, "the README and AGENTS.md state the number of roots");
   assert.equal(
     planTotal(),
     FULL_PLAN_XLM,
     "the README and AGENTS.md state this total: change them with the plan",
   );
-  assert.ok(planTotal() + ROOT_KEEPS <= FAUCET_GRANT);
+  assert.ok(planTotal() > PLAN_CEILING, "one root would do: FULL_ROOTS and the text are stale");
+  // The parts add up to the plan exactly, and each fits one root.
+  for (const size of ["small", "standard", "medium", "large"] as const) {
+    assert.equal(
+      parts.reduce((n, p) => n + p[size], 0),
+      PLAN[size],
+    );
+  }
+  for (const part of parts) {
+    assert.ok(planTotal(part) <= PLAN_CEILING, `a root is asked for ${planTotal(part)} XLM`);
+    assert.ok(planTotal(part) + ROOT_KEEPS <= FAUCET_GRANT);
+  }
   assert.ok(PLAN_CEILING + ROOT_KEEPS <= FAUCET_GRANT, "the ceiling leaves the root its own needs");
   // The create-and-govern set's helper key spends 44 XLM and fees: one small account is enough.
   assert.deepEqual(NEEDS.govern, { small: 1, standard: 0, medium: 0, large: 0 });
@@ -29,11 +43,19 @@ test("the full funding plan fits the faucet grant with room for the root's reser
   // The web set turns its one funded account into the treasury and creates the two payees from it.
   assert.deepEqual(NEEDS.web, { small: 1, standard: 0, medium: 0, large: 0 });
   // The signing pages' set makes its smart treasury, a classic account and two payees from one account.
-  assert.deepEqual(NEEDS["web-sign"], { small: 1, standard: 0, medium: 0, large: 0 });
+  assert.deepEqual(NEEDS["web-sign"], { small: 0, standard: 1, medium: 0, large: 0 });
   // The proposing page's set makes a smart and a classic treasury and five payees from one account.
-  assert.deepEqual(NEEDS["web-propose"], { small: 1, standard: 0, medium: 0, large: 0 });
+  assert.deepEqual(NEEDS["web-propose"], { small: 0, standard: 1, medium: 0, large: 0 });
+  // The creation page's set makes a payee and an executing key from one account.
+  assert.deepEqual(NEEDS["web-create"], { small: 1, standard: 0, medium: 0, large: 0 });
   // One creating transaction holds at most 100 operations; the plan may need two, the code splits.
   assert.ok(planCount(PLAN) > 0);
+});
+
+test("a plan that fits one root is one part, and an empty plan is one empty root", () => {
+  assert.equal(splitPlan(planFor(["web"])).length, 1);
+  assert.equal(splitPlan(planFor([])).length, 1);
+  assert.equal(planCount(splitPlan(planFor([]))[0] as never), 0);
 });
 
 test("a subset of sets is planned from the sets' own needs", () => {

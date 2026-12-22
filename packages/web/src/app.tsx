@@ -1,6 +1,7 @@
 import { type ComponentType, lazy, Suspense } from "react";
 import { app } from "./data/app.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
+import { CreatePage } from "./pages/create.js";
 import { InspectPage } from "./pages/inspect.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
@@ -25,6 +26,7 @@ const routes: Route[] = [
   { path: "/", Page: VerifyPage },
   { path: "/treasury/:address", Page: TreasuryPage },
   { path: "/proposal/:id", Page: ProposalPageView },
+  { path: "/create", Page: CreatePage },
   { path: "/propose/:address", Page: ProposePage },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
@@ -54,6 +56,7 @@ function Header() {
       <nav>
         <strong>Motion Carried</strong> <Link href="/">Verify</Link>{" "}
         <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
+        <Link href="/create">Create a treasury</Link>{" "}
         <Link href="/inspect">Inspect a mainnet account</Link>
         {LAB_ENABLED && (
           <>

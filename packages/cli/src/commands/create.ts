@@ -1,48 +1,31 @@
 import {
   assertSigningAllowed,
-  BATCH_WASM_HASHES,
-  bootstrapRule,
-  buildCreatePlan,
-  type CostEstimate,
-  type CreatePlan,
-  CreateRefused,
-  createSetupParams,
+  type CreateEnv,
+  type CreateInput,
+  type CreateOutcome,
+  type CreateProgress,
+  CreateStopped,
   DEFAULT_HORIZON_DAYS,
-  DeploymentUnknown,
-  daysText,
   delegatedSigner,
-  deployContract,
-  ed25519Signer,
-  estimateContractDeploy,
-  estimateCreateCost,
-  estimateSmartAccountDeploy,
-  extendOwnEntries,
-  formatUnits,
-  fundsProblem,
+  explainStop,
   handoverInstructions,
-  horizonLedgers,
-  type OwnExtension,
   type PlanSigner,
   type PlanToken,
+  type PreparedCreate,
+  payoutRuleOf,
   planClassicMember,
-  priceText,
-  RentRefused,
-  type RuleView,
-  readArchivalSettings,
-  readBaseReserve,
+  prepareCreate,
   readContractDecimals,
-  registerOnCreation,
-  renderCreatePlan,
+  rentJson,
+  rentLines,
   requirementText,
-  SetupFailed,
-  type SetupResult,
+  ruleSummary,
+  runCreate,
   type SetupStep,
-  setupSafeTreasury,
   signingKeyNames,
-  spendableStroops,
   TESTNET_CONTRACTS,
   TESTNET_READ_SOURCE,
-  TemplateRefused,
+  uniqueFindings,
 } from "@motion-carried/core";
 import { type Keypair, StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
@@ -64,6 +47,14 @@ import { parseSignerSpec } from "../signer-spec.js";
 import { tryRememberTreasury } from "../treasuries.js";
 import type { Command } from "./command.js";
 import { emit, POOL_PRIVACY_NOTE, parseAmount } from "./shared.js";
+
+/** What the shared creation code reads and writes, from this command's context. */
+const createEnv = (ctx: Ctx): CreateEnv => ({
+  network: ctx.network,
+  rpc: ctx.rpc(),
+  horizon: ctx.horizon(),
+  client: () => ctx.client(false),
+});
 
 const explorerTx = (network: string, tx: string): string =>
   `https://stellar.expert/explorer/${network === "mainnet" ? "public" : "testnet"}/tx/${tx}`;
@@ -125,7 +116,7 @@ async function resolveInput(
   raw: RawCreate,
   o: KeyOptions,
 ): Promise<{
-  input: Parameters<typeof buildCreatePlan>[0];
+  input: CreateInput;
   deployerKeypair?: Keypair;
 }> {
   const keysDir = keysDirectory(o["keys-dir"]);
@@ -180,7 +171,7 @@ async function resolveInput(
     }
     deployer = { address: info.publicKey, keyName: name };
   }
-  let batch: NonNullable<Parameters<typeof buildCreatePlan>[0]["batch"]> | undefined;
+  let batch: NonNullable<CreateInput["batch"]> | undefined;
   if (raw.batchContract !== undefined) {
     if (!StrKey.isValidContract(raw.batchContract)) {
       throw new UsageError(`"${raw.batchContract}" is not a contract address (a C address).`);
@@ -212,95 +203,6 @@ async function resolveInput(
 const stepLine = (network: string, s: SetupStep): string =>
   `${s.step}${s.txHash ? `\n      ${explorerTx(network, s.txHash)}` : ""}${s.detail ? `\n      ${s.detail}` : ""}`;
 
-/**
- * What a person does when a deployment's result never showed up: where the contract would be and
- * how to go on. For the treasury, running the same command again finds that address first.
- */
-export function unknownDeploymentText(e: DeploymentUnknown, what: "treasury" | "batch"): string {
-  const lines = [
-    `DEPLOYMENT NOT CONFIRMED. The network took the deployment (transaction ${e.hash}) but its result did not show up in time. If it landed, the ${what === "treasury" ? "treasury" : "batch contract"} is at ${e.contract}.`,
-  ];
-  if (what === "treasury") {
-    lines.push(
-      "  To go on, run the same command again. It looks at that address first: a treasury that is there, with only its setup rule 0, is carried on from where it stands (no second treasury is made); if the transaction never landed, it deploys again.",
-      `  To look first: carried check ${e.contract}`,
-    );
-  } else {
-    lines.push(
-      `  Nothing else was done. Run the command again to deploy a new batch contract, or pass --batch-contract ${e.contract} once it shows on the network.`,
-    );
-  }
-  return lines.join("\n");
-}
-
-/** What a person does when the setup stopped after the account existed. Names the account and the exact commands. */
-export function recoveryText(
-  plan: CreatePlan,
-  failure: SetupFailed,
-  extra: { creationTx?: string; batchContract?: string; registered: boolean },
-): string {
-  const a = failure.account;
-  const lines = [
-    `SETUP STOPPED. The account exists: ${a}`,
-    `  Steps that finished: ${failure.steps.length === 0 ? "none" : failure.steps.map((s) => s.step).join("; ")}.`,
-  ];
-  if (failure.bootstrapRemoved) {
-    lines.push(
-      `  Rule 0 (the bootstrap rule) was removed. Read the account with: carried check ${a}`,
-    );
-  } else if (plan.mode === "full") {
-    lines.push(
-      "  Rule 0 (the bootstrap rule) is still in place. It is held by the same signers and threshold as governance, so it is no weaker than the finished treasury, and the account holds nothing.",
-      `  To see what is there: carried check ${a}`,
-      `  To finish: if the rules are the ones in the plan, the governance signers remove rule 0 with: carried govern remove-rule ${a} --rule 0 --key NAME`,
-      "  Do not fund the treasury until rule 0 is gone and carried check shows no Default rule.",
-    );
-  } else {
-    lines.push(
-      "  Rule 0 (the bootstrap rule) is still in place and held by the creator's key alone. THE TREASURY IS NOT SAFE TO FUND.",
-      `  To see what is there: carried check ${a}`,
-      `  The team's governance signers remove rule 0 with: carried govern remove-rule ${a} --rule 0 --key NAME`,
-    );
-  }
-  if (!extra.registered && extra.creationTx) {
-    lines.push(
-      `  Books are not registered: carried treasury register ${a} --creation-tx ${extra.creationTx}`,
-    );
-  }
-  if (plan.input.extendDays !== undefined) {
-    lines.push(
-      `  Its rent was not extended (a new account's own entries last 7 to 30 days): carried extend ${a} --days ${plan.input.extendDays} --key NAME`,
-    );
-  }
-  if (extra.batchContract) {
-    lines.push(
-      `  The batch contract ${extra.batchContract} was deployed; to try again reuse it with --batch-contract ${extra.batchContract}.`,
-    );
-  }
-  lines.push(`  The error: ${(failure.cause as Error | undefined)?.message ?? failure.message}`);
-  return lines.join("\n");
-}
-
-/** The rules read back from the chain, one line each, in plain words. */
-function ruleSummary(rules: readonly RuleView[], plan: CreatePlan, account: string): string[] {
-  const tokens = new Map(plan.input.tokens.map((t) => [t.contract, t]));
-  return rules.map((r) => {
-    const limit = r.policies.find((p) => p.kind === "spending-limit");
-    const t = r.scope.kind === "call" ? tokens.get(r.scope.contract) : undefined;
-    const lim =
-      limit?.limit !== undefined
-        ? `; limit ${formatUnits(limit.limit, { symbol: t?.label ?? "", decimals: t?.decimals ?? 7 }).trim()} per ${limit.periodLedgers} ledgers`
-        : "";
-    const scope =
-      r.scope.kind === "call"
-        ? r.scope.contract === account
-          ? "calls on the treasury itself"
-          : `calls to ${r.scope.contract}`
-        : r.scope.kind;
-    return `  rule ${r.id} "${r.name}" (${scope}): ${requirementText(r)}${lim}`;
-  });
-}
-
 /** Passphrases: one per key, in order, the same one for all with --same-passphrase. */
 type CreateKeyOptions = KeyOptions & { readonly "same-passphrase"?: boolean };
 
@@ -323,86 +225,6 @@ async function openKeys(
     keys.set(address, await openKey(dir, name, passphrase));
   }
   return keys;
-}
-
-/** What became of the rent extension that ends the creation. */
-type RentOutcome =
-  | { readonly kind: "skipped" }
-  | { readonly kind: "done"; readonly extension: OwnExtension }
-  | { readonly kind: "failed"; readonly error: string };
-
-/**
- * The last step of the creation: extend the treasury's own entries. The treasury exists and works
- * either way, so a failure here is reported with the command that does it later, never raised.
- */
-async function extendCreated(
-  ctx: Ctx,
-  plan: CreatePlan,
-  payer: Keypair,
-  account: string,
-  deployedBatch: string | undefined,
-  progress: (s: SetupStep) => void,
-): Promise<RentOutcome> {
-  const days = plan.input.extendDays;
-  if (days === undefined) return { kind: "skipped" };
-  try {
-    const extension = await extendOwnEntries(ctx.rpc(), ctx.network, payer, account, {
-      days,
-      ...(deployedBatch ? { deployedBatch } : {}),
-      onSent: (sent, i) =>
-        progress({
-          id: "extend",
-          step: `extended the rent of the treasury's own entries (transaction ${i + 1})`,
-          txHash: sent.outcome.hash,
-        }),
-    });
-    return { kind: "done", extension };
-  } catch (e) {
-    return { kind: "failed", error: e instanceof Error ? e.message : String(e) };
-  }
-}
-
-/** The rent paragraph of the result: what was extended and to when, what is shared, or how to do it later. */
-function rentLines(rent: RentOutcome, account: string, days: number | undefined): string[] {
-  const later = `carried extend ${account} --days ${days ?? DEFAULT_HORIZON_DAYS} --key NAME`;
-  if (rent.kind === "skipped") {
-    return [
-      `Rent: not extended (--no-extend). A new treasury's own entries last 7 to 30 days; extend them with: ${later}`,
-    ];
-  }
-  if (rent.kind === "failed") {
-    return [`Rent: NOT extended (${rent.error}). The treasury works; extend it with: ${later}`];
-  }
-  const { extension: x } = rent;
-  const shared = x.shared.map(
-    (e) =>
-      `  ${e.label}: ${e.daysLeft === undefined ? e.state : `${daysText(e.daysLeft)} days left`}`,
-  );
-  const heading =
-    x.result === undefined
-      ? `Rent: every own entry is already within a day of ${x.days} days or past it; nothing was extended.`
-      : `Rent: extended ${x.plan.entries.length} own entries in ${x.result.hashes.length} ${x.result.hashes.length === 1 ? "transaction" : "transactions"} to ${x.days} days (every one lasts until at least ${x.until}); the network charged ${priceText(x.result.feeCharged)}.`;
-  return [
-    heading,
-    ...(shared.length > 0
-      ? ["Shared contracts are not extended (they belong to others); their time left:", ...shared]
-      : []),
-  ];
-}
-
-function rentJson(rent: RentOutcome): Record<string, unknown> {
-  if (rent.kind === "skipped") return { extended: false, skipped: true };
-  if (rent.kind === "failed") return { extended: false, error: rent.error };
-  const { extension: x } = rent;
-  return {
-    extended: x.result !== undefined,
-    days: x.days,
-    until: x.until ?? null,
-    entries: x.plan.entries.length,
-    transactions: x.result?.hashes ?? [],
-    feeCharged: x.result?.feeCharged.toString() ?? null,
-    shared: x.shared.map((e) => ({ label: e.label, daysLeft: e.daysLeft ?? null })),
-  };
 }
 
 export const treasuryCreateSmart: Command = {
@@ -438,77 +260,17 @@ export const treasuryCreateSmart: Command = {
     if (missing.length > 0) throw incomplete(missing);
 
     const { input, deployerKeypair } = await resolveInput(ctx, raw, o);
-    let plan: CreatePlan;
+    const env = createEnv(ctx);
+    let prepared: PreparedCreate;
     try {
-      plan = buildCreatePlan(input);
+      prepared = await prepareCreate(env, input);
     } catch (e) {
-      if (e instanceof CreateRefused || e instanceof TemplateRefused) {
-        throw new UsageError(`${e.message}\nNothing was created.`);
-      }
+      if (e instanceof CreateStopped) throw new UsageError(e.message);
       throw e;
     }
-
-    if (plan.input.extendDays !== undefined) {
-      // Refused from the network's own limit before anything is estimated, so a horizon it would not accept never reaches the screen.
-      try {
-        horizonLedgers(plan.input.extendDays, await readArchivalSettings(ctx.rpc()));
-      } catch (e) {
-        if (e instanceof RentRefused) throw new UsageError(`${e.message} Nothing was created.`);
-        throw e;
-      }
-    }
-
-    // What it will cost, from simulation where one is possible, and what the payer can spend.
-    const deployer = input.deployer.address;
-    const creator = ed25519Signer(
-      TESTNET_CONTRACTS.ed25519Verifier,
-      StrKey.decodeEd25519PublicKey(deployer),
-    );
-    const boot = bootstrapRule(
-      plan.template,
-      plan.mode === "handover" ? { signers: [creator], threshold: 1 } : undefined,
-    );
-    let payer: Awaited<ReturnType<ReturnType<Ctx["horizon"]>["loadAccount"]>>;
-    try {
-      payer = await ctx.horizon().loadAccount(deployer);
-    } catch (e) {
-      if ((e as { response?: { status?: number } }).response?.status === 404) {
-        throw new UsageError(
-          `The paying account ${deployer} does not exist on the ${ctx.network.name}. Fund it first (on testnet the faucet does it). Nothing was created.`,
-        );
-      }
-      throw e;
-    }
-    const simulated: { deploy: bigint; batchDeploy?: bigint } = {
-      deploy: await estimateSmartAccountDeploy(ctx.rpc(), ctx.network, deployer, {
-        wasmHash: TESTNET_CONTRACTS.accountWasmHash,
-        signers: boot.signers,
-        policies: boot.policies,
-      }),
-    };
-    const batchHash = BATCH_WASM_HASHES[BATCH_WASM_HASHES.length - 1] as string;
-    if (input.batch?.kind === "deploy") {
-      try {
-        simulated.batchDeploy = await estimateContractDeploy(
-          ctx.rpc(),
-          ctx.network,
-          deployer,
-          batchHash,
-        );
-      } catch (e) {
-        throw new UsageError(
-          `The pinned batch contract code is not usable on the ${ctx.network.name} right now (${e instanceof Error ? e.message : String(e)}). Deploy a batch contract yourself and pass it with --batch-contract. Nothing was created.`,
-        );
-      }
-    }
-    const cost: CostEstimate = estimateCreateCost(plan, simulated);
-    const spendable = spendableStroops(
-      payer as unknown as Parameters<typeof spendableStroops>[0],
-      await readBaseReserve(ctx.horizon()),
-    );
-    ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${renderCreatePlan(plan, cost, spendable)}\n\n`);
-    const short = fundsProblem(cost, spendable);
-    if (short) throw new UsageError(short);
+    const { plan } = prepared;
+    ctx.io.err(`${POOL_PRIVACY_NOTE}\n\n${prepared.text}\n\n`);
+    if (prepared.short) throw new UsageError(prepared.short);
 
     if (plan.critical && o.expect !== undefined) {
       throw new UsageError(
@@ -542,38 +304,15 @@ export const treasuryCreateSmart: Command = {
       ...signingKeyNames(plan),
     ];
     const keys = await openKeys(names, o, ctx, stdin);
-    const payerKey = keys.get(deployer) as Keypair;
+    const payerKey = keys.get(input.deployer.address) as Keypair;
 
     const network = ctx.network.name;
-    const progress = (s: SetupStep): void => {
-      ctx.io.err(`  done: ${stepLine(network, s)}\n`);
-    };
-    let batchContract: string | undefined;
-    let batchTx: string | undefined;
-    if (input.batch?.kind === "deploy") {
-      let dep: Awaited<ReturnType<typeof deployContract>>;
-      try {
-        dep = await deployContract(ctx.rpc(), ctx.network, payerKey, batchHash);
-      } catch (e) {
-        if (e instanceof DeploymentUnknown) ctx.io.err(`\n${unknownDeploymentText(e, "batch")}\n`);
-        throw e;
-      }
-      batchContract = dep.contract;
-      batchTx = dep.outcome.hash;
-      progress({
-        id: "deploy-batch",
-        step: "deployed the batch contract",
-        txHash: batchTx,
-        detail: batchContract,
-      });
-    }
-
     const dir = payeesDirectory(o["payees-dir"] as string | undefined);
-    let creationTx: string | undefined;
-    const noteStep = (s: SetupStep): void => {
-      progress(s);
+    const noRegister = o["no-register"] === true;
+    const marks: CreateProgress = {};
+    const onStep = (s: SetupStep): void => {
+      ctx.io.err(`  done: ${stepLine(network, s)}\n`);
       if ((s.id === "deploy" || s.id === "resume") && s.detail) {
-        if (s.id === "deploy") creationTx = s.txHash;
         // Remembered the moment it exists, so a stopped setup is never lost; the address is already
         // on the screen, so a list that cannot be written never hides it.
         const why = tryRememberTreasury(dir, {
@@ -589,52 +328,29 @@ export const treasuryCreateSmart: Command = {
         }
       }
     };
-    let result: SetupResult;
+    let outcome: CreateOutcome;
     try {
-      result = await setupSafeTreasury(
-        ctx.rpc(),
-        ctx.network,
-        createSetupParams(plan, {
-          deployer: payerKey,
-          keys,
-          ...(batchContract ? { batchContract } : {}),
-          onStep: noteStep,
-          ...(o["no-register"] === true
-            ? {}
-            : { onDeployed: registerOnCreation(ctx.client(false)) }),
-        }),
-      );
+      outcome = await runCreate(env, plan, {
+        deployer: payerKey,
+        keys,
+        register: !noRegister,
+        onStep,
+        progress: marks,
+      });
     } catch (e) {
-      if (e instanceof SetupFailed) {
-        const registered = e.steps.some((s) => s.id === "register");
-        ctx.io.err(
-          `\n${recoveryText(plan, e, {
-            ...(creationTx ? { creationTx } : {}),
-            ...(batchContract ? { batchContract } : {}),
-            registered: registered || o["no-register"] === true,
-          })}\n`,
-        );
-      }
-      if (e instanceof DeploymentUnknown) {
-        ctx.io.err(`\n${unknownDeploymentText(e, "treasury")}\n`);
-      }
+      const text = explainStop(plan, e, marks, { registerSkipped: noRegister });
+      if (text) ctx.io.err(`\n${text}\n`);
       throw e;
     }
-
-    const rent = await extendCreated(ctx, plan, payerKey, result.account, batchContract, progress);
-    const registered = result.steps.some((s) => s.id === "register");
-    const first = plan.input.tokens[0];
-    const payoutRule = result.rules.find((r) => r.name === `payout ${first?.label}`);
+    const { result, rent, batchTx, registered } = outcome;
+    const creationTx = outcome.creationTx;
+    const batchContract = outcome.batchContract;
+    const payoutRule = payoutRuleOf(plan, result);
     const signerName =
       plan.input.signers.find((s) => s.keyName)?.keyName ?? input.deployer.keyName ?? "NAME";
     const complete = result.bootstrapRemoved;
     // The template's warnings and the final read-back's findings overlap: each is shown once.
-    const shown = new Set<string>();
-    const unique = result.findings.filter((f) => {
-      if (shown.has(f.message)) return false;
-      shown.add(f.message);
-      return true;
-    });
+    const unique = uniqueFindings(result);
     const findings = unique.map((f) => ({
       code: f.code,
       severity: f.severity,
@@ -645,7 +361,7 @@ export const treasuryCreateSmart: Command = {
           `carried propose smart --treasury ${result.account} --rule ${payoutRule?.id ?? "RULE"} --payee ADDRESS:AMOUNT --key ${signerName}`,
           `fund it on the test network: https://friendbot.stellar.org/?addr=${result.account}   (open the address, or curl it)`,
           `carried books ${result.account}`,
-          ...(registered || o["no-register"] === true
+          ...(registered || noRegister
             ? []
             : [
                 `carried treasury register ${result.account} --creation-tx ${creationTx ?? "HASH"}`,
@@ -684,7 +400,7 @@ export const treasuryCreateSmart: Command = {
       "",
       registered
         ? "Books: registered with the pool; they open at zero from the creation transaction."
-        : o["no-register"] === true
+        : noRegister
           ? `Books: not registered (--no-register). Register with: carried treasury register ${result.account} --creation-tx ${creationTx ?? "HASH"}`
           : `Books: NOT registered (see the step above). Register with: carried treasury register ${result.account} --creation-tx ${creationTx ?? "HASH"}`,
       ...(complete

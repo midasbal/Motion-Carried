@@ -433,11 +433,16 @@ await step("the statement exports as CSV with the stable columns", async () => {
   const lines = readFileSync(out, "utf8").trim().split("\n");
   // Written out here: a column renamed or moved in the product must fail.
   const columns =
-    "date_utc,ledger,transaction,asset,kind,received,sent,balance_after,counterparty,muxed_id,dust,proposal_number,proposal_id,approvers,note";
+    "date_utc,ledger,transaction,asset,kind,received,sent,balance_after,counterparty,muxed_id,dust,proposal_number,proposal_id,approvers,approvers_raw,note";
   if (lines[0] !== columns) throw new Error(`header: ${lines[0]}`);
   const total = (smartStatement.assets as St[]).reduce((n, a) => n + a.lines.length, 0);
   if (lines.length - 1 !== total) throw new Error(`${lines.length - 1} rows, ${total} movements`);
-  return `${total} rows under the columns ${columns}`;
+  // Approvers are named as the proposal page names them, and the raw identity has its own column.
+  const named = lines.slice(1).filter((l) => /G[A-Z2-7]{5}\.\.\.[A-Z2-7]{4}/.test(l));
+  const raw = lines.slice(1).filter((l) => /,G[A-Z2-7]{55}(?: |,|$)/.test(l));
+  if (named.length > 0 && raw.length === 0)
+    throw new Error("rows name approvers but no raw approver column holds a whole address");
+  return `${total} rows under the columns ${columns}; ${named.length} rows name an approver by its short form`;
 });
 
 let smartPack = "";

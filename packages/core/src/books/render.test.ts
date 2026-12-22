@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AuditPack } from "./audit.js";
+import { statementCsv } from "./csv.js";
 import { renderAuditVerification, renderStatement } from "./render.js";
 import { buildStatement } from "./statement.js";
 import type { Movement } from "./types.js";
@@ -204,4 +205,56 @@ test("tokens sent to their own issuer are burned, and the sentence has no stray 
   const out = issuerOf(-50_000_000n);
   assert.match(out, /issued and still in circulation/);
   for (const text of [back, out, issuerOf(0n)]) assert.doesNotMatch(text, /\s{2,}/);
+});
+
+test("approvers are named as the proposal page names them: a short address, a passkey and its check", () => {
+  const key = "GDXQ7EDWJ5SB2LGAZWTBXJQBMDDAFRYOZVAKZCPVIF2L5C2DCCT4G5RC";
+  const base = unknownOpening({
+    opening: { ledger: 0, balances: {}, kind: "creation" },
+    coverage: { fromLedger: 1, throughLedger: 6000, gaps: [] },
+    chain: [{ asset: "native", balance: "150000000", ledger: 6000, source: "test" }],
+  });
+  const approvers = [
+    { signer: key, kind: "key", weight: 1 },
+    { signer: "passkey:0123456789abcdef", kind: "passkey", label: "passkey 7d05956d" },
+  ];
+  const line = base.assets[0]?.lines[0];
+  assert.ok(line);
+  const st = {
+    ...base,
+    assets: base.assets.map((a, i) =>
+      i === 0 ? { ...a, lines: [{ ...line, approvers }, ...a.lines.slice(1)] } : a,
+    ),
+  };
+  const text = renderStatement(st, "all");
+  assert.match(text, /approved by GDXQ7E\.\.\.G5RC \(weight 1\), passkey 7d05956d\n/);
+  assert.doesNotMatch(text, /passke\.\.\./);
+  const csv = statementCsv(st);
+  const header = csv.split("\n")[0] ?? "";
+  assert.ok(header.includes("approvers,approvers_raw,note"));
+  const row = csv.split("\n")[1] ?? "";
+  assert.ok(row.includes("GDXQ7E...G5RC; passkey 7d05956d"), row);
+  assert.ok(
+    row.includes(`${key} passkey:0123456789abcdef`),
+    "the raw form stays in its own column",
+  );
+  // Without a label a passkey is never cut mid-word.
+  const bare = renderStatement(
+    {
+      ...st,
+      assets: st.assets.map((a, i) =>
+        i === 0
+          ? {
+              ...a,
+              lines: [
+                { ...line, approvers: [{ signer: "passkey:0123456789abcdef", kind: "passkey" }] },
+                ...a.lines.slice(1),
+              ],
+            }
+          : a,
+      ),
+    },
+    "all",
+  );
+  assert.match(bare, /approved by passkey \(credential 0123456789abcdef\)/);
 });

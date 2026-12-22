@@ -1,10 +1,7 @@
 // How a person names a signer on the command line, once, for create and govern.
 import {
-  delegatedSigner,
   ed25519Signer,
-  externalSigner,
-  isPasskeySignerText,
-  parsePasskeySignerText,
+  parseSignerLine,
   type SignerRef,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
@@ -32,40 +29,13 @@ export interface SignerSpec {
  */
 export function parseSignerSpec(text: string, keysDir: string): SignerSpec {
   const t = text.trim();
-  if (isPasskeySignerText(t)) {
-    let passkey: ReturnType<typeof parsePasskeySignerText>;
-    try {
-      passkey = parsePasskeySignerText(t);
-    } catch (e) {
-      throw new UsageError(e instanceof Error ? e.message : String(e));
-    }
-    return {
-      ref: externalSigner(TESTNET_CONTRACTS.webauthnVerifier, passkey.keyData),
-      label: `passkey ${passkey.fingerprint}`,
-    };
+  let line: ReturnType<typeof parseSignerLine>;
+  try {
+    line = parseSignerLine(t);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
   }
-  const prefixed = /^(ed25519|delegated):(.+)$/.exec(t);
-  if (prefixed) {
-    const address = (prefixed[2] as string).trim();
-    if (!StrKey.isValidEd25519PublicKey(address)) {
-      throw new UsageError(`"${address}" is not a G address (a public key starting with G).`);
-    }
-    return prefixed[1] === "ed25519"
-      ? {
-          ref: ed25519Signer(
-            TESTNET_CONTRACTS.ed25519Verifier,
-            StrKey.decodeEd25519PublicKey(address),
-          ),
-          label: address,
-          address,
-        }
-      : { ref: delegatedSigner(address), label: address, address };
-  }
-  if (StrKey.isValidEd25519PublicKey(t)) {
-    throw new UsageError(
-      `"${t}" is a bare address. Say how it signs: ed25519:${t} (a key that signs for itself) or delegated:${t} (an account that authorizes for itself, such as a multisig).`,
-    );
-  }
+  if (line) return line;
   let name: string;
   try {
     name = validName(t);

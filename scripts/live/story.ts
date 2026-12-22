@@ -98,7 +98,7 @@ const TOTAL_STARTED = Date.now();
 
 // The one funded account of the run: it signs for the smart treasury, pays the fees of every
 // execute, and creates the payees, the classic account and the smart treasury's money.
-const alice = await funded("small");
+const alice = await funded("large");
 const people: Record<string, Keypair> = {
   alice,
   bob: Keypair.random(),

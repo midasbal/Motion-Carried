@@ -50,6 +50,7 @@
     "contracts:build-fee-token": "cd contracts && stellar contract build --package motion-carried-test-token-fee && cp target/wasm32v1-none/release/motion_carried_test_token_fee.wasm test-artifacts/",
     "carried": "tsc -b && node --disable-warning=ExperimentalWarning packages/cli/dist/main.js",
     "digest:build": "cd contracts && cargo build --release --locked -p motion-carried-digest-check",
+    "vectors": "tsc -b && node scripts/dist/vectors.js",
     "digest:wasm": "tsc -b && node scripts/dist/digest-wasm.js",
     "demo": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/demo.js",
     "story": "npm run demo -- --only story",
@@ -66,6 +67,7 @@
     "live:attend": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/attend.js",
     "live:web-sign": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-sign.js",
     "live:web-propose": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-propose.js",
+    "live:web-create": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-create.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },
   "devDependencies": {

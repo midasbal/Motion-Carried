@@ -187,7 +187,7 @@ await setup(
   "`carried treasury create smart` takes the signer line with two keys of this machine, and the faucet funds the treasury at its address",
   async () => {
     const deployer = Keypair.random();
-    await createAccounts(funder, [deployer], "30");
+    await createAccounts(funder, [deployer], "150");
     await carriedOk(
       ["key", "import", "deployer", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
       { stdin: [deployer.secret(), PASS] },
@@ -211,6 +211,7 @@ await setup(
       "2",
       "--limit",
       "10",
+      "--no-extend",
       "--key",
       "deployer",
       "--passphrase-stdin",

@@ -8,6 +8,7 @@ import {
 } from "./audit.js";
 import {
   amountText,
+  approverLabel,
   assetTitle,
   coveredFrom,
   gapText,
@@ -40,7 +41,7 @@ function lineText(l: StatementLine, decimals: number, unknownOpening = false): s
   }
   if (l.approvers && l.approvers.length > 0) {
     extra.push(
-      `approved by ${l.approvers.map((a) => `${t(short(a.signer))}${a.weight === undefined ? "" : ` (weight ${a.weight})`}`).join(", ")}`,
+      `approved by ${l.approvers.map((a) => `${t(approverLabel(a))}${a.weight === undefined ? "" : ` (weight ${a.weight})`}`).join(", ")}`,
     );
   }
   if (l.approversNote) extra.push(t(l.approversNote));

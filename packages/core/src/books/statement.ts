@@ -68,6 +68,19 @@ export interface ApproverSummary {
   /** How the signer was recognised: a key, a passkey, a delegated account. */
   readonly kind: string;
   readonly weight?: number;
+  /** A passkey's name for a person ("passkey" and its check); the identity above stays the raw one. */
+  readonly label?: string;
+}
+
+/**
+ * An approver as a person reads it, the same naming the proposal page uses: a key's or a delegated
+ * account's address as core's one shortener writes it, a passkey as "passkey" and its check. The
+ * raw identity stays in `signer`, in the JSON and in the CSV's raw column.
+ */
+export function approverLabel(a: ApproverSummary): string {
+  if (a.label !== undefined) return a.label;
+  if (a.kind === "passkey") return `passkey (credential ${a.signer.replace(/^passkey:/, "")})`;
+  return /^[GC][A-Z2-7]{55}$/.test(a.signer) ? short(a.signer) : a.signer;
 }
 
 export interface ProposalLink {

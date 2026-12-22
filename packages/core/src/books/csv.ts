@@ -1,4 +1,4 @@
-import { amountText, type Statement } from "./statement.js";
+import { amountText, approverLabel, type Statement } from "./statement.js";
 
 /** The columns of a statement export, in this order, always. */
 export const CSV_COLUMNS = [
@@ -16,6 +16,7 @@ export const CSV_COLUMNS = [
   "proposal_number",
   "proposal_id",
   "approvers",
+  "approvers_raw",
   "note",
 ] as const;
 
@@ -46,7 +47,8 @@ export function statementCsv(st: Statement): string {
     for (const line of a.lines) {
       const m = line.movement;
       const delta = BigInt(m.delta);
-      const approvers = (line.approvers ?? []).map((x) => x.signer).join(" ");
+      const approvers = (line.approvers ?? []).map(approverLabel).join("; ");
+      const approversRaw = (line.approvers ?? []).map((x) => x.signer).join(" ");
       const cells: (string | number | undefined)[] = [
         isoOf(m.closedAt),
         m.ledger,
@@ -62,6 +64,7 @@ export function statementCsv(st: Statement): string {
         line.proposal?.number,
         line.proposal?.id,
         approvers,
+        approversRaw,
         line.approversNote,
       ];
       rows.push(cells.map(csvField).join(","));

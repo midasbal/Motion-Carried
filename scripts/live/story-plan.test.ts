@@ -19,7 +19,7 @@ test("the story's planned accounts are the funded() calls in story.ts", () => {
 });
 
 test("the story asks for little and runs only when named", () => {
-  assert.ok(planTotal(STORY_NEEDS) <= 3 * SIZE_XLM.small);
+  assert.ok(planTotal(STORY_NEEDS) <= SIZE_XLM.large);
   assert.ok(planTotal(STORY_NEEDS) <= PLAN_CEILING);
   // A full run leaves the story out, so its account is not in the full plan.
   assert.equal(
@@ -30,8 +30,8 @@ test("the story asks for little and runs only when named", () => {
 
 test("the story's one account covers what it hands out, the rent of the extension and room for fees", () => {
   const handedOut = Object.values(STORY_SPENDS_XLM).reduce((a, b) => a + b, 0);
-  assert.equal(handedOut, 31);
-  assert.ok(handedOut + 10 <= SIZE_XLM.small, "10 XLM are kept for the deployments and fees");
+  assert.equal(handedOut, 149);
+  assert.ok(handedOut + 60 <= SIZE_XLM.large, "60 XLM are kept for the deployments and fees");
 });
 
 test("the header opens the table with the run time, the faucet calls and the requirements", () => {

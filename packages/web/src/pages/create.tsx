@@ -1,0 +1,514 @@
+import {
+  type CreateOutcome,
+  checkTypedId,
+  handoverInstructions,
+  type PreparedCreate,
+  rentLines,
+  ruleSummary,
+  type SetupStep,
+  uniqueFindings,
+} from "@motion-carried/core";
+import type { Keypair } from "@stellar/stellar-sdk";
+import { useRef, useState } from "react";
+import {
+  type CreateForm,
+  createRefusal,
+  draftRemoval,
+  fundTreasury,
+  newCreator,
+  planCreate,
+  postRemoval,
+  proposerOf,
+  runPlan,
+} from "../data/create.js";
+import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
+import { failureLines } from "../data/text.js";
+import { Link } from "../router.js";
+import { Screen } from "./parts.js";
+import type { PageProps } from "./props.js";
+
+function browserStore(): Storage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+const noStore = { getItem: () => null, setItem: () => undefined };
+
+const explorer = (tx: string): string => `https://stellar.expert/explorer/testnet/tx/${tx}`;
+
+const CLOSED_FULL =
+  "If this page closes before it says the treasury is finished: the account already exists from the first step and holds no funds. Until the last step it still has the setup rule 0, held by your governance signers at the governance threshold, so it is no weaker than the finished treasury, but it is not finished: do not fund it. The key that pays for this creation is lost with the page, so this page cannot finish it. The governance signers finish it with a proposal that removes rule 0 (carried govern remove-rule ADDRESS --rule 0), or the account is left unused.";
+const CLOSED_HANDOVER =
+  "If this page closes before the team removes rule 0: the key that pays for this creation holds rule 0 alone and is lost with the page, so nobody can use rule 0 after that, but the treasury is NOT SAFE TO FUND until the team's governance signers remove it with a proposal. This page can post that proposal while it is open if a signer's passkey is held in this browser.";
+
+type Phase = "idle" | "planning" | "ready" | "creating" | "done" | "stopped";
+
+export function CreatePage({ app }: PageProps) {
+  const store = browserStore() ?? noStore;
+  const host = window.location.hostname;
+  const [held, setHeld] = useState<RegisteredLine[]>(() => rememberedPasskeys(store, host));
+  const [form, setForm] = useState<CreateForm>({
+    name: "",
+    signers: "",
+    limit: "",
+    noLimit: false,
+    period: "day",
+    governance: "",
+    payout: "",
+  });
+  const [passkeyName, setPasskeyName] = useState("");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [message, setMessage] = useState("");
+  const [prepared, setPrepared] = useState<PreparedCreate | undefined>();
+  const [typed, setTyped] = useState("");
+  const [yes, setYes] = useState(false);
+  const [steps, setSteps] = useState<SetupStep[]>([]);
+  const [outcome, setOutcome] = useState<CreateOutcome | undefined>();
+  const [stopped, setStopped] = useState("");
+  const [funded, setFunded] = useState("");
+  const [removal, setRemoval] = useState<{ text: string; id?: string } | undefined>();
+  // The paying key lives only here: in memory, made when the plan is first checked, never saved.
+  const creator = useRef<Keypair | undefined>(undefined);
+  const refusal = createRefusal(app);
+
+  function edit<K extends keyof CreateForm>(key: K, value: CreateForm[K]): void {
+    setForm((f) => ({ ...f, [key]: value }));
+    setPrepared(undefined);
+    setTyped("");
+    setYes(false);
+    setMessage("");
+    if (phase === "ready" || phase === "planning") setPhase("idle");
+  }
+
+  async function addPasskey(): Promise<void> {
+    setMessage("");
+    try {
+      const { passkeyMaker } = await import("../signers/kits.js");
+      const made = await registerPasskeyLine(app, passkeyMaker(app.network), store, passkeyName);
+      setHeld((rows) => [...rows, made]);
+      edit("signers", `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${made.line}`);
+      setPasskeyName("");
+    } catch (e) {
+      setMessage(failureLines(e));
+    }
+  }
+
+  async function addWallet(): Promise<void> {
+    setMessage("");
+    try {
+      const { varialKit } = await import("../signers/kits.js");
+      const address = await varialKit(app.network).connect();
+      edit(
+        "signers",
+        `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}delegated:${address}`,
+      );
+    } catch (e) {
+      setMessage(failureLines(e));
+    }
+  }
+
+  async function check(): Promise<void> {
+    setPhase("planning");
+    setMessage("");
+    setPrepared(undefined);
+    setTyped("");
+    setYes(false);
+    try {
+      creator.current ??= newCreator();
+      const made = await planCreate(app, form, held, creator.current);
+      setPrepared(made);
+      setPhase("ready");
+    } catch (e) {
+      setMessage(failureLines(e));
+      setPhase("idle");
+    }
+  }
+
+  async function create(p: PreparedCreate): Promise<void> {
+    const key = creator.current;
+    if (!key) return;
+    setPhase("creating");
+    setMessage("");
+    setSteps([]);
+    setStopped("");
+    const { passkeyKit } = await import("../signers/kits.js");
+    const ended = await runPlan(app, p, key, passkeyKit(app.network), (s) =>
+      setSteps((rows) => [...rows, s]),
+    );
+    if (ended.outcome) {
+      setOutcome(ended.outcome);
+      setPhase("done");
+    } else {
+      setStopped(ended.stopped ?? "");
+      setMessage(ended.error ?? "The creation stopped.");
+      setPhase("stopped");
+    }
+  }
+
+  async function fund(account: string): Promise<void> {
+    setMessage("");
+    try {
+      await fundTreasury(app, account);
+      setFunded(`The test network's faucet funded ${account}.`);
+    } catch (e) {
+      setMessage(failureLines(e));
+    }
+  }
+
+  async function postRemovalProposal(p: PreparedCreate, account: string): Promise<void> {
+    const proposer = proposerOf(p.plan);
+    if (!proposer) return;
+    setMessage("");
+    try {
+      const draft = await draftRemoval(app, account, proposer);
+      setRemoval({ text: draft.removal.text });
+      const { passkeyKit } = await import("../signers/kits.js");
+      const posted = await postRemoval(app, draft, proposer, passkeyKit(app.network));
+      setRemoval({ text: draft.removal.text, id: posted.id });
+    } catch (e) {
+      setMessage(failureLines(e));
+    }
+  }
+
+  const typedOk = prepared !== undefined && checkTypedId({ token: prepared.plan.token }, typed);
+  const canCreate =
+    prepared !== undefined && prepared.short === undefined && typedOk && yes && phase === "ready";
+  const result = outcome?.result;
+  const complete = result?.bootstrapRemoved === true;
+  const proposer = prepared ? proposerOf(prepared.plan) : undefined;
+
+  return (
+    <main data-state={refusal ? "unavailable" : "ready"}>
+      <h1>Create a treasury</h1>
+      {refusal && <p role="alert">{refusal}</p>}
+      {!refusal && (
+        <section data-testid="create" data-state={phase}>
+          <p>
+            This page makes a smart treasury from the safe template, with the code the command line
+            runs: the same plan, the same findings, the same typed code, the same steps. The account
+            that pays for it is a key made in this page for this creation only: it lives in memory,
+            is never a signer, is never saved, and is funded from the test network's faucet. Test
+            network only.
+          </p>
+          <h2>Signers</h2>
+          <p>
+            One per line: a passkey line from the passkey page, <code>ed25519:G...</code> or{" "}
+            <code>delegated:G...</code>. Four signers with one kept as a backup is the default; with
+            three, the plan warns you. A passkey registered here can approve here.
+          </p>
+          <p>
+            <textarea
+              name="signers"
+              data-testid="create-signers"
+              rows={6}
+              cols={100}
+              spellCheck={false}
+              value={form.signers}
+              onChange={(e) => edit("signers", e.target.value)}
+            />
+          </p>
+          <p>
+            <label>
+              Name of a new passkey{" "}
+              <input
+                name="passkey-name"
+                data-testid="create-passkey-name"
+                type="text"
+                autoComplete="off"
+                value={passkeyName}
+                onChange={(e) => setPasskeyName(e.target.value)}
+              />
+            </label>{" "}
+            <button
+              type="button"
+              data-testid="create-add-passkey"
+              onClick={() => void addPasskey()}
+            >
+              Register a passkey here and add it as a signer
+            </button>{" "}
+            <button type="button" data-testid="create-add-wallet" onClick={() => void addWallet()}>
+              Add my wallet as a signer
+            </button>
+          </p>
+          {held.length > 0 && (
+            <ul data-testid="create-held">
+              {held.map((h) => (
+                <li key={h.line}>
+                  {h.name}: passkey {h.fingerprint}{" "}
+                  <button
+                    type="button"
+                    disabled={form.signers.includes(h.line)}
+                    onClick={() =>
+                      edit(
+                        "signers",
+                        `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${h.line}`,
+                      )
+                    }
+                  >
+                    Add as a signer
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <h2>Payouts</h2>
+          <p>
+            <label>
+              Name (optional, your own label){" "}
+              <input
+                name="name"
+                type="text"
+                autoComplete="off"
+                value={form.name}
+                onChange={(e) => edit("name", e.target.value)}
+              />
+            </label>
+          </p>
+          <p>
+            <label>
+              Most XLM a payout rule lets through{" "}
+              <input
+                name="limit"
+                data-testid="create-limit"
+                type="text"
+                autoComplete="off"
+                value={form.limit}
+                disabled={form.noLimit}
+                onChange={(e) => edit("limit", e.target.value)}
+              />
+            </label>{" "}
+            <label>
+              per{" "}
+              <select
+                name="period"
+                value={form.period}
+                onChange={(e) => edit("period", e.target.value as CreateForm["period"])}
+              >
+                <option value="day">day</option>
+                <option value="week">week</option>
+              </select>
+            </label>{" "}
+            <label>
+              <input
+                name="no-limit"
+                type="checkbox"
+                checked={form.noLimit}
+                onChange={(e) => edit("noLimit", e.target.checked)}
+              />{" "}
+              no limit
+            </label>
+          </p>
+          <p>
+            <label>
+              Approvals governance needs (empty: the default for the signers){" "}
+              <input
+                name="governance"
+                data-testid="create-governance"
+                type="text"
+                size={4}
+                value={form.governance}
+                onChange={(e) => edit("governance", e.target.value)}
+              />
+            </label>{" "}
+            <label>
+              Approvals a payout needs (empty: the default){" "}
+              <input
+                name="payout"
+                data-testid="create-payout"
+                type="text"
+                size={4}
+                value={form.payout}
+                onChange={(e) => edit("payout", e.target.value)}
+              />
+            </label>
+          </p>
+          <p>
+            <button
+              type="button"
+              data-testid="create-check"
+              disabled={phase === "planning" || phase === "creating" || form.signers.trim() === ""}
+              onClick={() => void check()}
+            >
+              Check the plan
+            </button>
+          </p>
+          {prepared && (
+            <div data-testid="create-plan" data-state={prepared.plan.mode}>
+              <Screen testid="create-plan-text" text={prepared.text} />
+              {prepared.short && <p role="alert">{prepared.short}</p>}
+              <p data-testid="create-closed">
+                {prepared.plan.mode === "full" ? CLOSED_FULL : CLOSED_HANDOVER}
+              </p>
+              <p>
+                <label>
+                  Type the plan's code, {prepared.plan.token}, to create it{" "}
+                  <input
+                    name="typed-code"
+                    data-testid="create-typed"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={typed}
+                    onChange={(e) => setTyped(e.target.value)}
+                  />
+                </label>
+              </p>
+              <p>
+                <label>
+                  <input
+                    name="yes"
+                    data-testid="create-yes"
+                    type="checkbox"
+                    checked={yes}
+                    onChange={(e) => setYes(e.target.checked)}
+                  />{" "}
+                  I have read the plan and what happens if this page closes, and create the treasury
+                </label>
+              </p>
+              <p>
+                <button
+                  type="button"
+                  data-testid="create-go"
+                  disabled={!canCreate}
+                  onClick={() => void create(prepared)}
+                >
+                  Create the treasury
+                </button>
+              </p>
+            </div>
+          )}
+          {steps.length > 0 && (
+            <div data-testid="create-steps">
+              <h2>Steps</h2>
+              <ol>
+                {steps.map((s, n) => (
+                  // A step is shown once and never reordered, so its place in the list names it.
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a log that only grows at its end
+                  <li key={`${n}:${s.step}`} data-testid="create-step">
+                    {s.step}
+                    {s.txHash && (
+                      <>
+                        {" "}
+                        <a href={explorer(s.txHash)} data-testid="create-step-tx">
+                          {s.txHash.slice(0, 12)}
+                        </a>
+                      </>
+                    )}
+                    {s.detail && <> {s.detail}</>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+          {phase === "stopped" && stopped && <Screen testid="create-stopped" text={stopped} />}
+          {outcome && result && prepared && (
+            <div data-testid="create-result" data-state={complete ? "finished" : "not-finished"}>
+              <h2>
+                {complete ? "Treasury created" : "Treasury created, NOT FINISHED"}:{" "}
+                <span data-testid="create-account">{result.account}</span>
+              </h2>
+              <Screen
+                testid="create-rules"
+                text={ruleSummary(result.rules, prepared.plan, result.account).join("\n")}
+              />
+              <Screen
+                testid="create-linter"
+                text={
+                  uniqueFindings(result).length === 0
+                    ? "Linter: no findings."
+                    : uniqueFindings(result)
+                        .map((f) => `${f.severity.toUpperCase()} ${f.message}`)
+                        .join("\n")
+                }
+              />
+              <Screen
+                testid="create-rent"
+                text={rentLines(
+                  outcome.rent,
+                  result.account,
+                  prepared.plan.input.extendDays,
+                  "the extend step of the command line (carried extend ADDRESS --days N --key NAME)",
+                ).join("\n")}
+              />
+              <p>
+                {outcome.registered
+                  ? "Books: registered with the pool; they open at zero from the creation transaction."
+                  : "Books: NOT registered."}
+              </p>
+              {complete ? (
+                <>
+                  <p data-testid="create-safe">
+                    Rule 0 is removed and no Default rule is left: the treasury is safe to fund.
+                  </p>
+                  <p>
+                    <button
+                      type="button"
+                      data-testid="create-fund"
+                      onClick={() => void fund(result.account)}
+                    >
+                      Fund it from the test network's faucet
+                    </button>{" "}
+                    {funded}
+                  </p>
+                  <p>
+                    <Link href={`/propose/${result.account}`} data-testid="create-propose-link">
+                      Propose a payout
+                    </Link>{" "}
+                    <Link href={`/treasury/${result.account}`} data-testid="create-treasury-link">
+                      Open the treasury
+                    </Link>
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Screen
+                    testid="create-handover"
+                    text={handoverInstructions(
+                      result.account,
+                      result,
+                      prepared.plan.input.name,
+                    ).join("\n")}
+                  />
+                  {proposer ? (
+                    <p>
+                      <button
+                        type="button"
+                        data-testid="create-remove-rule"
+                        onClick={() => void postRemovalProposal(prepared, result.account)}
+                      >
+                        Propose removing rule 0 as the passkey held here
+                      </button>
+                    </p>
+                  ) : (
+                    <p>
+                      No signer's passkey is held in this browser, so this page cannot post the
+                      proposal: a signer posts it with the command line shown above.
+                    </p>
+                  )}
+                  {removal && (
+                    <div data-testid="create-removal">
+                      <Screen text={removal.text} />
+                      {removal.id && (
+                        <p>
+                          Posted.{" "}
+                          <Link href={`/proposal/${removal.id}`} data-testid="create-removal-link">
+                            Signers approve it on its page
+                          </Link>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <pre data-testid="create-message" role={message ? "alert" : undefined}>
+            {message}
+          </pre>
+        </section>
+      )}
+    </main>
+  );
+}

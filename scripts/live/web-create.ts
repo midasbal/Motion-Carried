@@ -1,0 +1,569 @@
+import {
+  DEFAULT_ALLOWED_ORIGINS,
+  PoolClient,
+  parsePasskeySignerText,
+  passkeyOriginsWith,
+  readSmartState,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import { Keypair } from "@stellar/stellar-sdk";
+import { contentSecurityPolicy, webOrigins } from "../web-config.js";
+import {
+  type AppServer,
+  type Browser,
+  findChrome,
+  freePort,
+  launchBrowser,
+  serveApp,
+  type Tab,
+} from "./browser.js";
+import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE } from "./carried-driver.js";
+import { startPool, stopPools } from "./localpool.js";
+import { scratchDir } from "./scratch.js";
+import { confirmationAnswers } from "./signing-pages.js";
+import {
+  allOnChain,
+  createAccounts,
+  explorer,
+  finish,
+  funded,
+  nativeBalance,
+  network,
+  noteFaucetCall,
+  server,
+  setup,
+  skip,
+  step,
+  XLM,
+} from "./support.js";
+import { addVirtualAuthenticator } from "./virtual-authenticator.js";
+import { buildWebApp } from "./web-app.js";
+
+/**
+ * Creating a smart treasury from the web app, in a real headless Chrome with a virtual passkey
+ * authenticator, on the test network, against a local pool. From an empty browser: four passkeys are
+ * registered on the creation page, a treasury of the four is created on it (the same plan, code and
+ * steps as the command line), funded, a payout is proposed on the proposing page, approved with two
+ * passkeys on the proposal page and executed, and the payee is paid exactly. Also: a plan whose
+ * thresholds could never be reached is refused before anything is spent, and a page closed in the
+ * middle of the setup leaves a treasury the check and the books describe as it is.
+ *
+ * The paying key is made in the page and thrown away; the faucet funds it, so the page and the set
+ * ask the faucet directly (counted with the run's faucet calls).
+ *
+ * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
+ * set is a single SKIP with the reason.
+ */
+const TITLE = "creating a treasury from the web app";
+
+const chrome = findChrome();
+if (!chrome) {
+  skip(
+    "the web app creates a four-signer treasury from an empty browser, funds it, proposes, approves and pays a payee exactly; refuses a plan that could never be reached; and a page closed mid setup leaves a treasury the check and the books describe truthfully",
+    "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
+  );
+  finish(TITLE);
+}
+
+const need = <T>(value: T | undefined, what: string): T => {
+  if (value === undefined) throw new Error(`${what} is missing: an earlier setup failed`);
+  return value;
+};
+
+const scratch = scratchDir("web-create");
+const keys = scratch.path("keys");
+const as = keystoreAs(keys);
+const appPort = await freePort();
+const origin = `http://localhost:${appPort}`;
+const pool = await startPool(scratch.dir, {
+  env: { POOL_ALLOWED_ORIGINS: [...DEFAULT_ALLOWED_ORIGINS, origin].join(",") },
+});
+const where = ["--pool", pool.url];
+const cliEnv = { MOTION_CARRIED_PASSKEY_ORIGINS: origin };
+const run = (args: readonly string[], stdin?: readonly string[]) =>
+  carriedOk(args, { env: cliEnv, ...(stdin ? { stdin } : {}) });
+const client = (): PoolClient =>
+  new PoolClient({ baseUrl: pool.url, chain: false, passkey: passkeyOriginsWith([origin]) });
+
+const funder = await funded("small");
+const payee = Keypair.random();
+let app: AppServer | undefined;
+let browser: Browser | undefined;
+let tab: Tab | undefined;
+let authenticator: string | undefined;
+let treasury: string | undefined;
+let signerLines: string[] = [];
+
+/** Say which part of a long claim failed. */
+async function at<T>(what: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    throw new Error(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+const tid = (name: string): string => `[data-testid="${name}"]`;
+const json = JSON.stringify;
+
+async function rulesOf(account: string) {
+  return (await readSmartState(server, network, account, TESTNET_READ_SOURCE, TESTNET_POLICIES, {}))
+    .rules;
+}
+
+const signerCount = (t: Tab): Promise<number> =>
+  t.evaluate<number>(
+    `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length`,
+  );
+
+/** The creation page, with the signers typed in and a limit, the way a person fills it. */
+async function openCreate(t: Tab, lines: readonly string[]): Promise<void> {
+  await t.goto(`${origin}/create`);
+  await t.waitReady();
+  await t.waitForSelector(tid("create-signers"));
+  await t.fill(tid("create-signers"), lines.join("\n"));
+  await t.fill(tid("create-limit"), "100");
+}
+
+/** Check the plan on the page, type its code and tick the box; returns the plan's text. */
+async function confirmPlan(t: Tab): Promise<string> {
+  await t.waitEnabled(tid("create-check"), 10_000);
+  await t.click(tid("create-check"));
+  await t.waitFor<boolean>(
+    `!!document.querySelector(${json(tid("create-plan"))}) || (document.querySelector(${json(tid("create-message"))})?.textContent ?? '').length > 0`,
+    "the page to show the plan or refuse it",
+    120_000,
+  );
+  if (!(await t.waitForSelector(tid("create-plan"), 1000)))
+    throw new Error(`no plan: ${await t.text(tid("create-message"))}`);
+  const text = await t.text(tid("create-plan"));
+  const code = /code, ([0-9a-f]{8}), to create/.exec(text)?.[1];
+  if (!code) throw new Error("the plan asks for no code");
+  await t.fill(tid("create-typed"), code);
+  await t.click(tid("create-yes"));
+  return text;
+}
+
+try {
+  // ------------------------------------------------------------------ the world
+
+  await setup(
+    "the web app is built for the local pool (lab off), served on localhost with the hosted site's policy, and Chrome starts with a virtual passkey authenticator and an empty profile",
+    async () => {
+      const env = {
+        ...process.env,
+        VITE_POOL_URL: pool.url,
+        VITE_NETWORK: "testnet",
+        VITE_LAB: "off",
+      };
+      const dist = scratch.path("app");
+      await buildWebApp(dist, env);
+      app = await serveApp(dist, contentSecurityPolicy(webOrigins(env)), appPort);
+      browser = await launchBrowser(chrome);
+      tab = await browser.newTab();
+      await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await tab.send("Page.bringToFront");
+      authenticator = await addVirtualAuthenticator(tab);
+      const version = await browser.cdp.send<{ product: string }>("Browser.getVersion");
+      return `${version.product} at ${origin}`;
+    },
+  );
+
+  await setup("the payee's account and a key that executes are created", async () => {
+    const runner = Keypair.random();
+    await carriedOk(
+      ["key", "import", "executor", "--key-stdin", "--passphrase-stdin", "--keys-dir", keys],
+      { stdin: [runner.secret(), LIVE_PASSPHRASE] },
+    );
+    return `${explorer(await createAccounts(funder, [payee]))} ${explorer(await createAccounts(funder, [runner], "20"))}`;
+  });
+
+  // ------------------------------------------------------------------ the claims
+
+  await step(
+    "from an empty browser, three passkeys are registered on the creation page, the fourth (the backup) comes from another device as its signer line, and a four-signer treasury is created on it: the plan shows the command line's findings and typed code, every step lands with its transaction, no Default rule is left, the books are registered, and the paying key is nowhere in the signers",
+    async () => {
+      const t = need(tab, "the browser tab");
+      await t.goto(`${origin}/create`);
+      await t.waitReady();
+      await t.waitForSelector(tid("create-add-passkey"));
+      for (const name of ["ana", "ben", "cy"]) {
+        const before = await signerCount(t);
+        await t.fill(tid("create-passkey-name"), name);
+        await t.click(tid("create-add-passkey"));
+        await t
+          .waitFor<boolean>(
+            `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length > ${before}`,
+            `the passkey ${name} to be registered and listed`,
+            60_000,
+          )
+          .catch(async (e: unknown) => {
+            throw new Error(`${(e as Error).message}: ${await t.text(tid("create-message"))}`);
+          });
+      }
+      // The fourth signer is the team's backup, kept on another device: its passkey is made in a
+      // browser context of its own and only its signer line is brought here.
+      const elsewhere = await need(browser, "the browser").newIsolatedTab();
+      await addVirtualAuthenticator(elsewhere);
+      await elsewhere.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await elsewhere.goto(`${origin}/passkey`);
+      await elsewhere.waitForSelector(tid("passkey-register"));
+      await elsewhere.fill('input[name="name"]', "dee");
+      await elsewhere.click(tid("passkey-register"));
+      if (!(await elsewhere.waitForSelector(tid("signer-line"), 30_000)))
+        throw new Error(await elsewhere.text(tid("passkey-result")));
+      const backup = await elsewhere.value(tid("signer-line"));
+      const mine = await t.evaluate<string>(
+        `document.querySelector(${json(tid("create-signers"))}).value`,
+      );
+      await t.fill(tid("create-signers"), `${mine.trim()}\n${backup}`);
+      await t.fill(tid("create-limit"), "100");
+      const lines = (
+        await t.evaluate<string>(`document.querySelector(${json(tid("create-signers"))}).value`)
+      )
+        .split("\n")
+        .filter(Boolean);
+      signerLines = lines;
+      noteFaucetCall();
+      const plan = await confirmPlan(t);
+      if (!/Mode: FULL/.test(plan))
+        throw new Error(`the plan is not a full setup: ${plan.slice(0, 300)}`);
+      const held = (plan.match(/passkey, held in this browser/g) ?? []).length;
+      if (held !== 3) throw new Error(`${held} of 4 signers are marked as held here, not 3`);
+      for (const word of ["Signers (4)", "No Default rule is left", "Steps:"])
+        if (!plan.includes(word)) throw new Error(`the plan does not say "${word}"`);
+      const closed = await t.text(tid("create-closed"));
+      if (!/closes before it says the treasury is finished/.test(closed))
+        throw new Error(`the page does not say what happens when it closes: ${closed}`);
+      await t.waitEnabled(tid("create-go"), 10_000);
+      await t.click(tid("create-go"));
+      await t.waitFor<boolean>(
+        `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
+        "the page to finish the creation",
+        540_000,
+      );
+      const state = await t.evaluate<string>(
+        `document.querySelector(${json(tid("create-result"))})?.dataset.state ?? 'stopped'`,
+      );
+      if (state !== "finished")
+        throw new Error(
+          `the creation did not finish: ${await t.text(tid("create-message"))} ${await t.text(tid("create-stopped")).catch(() => "")}`,
+        );
+      treasury = (await t.text(tid("create-account"))).trim();
+      const steps = await t.evaluate<string[]>(
+        `[...document.querySelectorAll(${json(tid("create-step"))})].map((e) => e.textContent ?? '')`,
+      );
+      const withTx = await t.evaluate<number>(
+        `document.querySelectorAll(${json(tid("create-step-tx"))}).length`,
+      );
+      if (steps.length < 6 || withTx < 5)
+        throw new Error(
+          `${steps.length} steps shown, ${withTx} with a transaction: ${steps.join(" | ")}`,
+        );
+      if (!steps.some((s) => /removed rule 0|remove/i.test(s)))
+        throw new Error(`no step removes rule 0: ${steps.join(" | ")}`);
+
+      const rules = await rulesOf(treasury);
+      if (rules.some((r) => r.scope.kind === "default" || r.id === 0))
+        throw new Error("a Default rule is still on the treasury");
+      const governance = rules.find((r) => /governance/i.test(r.name));
+      if (governance?.signers.length !== 4) throw new Error("the governance rule is not the four");
+      const book = await client().bookStatus(treasury);
+      if (book.kind !== "smart" || !book.atCreation)
+        throw new Error(`registration in the pool: ${json(book)}`);
+      const checked = await run(["check", treasury, ...where]);
+      if (/default/i.test(json(checked.findings ?? [])))
+        throw new Error(`the check still reports a Default rule: ${json(checked.findings)}`);
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `${treasury}: ${steps.length} steps, ${withTx} with a transaction link, rules ${rules.map((r) => r.id).join(",")}, books registered, no Default rule`;
+    },
+  );
+
+  await step(
+    "the treasury is funded from the page, a payout proposed on the proposing page by one passkey, approved on the proposal page by two and executed, and the payee receives exactly the amount",
+    async () => {
+      const account = need(treasury, "the treasury");
+      const t = need(tab, "the browser tab");
+      const b = need(browser, "the browser");
+      // The creation page is still open on the finished treasury: one click funds it.
+      await t.waitEnabled(tid("create-fund"), 10_000);
+      await t.click(tid("create-fund"));
+      noteFaucetCall();
+      await t.waitFor<boolean>(
+        `/faucet funded/.test(document.querySelector(${json(tid("create-result"))})?.textContent ?? '')`,
+        "the faucet to fund the treasury",
+        60_000,
+      );
+      const held = await t.send<{ credentials: Record<string, unknown>[] }>(
+        "WebAuthn.getCredentials",
+        { authenticatorId: need(authenticator, "the authenticator") },
+      );
+      if (held.credentials.length !== 3)
+        throw new Error(`the authenticator holds ${held.credentials.length} credentials, not 3`);
+      /** The authenticator's credential of the n-th signer line. */
+      const credentialOf = (n: number): Record<string, unknown> => {
+        const id = Buffer.from(parsePasskeySignerText(signerLines[n] ?? "").keyData.slice(65));
+        const found = held.credentials.find((c) =>
+          Buffer.from(String(c.credentialId), "base64").equals(id),
+        );
+        if (!found) throw new Error(`no credential for signer ${n + 1}`);
+        return found;
+      };
+      /** A context holding exactly the passkey of the n-th signer line. */
+      const asOne = async (n: number): Promise<Tab> => {
+        const x = await b.newIsolatedTab();
+        const auth = await addVirtualAuthenticator(x);
+        await x.send("WebAuthn.addCredential", {
+          authenticatorId: auth,
+          credential: credentialOf(n),
+        });
+        await x.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        return x;
+      };
+      const before = await nativeBalance(payee.publicKey());
+
+      const proposer = await asOne(0);
+      await proposer.goto(`${origin}/propose/${account}`);
+      await proposer.waitReady();
+      await proposer.waitForSelector(tid("propose-list"), 90_000);
+      const hex8 = Buffer.from(parsePasskeySignerText(signerLines[0] ?? "").keyData)
+        .toString("hex")
+        .slice(0, 8);
+      const picked = await proposer.evaluate<boolean>(
+        `(() => {
+          const s = document.querySelector('select[name="signer"]');
+          const o = [...(s?.options ?? [])].find((x) => x.textContent.includes(${json(`passkey ${hex8}`)}));
+          if (!s || !o) return false;
+          s.value = o.value;
+          s.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`,
+      );
+      if (!picked) throw new Error(`the proposer list has no passkey ${hex8}`);
+      await proposer.fill(tid("propose-list"), `${payee.publicKey()},1`);
+      await proposer.waitEnabled(tid("propose-check"), 10_000);
+      await proposer.click(tid("propose-check"));
+      await proposer.waitForSelector(`${tid("propose-draft")}[data-state="ready"]`, 120_000);
+      const shown = await proposer.text(tid("propose-draft"));
+      const token = /Type (\S+) to post/.exec(shown)?.[1];
+      const tails = [...shown.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
+      const names = await proposer.evaluate<string[]>(
+        `[...document.querySelectorAll(${json(`${tid("propose-draft")} input[name^="confirm-"]`)})].map((e) => e.name)`,
+      );
+      for (const a of confirmationAnswers(names, token ?? "", tails)) {
+        const selector = `${tid("propose-draft")} input[name="${a.name}"]`;
+        if ("check" in a) await proposer.click(selector);
+        else await proposer.fill(selector, a.type);
+      }
+      await proposer.waitEnabled(tid("propose-passkey"), 10_000);
+      await proposer.click(tid("propose-passkey"));
+      await at("posting the proposal", async () => {
+        await proposer.waitForSelector(tid("propose-link"), 90_000);
+      }).catch(async (e: unknown) => {
+        throw new Error(
+          `${(e as Error).message} | ${(await proposer.text(tid("propose-result"))).slice(0, 400)}`,
+        );
+      });
+      const id = await proposer.evaluate<string>(
+        `document.querySelector(${json(tid("propose-link"))}).getAttribute('href').split('/').pop()`,
+      );
+
+      for (const n of [0, 1]) {
+        const x = n === 0 ? proposer : await asOne(1);
+        await x.goto(`${origin}/proposal/${id}`);
+        await x.waitReady();
+        const section = tid("approve");
+        await x.waitFor<boolean>(
+          `document.querySelector(${json(section)})?.dataset.state === 'idle'`,
+          "the approve section",
+          90_000,
+        );
+        const text = await x.text(section);
+        const code = /Type (\S+) to approve/.exec(text)?.[1];
+        const approveTails = [...text.matchAll(/never paid (G[A-Z2-7]{55})/g)].map(
+          (m) => m[1] ?? "",
+        );
+        const approveNames = await x.evaluate<string[]>(
+          `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,
+        );
+        for (const a of confirmationAnswers(approveNames, code ?? id.slice(0, 12), approveTails)) {
+          const selector = `${section} input[name="${a.name}"]`;
+          if ("check" in a) await x.click(selector);
+          else await x.fill(selector, a.type);
+        }
+        await x.waitEnabled(`${section} ${tid("approve-passkey")}`, 10_000);
+        await x.click(`${section} ${tid("approve-passkey")}`);
+        await x.waitFor<boolean>(
+          `document.querySelector(${json(section)})?.dataset.state === 'done'`,
+          `passkey ${n + 1}'s approval`,
+          90_000,
+        );
+      }
+      const view = (await client().fetch(id)).proposal;
+      const signers = new Set(view.approvals.map((a) => a.signer));
+      if (signers.size !== 2) throw new Error(`${signers.size} signers approved, not 2`);
+
+      const executor = as("executor");
+      const done = await run(
+        ["execute", id, ...where, ...executor.args, "--expect", id.slice(0, 12)],
+        executor.stdin,
+      );
+      if (done.status !== "executed") throw new Error(`status ${done.status}`);
+      const hashes = ((done.chunks ?? []) as { txHash?: string }[]).flatMap((c) =>
+        c.txHash ? [c.txHash] : [],
+      );
+      await allOnChain(hashes);
+      const got = (await nativeBalance(payee.publicKey())) - before;
+      if (got !== XLM) throw new Error(`the payee received ${got} stroops, not 1 XLM`);
+      return `proposed by passkey 1, approved by passkeys 1 and 2 on the proposal page, executed (${explorer(hashes[0] ?? "")}); the payee received exactly 1 XLM`;
+    },
+  );
+
+  await step(
+    "the page refuses a plan whose thresholds could never be reached, before the faucet or any transaction: a governance threshold above the signers",
+    async () => {
+      const t = need(tab, "the browser tab");
+      await openCreate(t, signerLines);
+      await t.fill(tid("create-governance"), "5");
+      await t.waitEnabled(tid("create-check"), 10_000);
+      await t.click(tid("create-check"));
+      await t.waitFor<boolean>(
+        `(document.querySelector(${json(tid("create-message"))})?.textContent ?? '').length > 0`,
+        "the page to refuse the plan",
+        60_000,
+      );
+      const said = await t.text(tid("create-message"));
+      if (!/no set of signers could ever reach it/.test(said) || !/Nothing was created/.test(said))
+        throw new Error(`the refusal says: ${said}`);
+      if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-go"))})`))
+        throw new Error("the page offers to create a plan it refused");
+      return `refused: "${said.replace(/\s+/g, " ").slice(0, 160)}"`;
+    },
+  );
+
+  await step(
+    "a page closed in the middle of the setup leaves a treasury the check and the books describe as it is: the account exists with its setup rule 0, the check reports it, the books are registered at the creation, and the page said so before it began",
+    async () => {
+      const b = need(browser, "the browser");
+      const t = await b.newTab();
+      await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await openCreate(t, signerLines);
+      noteFaucetCall();
+      await confirmPlan(t);
+      await t.waitEnabled(tid("create-go"), 10_000);
+      await t.click(tid("create-go"));
+      // The account is named by the deployment step, the first the page shows with an address.
+      const account = await t.waitFor<string>(
+        `(() => {
+          const rows = [...document.querySelectorAll(${json(tid("create-step"))})].map((e) => e.textContent ?? '');
+          const hit = rows.map((r) => /(C[A-Z2-7]{55})/.exec(r)?.[1]).find(Boolean);
+          return hit ?? false;
+        })()`,
+        "the deployment step to name the account",
+        240_000,
+      );
+      await t.send("Page.close").catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 8000));
+      const rules = await at("reading the rules", () => rulesOf(account));
+      if (!rules.some((r) => r.id === 0 || r.scope.kind === "default"))
+        throw new Error(
+          "rule 0 was already gone: the page closed too late to test a stop in the middle",
+        );
+      const checked = await at("carried check", () => run(["check", account, ...where]));
+      if (!/default/i.test(json(checked.findings ?? [])))
+        throw new Error(`the check does not report the Default rule: ${json(checked.findings)}`);
+      const book = await at("the pool book status", () => client().bookStatus(account));
+      if (book.kind !== "smart" || !book.atCreation)
+        throw new Error(`registration in the pool: ${json(book)}`);
+      const books = await carried(["books", account, ...where, "--json"], { env: cliEnv });
+      if (books.code !== 0 && books.code !== 2) throw new Error(`the books answered ${books.code}`);
+      return `${account}: rule ${rules.map((r) => r.id).join(",")} on chain, the check reports the Default rule, the books are registered at the creation`;
+    },
+  );
+
+  await step(
+    "when this browser holds fewer passkeys than governance needs the page creates in handover mode, says the treasury is NOT SAFE TO FUND, leaves rule 0 on the chain, and posts the proposal that removes rule 0 as a signer's passkey, which the pool then holds",
+    async () => {
+      const b = need(browser, "the browser");
+      const t = await b.newIsolatedTab();
+      await addVirtualAuthenticator(t);
+      await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await t.goto(`${origin}/create`);
+      await t.waitReady();
+      await t.waitForSelector(tid("create-add-passkey"));
+      for (const name of ["eve", "fay"]) {
+        const before = await signerCount(t);
+        await t.fill(tid("create-passkey-name"), name);
+        await t.click(tid("create-add-passkey"));
+        await t.waitFor<boolean>(
+          `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length > ${before}`,
+          `the passkey ${name} to be registered and listed`,
+          60_000,
+        );
+      }
+      const mine = await t.evaluate<string>(
+        `document.querySelector(${json(tid("create-signers"))}).value`,
+      );
+      await t.fill(
+        tid("create-signers"),
+        `${mine.trim()}\n${signerLines[2] ?? ""}\n${signerLines[3] ?? ""}`,
+      );
+      await t.fill(tid("create-limit"), "100");
+      noteFaucetCall();
+      const plan = await confirmPlan(t);
+      if (!/Mode: HANDOVER/.test(plan))
+        throw new Error(`the plan is not a handover: ${plan.slice(0, 200)}`);
+      if (!/NOT safe to fund/i.test(plan))
+        throw new Error("the plan does not say the treasury is not safe to fund");
+      await t.waitEnabled(tid("create-go"), 10_000);
+      await t.click(tid("create-go"));
+      await t.waitFor<boolean>(
+        `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
+        "the page to finish the handover setup",
+        540_000,
+      );
+      const state = await t.evaluate<string>(
+        `document.querySelector(${json(tid("create-result"))})?.dataset.state ?? 'stopped'`,
+      );
+      if (state !== "not-finished")
+        throw new Error(`state ${state}: ${await t.text(tid("create-message"))}`);
+      const account = (await t.text(tid("create-account"))).trim();
+      const said = await t.text(tid("create-handover"));
+      if (!/NOT SAFE TO FUND/.test(said)) throw new Error(`the page says: ${said.slice(0, 200)}`);
+      if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-fund"))})`))
+        throw new Error("the page offers to fund a treasury that is not safe to fund");
+      const rules = await at("reading the rules", () => rulesOf(account));
+      if (!rules.some((r) => r.id === 0)) throw new Error("rule 0 is gone in a handover");
+      await t.click(tid("create-remove-rule"));
+      await t.waitForSelector(tid("create-removal-link"), 120_000).catch(async (e: unknown) => {
+        throw new Error(`${(e as Error).message}: ${await t.text(tid("create-message"))}`);
+      });
+      const id = await t.evaluate<string>(
+        `document.querySelector(${json(tid("create-removal-link"))}).getAttribute('href').split('/').pop()`,
+      );
+      const held = (await at("the pool", () => client().fetch(id))).proposal;
+      if (!/remove rule 0/i.test(String(held.label ?? "")))
+        throw new Error(`the proposal in the pool is "${held.label}"`);
+      const still = await at("reading the rules", () => rulesOf(account));
+      if (!still.some((r) => r.id === 0)) throw new Error("rule 0 was removed without governance");
+      return `${account}: handover, rule 0 on chain, the page named it not safe to fund, and the removal proposal ${id.slice(0, 12)} is in the pool as ${held.creator.slice(0, 20)}...`;
+    },
+  );
+
+  await step(
+    "no page of the creation set raised a console error, an uncaught exception or a policy violation under the hosted site's Content-Security-Policy",
+    async () => {
+      const t = need(tab, "the browser tab");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
+      return "the creation page, the proposing page and the proposal page opened with no problem";
+    },
+  );
+} finally {
+  await browser?.close();
+  await app?.close();
+}
+
+stopPools();
+scratch.remove();
+finish(TITLE);

@@ -3,10 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildCreatePlan, SetupFailed, TESTNET_CONTRACTS } from "@motion-carried/core";
+import {
+  buildCreatePlan,
+  recoveryText,
+  SetupFailed,
+  TESTNET_CONTRACTS,
+  unknownDeploymentText,
+} from "@motion-carried/core";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { parseArgs } from "./args.js";
-import { recoveryText, treasuryCreateSmart, unknownDeploymentText } from "./commands/create.js";
+import { treasuryCreateSmart } from "./commands/create.js";
 import { makeContext } from "./context.js";
 import {
   CREATE_EXAMPLE,

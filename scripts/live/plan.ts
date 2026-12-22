@@ -27,18 +27,22 @@ export const FAUCET_GRANT = 10_000;
 export const ROOT_KEEPS = 20;
 
 /**
- * The planning ceiling: under the grant, with room for the root's reserve and the fees of the
- * creating transactions (a few hundredths of an XLM). The full run asks for FULL_PLAN_XLM; a root
- * that did come up short would let the last small accounts fall back to the faucet, never fail the
- * run.
+ * The planning ceiling for ONE root: under the grant, with room for the root's reserve and the fees
+ * of the creating transactions (a few hundredths of an XLM). A plan above it is shared among more
+ * roots (`splitPlan`), one faucet request each; a root that did come up short would let the last
+ * small accounts fall back to the faucet, never fail the run.
  */
 export const PLAN_CEILING = 9_600;
 
 /**
- * What the full run asks the root for, in XLM: the figure the README and AGENTS.md state. plan.test.ts
- * checks it against the needs below, so a set that asks for more cannot leave the text stale.
+ * What the full run asks its roots for in all, in XLM, and how many roots that takes: the figures
+ * the README and AGENTS.md state. plan.test.ts checks both against the needs below, so a set that
+ * asks for more cannot leave the text stale.
  */
-export const FULL_PLAN_XLM = 9_600;
+export const FULL_PLAN_XLM = 10_050;
+
+/** How many roots (one faucet request each) the full run makes: the plan is above one root's ceiling. */
+export const FULL_ROOTS = 2;
 
 export type Plan = Record<Size, number>;
 
@@ -80,10 +84,15 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // One small account: it pays the smart treasury's deployment (a few XLM of fees) and funds it with
   // 10 XLM, creates the classic treasury's account (5) and the two payees' accounts (2 each), and
   // pays the fees of the page's execution: about 25 XLM in all.
-  "web-sign": need(1),
+  // (22 December 2026: rent on the test network cost about six times what it did on 19 December, so a
+  // treasury creation took up to about 50 XLM, and the deployer of these two sets gets 150 and they create with --no-extend, since the plan now prices the 90 day extension at today's rent.)
+  "web-sign": need(0, 1),
   // One small account: it pays the deployer (30 XLM) that makes and runs the smart treasury, and
   // creates the classic treasury's account (5) and five payees (2 each).
-  "web-propose": need(1),
+  "web-propose": need(0, 1),
+  // One small account: it creates the payee (2 XLM) and the key that executes (20 XLM); the page makes
+  // and funds its own paying keys from the faucet, and the faucet funds each new treasury.
+  "web-create": need(1),
   // One small account: it creates the deployer (30 XLM, which pays the smart treasury's creation
   // and the execution) and the payee; the faucet funds the treasury itself.
   attend: need(1),
@@ -112,6 +121,30 @@ export function planFor(sets: readonly string[]): Plan {
 
 /** The plan for a full run: every set that is not standalone. */
 export const PLAN: Plan = planFor(Object.keys(NEEDS).filter((n) => !STANDALONE.includes(n)));
+
+/**
+ * Share a plan among as many roots as it takes: each root is made by one faucet request and holds
+ * at most `ceiling` XLM of the plan (and keeps its own reserve and fees). Largest accounts first,
+ * each into the first root with room, so the roots needed are as few as the sizes allow. The parts
+ * add up to the plan exactly; an empty plan still has one (empty) root, as a run always made one.
+ */
+export function splitPlan(plan: Plan, ceiling: number = PLAN_CEILING): Plan[] {
+  const parts: Plan[] = [none()];
+  const used = [0];
+  for (const size of ["large", "medium", "standard", "small"] as const) {
+    for (let i = 0; i < plan[size]; i++) {
+      let at = used.findIndex((u) => u + SIZE_XLM[size] <= ceiling);
+      if (at < 0) {
+        parts.push(none());
+        used.push(0);
+        at = parts.length - 1;
+      }
+      (parts[at] as Plan)[size] += 1;
+      used[at] = (used[at] as number) + SIZE_XLM[size];
+    }
+  }
+  return parts;
+}
 
 export function planTotal(plan: Plan = PLAN): number {
   return (Object.keys(plan) as Size[]).reduce((sum, k) => sum + plan[k] * SIZE_XLM[k], 0);

@@ -60,6 +60,8 @@ export interface PlanSigner {
   readonly address?: string;
   /** Set when the signer is a key in the keystore on this machine. */
   readonly keyName?: string;
+  /** Set when the signer is a passkey that this browser holds, so the page can ask for its approvals. */
+  readonly here?: true;
   /** Set when the signer is a classic multisig account used as one Delegated signer. */
   readonly classic?: ClassicMemberPlan;
 }
@@ -83,7 +85,12 @@ export interface CreateInput {
   readonly tokens: readonly PlanToken[];
   readonly batch?: BatchChoice;
   /** The funded account that pays every fee and rent. It need not be a signer. */
-  readonly deployer: { readonly address: string; readonly keyName?: string };
+  readonly deployer: {
+    readonly address: string;
+    readonly keyName?: string;
+    /** A key made in a page for this one creation and thrown away: never a signer, never saved. */
+    readonly disposable?: true;
+  };
   /**
    * Days from creation the treasury's own entries are extended to as the last step. A new account's
    * instance lives 7 days and its stored data 30, so without it a treasury can lapse within a week.
@@ -153,9 +160,9 @@ export function memberKeysToSign(member: ClassicMemberPlan, keys: readonly strin
   return [];
 }
 
-/** True when this machine can sign for the signer with the keys it holds. */
+/** True when this machine can sign for the signer with the keys (or, in a browser, the passkeys) it holds. */
 export function canSignFor(s: PlanSigner, memberAddresses: readonly string[]): boolean {
-  if (s.ref.kind === "external") return s.keyName !== undefined;
+  if (s.ref.kind === "external") return s.keyName !== undefined || s.here === true;
   if (s.classic) return memberKeysToSign(s.classic, memberAddresses).length > 0;
   return s.address !== undefined && memberAddresses.includes(s.address);
 }
@@ -415,8 +422,9 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
 const signerKind = (s: PlanSigner): string => {
   if (s.classic) return "classic multisig, one signer";
   if (s.ref.kind === "delegated") return "delegated account";
-  if (s.ref.verifier === TESTNET_CONTRACTS.webauthnVerifier)
-    return "passkey, approves on the web app";
+  if (s.ref.verifier === TESTNET_CONTRACTS.webauthnVerifier) {
+    return s.here ? "passkey, held in this browser" : "passkey, approves on the web app";
+  }
   return s.keyName ? `Ed25519 key, in the keystore as ${s.keyName}` : "Ed25519 key";
 };
 
@@ -462,7 +470,9 @@ export function planBody(plan: Omit<CreatePlan, "token">): string {
   const lines = [
     `New smart treasury${i.name ? ` "${i.name}"` : ""} on ${i.network}. Nothing has been created yet.`,
     "",
-    `Created and paid for by ${i.deployer.keyName ? `${i.deployer.keyName}  ` : ""}${i.deployer.address} (it pays every fee and rent and need not be a signer).`,
+    i.deployer.disposable
+      ? `Created and paid for by ${i.deployer.address}, a key made in this page for this creation only: it pays every fee and rent, is never a signer, is kept in memory and not saved, and is gone when the page closes.`
+      : `Created and paid for by ${i.deployer.keyName ? `${i.deployer.keyName}  ` : ""}${i.deployer.address} (it pays every fee and rent and need not be a signer).`,
     "",
     `Signers (${i.signers.length}):`,
     ...i.signers.map(signerLine),
@@ -493,6 +503,12 @@ export function planBody(plan: Omit<CreatePlan, "token">): string {
       "  governance signers remove it with one governance proposal. UNTIL THEN THE CREATOR'S KEY",
       "  ALONE CAN CHANGE THE TREASURY AND THE TREASURY IS NOT SAFE TO FUND.",
     );
+    if (i.deployer.disposable) {
+      lines.push(
+        "  That key exists only in this page: when the page closes nobody can use rule 0 any more,",
+        "  and the team's governance signers remove it. Until they do, do not fund the treasury.",
+      );
+    }
   }
   lines.push("", "Steps:", ...plan.steps.map((s, k) => `  ${k + 1}. ${s.text}`));
   return lines.join("\n");
@@ -568,12 +584,25 @@ export interface CostEstimate {
   readonly total: bigint;
 }
 
+/** What deploying the account cost in the measured setup (the first call of the list above), stroops, rounded up. */
+const DEPLOY_FEE_MEASURED = 1_500_000n;
+
 /** The fees of the plan: the deployments from simulation, the later calls from `SETUP_FEE_ESTIMATES`. */
 export function estimateCreateCost(
   plan: CreatePlan,
-  simulated: { readonly deploy: bigint; readonly batchDeploy?: bigint },
+  simulated: {
+    readonly deploy: bigint;
+    readonly batchDeploy?: bigint;
+    /** The rent price measured now (see `measureExtendRate`); without it the figure measured on 19 December. */
+    readonly extendRate?: { readonly perEntryPerDay: bigint; readonly fixed: bigint };
+  },
 ): CostEstimate {
   const lines: CostLine[] = [];
+  // The later calls cannot be simulated before the account exists, so they are the fees measured on
+  // 19 December scaled by how much dearer a deployment is now than it was then: on 22 December 2026
+  // deploying cost about 7 times its measured price and every call after it about 6 times its own.
+  const scale = (x: bigint): bigint =>
+    simulated.deploy > DEPLOY_FEE_MEASURED ? (x * simulated.deploy) / DEPLOY_FEE_MEASURED : x;
   if (plan.input.batch?.kind === "deploy") {
     lines.push({
       text: "deploy the batch contract",
@@ -589,25 +618,25 @@ export function estimateCreateCost(
   for (const r of plan.rules) {
     lines.push({
       text: `add the rule "${r.name}"`,
-      stroops: SETUP_FEE_ESTIMATES.addRule + extra + nested,
+      stroops: scale(SETUP_FEE_ESTIMATES.addRule + extra + nested),
       simulated: false,
     });
   }
   if (plan.mode === "full") {
     lines.push({
       text: "prove the governance rule",
-      stroops: SETUP_FEE_ESTIMATES.prove + nested,
+      stroops: scale(SETUP_FEE_ESTIMATES.prove + nested),
       simulated: false,
     });
     lines.push({
       text: "remove rule 0",
-      stroops: SETUP_FEE_ESTIMATES.removeRule0 + nested,
+      stroops: scale(SETUP_FEE_ESTIMATES.removeRule0 + nested),
       simulated: false,
     });
   }
   lines.push({
     text: "allowance for the shared policy contracts' own rent, paid by whoever touches them first",
-    stroops: SETUP_FEE_ESTIMATES.sharedRentAllowance,
+    stroops: scale(SETUP_FEE_ESTIMATES.sharedRentAllowance),
     simulated: false,
   });
   const days = plan.input.extendDays;
@@ -616,8 +645,10 @@ export function estimateCreateCost(
     lines.push({
       text: `extend the treasury's own entries to ${days} days (about ${ownEntryEstimate(plan)} entries)`,
       stroops:
-        SETUP_FEE_ESTIMATES.extendFixed +
-        ownEntryEstimate(plan) * added * SETUP_FEE_ESTIMATES.extendPerEntryPerDay,
+        (simulated.extendRate?.fixed ?? SETUP_FEE_ESTIMATES.extendFixed) +
+        ownEntryEstimate(plan) *
+          added *
+          (simulated.extendRate?.perEntryPerDay ?? SETUP_FEE_ESTIMATES.extendPerEntryPerDay),
       simulated: false,
     });
   }
@@ -749,6 +780,11 @@ export function createSetupParams(
     readonly batchContract?: string;
     readonly onStep?: SetupParams["onStep"];
     readonly onDeployed?: SetupParams["onDeployed"];
+    /**
+     * Collects the governance approvals of a full setup where they are not keystore keys (a browser
+     * asking its passkeys). Without it the keystore approver is used.
+     */
+    readonly approve?: Approver;
   },
 ): SetupParams {
   const batchContract =
@@ -767,7 +803,9 @@ export function createSetupParams(
     ...(run.onStep ? { onStep: run.onStep } : {}),
     ...(run.onDeployed ? { onDeployed: run.onDeployed } : {}),
   };
-  if (plan.mode === "full") return { ...shared, approve: createApprover(plan, run.keys) };
+  if (plan.mode === "full") {
+    return { ...shared, approve: run.approve ?? createApprover(plan, run.keys) };
+  }
   const creator = ed25519Signer(TESTNET_CONTRACTS.ed25519Verifier, run.deployer.rawPublicKey());
   return {
     ...shared,

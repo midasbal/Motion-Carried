@@ -2,15 +2,15 @@ import type { DigestState } from "./digest-build.js";
 import type { Plan } from "./plan.js";
 
 /**
- * The accounts the story takes with `funded()`, counted by reading story.ts: ONE small account.
+ * The accounts the story takes with `funded()`, counted by reading story.ts: ONE large account (1,700 XLM).
  * It signs as one of the smart treasury's three keys, pays the fees of every execute, and creates
  * everything else the story needs (the three payees and the classic account) in one transaction.
- * The 50 XLM cover the 29 XLM of that (6 for the payees, 8 for the classic account, 15 for the treasury), the rent of the treasury's 90 day extension (about 2 XLM, paid by the same key because the story creates with the default) and the fees. story-plan.test.ts counts the calls in the source.
+ * The 1,700 XLM cover the 29 XLM of that (6 for the payees, 8 for the classic account, 15 for the treasury), the rent of the treasury's 90 day extension (about 120 XLM at the test network's rent price of 22 December 2026, paid by the same key because the story creates with the default; it was about 2 XLM on 19 December) and the creation's own fees (about 50 XLM at that price). A plan estimate of about 240 XLM for the creation with a backup key is what the account is checked against, so a 250 XLM account is not enough. story-plan.test.ts counts the calls in the source.
  */
-export const STORY_NEEDS: Plan = { small: 1, standard: 0, medium: 0, large: 0 };
+export const STORY_NEEDS: Plan = { small: 0, standard: 0, medium: 0, large: 1 };
 
-/** What the story's one funded key hands out, in XLM (see above); the rest of its 50 XLM pays the creation's fees and deployments. */
-export const STORY_SPENDS_XLM = { payees: 6, classicAccount: 8, treasury: 15, rent: 2 } as const;
+/** What the story's one funded key hands out, in XLM (see above); the rest of its 1,700 XLM pays the creation's fees and deployments. */
+export const STORY_SPENDS_XLM = { payees: 6, classicAccount: 8, treasury: 15, rent: 120 } as const;
 
 export interface StoryFacts {
   /** Seconds from the first faucet call to the end of the last claim. */

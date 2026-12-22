@@ -142,7 +142,7 @@ await setup(
         { stdin: [key.secret(), PASS] },
       );
     }
-    await createAccounts(funder, [deployer], "30");
+    await createAccounts(funder, [deployer], "150");
     return "5 keys in a throwaway keystore";
   },
 );
@@ -190,9 +190,9 @@ await setup(
 await setup(
   "the payees' accounts and the classic treasury's account are created",
   async () =>
-    explorer(
+    `${explorer(
       await createAccounts(funder, [payees.a, payees.b, payees.c, payees.d, payees.classic]),
-    ) + ` ${explorer(await createAccounts(funder, [classicAccount], "5"))}`,
+    )} ${explorer(await createAccounts(funder, [classicAccount], "5"))}`,
 );
 
 await setup(
@@ -217,6 +217,7 @@ await setup(
       "2",
       "--limit",
       "10",
+      "--no-extend",
       "--key",
       "deployer",
       "--passphrase-stdin",

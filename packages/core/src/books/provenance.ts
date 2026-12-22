@@ -6,6 +6,7 @@ import {
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
+import { approverName } from "../accounts/approver.js";
 import { addressCredentials } from "../accounts/proposal.js";
 import { equalBytes, fromHex, toHex } from "../bytes.js";
 import type { NetworkConfig } from "../network.js";
@@ -21,6 +22,8 @@ export interface RecoveredApprover {
   /** The weight the signer had when the transaction ran (classic only). */
   readonly weight?: number;
   readonly note?: string;
+  /** How a person reads this approver where the identity alone cannot say it: a passkey's "passkey" and its check. */
+  readonly label?: string;
 }
 
 export interface Provenance {
@@ -205,11 +208,13 @@ function decodeSigner(
     }
     if (verifiers.webauthn.includes(verifier) && data.length > 65) {
       const credential = toHex(data.subarray(65));
+      const named = approverName(`external:${verifier}:${toHex(data)}`);
       return {
         approver: {
           signer: `passkey:${credential.slice(0, 16)}`,
           kind: "passkey",
           note: `credential ${credential}`,
+          ...(named.startsWith("passkey ") ? { label: named } : {}),
         },
       };
     }
