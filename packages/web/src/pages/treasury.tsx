@@ -90,6 +90,11 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   return (
     <main data-state={settled ? "ready" : "loading"}>
       <h1>Treasury {address}</h1>
+      <p>
+        <Link href={`/propose/${address}`} data-testid="propose-link">
+          Propose a payout
+        </Link>
+      </p>
       <Section title="Needs attention" testid="attention" load={attention}>
         {(text) => <Screen text={text} />}
       </Section>

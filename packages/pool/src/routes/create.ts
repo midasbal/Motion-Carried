@@ -3,7 +3,7 @@ import {
   applyRevalidation,
   approvalsNeeded,
   type CreateRequest,
-  checkProposerProof,
+  checkProposerProofAny,
   hasControls,
   MAX_EXPIRY_AHEAD_LEDGERS,
   newProposal,
@@ -93,7 +93,9 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       "The id or treasury in the draft is not the one its contents give.",
     );
   }
-  const check = checkProposerProof(built, proof as unknown as ProposerProof);
+  const check = await checkProposerProofAny(built, proof as unknown as ProposerProof, {
+    origins: ctx.allowedOrigins,
+  });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
   const pr = proof as unknown as ProposerProof;
   const treasuryOk =
@@ -167,6 +169,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     built.chunks.map((c) => c.signable),
     pr,
     ctx.chain.ed25519Verifiers,
+    ctx.chain.webauthnVerifiers,
   );
   if (signer === undefined) {
     return fail(

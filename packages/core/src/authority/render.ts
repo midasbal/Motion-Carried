@@ -134,12 +134,21 @@ function capabilityLines(
   return out;
 }
 
-/** The authority map in words: signers, rules or thresholds, what the team can do, the honest limits. */
-export function renderAuthorityMap(map: AuthorityMap, network: string): string {
+/**
+ * The authority map in words: signers, rules or thresholds, what the team can do, the honest limits.
+ * `subject: "account"` is for an account the reader does not run (the inspect page): it is named an
+ * account and its signers, never a treasury or "your team".
+ */
+export function renderAuthorityMap(
+  map: AuthorityMap,
+  network: string,
+  opts: { readonly subject?: "treasury" | "account" } = {},
+): string {
+  const account = opts.subject === "account";
   const handle = handlesOf(map);
   const routes = new Map(map.routes.map((r) => [r.id, r]));
   const lines = [
-    `Authority map of the ${map.kind === "smart" ? "smart" : "classic"} treasury ${map.account}`,
+    `Authority map of the ${map.kind === "smart" ? "smart" : "classic"} ${account ? "account" : "treasury"} ${map.account}`,
     `Network ${network}${map.ledger === undefined ? "" : `, rules read at ledger ${map.ledger}`}.`,
     "",
     ...signerLines(map, handle),
@@ -148,7 +157,7 @@ export function renderAuthorityMap(map: AuthorityMap, network: string): string {
       ? ["Rules:", ...map.routes.flatMap((r) => ["", ...ruleLines(map, handle, r)])]
       : ["Thresholds:", ...thresholdLines(map)]),
     "",
-    "What your team can do:",
+    account ? "What this account's signers can do:" : "What your team can do:",
     ...map.capabilities.flatMap((c) => ["", ...capabilityLines(c, routes, handle)]),
     "",
     "Single keys:",
@@ -167,7 +176,9 @@ export function renderAuthorityMap(map: AuthorityMap, network: string): string {
     "What this map cannot tell you:",
     ...AUTHORITY_LIMITS.map((l) => `  - ${l}`),
   ];
-  return plain(lines.join("\n"), { keep: "\n" });
+  const text = plain(lines.join("\n"), { keep: "\n" });
+  // The shared capability sentences speak of "the treasury": for an account somebody else runs it is "the account".
+  return account ? text.replace(/\btreasury\b/g, "account") : text;
 }
 
 function draftLines(draft: RecoveryDraft): string[] {

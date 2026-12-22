@@ -4,6 +4,7 @@ import { LAB_ENABLED } from "./lab/enabled.js";
 import { InspectPage } from "./pages/inspect.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
+import { ProposePage } from "./pages/propose.js";
 import type { PageProps } from "./pages/props.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
@@ -24,6 +25,7 @@ const routes: Route[] = [
   { path: "/", Page: VerifyPage },
   { path: "/treasury/:address", Page: TreasuryPage },
   { path: "/proposal/:id", Page: ProposalPageView },
+  { path: "/propose/:address", Page: ProposePage },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },

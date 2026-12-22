@@ -1,7 +1,7 @@
 import type { PasskeyOrigins } from "../accounts/approvals.js";
 import type { NetworkName } from "../network.js";
 import { type Proposal, verifyApprovals, verifyProposal } from "../proposals/model.js";
-import { checkProposerProof } from "./proof.js";
+import { checkProposerProofAny } from "./proof.js";
 import { type PoolProposal, PoolTampered, type ProposerProof } from "./wire.js";
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -59,7 +59,7 @@ export async function verifyPoolProposal(
   }
   checkChunkStates(p);
   const pr = proof as unknown as ProposerProof;
-  const proofCheck = checkProposerProof(p, pr);
+  const proofCheck = await checkProposerProofAny(p, pr, expect.passkey);
   if (!proofCheck.ok) return tampered(`the proposer proof fails (${proofCheck.reason})`);
   if (pr.kind === "approval" && !p.approvals.some((a) => a.signer === pr.signer)) {
     return tampered("the creator's approval, which is the proposer proof, is missing");

@@ -259,3 +259,26 @@ test("a treasury registered after it was created needs a stated checkpoint and s
   );
   assert.ok(out.statement.notes.some((n) => /checkpoint/.test(n)));
 });
+
+test("the words about a pool are said only when a pool was used, and a gap is said once", async () => {
+  const run = async (source?: "pool" | "chain") => {
+    const store = new MemoryBooks();
+    const id = idOf("A");
+    const acct = rec.accounts[id];
+    assert.ok(acct);
+    const rpc = replayRpc(acct.events, { latestLedger: 6320065, oldestLedger: 6319000 });
+    const { state } = await store.registerBook(reg(id, "smart", 6319900, false));
+    await syncBook(envOf({ rpc }), store, state);
+    const out = await bookStatement(envOf({ rpc }), store, "testnet", id, source ? { source } : {});
+    assert.ok(out);
+    return out.statement;
+  };
+  const pool = await run();
+  const chain = await run("chain");
+  assert.ok(pool.coverage.gaps.some((g) => /shown to the pool/.test(g.reason)));
+  assert.ok(chain.coverage.gaps.length > 0);
+  for (const g of chain.coverage.gaps) assert.doesNotMatch(g.reason, /pool/i);
+  for (const n of chain.notes) assert.doesNotMatch(n, /\bpool\b/i, n);
+  // The opening is announced in one note, never twice.
+  assert.equal(chain.notes.filter((n) => /opening balance is not known/.test(n)).length, 1);
+});

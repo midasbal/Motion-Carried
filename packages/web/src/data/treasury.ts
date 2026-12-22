@@ -168,7 +168,9 @@ export async function loadBooksSection(
     proven: statement.proven,
     headline: statement.proven
       ? "Proved: every asset listed adds up to the balance the chain reports."
-      : "Not proved: see what each asset says below.",
+      : statement.opening.kind === "unknown"
+        ? "The books cannot be proved because the history is incomplete: see what each asset says below."
+        : "Not proved: see what each asset says below.",
     proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),

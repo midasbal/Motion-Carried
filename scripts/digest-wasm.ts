@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -51,7 +51,9 @@ if (check) {
   }
   console.log(`The rebuild is the shipped file: sha256 ${hash}.`);
 } else {
-  copyFileSync(join(scratch, WASM_TARGET, "release", "digest_check.wasm"), wasmFile);
+  // A plain file, never executable: a copy would carry the build output's mode (755) into the repository.
+  writeFileSync(wasmFile, built);
+  chmodSync(wasmFile, 0o644);
   const record: WasmRecord = {
     file: "digest_check.wasm",
     sha256: hash,

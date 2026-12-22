@@ -130,6 +130,8 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export interface Browser {
   readonly cdp: Cdp;
   newTab(): Promise<Tab>;
+  /** A tab in a browser context of its own: no storage, no authenticator and no sign-in shared with any other tab. */
+  newIsolatedTab(): Promise<Tab>;
   /** Close the connection, stop the browser and remove its scratch profile. */
   close(): Promise<void>;
 }
@@ -176,6 +178,10 @@ export async function launchBrowser(chrome: string | undefined = findChrome()): 
   return {
     cdp,
     newTab: () => Tab.open(cdp),
+    async newIsolatedTab() {
+      const made = await cdp.send<{ browserContextId: string }>("Target.createBrowserContext");
+      return Tab.open(cdp, made.browserContextId);
+    },
     async close() {
       const exited = new Promise<void>((r) => proc.once("exit", () => r()));
       // Asking the browser to quit lets it finish writing its profile; a signal alone can leave it running for a while.
@@ -219,9 +225,10 @@ export class Tab {
     private readonly session: string,
   ) {}
 
-  static async open(cdp: Cdp): Promise<Tab> {
+  static async open(cdp: Cdp, browserContextId?: string): Promise<Tab> {
     const target = await cdp.send<{ targetId: string }>("Target.createTarget", {
       url: "about:blank",
+      ...(browserContextId ? { browserContextId } : {}),
     });
     const attached = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
       targetId: target.targetId,

@@ -73,13 +73,18 @@ export interface ParseOptions {
 /** The most lines a payee file may have: a bigger list is a different job, and an unbounded read is a way to hang the tool. */
 export const MAX_LIST_LINES = 10_000;
 /** The largest payee file read, in bytes (about 250 bytes a line is already more than a line needs). */
-const MAX_LIST_BYTES = 2_500_000;
+export const MAX_LIST_BYTES = 2_500_000;
 
 const AMOUNT = /^\d+(\.\d+)?$/;
 const MAX_TEXT_MEMO_BYTES = 28;
 const U64_MAX = (1n << 64n) - 1n;
 
 export const NATIVE: PayeeAsset = { kind: "native" };
+
+/** The sentence a refused payee list is reported in, by the command line and the web page alike. */
+export function payeeListProblemsText(errors: readonly string[]): string {
+  return `${errors.length} problem${errors.length === 1 ? "" : "s"} in the payee list; nothing was checked against the chain:\n${errors.map((e) => `  ${e}`).join("\n")}`;
+}
 
 export function assetKey(a: PayeeAsset): string {
   if (a.kind === "native") return "XLM";

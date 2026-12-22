@@ -61,6 +61,7 @@ export * from "./payout/known.js";
 export * from "./payout/list.js";
 export * from "./payout/payments.js";
 export * from "./payout/preflight.js";
+export * from "./payout/prepare.js";
 export * from "./payout/proposal-check.js";
 export * from "./payout/proposal-preflight.js";
 export * from "./plan-token.js";

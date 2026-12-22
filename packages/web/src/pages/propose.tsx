@@ -1,0 +1,351 @@
+import { MAX_LIST_BYTES, recognise } from "@motion-carried/core";
+import { useState } from "react";
+import { confirmed, type Typed } from "../data/approve.js";
+import type { AppEnv } from "../data/env.js";
+import {
+  creatorOf,
+  type Drafted,
+  draftPayout,
+  loadPropose,
+  type ProposeTarget,
+  type Proving,
+  postProposal,
+  proveProposer,
+  type ReadyDraft,
+} from "../data/propose.js";
+import { failureLines, short } from "../data/text.js";
+import { Link } from "../router.js";
+import { Confirmation, keyed, Screen } from "./parts.js";
+import { PasteArea } from "./paste.js";
+import type { PageProps } from "./props.js";
+import { useAsync } from "./use-async.js";
+
+type Phase = "idle" | "working" | "done" | "error";
+
+export function ProposePage({ app, params }: PageProps) {
+  const named = recognise(params.address ?? "");
+  if (named.kind !== "treasury") {
+    return (
+      <main data-state="error">
+        <h1>Propose a payout</h1>
+        <p role="alert">That is not a treasury address (a G or a C address).</p>
+      </main>
+    );
+  }
+  return <Propose app={app} address={named.address} />;
+}
+
+/** The signer as a person picks it: a G key or a passkey, by the end of its identity. */
+function signerLabel(s: ProposeTarget["signers"][number]): string {
+  return s.kind === "g-key"
+    ? `G key ${s.address}`
+    : `passkey ${short(creatorOf(s).split(":").slice(2).join(":"))}`;
+}
+
+function Propose({ app, address }: { app: AppEnv; address: string }) {
+  const load = useAsync(`propose:${address}`, () => loadPropose(app, address));
+  const [list, setList] = useState("");
+  const [asset, setAsset] = useState("");
+  const [label, setLabel] = useState("");
+  const [chosenRule, setRule] = useState("");
+  const [signerIndex, setSignerIndex] = useState("0");
+  const [drafted, setDrafted] = useState<Drafted | undefined>();
+  const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
+  const [pasting, setPasting] = useState(false);
+  const [signature, setSignature] = useState("");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [message, setMessage] = useState("");
+  const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
+
+  const target: ProposeTarget | undefined =
+    load.phase === "ready" && load.value.kind === "ready" ? load.value.target : undefined;
+  const pageState =
+    load.phase === "loading"
+      ? "loading"
+      : load.phase === "error"
+        ? "error"
+        : load.value.kind === "unavailable"
+          ? "unavailable"
+          : "ready";
+  const ready = drafted?.kind === "ready" ? drafted.draft : undefined;
+  // Until a person picks one, the rule a payout is most likely under: the one named for payouts.
+  const rule =
+    chosenRule !== ""
+      ? chosenRule
+      : String((target?.rules.find((r) => /payout/i.test(r.name)) ?? target?.rules[0])?.id ?? 0);
+
+  /** Any change to the list or the signer makes the draft stale: it is forgotten, never signed. */
+  function edit<T>(set: (v: T) => void): (v: T) => void {
+    return (v) => {
+      set(v);
+      setDrafted(undefined);
+      setPosted(undefined);
+      setPasting(false);
+      setMessage("");
+      setPhase("idle");
+    };
+  }
+
+  async function onFile(file: File | undefined): Promise<void> {
+    if (!file) return;
+    if (file.size > MAX_LIST_BYTES) {
+      setMessage(
+        `${file.name} is larger than ${MAX_LIST_BYTES} bytes. Split the payout into several lists.`,
+      );
+      setPhase("error");
+      return;
+    }
+    edit(setList)(await file.text());
+  }
+
+  async function check(t: ProposeTarget): Promise<void> {
+    const signer = t.signers[Number(signerIndex)];
+    if (!signer) {
+      setMessage("Choose who is proposing: a current signer of this treasury.");
+      setPhase("error");
+      return;
+    }
+    setPhase("working");
+    setMessage("");
+    setDrafted(undefined);
+    setTyped({ id: "", tails: [], yes: false });
+    try {
+      setDrafted(await draftPayout(app, t, { list, asset, label, rule: Number(rule), signer }));
+      setPhase("idle");
+    } catch (e) {
+      setMessage(failureLines(e));
+      setPhase("error");
+    }
+  }
+
+  async function sign(draft: ReadyDraft, how: () => Promise<Proving>): Promise<void> {
+    setPhase("working");
+    setMessage("");
+    try {
+      const proof = await proveProposer(app, draft, await how());
+      const done = await postProposal(app, draft, proof);
+      setPosted(done);
+      setMessage(done.text);
+      setDrafted(undefined);
+      setPasting(false);
+      setPhase("done");
+    } catch (e) {
+      setMessage(failureLines(e));
+      setPhase("error");
+    }
+  }
+
+  const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
+  return (
+    <main data-state={pageState}>
+      <h1>Propose a payout from {address}</h1>
+      {load.phase === "loading" && <p>Loading...</p>}
+      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
+      {target && (
+        <section data-testid="propose" data-state={phase}>
+          <p>
+            The list is checked against the chain and the pool by the same code the command line
+            uses, and the proposal is drafted by it. This page keeps no payee book, so the
+            first-payment and look-alike checks run on what the pool and the chain know. Nothing is
+            posted until a current signer proves they made it.
+          </p>
+          <p>
+            <label>
+              Payees, one per line: address,amount[,asset[,memo]]
+              <br />
+              <textarea
+                name="payees"
+                data-testid="propose-list"
+                rows={8}
+                cols={100}
+                spellCheck={false}
+                value={list}
+                onChange={(e) => edit(setList)(e.target.value)}
+              />
+            </label>
+          </p>
+          <p>
+            <label>
+              or load a CSV file{" "}
+              <input
+                name="payees-file"
+                data-testid="propose-file"
+                type="file"
+                accept=".csv,text/csv,text/plain"
+                onChange={(e) => void onFile(e.target.files?.[0])}
+              />
+            </label>
+          </p>
+          <p>
+            <label>
+              Asset of lines that name none (XLM, CODE:ISSUER or a token contract){" "}
+              <input
+                name="asset"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="XLM"
+                value={asset}
+                onChange={(e) => edit(setAsset)(e.target.value)}
+              />
+            </label>
+          </p>
+          {!target.classic && target.rules.length > 0 && (
+            <p>
+              <label>
+                Rule that approves the payout{" "}
+                <select name="rule" value={rule} onChange={(e) => edit(setRule)(e.target.value)}>
+                  {target.rules.map((r) => (
+                    <option key={r.id} value={String(r.id)}>
+                      {r.id}: {r.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </p>
+          )}
+          <p>
+            <label>
+              Label shown to signers (optional){" "}
+              <input
+                name="label"
+                type="text"
+                autoComplete="off"
+                value={label}
+                onChange={(e) => edit(setLabel)(e.target.value)}
+              />
+            </label>
+          </p>
+          <p>
+            <label>
+              Proposed by{" "}
+              <select
+                name="signer"
+                value={signerIndex}
+                onChange={(e) => edit(setSignerIndex)(e.target.value)}
+              >
+                {target.signers.map((s, i) => (
+                  <option key={creatorOf(s)} value={String(i)}>
+                    {signerLabel(s)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </p>
+          <p>
+            <button
+              type="button"
+              data-testid="propose-check"
+              disabled={phase === "working" || list.trim() === ""}
+              onClick={() => void check(target)}
+            >
+              Check the list and draft the proposal
+            </button>
+          </p>
+          {drafted?.kind === "blocked" && (
+            <div data-testid="propose-draft" data-state="blocked">
+              <Screen testid="propose-preflight" text={drafted.preflight} />
+              <p role="alert">{drafted.why}</p>
+            </div>
+          )}
+          {ready && (
+            <div data-testid="propose-draft" data-state="ready">
+              <Screen testid="propose-preflight" text={ready.preflight} />
+              {ready.balanceLines.length > 0 && (
+                <Screen testid="propose-balance" text={ready.balanceLines.join("\n")} />
+              )}
+              <p data-testid="propose-totals">{ready.totals}</p>
+              <ul data-testid="propose-ends">
+                {ready.ends.map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+              </ul>
+              <p>What you are about to propose, every chunk of it:</p>
+              <ul data-testid="confirm-facts">
+                {keyed(ready.facts).map((f) => (
+                  <li key={f.key}>{f.line}</li>
+                ))}
+              </ul>
+              {ready.independent.blocked !== undefined && (
+                <p role="alert" data-testid="independent-blocked">
+                  Posting is blocked here. {ready.independent.blocked}
+                </p>
+              )}
+              <Confirmation
+                plan={ready.plan}
+                typed={typed}
+                setTyped={setTyped}
+                verb="post"
+                yesText="I have read what this proposal does and post it to the pool"
+              />
+              <p>
+                {ready.signer.kind === "passkey" && (
+                  <button
+                    type="button"
+                    data-testid="propose-passkey"
+                    disabled={!ok || ready.independent.blocked !== undefined}
+                    onClick={() =>
+                      void sign(ready, async () => ({
+                        kind: "passkey",
+                        kit: (await import("../signers/kits.js")).passkeyKit(app.network),
+                      }))
+                    }
+                  >
+                    Sign as proposer with the passkey and post
+                  </button>
+                )}
+                {ready.signer.kind === "g-key" && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="propose-wallet"
+                      disabled={!ok || ready.independent.blocked !== undefined}
+                      onClick={() =>
+                        void sign(ready, async () => ({
+                          kind: "wallet",
+                          kit: (await import("../signers/kits.js")).varialKit(app.network),
+                        }))
+                      }
+                    >
+                      Sign as proposer with a wallet and post
+                    </button>{" "}
+                    <button
+                      type="button"
+                      data-testid="propose-paste"
+                      disabled={!ok}
+                      onClick={() => setPasting(true)}
+                    >
+                      Sign elsewhere and paste the signature
+                    </button>
+                  </>
+                )}
+              </p>
+              {pasting && ready.signer.kind === "g-key" && (
+                <PasteArea
+                  exportLabel="Sign exactly this message as a SEP-53 message with the proposer's key"
+                  exportText={ready.message}
+                  signedLabel="Signature (128 hexadecimal characters, or base64)"
+                  signed={signature}
+                  setSigned={setSignature}
+                  onSubmit={() => void sign(ready, async () => ({ kind: "paste", signature }))}
+                  disabled={!ok}
+                />
+              )}
+            </div>
+          )}
+          <pre data-testid="propose-result" role={phase === "error" ? "alert" : undefined}>
+            {message}
+          </pre>
+          {posted && (
+            <p>
+              <Link href={`/proposal/${posted.id}`} data-testid="propose-link">
+                Open the proposal
+              </Link>
+            </p>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}

@@ -1,46 +1,38 @@
 import { readFileSync, statSync } from "node:fs";
 import {
-  type ChainFacts,
   checkProposalPayees as checkPayeesOfProposal,
   knownPayeesRead as coreKnownPayeesRead,
+  openSlots as coreOpenSlots,
+  preflightPayout as corePreflightPayout,
   describeRecipient,
   dustCheck,
-  evaluatePreflight,
-  gatherFacts,
-  hasLimit,
-  isClassicChunk,
   type KnownPayee,
   type KnownPayeeRead,
-  loadClassicAccount,
+  MAX_LIST_BYTES,
   NATIVE,
   type ParsedPayees,
   type PayeeAsset,
   type PayeeBook,
   type PayeeLine,
-  type PreflightInput,
-  type PreflightReport,
+  type PayoutEnv,
+  type PreflightParams,
+  type PreflightRun,
   type Proposal,
   type ProposalPayeeCheck,
-  type ProposalStatus,
   parseAsset,
   parseLookalikeWindow,
   parsePayeeArgs,
   parsePayeeCsv,
+  payeeListProblemsText,
   preflightProposal,
   proposalPayments,
-  readBaseReserve,
-  readSmartState,
-  renderPreflight,
+  ReadRefused,
   type SlotChunk,
-  TESTNET_POLICIES,
-  TESTNET_READ_SOURCE,
-  tokenContractOf,
   whyText,
 } from "@motion-carried/core";
 import { UsageError } from "./args.js";
 import { chainReaders } from "./commands/shared.js";
 import type { Ctx } from "./context.js";
-import { NATIVE_UNITS } from "./context.js";
 import { knownFromBook, loadBook, payeesDirectory, saveBook, withPayee } from "./payees.js";
 
 /** Options every command that takes a payee list shares. */
@@ -104,8 +96,8 @@ export function lookalikeWindow(
   }
 }
 
-/** The largest payee file read, in bytes: a list is a few hundred bytes a line, so this is far above any real one. */
-const MAX_FILE_BYTES = 2_500_000;
+/** The largest payee file read, in bytes: core's limit, the same one a browser applies. */
+const MAX_FILE_BYTES = MAX_LIST_BYTES;
 
 function readListFile(path: string): string {
   try {
@@ -167,9 +159,7 @@ function readLists(
 export function readPayees(o: PayeeOptions, kind: "classic" | "smart"): readonly PayeeLine[] {
   const { lines, errors } = readLists(o, kind);
   if (errors.length > 0) {
-    throw new UsageError(
-      `${errors.length} problem${errors.length === 1 ? "" : "s"} in the payee list; nothing was checked against the chain:\n${errors.map((e) => `  ${e}`).join("\n")}`,
-    );
+    throw new UsageError(payeeListProblemsText(errors));
   }
   return lines;
 }
@@ -230,112 +220,35 @@ export async function knownPayees(
   return (await knownPayeesRead(ctx, treasury, kind, payeesDir)).known;
 }
 
-type SmartInput = NonNullable<PreflightInput["smart"]>;
+export type { PreflightRun };
 
-export interface PreflightRun {
-  readonly report: PreflightReport;
-  readonly facts: ChainFacts;
-  /** Notes before the report: the reach of the known-payee list, an unavailable dust guard. Already part of `text`. */
-  readonly notes: readonly string[];
-  readonly text: string;
-  /** The decimals the payout's amounts were read with: the token's own, from the chain (seven for XLM and classic assets). */
-  readonly decimals: number;
-  /** The smart payout's token contract, or undefined for a classic payout. */
-  readonly token?: string;
+/** What core's payout functions need from this machine: the readers, the pool, the clock and this machine's payee book. */
+export function payoutEnv(ctx: Ctx, treasury: string, payeesDir?: string): PayoutEnv {
+  return {
+    network: ctx.network,
+    readers: chainReaders(ctx),
+    client: () => ctx.client(false),
+    now: () => ctx.now(),
+    book: bookOf(ctx, treasury, payeesDir),
+  };
 }
 
-/** Read the chain once for the whole list and evaluate every rule. */
-export async function preflightPayout(
-  ctx: Ctx,
-  p: {
-    readonly kind: "classic" | "smart";
-    readonly treasury: string;
-    readonly lines: readonly PayeeLine[];
-    readonly allowCreate?: boolean;
-    readonly createsAccounts?: ReadonlySet<string>;
-    readonly rule?: number;
-    readonly batchContract?: string;
-    /** The decimals the person expects of the token (--decimals): refused when the token says otherwise. */
-    readonly decimals?: number;
-    readonly payeesDir?: string;
-    readonly lookalike?: string;
-    readonly label?: string;
-    /** Classic: the fee in stroops the treasury itself pays, as the proposal's transactions carry it (see PreflightInput). */
-    readonly treasuryFee?: bigint;
-  },
-): Promise<PreflightRun> {
-  const server = ctx.rpc();
-  const facts = await gatherFacts(server, {
-    lines: p.lines,
-    treasury: p.treasury,
-    kind: p.kind,
-    network: ctx.network,
-    source: TESTNET_READ_SOURCE,
-  });
-  const known = await knownPayeesRead(ctx, p.treasury, p.kind, p.payeesDir);
-  const dust = await dustCheck(() => ctx.client(false), p.treasury);
-  const notes = [...known.notes];
-  for (const u of known.unavailable)
-    notes.push(
-      `known payees: ${u} could not be read, so the first-payment and look-alike checks run on less.`,
-    );
-  if (dust.unavailable) notes.push(`dust guard unavailable: ${dust.unavailable}`);
-  let smart: SmartInput | undefined;
-  let decimals = 7;
-  let token: string | undefined;
-  if (p.kind === "smart") {
-    token = tokenContractOf(p.lines[0]?.asset ?? NATIVE, ctx.network.passphrase);
-    const own = facts.decimals.get(token);
-    if (own !== undefined) decimals = own;
-    if (p.decimals !== undefined && own !== undefined && p.decimals !== own) {
-      throw new UsageError(
-        `--decimals ${p.decimals} does not match the token: it reports ${own} decimals. Nothing was checked or sent. Leave --decimals out (the token's own number is read from the chain and used), or pass ${own}.`,
-      );
-    }
-    smart = { batchContracts: p.batchContract ? [p.batchContract] : [] };
-    const state = await readSmartState(
-      server,
-      ctx.network,
-      p.treasury,
-      TESTNET_READ_SOURCE,
-      TESTNET_POLICIES,
-      { units: NATIVE_UNITS },
-    );
-    const rule = state.rules.find((r) => r.id === (p.rule ?? 0));
-    const room = rule && hasLimit(rule) ? state.headroom?.[rule.id] : undefined;
-    if (room) {
-      smart = { ...smart, headroom: { headroom: room, token } };
-    }
+/** A refusal core words as a plain sentence is a usage error here. */
+export async function asUsage<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof ReadRefused) throw new UsageError(e.message);
+    throw e;
   }
-  const window = lookalikeWindow(p.lookalike);
-  const baseReserve = p.kind === "classic" ? await readBaseReserve(ctx.horizon()) : undefined;
-  const report = evaluatePreflight(
-    {
-      kind: p.kind,
-      treasury: p.treasury,
-      lines: p.lines,
-      networkPassphrase: ctx.network.passphrase,
-      allowCreate: p.allowCreate === true,
-      ...(p.createsAccounts ? { createsAccounts: p.createsAccounts } : {}),
-      known: known.known,
-      ...(dust.suspects.length > 0 ? { dustSenders: dust.suspects } : {}),
-      ...(window ? { lookalike: window } : {}),
-      ...(p.label ? { label: p.label } : {}),
-      ...(p.treasuryFee !== undefined ? { treasuryFee: p.treasuryFee } : {}),
-      ...(baseReserve !== undefined ? { baseReserve } : {}),
-      ...(smart ? { smart } : {}),
-    },
-    facts,
-  );
-  const body = renderPreflight(report, p.label ? { label: p.label } : {});
-  return {
-    report,
-    facts,
-    notes,
-    text: [...notes.map((n) => `NOTE  ${n}`), body].join("\n"),
-    decimals,
-    ...(token ? { token } : {}),
-  };
+}
+
+/** Read the chain once for the whole list and evaluate every rule (core's `preflightPayout`, with this machine's book). */
+export function preflightPayout(
+  ctx: Ctx,
+  p: PreflightParams & { readonly payeesDir?: string },
+): Promise<PreflightRun> {
+  return asUsage(() => corePreflightPayout(payoutEnv(ctx, p.treasury, p.payeesDir), p));
 }
 
 /** The payments a proposal still has to make, checked against the chain now (core's `preflightProposal`), with this machine's payee book on top. Undefined when none is left. */
@@ -364,50 +277,16 @@ export function checkProposalPayees(
 }
 
 /** The open classic proposals of a treasury as slot chunks, with the account's current sequence number. */
-export async function openSlots(
+export function openSlots(
   ctx: Ctx,
   treasury: string,
-  /** Also read the proposals that were cancelled (invalidated) but whose signed transactions are still valid: they hold their numbers until they expire. */
   opts: { readonly withClosed?: boolean } = {},
 ): Promise<{
   readonly chunks: SlotChunk[];
   readonly accountSequence: bigint;
-  /** True when the treasury has more proposals than are read; the chunks are the first ones only. */
   readonly truncated: boolean;
 }> {
-  const account = await loadClassicAccount(ctx.horizon(), treasury);
-  const accountSequence = BigInt(account.sequence);
-  const chunks: SlotChunk[] = [];
-  let truncated = false;
-  const read = async (
-    status: "open" | readonly ProposalStatus[],
-    closed: boolean,
-  ): Promise<void> => {
-    const list = await ctx.client(false).listAll(treasury, { status });
-    truncated ||= list.truncated;
-    for (const item of list.items) {
-      const view = await ctx.client(false).get(item.id);
-      if (view.unchanged) continue;
-      const p = view.view.proposal;
-      if (p.kind !== "classic") continue;
-      for (const c of p.chunks) {
-        if (!isClassicChunk(c.signable)) continue;
-        const sequence = BigInt(c.signable.sequence);
-        if (closed && (c.state === "executed" || sequence <= accountSequence)) continue;
-        chunks.push({
-          proposal: p.id,
-          chunk: c.index + 1,
-          sequence,
-          maxTime: c.signable.maxTime,
-          state: c.state,
-          ...(closed ? { closed: true } : {}),
-        });
-      }
-    }
-  };
-  await read("open", false);
-  if (opts.withClosed) await read(["invalidated"], true);
-  return { chunks, accountSequence, truncated };
+  return coreOpenSlots(payoutEnv(ctx, treasury), treasury, opts);
 }
 
 /** After a payout has run, the addresses it paid go into this machine's book, so the next list knows them. Names are kept. */

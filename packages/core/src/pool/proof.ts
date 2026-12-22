@@ -34,6 +34,12 @@ export function proposerMessage(p: {
   return `Motion Carried proposal ${p.id} on ${p.network} for ${p.treasury}`;
 }
 
+/** The signer id of a passkey proof: the verifier and the key data, as a rule lists the signer. */
+export const passkeyProofId = (p: {
+  readonly verifier: string;
+  readonly keyData: string;
+}): string => `external:${p.verifier}:${p.keyData}`;
+
 /**
  * What a signer signs to cancel a proposal in the pool. It carries the time it was made (`at`,
  * unix seconds): the pool refuses a proof whose time is far from its own clock and accepts each
@@ -72,6 +78,31 @@ export function signProposer(
     publicKey: keypair.publicKey(),
     signature: toHex(keypair.sign(sep53Hash(proposerMessage(p)))),
   };
+}
+
+/** The challenge a passkey signs to prove it is the creator of a proposal: the SEP-53 hash of its proposer message. */
+export const proposerChallenge = (p: {
+  readonly id: string;
+  readonly network: NetworkName;
+  readonly treasury: string;
+}): Uint8Array => messageChallenge(proposerMessage(p));
+
+/**
+ * The proposer proof of a passkey signer, from the browser's answer to a request whose challenge is
+ * `proposerChallenge`. It is checked here, as an approval's answer is, before it is ever posted.
+ */
+export function proposerProofFromAssertion(
+  p: { readonly id: string; readonly network: NetworkName; readonly treasury: string },
+  credential: { readonly publicKey65: Uint8Array; readonly credentialId: Uint8Array },
+  verifier: string,
+  response: {
+    readonly signature: Uint8Array;
+    readonly authenticatorData: Uint8Array;
+    readonly clientDataJson: Uint8Array;
+  },
+  expect?: { readonly rpId: string; readonly origin: string },
+): Promise<PasskeyActionProof> {
+  return proofFromAssertion(proposerMessage(p), credential, verifier, response, expect);
 }
 
 /** What a proof states, once its mathematics checks out. */
@@ -252,6 +283,30 @@ export async function checkMessageProof(
     fromHex(proof.signature),
   );
   return valid ? { ok: true } : { ok: false, reason: "The proof's signature does not verify" };
+}
+
+/**
+ * `checkProposerProof` for every kind of proof, a passkey's included (which takes WebCrypto, so it
+ * answers later). A passkey proof must be over this proposal's own message, must verify, and must be
+ * by the signer the proposal names as its creator; with `passkey` it must also have been made on one
+ * of the sites approvals are accepted from. Whether that signer belongs to the treasury is checked
+ * against the chain, as for the other kinds.
+ */
+export async function checkProposerProofAny(
+  p: {
+    readonly id: string;
+    readonly network: NetworkName;
+    readonly treasury: string;
+    readonly creator: string;
+  },
+  proof: ProposerProof,
+  passkey?: PasskeyOrigins,
+): Promise<ProofCheck> {
+  if (proof.kind !== "webauthn") return checkProposerProof(p, proof);
+  if (passkeyProofId(proof) !== p.creator) {
+    return { ok: false, reason: "The proof is by a different passkey than the creator" };
+  }
+  return checkMessageProof(proposerMessage(p), proof, passkey);
 }
 
 /** Check the mathematics of a cancel or withdraw proof. */

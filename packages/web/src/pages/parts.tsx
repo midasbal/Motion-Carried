@@ -1,4 +1,6 @@
+import type { ConfirmationPlan } from "@motion-carried/core";
 import type { ReactNode } from "react";
+import type { Typed } from "../data/approve.js";
 import type { Loaded } from "./use-async.js";
 
 /** One block of a page that loads on its own: its heading, and its state in `data-state` for anyone who reads the page by machine. */
@@ -36,4 +38,76 @@ export function keyed(lines: readonly string[]): { key: string; line: string }[]
     seen.set(line, n);
     return { key: `${line}#${n}`, line };
   });
+}
+
+/** The typed confirmation a plan asks for: the id, or a yes, and the end of each first-time payee's address. */
+export function Confirmation({
+  plan,
+  typed,
+  setTyped,
+  verb,
+  yesText = `I have read what this proposal does and ${verb} every chunk of it`,
+}: {
+  plan: ConfirmationPlan;
+  typed: Typed;
+  setTyped: (t: Typed) => void;
+  /** What the person is confirming, in a word: "approve" or "post". */
+  verb: string;
+  /** The sentence the box is ticked for, when the default does not fit the action. */
+  yesText?: string;
+}) {
+  return (
+    <div>
+      {plan.reasons.length > 0 && (
+        <p>The proposal's id must be typed because: {plan.reasons.join("; ")}.</p>
+      )}
+      {plan.kind === "type-id" ? (
+        <p>
+          <label>
+            Type {plan.token} to {verb}{" "}
+            <input
+              name="confirm-id"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={typed.id}
+              onChange={(e) => setTyped({ ...typed, id: e.target.value })}
+            />
+          </label>
+        </p>
+      ) : (
+        <p>
+          <label>
+            <input
+              name="confirm-yes"
+              type="checkbox"
+              checked={typed.yes}
+              onChange={(e) => setTyped({ ...typed, yes: e.target.checked })}
+            />{" "}
+            {yesText}
+          </label>
+        </p>
+      )}
+      {plan.firstPayees.map((address, i) => (
+        <p key={address}>
+          <label>
+            This treasury has never paid {address}. Type its last {plan.typedTail} characters to go
+            on{" "}
+            <input
+              name={`confirm-tail-${i}`}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={typed.tails[i] ?? ""}
+              onChange={(e) => {
+                const tails = [...typed.tails];
+                tails[i] = e.target.value;
+                setTyped({ ...typed, tails });
+              }}
+            />
+          </label>
+        </p>
+      ))}
+    </div>
+  );
 }

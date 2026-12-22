@@ -182,11 +182,12 @@ test("a 2 of 3 account: the map names the groups, the check reads it, the books 
   assert.equal((await loadInspectAccount(env, id)).exists, true);
 
   const map = await loadInspectAuthority(env, id);
-  assert.match(map, /Authority map of the classic treasury/);
+  assert.match(map, /Authority map of the classic account G/);
   assert.match(map, /Network mainnet/);
   assert.match(map, /Signers \(4\)/);
-  assert.match(map, /What your team can do/);
+  assert.match(map, /What this account.s signers can do/);
   assert.match(map, /Possible: yes/);
+  assert.doesNotMatch(map, /treasury|your team/i);
   assert.match(map, /Loss alone stops something: no key/);
 
   const check = await loadInspectCheck(env, id);
@@ -258,9 +259,14 @@ test("books whose history does not begin with the creation are not proved, and s
     still,
   );
   assert.equal(books.proven, false);
-  assert.match(books.headline, /^Not proved/);
+  assert.match(books.headline, /^The books cannot be proved because the history is incomplete/);
   assert.ok(books.why.includes(NO_CREATION_SENTENCE));
   assert.ok(!/^Proved/.test(books.headline));
+  // Never a mismatch for books with no known opening, never an opening of 0, never a pool named.
+  assert.doesNotMatch(books.statement, /MISMATCH|mismatch/);
+  assert.doesNotMatch(books.statement, /opening 0\b/);
+  assert.match(books.statement, /opening unknown/);
+  assert.doesNotMatch(books.statement, /\bpool\b/i);
 });
 
 test("an account that does not exist is said so, and nothing else is read", async () => {

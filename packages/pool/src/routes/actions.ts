@@ -8,6 +8,7 @@ import {
   OPEN_STATUSES,
   type PasskeyActionProof,
   type Proposal,
+  passkeyProofId,
   proofSigner,
   revalidateProposal,
   short,
@@ -88,7 +89,7 @@ async function spendProof(
 }
 
 /** The signer id a passkey proof stands for. */
-const passkeyId = (p: PasskeyActionProof): string => `external:${p.verifier}:${p.keyData}`;
+const passkeyId = (p: PasskeyActionProof): string => passkeyProofId(p);
 
 /** Short name for the history: who asked. */
 const whoIs = (proof: ActionProof): string =>

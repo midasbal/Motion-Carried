@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
 import { BATCH_WASM_HASHES } from "@motion-carried/core";
 import { repoPath } from "./repo.js";
@@ -47,4 +47,11 @@ test("the recorded toolchain belongs to the shipped file, which is the one the r
   assert.equal(record.sha256, hash);
   assert.ok(BATCH_WASM_HASHES.includes(hash));
   assert.match(record.builtWith.rustc, /^\d+\.\d+\.\d+$/);
+});
+
+test("the shipped contract files are plain files, not executable", () => {
+  for (const name of ["digest_check.wasm", "motion_carried_batch.wasm"]) {
+    const mode = statSync(repoPath("contracts", "artifacts", name)).mode & 0o777;
+    assert.equal(mode & 0o111, 0, `${name} has mode ${mode.toString(8)}`);
+  }
 });

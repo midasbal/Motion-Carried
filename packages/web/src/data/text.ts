@@ -3,6 +3,13 @@ import { plain, whyText } from "@motion-carried/core";
 /** Why a read failed, as one plain line a page can show: what a chain or a pool said never reaches the page unfiltered. */
 export const failureText = (e: unknown): string => plain(whyText(e));
 
+/**
+ * Why something failed, every line of it, for a page that shows a list of problems (a payee list
+ * names each bad line). Never raw: control characters are escaped, only the line breaks stay.
+ */
+export const failureLines = (e: unknown): string =>
+  plain(e instanceof Error ? e.message : String(e), { keep: "\n" });
+
 /** A Unix time as "2026-12-21 10:30 UTC". */
 export const utcMinute = (seconds: number): string =>
   `${new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;

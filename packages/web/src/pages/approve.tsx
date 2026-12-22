@@ -13,78 +13,11 @@ import {
 } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import { failureText } from "../data/text.js";
-import { keyed } from "./parts.js";
+import { Confirmation, keyed } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 
 type Phase = "idle" | "working" | "done" | "error";
-
-/** The typed confirmation the plan asks for: the id, or a yes, and the end of each first-time payee's address. */
-function Confirmation({
-  view,
-  typed,
-  setTyped,
-}: {
-  view: ApproveView;
-  typed: Typed;
-  setTyped: (t: Typed) => void;
-}) {
-  const { plan } = view;
-  return (
-    <div>
-      {plan.reasons.length > 0 && (
-        <p>The proposal's id must be typed because: {plan.reasons.join("; ")}.</p>
-      )}
-      {plan.kind === "type-id" ? (
-        <p>
-          <label>
-            Type {plan.token} to approve{" "}
-            <input
-              name="confirm-id"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={typed.id}
-              onChange={(e) => setTyped({ ...typed, id: e.target.value })}
-            />
-          </label>
-        </p>
-      ) : (
-        <p>
-          <label>
-            <input
-              name="confirm-yes"
-              type="checkbox"
-              checked={typed.yes}
-              onChange={(e) => setTyped({ ...typed, yes: e.target.checked })}
-            />{" "}
-            I have read what this proposal does and approve every chunk of it
-          </label>
-        </p>
-      )}
-      {plan.firstPayees.map((address, i) => (
-        <p key={address}>
-          <label>
-            This treasury has never paid {address}. Type its last {plan.typedTail} characters to go
-            on{" "}
-            <input
-              name={`confirm-tail-${i}`}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={typed.tails[i] ?? ""}
-              onChange={(e) => {
-                const tails = [...typed.tails];
-                tails[i] = e.target.value;
-                setTyped({ ...typed, tails });
-              }}
-            />
-          </label>
-        </p>
-      ))}
-    </div>
-  );
-}
 
 /** The approve part of the proposal page: what is signed, the confirmation, and three ways to sign. */
 export function ApproveSection({
@@ -223,7 +156,7 @@ function ApproveBody(props: {
           Approving is blocked here. {blocked}
         </p>
       )}
-      <Confirmation view={view} typed={typed} setTyped={props.setTyped} />
+      <Confirmation plan={view.plan} typed={typed} setTyped={props.setTyped} verb="approve" />
       <p>
         {view.passkeys.length > 0 && (
           <button

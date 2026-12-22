@@ -378,6 +378,7 @@ export async function loadBooks(
     // A smart treasury's books are caught up from the pool's last ledger to now, here, so the proof is
     // made at the ledger the balance was read at. A classic one reads a balance that says when it last changed.
     sync: !(usePool && !smart),
+    source: usePool ? "pool" : "chain",
   });
   if (!built) throw new Error("The books could not be built.");
   const authority = built.state.authority;

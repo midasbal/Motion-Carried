@@ -3,6 +3,7 @@ import { signerId } from "../accounts/signers.js";
 import { toHex } from "../bytes.js";
 import { isSmartChunk, type Signable } from "../proposals/model.js";
 import type { ClassicState, SmartState } from "../proposals/revalidate.js";
+import { passkeyProofId } from "./proof.js";
 import { type ActionProof, isPasskeyProof, type ProposerProof } from "./wire.js";
 
 export type TreasuryState = SmartState | ClassicState;
@@ -43,9 +44,16 @@ export function proofSigner(
   chunks: readonly Signable[],
   proof: ProposerProof,
   ed25519Verifiers: readonly string[],
+  /** The WebAuthn verifiers the service knows: a passkey proof by any other verifier never matches. */
+  webauthnVerifiers: readonly string[] = [],
 ): string | undefined {
   if (proof.kind === "approval") {
     return signerAllowed(state, chunks, proof.signer) ? proof.signer : undefined;
+  }
+  if (proof.kind === "webauthn") {
+    if (!isSmart(state) || !webauthnVerifiers.includes(proof.verifier)) return undefined;
+    const id = passkeyProofId(proof);
+    return signerAllowed(state, chunks, id) ? id : undefined;
   }
   if (!isSmart(state))
     return signerAllowed(state, chunks, proof.publicKey) ? proof.publicKey : undefined;

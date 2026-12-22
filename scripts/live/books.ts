@@ -502,13 +502,28 @@ await step(
     await new Promise((r) => setTimeout(r, 1500));
     const r = await carried(["books", smart, ...where2, "--json"]);
     const st = r.json.statement as St;
-    const asks =
-      /creation was not shown to the pool.*State the balances at a ledger \(a checkpoint\)/;
+    const asks = /opening balance is not known.*State the balances at a ledger \(a checkpoint\)/;
     const note = (st?.notes as string[] | undefined)?.find((n) => asks.test(n));
-    if (r.code !== 3 || st.proven || st.opening.kind !== "unknown" || !note) {
+    // This book was read through a pool, so the gap may name the pool; the verdict is never a mismatch.
+    const gap = (st?.coverage?.gaps as { reason: string }[] | undefined)?.find((g) =>
+      /creation was not shown to the pool/.test(g.reason),
+    );
+    const verdicts =
+      (st?.assets as { proof: { status: string; text: string } }[] | undefined) ?? [];
+    const wording = verdicts.find((a) => a.proof.status === "unproven");
+    if (
+      r.code !== 3 ||
+      st.proven ||
+      st.opening.kind !== "unknown" ||
+      !note ||
+      !gap ||
+      !wording ||
+      !/cannot be proved because the history is incomplete/.test(wording.proof.text) ||
+      verdicts.some((a) => a.proof.status === "mismatch")
+    ) {
       throw new Error(`exit ${r.code} proven ${st?.proven} opening ${st?.opening.kind}`);
     }
-    return `exit ${r.code}, not proven: ${note}`;
+    return `exit ${r.code}, not proven: ${note} The gap says "${gap.reason}"; the verdict says "${wording.proof.text.slice(0, 90)}..."`;
   },
 );
 

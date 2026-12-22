@@ -120,7 +120,7 @@ export async function loadInspectAccount(
 export async function loadInspectAuthority(env: InspectEnv, address: string): Promise<string> {
   try {
     const input = await readAuthorityInput(env.readers, env.network, address, true);
-    return renderAuthorityMap(buildAuthorityMap(input), env.network.name);
+    return renderAuthorityMap(buildAuthorityMap(input), env.network.name, { subject: "account" });
   } catch (e) {
     if (isMissing(e)) return MISSING_SENTENCE;
     throw e;
@@ -208,7 +208,9 @@ export async function loadInspectBooks(
     proven: statement.proven,
     headline: statement.proven
       ? "Proved: every asset listed adds up to the balance Horizon reports."
-      : "Not proved: see what each asset says below.",
+      : statement.opening.kind === "unknown"
+        ? "The books cannot be proved because the history is incomplete: see what each asset says below."
+        : "Not proved: see what each asset says below.",
     why,
     proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
     statement: renderStatement(statement, 15),

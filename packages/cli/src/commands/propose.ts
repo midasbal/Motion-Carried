@@ -1,36 +1,29 @@
 import {
   assertPlainText,
+  blockedSentence,
   chooseInnerFee,
-  composeClassicPayout,
   createClassicRevocation,
-  createSmartPayoutChecked,
-  describeBalanceCheck,
   describeFee,
   draftOf,
-  highestOpen,
   isClassicChunk,
-  loadClassicAccount,
   type PayeeLine,
   type PoolProposal,
   PROPOSAL_ID_PATTERN,
-  type Proposal,
   parseBaseFee,
   payeeLinesOf,
   payoutPlanToken,
-  planClassicChunks,
+  postedSummary,
+  preparePayout,
   proposalPayments,
   readContractDecimals,
   signProposer,
-  slotCollision,
-  smartPayoutOf,
-  TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
-  totalsOf,
 } from "@motion-carried/core";
+import type { Keypair } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { type Ctx, NATIVE_UNITS } from "../context.js";
-import { listWarnings, openSlots, PAYEE_OPTIONS, preflightPayout, readPayees } from "../payout.js";
+import type { Ctx } from "../context.js";
+import { asUsage, listWarnings, PAYEE_OPTIONS, payoutEnv, readPayees } from "../payout.js";
 import { fetchProposal } from "../private-hint.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -181,109 +174,42 @@ export const propose: Command = {
       );
     }
     if (o.fee !== undefined) checkFeeText(o.fee as string);
-    // The fee the transactions will carry is known before the check, which counts it against the treasury's balance.
-    const classicFee =
-      kind === "classic"
-        ? await proposalFee(ctx, o.fee as string | undefined, lines.length)
-        : undefined;
-    const batchContract = o["batch-contract"] as string | undefined;
-    // One token per smart payout: a mixed list is refused before the chain is asked anything.
-    if (kind === "smart") smartPayoutOf(lines, ctx.network.passphrase, 7);
     for (const w of duplicates) ctx.io.err(`NOTE  ${w}\n`);
-    const run = await preflightPayout(ctx, {
-      kind,
-      treasury,
-      lines,
-      allowCreate: o["create-accounts"] === true,
-      ...(o.rule !== undefined ? { rule: o.rule as number } : {}),
-      ...(batchContract ? { batchContract } : {}),
-      ...(o.decimals !== undefined ? { decimals: o.decimals as number } : {}),
-      ...(o["payees-dir"] ? { payeesDir: o["payees-dir"] as string } : {}),
-      ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
-      ...(classicFee ? { treasuryFee: BigInt(classicFee) * BigInt(lines.length) } : {}),
-    });
-    ctx.io.err(`${run.text}\n`);
-    if (!run.report.ok) {
-      throw new Error(
-        `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"}: nothing was created. Fix or remove them and run the same command again.`,
-      );
-    }
-    // The amounts are read with the token's own decimals, as the chain reports them.
-    const decimals = run.decimals;
-    const create = new Set(run.report.create);
-    const reasons: string[] = run.report.payees
-      .filter((x) => x.severity === "critical")
-      .map((x) => x.message);
-    const firstPayees = [
-      ...new Set(run.report.payees.filter((x) => x.code === "first-payment").map((x) => x.address)),
-    ];
-    const signer = await loadSigner(o, ctx.network, ctx.io);
-    const kp = signer.keypair;
-    const now = ctx.now();
-    let p: Proposal;
-    if (kind === "smart") {
-      const smart = smartPayoutOf(lines, ctx.network.passphrase, decimals);
-      const drafted = await createSmartPayoutChecked(ctx.rpc(), ctx.network, {
-        account: treasury,
-        creator: kp.publicKey(),
-        sourceAccount: TESTNET_READ_SOURCE,
-        token: smart.token,
-        lines: smart.lines,
-        payoutRuleId: (o.rule as number | undefined) ?? 0,
-        ...(batchContract
-          ? {
-              batch: {
-                contract: batchContract,
-                ruleId: (o["batch-rule"] as number | undefined) ?? 0,
-              },
-            }
-          : {}),
-        now,
-        directory: TESTNET_POLICIES,
-        units: NATIVE_UNITS,
-        // The command refuses a payout that fits only later, as its check above does.
-        allowFitsLater: false,
-        ...(o.label ? { label: o.label as string } : {}),
-      });
-      p = drafted.proposal;
-      for (const l of describeBalanceCheck(drafted.balances)) ctx.io.err(`${l}\n`);
-    } else {
-      const acct = await loadClassicAccount(ctx.horizon(), treasury);
-      const open = await openSlots(ctx, treasury);
-      let accountSequence = acct.sequence;
-      const needed = planClassicChunks(lines).length;
-      if (o["after-open"] === true) {
-        accountSequence = highestOpen(open.chunks, BigInt(acct.sequence), now).toString();
-        if (accountSequence !== acct.sequence) {
-          ctx.io.err(
-            `NOTE  Built on sequence numbers after the open proposals' (from ${BigInt(accountSequence) + 1n}): it waits for the numbers before, and cannot run if one of those proposals is abandoned (see: carried slots).\n`,
-          );
-        }
-      } else {
-        const clash = slotCollision(open.chunks, BigInt(acct.sequence), needed, now);
-        if (clash) {
-          ctx.io.err(`NOTE  ${clash.message}\n`);
-          reasons.push("it uses a sequence number another open proposal already holds");
-        }
-      }
-      p = composeClassicPayout({
-        ...(classicFee ? { baseFee: classicFee } : {}),
-        account: treasury,
-        creator: kp.publicKey(),
-        accountSequence,
+    const who: { keypair?: Keypair } = {};
+    // The check and the draft are core's `preparePayout`, the one path the web page takes as well.
+    const prepared = await asUsage(() =>
+      preparePayout(payoutEnv(ctx, treasury, o["payees-dir"] as string | undefined), {
+        kind,
+        treasury,
         lines,
-        create,
-        networkPassphrase: ctx.network.passphrase,
-        network: ctx.network.name,
-        now,
+        creator: async () => {
+          const loaded = (await loadSigner(o, ctx.network, ctx.io)).keypair;
+          who.keypair = loaded;
+          return loaded.publicKey();
+        },
+        allowCreate: o["create-accounts"] === true,
+        ...(o.rule !== undefined ? { rule: o.rule as number } : {}),
+        ...(o["batch-contract"] ? { batchContract: o["batch-contract"] as string } : {}),
+        ...(o["batch-rule"] !== undefined ? { batchRule: o["batch-rule"] as number } : {}),
+        ...(o.decimals !== undefined ? { decimals: o.decimals as number } : {}),
+        ...(o.lookalike ? { lookalike: o.lookalike as string } : {}),
+        ...(o.fee !== undefined ? { fee: o.fee as string } : {}),
+        ...(o["after-open"] === true ? { afterOpen: true } : {}),
         ...(o.label ? { label: o.label as string } : {}),
-      }).proposal;
-    }
-    ctx.io.err(
-      `Totals: ${totalsOf(lines, decimals)
-        .map((t) => t.text)
-        .join(", ")} to ${lines.length} payee${lines.length === 1 ? "" : "s"}.\n`,
+      }),
     );
+    if (prepared.feeNote) ctx.io.err(`NOTE  ${prepared.feeNote}\n`);
+    ctx.io.err(`${prepared.run.text}\n`);
+    if (!prepared.proposal) throw new Error(blockedSentence(prepared.run));
+    const p = prepared.proposal;
+    const kp = who.keypair;
+    if (!kp) throw new Error("The proposer's key was not loaded.");
+    const classicFee = prepared.classicFee;
+    const reasons = [...prepared.reasons];
+    const firstPayees = [...prepared.firstPayees];
+    for (const n of prepared.notes) ctx.io.err(`NOTE  ${n}\n`);
+    for (const l of prepared.balanceLines) ctx.io.err(`${l}\n`);
+    ctx.io.err(`${prepared.totals}\n`);
     const view = await showAndConfirm(
       ctx,
       p,
@@ -302,7 +228,7 @@ export const propose: Command = {
     const posted = await ctx.client(false).create(draftOf(p), signProposer(p, kp));
     emit(
       ctx,
-      `Posted proposal ${posted.proposal.id}${posted.number === undefined ? "" : ` (#${posted.number} in this pool, which numbers it itself: the number is not signed)`} (${posted.proposal.status}, ${p.chunks.length} chunk${p.chunks.length === 1 ? "" : "s"}).\nShort id ${view.shortId}. Share the id: signers run carried approve ${posted.proposal.id}`,
+      `${postedSummary(posted, p.chunks.length)}\nShort id ${view.shortId}. Share the id: signers run carried approve ${posted.proposal.id}`,
       {
         id: posted.proposal.id,
         shortId: view.shortId,

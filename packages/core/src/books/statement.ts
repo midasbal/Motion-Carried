@@ -147,7 +147,25 @@ const overlaps = (g: CoverageGap, from: number, to: number): boolean =>
   g.to >= from && g.from <= to;
 
 export function gapText(g: CoverageGap): string {
-  return `ledgers ${g.from} to ${g.to} (${g.reason})`;
+  return `ledgers ${Math.max(1, g.from)} to ${g.to} (${g.reason})`;
+}
+
+/**
+ * The first ledger the movements really cover: the books' own first ledger, moved past any gap that
+ * starts at or before it, so the coverage line never claims a ledger the not-covered lines disown.
+ */
+export function coveredFrom(c: Coverage): number {
+  let from = c.fromLedger;
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const g of c.gaps) {
+      if (g.from <= from && g.to >= from) {
+        from = g.to + 1;
+        moved = true;
+      }
+    }
+  }
+  return from;
 }
 
 /** The numbers in a movement's id: a transaction or operation order number, then the effect, event or fee within it. */
@@ -298,7 +316,7 @@ export function buildStatement(input: StatementInput): Statement {
   }
   if (open.kind === "unknown") {
     notes.push(
-      "The opening balance is not known: the treasury's creation was not shown to the books. State the balances at a ledger (a checkpoint) to prove what happened after it.",
+      "The opening balance is not known, so nothing here is proved from the beginning. State the balances at a ledger (a checkpoint) to prove what happened after it.",
     );
   }
   if (open.kind === "stated") {
@@ -361,9 +379,16 @@ export function proveAsset(i: ProofInput): Proof {
   const computed = i.computed.toString();
   const { chain } = i;
   if (assetMeta(i.asset).issuer === i.treasury) {
+    const code = assetMeta(i.asset).code;
+    const amount = formatAmount(i.computed < 0n ? -i.computed : i.computed);
     return {
       status: "issuer",
-      text: `This account issues ${assetMeta(i.asset).code}: it holds no balance of it. The ${i.computed < 0n ? "negative" : ""} figure ${formatAmount(i.computed < 0n ? -i.computed : i.computed)} is the amount issued and still in circulation, so there is nothing to prove against a balance.`,
+      text:
+        i.computed < 0n
+          ? `This account issues ${code}: it holds no balance of it. The figure ${amount} is the amount it sent out net of what came back, so it is issued and still in circulation, and there is nothing to prove against a balance.`
+          : i.computed > 0n
+            ? `This account issues ${code}: it holds no balance of it. The figure ${amount} is the amount sent to the issuer, which burns it (removes it from circulation); how much was issued before is not part of this figure, and there is nothing to prove against a balance.`
+            : `This account issues ${code}: it holds no balance of it. What it sent out and what came back to it cancel, so there is nothing to prove against a balance.`,
       computed,
     };
   }
@@ -386,6 +411,17 @@ export function proveAsset(i: ProofInput): Proof {
   const missing = i.coverage.gaps.filter((g) => overlaps(g, from, chain.ledger));
   const diff = BigInt(chain.balance) - i.computed;
   const difference = diff.toString();
+  if (i.opening.kind === "unknown") {
+    // Without an opening the sum has no starting point: a difference from the chain is what came
+    // before the history that was read, not an error in what was read, so it is never a mismatch.
+    return {
+      status: "unproven",
+      text: `The books cannot be proved because the history is incomplete: the opening balance is not known. The movements read add up to ${formatAmount(i.computed)} and the chain reports ${formatAmount(BigInt(chain.balance))} at ledger ${chain.ledger}; ${diff === 0n ? "the two agree, but that proves nothing about what came before" : "the difference is what happened before the history that was read, which is not known"}. State the balances at a ledger (a checkpoint) to prove what happened after it.`,
+      computed,
+      chain,
+      difference,
+    };
+  }
   const settled = chain.stableSince !== undefined && chain.stableSince <= i.coverage.throughLedger;
   if (i.coverage.throughLedger < chain.ledger && !settled) {
     return {

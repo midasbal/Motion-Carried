@@ -767,9 +767,9 @@ export async function scanClassicAccount(
   const gaps: CoverageGap[] = [];
   if (startsAtCreation === false) {
     gaps.push({
-      from: 0,
+      from: 1,
       to: ledgerOfToid(toidOf(effects[0]?.paging_token ?? "0")) - 1,
-      reason: `Horizon's history for this account does not begin with its creation (it keeps ledgers from ${tip.elder})`,
+      reason: `this account is older than the history Horizon keeps (from ledger ${tip.elder}), so its creation and opening balance are not in it`,
     });
   }
   return {

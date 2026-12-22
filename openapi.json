@@ -1831,16 +1831,25 @@
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["ed25519", "approval"]
+            "enum": ["ed25519", "approval", "webauthn"]
           },
           "publicKey": {
             "type": "string"
           },
           "signature": {
-            "type": "string"
+            "type": "string",
+            "description": "Hex. For ed25519 the 64 byte signature over the SEP-53 hash of the proposer message; for webauthn the encoded assertion whose challenge is that hash."
           },
           "signer": {
             "type": "string"
+          },
+          "verifier": {
+            "type": "string",
+            "description": "webauthn only: the WebAuthn verifier contract of the passkey signer."
+          },
+          "keyData": {
+            "type": "string",
+            "description": "webauthn only: hex of the 65 byte P-256 key then the credential id. The creator of the proposal is external:VERIFIER:KEYDATA."
           }
         },
         "required": ["kind"]

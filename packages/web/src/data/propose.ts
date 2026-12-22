@@ -1,0 +1,348 @@
+import {
+  blockedSentence,
+  type ConfirmationPlan,
+  type ConfirmScreen,
+  checkProposerProof,
+  checkProposerProofAny,
+  confirmationPlan,
+  draftOf,
+  MAX_LIST_BYTES,
+  type MessageSigner,
+  messageSignersOf,
+  NATIVE,
+  type PayeeAsset,
+  type PayeeLine,
+  type PayoutEnv,
+  type PoolProposal,
+  type Proposal,
+  type ProposerProof,
+  parseAsset,
+  parsePayeeCsv,
+  passkeyProofId,
+  payeeListProblemsText,
+  plain,
+  postedSummary,
+  preparePayout,
+  proofSigner,
+  proposerMessage,
+  proposerProofFromAssertion,
+  recognise,
+  screenOfProposal,
+  TESTNET_CONTRACTS,
+  type TreasuryState,
+  toHex,
+  whyText,
+} from "@motion-carried/core";
+import { parseSignature, readTreasury } from "./access.js";
+import { confirmFacts } from "./approve.js";
+import type { AppEnv } from "./env.js";
+import type { IndependentResult } from "./independent.js";
+import type { PasskeyKit, WalletKit } from "./signers.js";
+import { passkeyHostSentence, signingRefusal } from "./signing.js";
+
+/** The treasury a proposer is for: who can sign a message for it, and the rules a payout can be approved under. */
+export interface ProposeTarget {
+  readonly treasury: string;
+  readonly classic: boolean;
+  readonly state: TreasuryState;
+  readonly signers: readonly MessageSigner[];
+  /** Smart: the rules of the treasury, to choose the one that approves payouts. Empty for classic. */
+  readonly rules: readonly { readonly id: number; readonly name: string }[];
+}
+
+export type ProposeLoad =
+  | { readonly kind: "unavailable"; readonly why: string }
+  | { readonly kind: "ready"; readonly target: ProposeTarget };
+
+/** The treasury's signers and rules, or the sentence that says why nothing can be proposed here. */
+export async function loadPropose(app: AppEnv, address: string): Promise<ProposeLoad> {
+  const refusal = signingRefusal(app);
+  if (refusal) return { kind: "unavailable", why: refusal };
+  if (app.poolUrl === undefined) {
+    return {
+      kind: "unavailable",
+      why: `This app has no pool configured for the ${app.network.name}, so a payout cannot be posted from here.`,
+    };
+  }
+  const named = recognise(address);
+  if (named.kind !== "treasury") {
+    return { kind: "unavailable", why: "Give the treasury address (a G or a C address)." };
+  }
+  const state = await readTreasury(app, named.address, named.classic);
+  return {
+    kind: "ready",
+    target: {
+      treasury: named.address,
+      classic: named.classic,
+      state,
+      signers: messageSignersOf(state),
+      rules: "rules" in state ? state.rules.map((r) => ({ id: r.id, name: r.name })) : [],
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the list
+
+/** The asset of lines that name none: XLM, a CODE:ISSUER, or a token contract. */
+export function defaultAssetOf(text: string): PayeeAsset {
+  const t = text.trim();
+  if (t === "") return NATIVE;
+  try {
+    return parseAsset(t);
+  } catch (e) {
+    throw new Error(whyText(e));
+  }
+}
+
+/** The list a person pasted or loaded, read by core's reader. Every problem is reported at once, each with its line. */
+export function readList(
+  text: string,
+  kind: "classic" | "smart",
+  assetText: string,
+): { readonly lines: readonly PayeeLine[]; readonly warnings: readonly string[] } {
+  if (text.trim() === "") {
+    throw new Error(
+      "Give the payees: one per line, as address,amount[,asset[,memo]], or load a CSV file.",
+    );
+  }
+  if (text.length > MAX_LIST_BYTES) {
+    throw new Error(
+      `The list is larger than ${MAX_LIST_BYTES} characters. Split the payout into several lists.`,
+    );
+  }
+  const parsed = parsePayeeCsv(text, { kind, defaultAsset: defaultAssetOf(assetText) });
+  if (parsed.errors.length > 0) {
+    throw new Error(payeeListProblemsText(parsed.errors.map((e) => e.message)));
+  }
+  return { lines: parsed.lines, warnings: parsed.warnings.map((w) => w.message) };
+}
+
+/** What core's payout functions need from this page: the chain readers, the pool, the clock. A browser keeps no payee book. */
+export function payoutEnvOf(app: AppEnv): PayoutEnv {
+  return {
+    network: app.network,
+    readers: app.readers,
+    client: () => app.client(false),
+    now: app.now,
+  };
+}
+
+// ---------------------------------------------------------------- the draft
+
+export interface DraftInput {
+  /** The payee list as text (a pasted list, or a loaded file's text). */
+  readonly list: string;
+  readonly asset: string;
+  readonly label: string;
+  /** Smart: the rule that approves payouts. */
+  readonly rule: number;
+  readonly signer: MessageSigner;
+}
+
+export interface ReadyDraft {
+  readonly proposal: Proposal;
+  readonly creator: string;
+  readonly signer: MessageSigner;
+  /** The preflight report, with the notes that came before it. */
+  readonly preflight: string;
+  readonly notes: readonly string[];
+  readonly balanceLines: readonly string[];
+  readonly totals: string;
+  /** The first and the last payee, in full, with their amounts. */
+  readonly ends: readonly string[];
+  /** The decode and the checks, one line each, as a signer confirms on them. */
+  readonly facts: readonly string[];
+  readonly plan: ConfirmationPlan;
+  readonly independent: IndependentResult;
+  /** The text a proposer signs, for the paste path. */
+  readonly message: string;
+}
+
+export type Drafted =
+  | { readonly kind: "blocked"; readonly preflight: string; readonly why: string }
+  | { readonly kind: "ready"; readonly draft: ReadyDraft };
+
+/** The id a proposal records for this signer: a G address, or a passkey's signer id. */
+export const creatorOf = (s: MessageSigner): string =>
+  s.kind === "g-key"
+    ? s.address
+    : passkeyProofId({ verifier: s.passkey.verifier, keyData: s.passkey.keyDataHex });
+
+const placeholderProof = (s: MessageSigner): ProposerProof =>
+  s.kind === "g-key"
+    ? { kind: "ed25519", publicKey: s.address, signature: "" }
+    : {
+        kind: "webauthn",
+        verifier: s.passkey.verifier,
+        keyData: s.passkey.keyDataHex,
+        signature: "",
+      };
+
+/**
+ * Check the payout against the chain and draft it, by the same core function the command line uses,
+ * and say what a signer confirms on. A blocked list comes back as its report; nothing is signed here.
+ */
+export async function draftPayout(
+  app: AppEnv,
+  target: ProposeTarget,
+  input: DraftInput,
+): Promise<Drafted> {
+  const kind = target.classic ? "classic" : "smart";
+  const { lines, warnings } = readList(input.list, kind, input.asset);
+  const label = input.label.trim();
+  const prepared = await preparePayout(payoutEnvOf(app), {
+    kind,
+    treasury: target.treasury,
+    lines,
+    creator: creatorOf(input.signer),
+    ...(kind === "smart" ? { rule: input.rule } : {}),
+    ...(label === "" ? {} : { label }),
+  });
+  const preflight = [
+    ...(prepared.feeNote ? [`NOTE  ${prepared.feeNote}`] : []),
+    ...warnings.map((w) => `NOTE  ${w}`),
+    prepared.run.text,
+  ].join("\n");
+  const proposal = prepared.proposal;
+  if (!proposal) {
+    return { kind: "blocked", preflight, why: blockedSentence(prepared.run) };
+  }
+  // A proposer who is not a signer of the rules this payout uses is refused here, before a prompt.
+  const chunks = proposal.chunks.map((c) => c.signable);
+  const allowed = proofSigner(
+    target.state,
+    chunks,
+    placeholderProof(input.signer),
+    [TESTNET_CONTRACTS.ed25519Verifier],
+    [TESTNET_CONTRACTS.webauthnVerifier],
+  );
+  if (allowed === undefined) {
+    throw new Error(
+      `${creatorOf(input.signer)} is not a current signer of ${kind === "smart" ? `rule ${input.rule}, the rule this payout is approved under` : "this treasury"}, so it cannot propose this payout. Nothing was signed.`,
+    );
+  }
+  const screen = await screenOfProposal(app.readers, app.network, proposal, {});
+  const plan = confirmationPlan({
+    token: screen.view.shortId,
+    decodes: screen.view.chunks.map((c) => c.decode),
+    stateFailed: screen.stateFailed,
+    reasons: prepared.reasons,
+    alwaysTyped: false,
+    firstPayees: prepared.firstPayees,
+  });
+  const independent = await app.independent(proposal);
+  const confirm: ConfirmScreen = {
+    view: screen.view,
+    stateFailed: screen.stateFailed,
+    notes: screen.notes,
+    plan,
+  };
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  const show = (l: PayeeLine): string => `${l.to}  ${l.amount}`;
+  return {
+    kind: "ready",
+    draft: {
+      proposal,
+      creator: creatorOf(input.signer),
+      signer: input.signer,
+      preflight,
+      notes: prepared.notes.map((n) => plain(n)),
+      balanceLines: prepared.balanceLines.map((l) => plain(l)),
+      totals: prepared.totals,
+      ends: first && last ? [`First payee: ${show(first)}`, `Last payee: ${show(last)}`] : [],
+      facts: confirmFacts(confirm, independent),
+      plan,
+      independent,
+      message: proposerMessage(proposal),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the proof
+
+export type Proving =
+  | { readonly kind: "passkey"; readonly kit: PasskeyKit }
+  | { readonly kind: "wallet"; readonly kit: WalletKit }
+  | { readonly kind: "paste"; readonly signature: string };
+
+/** The proposer proof for the draft, made by the chosen signer and checked here before anything is posted. */
+export async function proveProposer(
+  app: AppEnv,
+  draft: ReadyDraft,
+  how: Proving,
+): Promise<ProposerProof> {
+  if (draft.independent.blocked !== undefined) throw new Error(draft.independent.blocked);
+  const p = draft.proposal;
+  const signer = draft.signer;
+  let proof: ProposerProof;
+  if (how.kind === "passkey") {
+    if (signer.kind !== "passkey") {
+      throw new Error(
+        "The proposer chosen is a G key, not a passkey. Choose a wallet or a pasted signature, or choose a passkey as the proposer.",
+      );
+    }
+    let response: Awaited<ReturnType<PasskeyKit["forMessage"]>>;
+    try {
+      response = await how.kit.forMessage(draft.message, [signer.passkey]);
+    } catch (e) {
+      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e)));
+    }
+    const same =
+      signer.passkey.credentialId.length === response.credentialId.length &&
+      signer.passkey.credentialId.every((b, i) => b === response.credentialId[i]);
+    if (!same) {
+      throw new Error("The passkey that answered is not the proposer chosen. Nothing was posted.");
+    }
+    proof = await proposerProofFromAssertion(p, signer.passkey, signer.passkey.verifier, response, {
+      rpId: how.kit.rpId,
+      origin: how.kit.origin,
+    });
+  } else {
+    if (signer.kind !== "g-key") {
+      throw new Error(
+        "The proposer chosen is a passkey. Sign with that passkey, or choose a G key as the proposer.",
+      );
+    }
+    let signature: Uint8Array;
+    if (how.kind === "wallet") {
+      const address = await how.kit.connect();
+      if (address !== signer.address) {
+        throw new Error(
+          `The wallet is connected to ${address}, but the proposer chosen is ${signer.address}. Nothing was signed.`,
+        );
+      }
+      signature = await how.kit.signMessage(draft.message, address);
+    } else {
+      signature = parseSignature(how.signature);
+    }
+    proof = { kind: "ed25519", publicKey: signer.address, signature: toHex(signature) };
+    const check = checkProposerProof(p, proof);
+    if (!check.ok) throw new Error(`That signature is not the proposer's: ${check.reason}.`);
+  }
+  const check = await checkProposerProofAny(p, proof, app.passkey);
+  if (!check.ok) throw new Error(`The proof does not hold: ${check.reason}.`);
+  return proof;
+}
+
+// ---------------------------------------------------------------- the pool
+
+export interface Posted {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** Post the draft with its proof. The pool checks both again, and so does the client on the way back. */
+export async function postProposal(
+  app: AppEnv,
+  draft: ReadyDraft,
+  proof: ProposerProof,
+): Promise<Posted> {
+  const posted: PoolProposal = await app.client().create(draftOf(draft.proposal), proof);
+  return {
+    id: posted.proposal.id,
+    text: plain(
+      `${postedSummary(posted, draft.proposal.chunks.length)} Short id ${draft.plan.token}. Signers approve it on its page.`,
+    ),
+  };
+}

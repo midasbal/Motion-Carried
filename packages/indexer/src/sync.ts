@@ -515,6 +515,11 @@ export interface StatementOptions {
   readonly dustAtMost?: (asset: string, decimals: number) => bigint;
   /** Bring the books up to the chain first (default). Off when the movements were handed in and must stay as given. */
   readonly sync?: boolean;
+  /**
+   * Where the books came from: a pool that was shown the treasury (default), or the chain read
+   * directly. Only words about the pool are said when a pool was used.
+   */
+  readonly source?: "pool" | "chain";
 }
 
 /**
@@ -584,11 +589,6 @@ export async function bookStatement(
   const atCreation = reg.atCreation || state.startsAtCreation === true;
   const needsCheckpoint = !opts.checkpoint && !atCreation;
   const startLedger = reg.kind === "classic" ? 0 : Math.max(0, reg.fromLedger - 1);
-  if (needsCheckpoint) {
-    notes.push(
-      "This treasury's creation was not shown to the pool, so its opening balance is not known. State the balances at a ledger (a checkpoint) to prove what happened after it.",
-    );
-  }
   const statement = buildStatement({
     network,
     treasury,
@@ -609,13 +609,16 @@ export async function bookStatement(
       throughLedger: state.throughLedger,
       gaps: [
         ...state.gaps,
-        ...(needsCheckpoint
+        // The read's own gap, when it has one at the start, already says why the opening is unknown.
+        ...(needsCheckpoint && !state.gaps.some((g) => g.from <= 1)
           ? [
               {
                 from: 1,
                 to: Math.max(1, reg.fromLedger - 1),
                 reason:
-                  "the treasury's creation was not shown to the pool, so its opening balance is unknown",
+                  opts.source === "chain"
+                    ? "the account's creation was not read from the chain, so its opening balance is unknown"
+                    : "the treasury's creation was not shown to the pool, so its opening balance is unknown",
               },
             ]
           : []),

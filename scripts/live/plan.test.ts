@@ -30,6 +30,8 @@ test("the full funding plan fits the faucet grant with room for the root's reser
   assert.deepEqual(NEEDS.web, { small: 1, standard: 0, medium: 0, large: 0 });
   // The signing pages' set makes its smart treasury, a classic account and two payees from one account.
   assert.deepEqual(NEEDS["web-sign"], { small: 1, standard: 0, medium: 0, large: 0 });
+  // The proposing page's set makes a smart and a classic treasury and five payees from one account.
+  assert.deepEqual(NEEDS["web-propose"], { small: 1, standard: 0, medium: 0, large: 0 });
   // One creating transaction holds at most 100 operations; the plan may need two, the code splits.
   assert.ok(planCount(PLAN) > 0);
 });

@@ -9,6 +9,7 @@ import {
 import {
   amountText,
   assetTitle,
+  coveredFrom,
   gapText,
   type Statement,
   type StatementLine,
@@ -21,14 +22,15 @@ const t = (s: string | undefined | null): string => plain(s ?? "");
 const when = (t: number): string =>
   `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-function lineText(l: StatementLine, decimals: number): string {
+function lineText(l: StatementLine, decimals: number, unknownOpening = false): string {
   const m = l.movement;
   const d = BigInt(m.delta);
   const sign = d >= 0n ? "+" : "";
   const who = m.counterparty ? ` ${d >= 0n ? "from" : "to"} ${t(short(m.counterparty))}` : "";
   const parts = [
     `${when(m.closedAt)}  ledger ${m.ledger}  tx ${m.txHash.slice(0, 8)}  ${m.kind.padEnd(8)} ${sign}${amountText(m.delta, decimals)}${who}${l.dust ? (m.folded !== undefined && m.folded > 1 ? `  [dust, ${m.folded} transfers folded]` : "  [dust]") : m.bulk ? `  [${m.folded} incoming transfers folded]` : ""}`,
-    `balance ${amountText(l.balanceAfter, decimals)}`,
+    // Without an opening the running figure is only what the movements read add up to, never a balance.
+    `${unknownOpening ? "read so far" : "balance"} ${amountText(l.balanceAfter, decimals)}`,
   ];
   const extra: string[] = [];
   if (l.proposal) {
@@ -50,11 +52,11 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
   const out: string[] = [];
   out.push(
     `Books for ${t(st.treasury)} (${t(st.network)}, ${st.kind === "smart" ? "smart account" : "classic account"})`,
-    `Coverage: ledgers ${st.coverage.fromLedger} to ${st.coverage.throughLedger}. Opening: ${
+    `Coverage: ledgers ${coveredFrom(st.coverage)} to ${st.coverage.throughLedger}. Opening: ${
       st.opening.kind === "stated"
         ? `a stated checkpoint at ledger ${st.opening.ledger}; nothing before it is proved`
         : st.opening.kind === "unknown"
-          ? "not known (the treasury's creation was not shown), so nothing can be proved without a checkpoint"
+          ? "not known, so nothing can be proved without a checkpoint"
           : st.opening.fromPool
             ? "zero, at its creation (stated by the pool: the creation transaction is no longer on the RPC, so it could not be read again here)"
             : "zero, at its creation (shown from the creation itself)"
@@ -66,9 +68,12 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
   );
   for (const a of st.assets) {
     const d = a.meta.decimals;
+    const unknown = st.opening.kind === "unknown";
     out.push(
       t(assetTitle(a)),
-      `  opening ${amountText(a.opening, d)}   received ${amountText(a.totals.received, d)}   sent ${amountText(a.totals.sent, d)}   fees ${amountText(a.totals.fees, d)}   closing ${amountText(a.closing, d)}`,
+      unknown
+        ? `  opening unknown   received ${amountText(a.totals.received, d)}   sent ${amountText(a.totals.sent, d)}   fees ${amountText(a.totals.fees, d)}   closing unknown (the movements read add up to ${amountText(a.closing, d)})`
+        : `  opening ${amountText(a.opening, d)}   received ${amountText(a.totals.received, d)}   sent ${amountText(a.totals.sent, d)}   fees ${amountText(a.totals.fees, d)}   closing ${amountText(a.closing, d)}`,
       `  proof ${a.proof.status.toUpperCase()}: ${t(a.proof.text)}`,
     );
     if (a.dust.count > 0) {
@@ -87,13 +92,15 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
     } else if (shown.length > 0) {
       out.push("  movements:");
     }
-    for (const l of shown) out.push(lineText(l, d));
+    for (const l of shown) out.push(lineText(l, d, unknown));
     out.push("");
   }
   if (st.coverage.gaps.length > 0) {
     out.push("Not covered:", ...st.coverage.gaps.map((g) => `  ${t(gapText(g))}`), "");
   }
-  if (st.notes.length > 0) out.push("Notes:", ...st.notes.map((n) => `  ${t(n)}`));
+  // A gap is told once, in the not-covered lines, and a note is told once however often it was made.
+  const notes = [...new Set(st.notes.filter((n) => !n.startsWith("Not covered: ")))];
+  if (notes.length > 0) out.push("Notes:", ...notes.map((n) => `  ${t(n)}`));
   return `${out.join("\n")}\n`;
 }
 

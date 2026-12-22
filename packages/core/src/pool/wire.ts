@@ -121,7 +121,8 @@ export function draftOf(p: Proposal): ProposalDraft {
  */
 export type ProposerProof =
   | { readonly kind: "ed25519"; readonly publicKey: string; readonly signature: string }
-  | { readonly kind: "approval"; readonly signer: string };
+  | { readonly kind: "approval"; readonly signer: string }
+  | PasskeyActionProof;
 
 export interface CreateRequest {
   readonly draft: ProposalDraft;

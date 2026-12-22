@@ -170,3 +170,14 @@ test("each key in turn gets one line, and the lists name the keys that stop or f
     /Keys whose loss alone freezes the rules and signers for good: key 1, key 2, key 3/,
   );
 });
+
+test("for an account the reader does not run, the map says account and its signers, never treasury or your team", () => {
+  const map = buildAuthorityMap(input(safe));
+  const mine = renderAuthorityMap(map, "testnet");
+  assert.match(mine, /treasury /);
+  assert.match(mine, /What your team can do:/);
+  const theirs = renderAuthorityMap(map, "testnet", { subject: "account" });
+  assert.match(theirs, /Authority map of the smart account C/);
+  assert.match(theirs, /What this account's signers can do:/);
+  assert.doesNotMatch(theirs, /treasury|your team/i);
+});

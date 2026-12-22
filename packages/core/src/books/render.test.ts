@@ -99,3 +99,109 @@ test("an audit re-check reads check by check, and text from the pack passes thro
   assert.match(text, /Something failed: do not rely on this pack\./);
   assert.match(text, /What no pack can establish:/);
 });
+
+const unknownOpening = (over: Partial<Parameters<typeof buildStatement>[0]> = {}) => {
+  const mv = (n: number, delta: bigint): Movement => ({
+    id: `${String(n).padStart(19, "0")}-0000000001`,
+    source: "effects",
+    ledger: 5000 + n,
+    closedAt: 1_800_000_000,
+    txHash: String(n).padStart(64, "f"),
+    asset: "native",
+    delta,
+    kind: "transfer",
+    counterparty: S,
+  });
+  return buildStatement({
+    network: "mainnet",
+    treasury: T,
+    kind: "classic",
+    movements: [mv(1, 100_000_000n), mv(2, 50_000_000n)],
+    opening: { ledger: 0, balances: {}, kind: "unknown" },
+    coverage: {
+      fromLedger: 1,
+      throughLedger: 6000,
+      gaps: [{ from: 1, to: 4999, reason: "this account is older than the history Horizon keeps" }],
+    },
+    chain: [{ asset: "native", balance: "7000000000", ledger: 6000, source: "test" }],
+    builtAt: 0,
+    notes: ["Movements were read from the chain directly."],
+    ...over,
+  });
+};
+
+test("books with an unknown opening are never a mismatch: the verdict says the history is incomplete", () => {
+  const st = unknownOpening();
+  const xlm = st.assets[0];
+  assert.equal(xlm?.proof.status, "unproven");
+  assert.match(xlm?.proof.text ?? "", /cannot be proved because the history is incomplete/);
+  assert.doesNotMatch(renderStatement(st, "all"), /MISMATCH/);
+  // Even when the numbers happen to agree, an unknown opening proves nothing.
+  const agree = unknownOpening({
+    chain: [{ asset: "native", balance: "150000000", ledger: 6000, source: "test" }],
+  });
+  assert.equal(agree.assets[0]?.proof.status, "unproven");
+  assert.equal(agree.proven, false);
+});
+
+test("a mismatch is said only for books whose opening is known and whose sum truly differs", () => {
+  const st = unknownOpening({
+    opening: { ledger: 0, balances: {}, kind: "creation" },
+    coverage: { fromLedger: 1, throughLedger: 6000, gaps: [] },
+  });
+  assert.equal(st.assets[0]?.proof.status, "mismatch");
+  assert.match(renderStatement(st, "all"), /proof MISMATCH/);
+});
+
+test("an unknown opening is printed as unknown, never as 0, and the running figure is not called a balance", () => {
+  const text = renderStatement(unknownOpening(), "all");
+  assert.match(text, /opening unknown {3}received/);
+  assert.match(text, /closing unknown \(the movements read add up to 15\)/);
+  assert.doesNotMatch(text, /opening 0/);
+  assert.match(text, /read so far 10\b/);
+  assert.doesNotMatch(text, /balance \d/);
+  assert.match(text, /Opening: not known, so nothing can be proved without a checkpoint\./);
+});
+
+test("the coverage line and the not-covered lines never contradict each other, and a gap or note is told once", () => {
+  const text = renderStatement(unknownOpening(), "all");
+  assert.match(text, /Coverage: ledgers 5000 to 6000\./);
+  assert.match(text, /Not covered:\n {2}ledgers 1 to 4999 \(/);
+  assert.equal(text.match(/ledgers 1 to 4999/g)?.length, 1, "the gap is in one place");
+  const notes = text.split("Notes:\n")[1] ?? "";
+  assert.doesNotMatch(notes, /Not covered/);
+  const twice = renderStatement(unknownOpening({ notes: ["Said once.", "Said once."] }), "all");
+  assert.equal(twice.match(/Said once\./g)?.length, 1);
+});
+
+test("tokens sent to their own issuer are burned, and the sentence has no stray space", () => {
+  const usd = `USD:${T}`;
+  const mv = (n: number, delta: bigint): Movement => ({
+    id: `${String(n).padStart(19, "0")}-0000000001`,
+    source: "effects",
+    ledger: 100 + n,
+    closedAt: 1_800_000_000,
+    txHash: String(n).padStart(64, "a"),
+    asset: usd,
+    delta,
+    kind: "transfer",
+    counterparty: S,
+  });
+  const issuerOf = (delta: bigint) =>
+    buildStatement({
+      network: "mainnet",
+      treasury: T,
+      kind: "classic",
+      movements: [mv(1, delta)],
+      opening: { ledger: 0, balances: {}, kind: "creation" },
+      coverage: { fromLedger: 1, throughLedger: 200, gaps: [] },
+      chain: [],
+      builtAt: 0,
+    }).assets[0]?.proof.text ?? "";
+  const back = issuerOf(50_000_000n);
+  assert.match(back, /sent to the issuer, which burns it \(removes it from circulation\)/);
+  assert.doesNotMatch(back, /still in circulation/);
+  const out = issuerOf(-50_000_000n);
+  assert.match(out, /issued and still in circulation/);
+  for (const text of [back, out, issuerOf(0n)]) assert.doesNotMatch(text, /\s{2,}/);
+});

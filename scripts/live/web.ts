@@ -489,11 +489,32 @@ try {
         `document.querySelector('${section("proof")}')?.dataset.proven ?? ''`,
       );
       const statement = await t.text(section("statement"));
-      if (!/^(Proved|Not proved)/.test(proof)) throw new Error(`the proof line is "${proof}"`);
-      if (proven === "no" && (!/^Not proved/.test(proof) || !/NOT PROVEN/.test(statement)))
+      if (!/^(Proved|Not proved|The books cannot be proved)/.test(proof))
+        throw new Error(`the proof line is "${proof}"`);
+      if (proven === "no" && (/^Proved/.test(proof) || !/NOT PROVEN/.test(statement)))
         throw new Error("the books are not proved but the page does not say so");
-      if (proven === "yes" && (/^Not proved/.test(proof) || /NOT PROVEN/.test(statement)))
+      if (proven === "yes" && (!/^Proved/.test(proof) || /NOT PROVEN/.test(statement)))
         throw new Error("the page says proved and not proved at once");
+      // This account is older than Horizon's history: its opening is unknown, and the words say so.
+      if (!/^The books cannot be proved because the history is incomplete/.test(proof))
+        throw new Error(`the verdict for the locked issuer is "${proof.slice(0, 120)}"`);
+      if (/mismatch/i.test(statement) || /mismatch/i.test(proof))
+        throw new Error("books with an unknown opening are called a mismatch");
+      if (!/opening unknown/.test(statement) || /opening 0\b/.test(statement))
+        throw new Error("the unknown opening is not printed as unknown");
+      if (/\bpool\b/i.test(statement)) throw new Error("the page names a pool it never asked");
+      if (
+        !/burns it \(removes it from circulation\)|issued and still in circulation/.test(
+          statement,
+        ) ||
+        /\s{2}figure/.test(statement) ||
+        / {2}figure/.test(statement)
+      )
+        throw new Error("the issuer sentence is wrong");
+      if (/treasury|your team/i.test(authority) || /treasury|your team/i.test(check))
+        throw new Error("the page calls the account a treasury or its signers a team");
+      if (!/this account's signers/i.test(authority) && !/What this account/.test(authority))
+        throw new Error("the map does not say this account's signers");
 
       const origins = await t.evaluate<string[]>(
         `[...new Set(performance.getEntriesByType("resource").map((e) => new URL(e.name).origin))]`,

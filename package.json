@@ -65,6 +65,7 @@
     "webhook:receive": "tsc -b && node scripts/dist/webhook-receiver.js",
     "live:attend": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/attend.js",
     "live:web-sign": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-sign.js",
+    "live:web-propose": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-propose.js",
     "live:mainnet": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/mainnet.js"
   },
   "devDependencies": {

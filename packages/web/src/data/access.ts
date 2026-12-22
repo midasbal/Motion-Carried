@@ -68,7 +68,7 @@ function scopeOf(app: AppEnv, treasury: string) {
   return { pool: poolKey(app.poolUrl ?? ""), network: app.network.name, treasury };
 }
 
-async function readTreasury(
+export async function readTreasury(
   app: AppEnv,
   treasury: string,
   classic: boolean,
