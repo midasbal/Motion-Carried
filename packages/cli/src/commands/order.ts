@@ -8,21 +8,21 @@ import {
   notDeployedMessage,
   OrderReconciliationFailed,
   OrderRefused,
-  type OrderStatus,
+  orderPreflight,
   ordersOf,
-  type PayeeLine,
+  orderUnits,
   payeeWords,
   plain,
   readAccountRules,
   readContractDecimals,
-  readTokenUnits,
+  readOrderListing,
   readWasmHashes,
   requirePoliciesReadable,
   STANDING_ORDER_WASM_HASH,
+  STATUS_WORDS,
   simulateOrderPayment,
   standingOrderPolicy,
   stateText,
-  statusOf,
   TESTNET_CONTRACTS,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
@@ -34,8 +34,14 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
-import { defaultOrderName, parseDuration, parseUtcTime } from "../order-input.js";
-import { preflightPayout } from "../payout.js";
+import {
+  defaultOrderName,
+  FIRST_IN_EXPECT,
+  firstDateText,
+  parseDuration,
+  parseUtcTime,
+} from "../order-input.js";
+import { asUsage, payoutEnv } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
 import { COMMON, NOTE, ruleByToken, runGovern, TREASURY, treasuryOf } from "./govern.js";
@@ -78,30 +84,8 @@ async function policyOf(ctx: Ctx, named: string | undefined): Promise<string> {
   return policy;
 }
 
-async function unitsOf(ctx: Ctx, tokens: readonly string[]): Promise<Record<string, UnitFormat>> {
-  const units: Record<string, UnitFormat> = {
-    [TESTNET_CONTRACTS.nativeAsset]: { symbol: "XLM", decimals: 7 },
-  };
-  const rest = tokens.filter((t) => units[t] === undefined);
-  if (rest.length > 0) {
-    try {
-      Object.assign(
-        units,
-        (await readTokenUnits(ctx.rpc(), ctx.network, TESTNET_READ_SOURCE, rest)).units,
-      );
-    } catch {
-      // amounts of a token whose units were not read are shown in base units
-    }
-  }
-  return units;
-}
-
-const WORDS: Record<OrderStatus, string> = {
-  waiting: "waiting",
-  due: "DUE: anyone may send it now",
-  overdue: "OVERDUE: due and not sent",
-  finished: "finished",
-};
+const unitsOf = (ctx: Ctx, tokens: readonly string[]): Promise<Record<string, UnitFormat>> =>
+  orderUnits(ctx.rpc(), ctx.network, TESTNET_READ_SOURCE, tokens);
 
 export const orderCreate: Command = {
   name: "order create",
@@ -168,6 +152,9 @@ export const orderCreate: Command = {
     if (args.options.policy === undefined && standingOrderPolicy(ctx.network) === undefined) {
       throw new UsageError(notDeployedMessage(ctx.network));
     }
+    if (args.options.expect !== undefined && args.options["first-in"] !== undefined) {
+      throw new UsageError(FIRST_IN_EXPECT);
+    }
     return runGovern(ctx, args, "order-create", async (run) => {
       const o = args.options;
       try {
@@ -221,6 +208,14 @@ export const orderCreate: Command = {
         o.first !== undefined
           ? parseUtcTime(o.first as string, "--first")
           : BigInt(closeTime) + parseDuration(o["first-in"] as string, "--first-in");
+      if (o["first-in"] !== undefined) {
+        ctx.io.err(
+          `${plain(
+            `--first-in was counted from the network's clock now: the first payment is due ${dateText(firstDue)}. To confirm this plan with --expect, run it again with --first ${firstDateText(firstDue)}.`,
+            { keep: " " },
+          )}\n\n`,
+        );
+      }
       const policy = await policyOf(ctx, o.policy as string | undefined);
       const validUntil =
         o["ends-ledger"] !== undefined
@@ -260,32 +255,12 @@ export const orderList: Command = {
   examples: ["carried order list CABC..."],
   run: async (args, ctx) => {
     const treasury = treasuryOf(ctx, args.positionals[0]);
-    const rules = await readAccountRules(
+    const { closeTime, rows } = await readOrderListing(
       ctx.rpc(),
       ctx.network,
-      TESTNET_POLICIES,
       treasury,
       TESTNET_READ_SOURCE,
     );
-    const latest = await ctx.rpc().getLatestLedger();
-    const closeTime = Number(latest.closeTime);
-    const orders = ordersOf(rules);
-    const units = await unitsOf(
-      ctx,
-      orders.map((x) => x.order.token),
-    );
-    const amount =
-      (token: string) =>
-      (n: bigint): string =>
-        formatUnits(n, units[token] ?? {});
-    const rows = orders.map(({ rule, order }) => ({
-      rule: rule.id,
-      name: rule.name,
-      status: statusOf(order, closeTime),
-      text: stateText(order, amount(order.token)),
-      order,
-      ends: rule.validUntil,
-    }));
     const human =
       rows.length === 0
         ? `${treasury} has no standing orders.`
@@ -294,7 +269,7 @@ export const orderList: Command = {
             "",
             ...rows.map(
               (r) =>
-                `Rule ${r.rule} "${r.name}": ${WORDS[r.status]}\n  token ${r.order.token}\n  ${r.text}${r.ends === null ? "" : `\n  the rule ends at ledger ${r.ends}`}`,
+                `Rule ${r.rule} "${r.name}": ${STATUS_WORDS[r.status]}\n  token ${r.order.token}\n  ${r.text}${r.ends === null ? "" : `\n  the rule ends at ledger ${r.ends}`}`,
             ),
             "",
             "Anyone may send a due payment with carried order trigger; nobody's approval is asked for it. Governance cancels an order with carried order cancel.",
@@ -409,22 +384,10 @@ export const orderTrigger: Command = {
           payer: signer.keypair,
           source: TESTNET_READ_SOURCE,
           note: (line) => ctx.io.err(`${line}\n`),
-          preflight: async (p) => {
-            const line: PayeeLine = {
-              line: 1,
-              to: p.payee,
-              amount: formatUnits(p.amount, { decimals: units[p.token]?.decimals ?? 7 }),
-              asset: { kind: "contract", contract: p.token },
-              units: p.amount,
-            };
-            const run = await preflightPayout(ctx, {
-              kind: "smart",
-              treasury,
-              lines: [line],
-              rule: p.ruleId,
-            });
-            return { text: run.text, blocked: run.report.failures > 0 };
-          },
+          preflight: (p) =>
+            asUsage(() =>
+              orderPreflight(payoutEnv(ctx, treasury), (t) => units[t]?.decimals ?? 7)(p),
+            ),
         },
         treasury,
         rule.id,

@@ -8,6 +8,7 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
+import { formatUnits } from "../accounts/headroom.js";
 import { describeRecipient } from "../accounts/payout.js";
 import {
   freshAccount,
@@ -19,6 +20,8 @@ import {
 } from "../chain.js";
 import { contractErrorFromEvents, explainError } from "../errors.js";
 import { assertSigningAllowed, type NetworkConfig } from "../network.js";
+import type { PayeeLine } from "../payout/list.js";
+import { type PayoutEnv, preflightPayout } from "../payout/prepare.js";
 import { ArchivedEntryError } from "../rent/archived.js";
 import { planRestore, runRestore } from "../rent/restore.js";
 import { readEntries } from "../rent/ttl.js";
@@ -73,6 +76,33 @@ export interface TransferEnv {
   readonly server: rpc.Server;
   readonly network: NetworkConfig;
   readonly payer: Pick<Keypair, "publicKey">;
+}
+
+/**
+ * The payee check of an order's payment, as `TriggerEnv.preflight` takes it: the payment is read as
+ * a one line payout from the treasury under the order's rule and run through the existing payout
+ * preflight (a payee that cannot receive, a first payment to an address the treasury has never paid).
+ */
+export function orderPreflight(
+  env: PayoutEnv,
+  decimalsOf: (token: string) => number = () => 7,
+): NonNullable<TriggerEnv["preflight"]> {
+  return async (p) => {
+    const line: PayeeLine = {
+      line: 1,
+      to: p.payee,
+      amount: formatUnits(p.amount, { decimals: decimalsOf(p.token) }),
+      asset: { kind: "contract", contract: p.token },
+      units: p.amount,
+    };
+    const run = await preflightPayout(env, {
+      kind: "smart",
+      treasury: p.account,
+      lines: [line],
+      rule: p.ruleId,
+    });
+    return { text: run.text, blocked: run.report.failures > 0 };
+  };
 }
 
 /** The one transaction of an order's payment: the token's transfer from the treasury, with the given authorization. */

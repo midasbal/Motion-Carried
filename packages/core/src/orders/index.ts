@@ -4,6 +4,7 @@ export * from "./describe.js";
 export * from "./keys.js";
 export * from "./lifetime.js";
 export * from "./lint.js";
+export * from "./list.js";
 export * from "./pin.js";
 export * from "./plan.js";
 export * from "./read.js";

@@ -75,6 +75,44 @@ test("the web page and the command line make a treasury through the same core fu
   }
 });
 
+/** What an order's payment takes lives in core; a front end only calls `triggerOrder`. */
+const ORDER_COMPOSITION = [
+  "orderAuthorization",
+  "withRuleSignature",
+  "orderSignature",
+  "transferInvocation",
+  "freshNonce",
+  "transferTransaction",
+  "simulateOrderPayment",
+  "reconciliationProblems",
+  "restoreEntries",
+  "sendSoroban",
+  "prepareSorobanTransaction",
+];
+
+test("the web page and the command line send an order's payment through core's triggerOrder, and the page composes nothing itself", () => {
+  const page = [
+    source("packages", "web", "src", "data", "orders.ts"),
+    source("packages", "web", "src", "pages", "treasury.tsx"),
+  ].join("\n");
+  const cli = source("packages", "cli", "src", "commands", "order.ts");
+  assert.match(page, /\btriggerOrder\b/);
+  assert.match(cli, /\btriggerOrder\b/);
+  for (const name of ORDER_COMPOSITION.filter((n) => n !== "simulateOrderPayment")) {
+    assert.doesNotMatch(page, new RegExp(`\\b${name}\\b`), `the web page uses ${name}`);
+    assert.doesNotMatch(cli, new RegExp(`\\b${name}\\b`), `the command line uses ${name}`);
+  }
+  // Both read the list and the payee check with core's functions, and the page keeps no reading of its own.
+  for (const text of [page, cli]) assert.match(text, /\borderPreflight\b/);
+  assert.match(page, /\breadOrderListing\b/);
+  assert.match(cli, /\breadOrderListing\b/);
+  assert.doesNotMatch(
+    page,
+    /\bordersOf\b|\bstatusOf\b|\bstateText\b/,
+    "the page reads orders itself",
+  );
+});
+
 /** Every source file of the product and its live checks, without tests, builds and installed code. */
 function productSources(): string[] {
   const out: string[] = [];

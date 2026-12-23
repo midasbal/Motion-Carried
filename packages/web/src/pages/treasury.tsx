@@ -1,6 +1,13 @@
 import { recognise } from "@motion-carried/core";
 import { useState } from "react";
 import {
+  loadOrders,
+  type OrderPageRow,
+  type SendResult,
+  sendOrderPayment,
+} from "../data/orders.js";
+import {
+  isClassic,
   loadAttention,
   loadAuthority,
   loadBooksSection,
@@ -76,6 +83,88 @@ function Spending({ files, treasury }: { files: readonly SpendingFiles[]; treasu
   );
 }
 
+/** One standing order and, on the test network, the button that sends its next payment. */
+function OrderItem({
+  app,
+  treasury,
+  row,
+  canSend,
+  onSent,
+}: {
+  app: PageProps["app"];
+  treasury: string;
+  row: OrderPageRow;
+  canSend: boolean;
+  onSent: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [result, setResult] = useState<SendResult | undefined>();
+  async function press(): Promise<void> {
+    setBusy(true);
+    setNotes([]);
+    setResult(undefined);
+    const done = await sendOrderPayment(app, treasury, row.rule, (line) =>
+      setNotes((n) => [...n, line]),
+    );
+    setResult(done);
+    setBusy(false);
+    if (done.kind === "sent") onSent();
+  }
+  return (
+    <li data-testid={`order-${row.rule}`} data-status={row.status}>
+      <p>
+        Rule {row.rule} "{row.name}": <strong data-testid="order-status">{row.statusText}</strong>
+      </p>
+      <p>{row.sentence}.</p>
+      <ul>
+        <li>Payee: {row.payee}</li>
+        <li>Amount: {row.amount} each time</li>
+        <li>Every: {row.every}</li>
+        <li>
+          Payments left: {row.paymentsLeft} of {row.payments}
+        </li>
+        <li>Next due: {row.nextDue === "" ? "none" : row.nextDue}</li>
+      </ul>
+      {canSend && row.status !== "finished" && (
+        <p>
+          <button
+            type="button"
+            data-testid="order-send"
+            disabled={busy}
+            onClick={() => void press()}
+          >
+            Send this payment
+          </button>{" "}
+          Anyone may send it, and it goes only to the payee above. This page makes a key for this
+          one payment, in memory, funded from the test network's faucet; it is never saved and never
+          a signer.
+        </p>
+      )}
+      {busy && notes.length > 0 && <p data-testid="order-progress">{notes[notes.length - 1]}</p>}
+      {result?.kind === "refused" && (
+        <p role="alert" data-testid="order-refused">
+          {result.text}
+        </p>
+      )}
+      {result?.kind === "sent" && (
+        <div data-testid="order-sent">
+          <p>{result.sent.sentence}</p>
+          {result.sent.payeeCheck !== "" && (
+            <Screen testid="order-payee-check" text={result.sent.payeeCheck} />
+          )}
+          <p>
+            Transaction{" "}
+            <a href={result.sent.explorer} target="_blank" rel="noreferrer noopener">
+              {result.sent.hash}
+            </a>
+          </p>
+        </div>
+      )}
+    </li>
+  );
+}
+
 function Treasury({ app, address }: { app: PageProps["app"]; address: string }) {
   const attention = useAsync(`attention:${address}`, () => loadAttention(app, address));
   const open = useAsync(`open:${address}`, () => loadOpenProposals(app, address));
@@ -83,8 +172,12 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   const health = useAsync(`health:${address}`, () => loadHealth(app, address));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
+  // Standing orders are a smart account's: a classic multisig has none.
+  const orders = useAsync(`orders:${address}`, () =>
+    isClassic(address) ? Promise.resolve(undefined) : loadOrders(app, address),
+  );
   // The page is done when every section has answered; a section that could not be read says so itself.
-  const settled = [attention, open, authority, health, books, events].every(
+  const settled = [attention, open, authority, health, books, events, orders].every(
     (s) => s.phase !== "loading",
   );
   return (
@@ -118,6 +211,31 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           )
         }
       </Section>
+      {!isClassic(address) && (
+        <Section title="Standing orders" testid="orders" load={orders}>
+          {(v) =>
+            v === undefined ? null : v.rows.length === 0 ? (
+              <p>{v.empty}</p>
+            ) : (
+              <>
+                {v.sendRefusal && <p data-testid="orders-send-refusal">{v.sendRefusal}</p>}
+                <ul>
+                  {v.rows.map((r) => (
+                    <OrderItem
+                      key={r.rule}
+                      app={app}
+                      treasury={address}
+                      row={r}
+                      canSend={v.sendRefusal === undefined}
+                      onSent={orders.reload}
+                    />
+                  ))}
+                </ul>
+              </>
+            )
+          }
+        </Section>
+      )}
       <Section title="Who can do what" testid="authority" load={authority}>
         {(text) => <Screen text={text} />}
       </Section>

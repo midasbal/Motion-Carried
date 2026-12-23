@@ -44,6 +44,14 @@ export function parseUtcTime(text: string, what: string): bigint {
   return BigInt(Math.floor(ms / 1000));
 }
 
+/** A due time as the text `--first` takes: UTC, to the second, so typing it back gives the same time. */
+export const firstDateText = (seconds: bigint): string =>
+  new Date(Number(seconds) * 1000).toISOString().slice(0, 19);
+
+/** What to say when a plan code is asked for together with a first time counted from now. */
+export const FIRST_IN_EXPECT =
+  "--expect cannot be used with --first-in: a time counted from now is different on every run, so the plan's code would never match. Run again with --first and the date the plan printed.";
+
 /** The rule name an order gets when none is given: "order" and the payee's first and last four characters. */
 export const defaultOrderName = (payee: string): string =>
   `order-${payee.slice(0, 4)}${payee.slice(-4)}`;

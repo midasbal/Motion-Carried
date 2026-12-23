@@ -58,7 +58,8 @@ export interface ScreenOptions {
  */
 export function policiesInstalledBy(p: Proposal): string[] {
   const out = new Set<string>();
-  for (const c of p.chunks) {
+  // A reference to a treasury (the attention read, an audit pack's treasury) has no chunks.
+  for (const c of p.chunks ?? []) {
     if (!isSmartChunk(c.signable)) continue;
     const { call } = c.signable as SmartProposal;
     if (call.contract !== p.treasury) continue;

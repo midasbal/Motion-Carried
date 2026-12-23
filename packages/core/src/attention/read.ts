@@ -61,12 +61,7 @@ export async function readAttention(
       )
     : undefined;
   const first = proposals?.proposals[0];
-  const read = first
-    ? await readTreasuryState(readers, network, {
-        kind: classic ? "classic" : "smart",
-        treasury,
-      } as Proposal)
-    : undefined;
+  const read = first ? await readTreasuryState(readers, network, treasuryRef(treasury)) : undefined;
   if (read?.failure !== undefined) notChecked.push(`treasury state: ${read.failure}`);
   return attentionOf({
     treasury,
@@ -79,4 +74,13 @@ export async function readAttention(
     ...(options.labelOf ? { labelOf: options.labelOf } : {}),
     notChecked,
   });
+}
+
+/** What `readTreasuryState` reads a treasury through when no one proposal is the subject: its kind, its address and no chunks. */
+export function treasuryRef(treasury: string): Proposal {
+  return {
+    kind: treasury.startsWith("G") ? "classic" : "smart",
+    treasury,
+    chunks: [],
+  } as unknown as Proposal;
 }

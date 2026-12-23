@@ -4,6 +4,7 @@ import { MAINNET, notDeployedMessage } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { Io } from "../io.js";
 import { run } from "../main.js";
+import { FIRST_IN_EXPECT } from "../order-input.js";
 
 const ACCOUNT = StrKey.encodeContract(new Uint8Array(32).fill(1));
 const TOKEN = StrKey.encodeContract(new Uint8Array(32).fill(2));
@@ -60,6 +61,13 @@ test("creating an order where the policy is not deployed says so plainly, before
   const said = h.text();
   assert.ok(said.includes(notDeployedMessage(MAINNET)), said);
   assert.match(said, /not deployed on mainnet yet/);
+});
+
+test("--expect with --first-in is refused before anything is read, with one sentence", async () => {
+  const h = fakeIo();
+  const args = create.filter((a, i, all) => a !== "--first" && all[i - 1] !== "--first");
+  assert.equal(await run([...args, "--first-in", "7d", "--expect", "abcdef123456"], h.io), 2);
+  assert.equal(h.text().trim(), FIRST_IN_EXPECT);
 });
 
 test("the order commands that read the network refuse --offline, and sending refuses the main network", async () => {

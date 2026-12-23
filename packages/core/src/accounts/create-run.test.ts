@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
+import { INCLUSION_FEE_FLOOR_STROOPS } from "../chain.js";
 import { RENT_FEE_MARGIN_PERCENT } from "../rent/price.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
@@ -16,9 +17,11 @@ import {
   pricesElevated,
   priceWarning,
   renderCreatePlan,
+  STEP_BID_PERCENT,
   xlmText,
 } from "./create-plan.js";
 import { CreateStopped, explainStop, prepareCreate, recoveryText } from "./create-run.js";
+import { RESOURCE_FEE_MARGIN_PERCENT } from "./execute.js";
 import { SetupFailed } from "./setup.js";
 import { ed25519Signer, externalSigner } from "./signers.js";
 
@@ -195,8 +198,25 @@ test("the plan states the amount needed to start from the steps it estimates, th
   );
   assert.ok(cost.needed > cost.total);
   const last = cost.steps[cost.steps.length - 1];
-  assert.equal(last?.bid, ((last?.charge ?? 0n) * (100n + BigInt(RENT_FEE_MARGIN_PERCENT))) / 100n);
+  assert.equal(
+    last?.bid,
+    ((last?.charge ?? 0n) * (100n + BigInt(RENT_FEE_MARGIN_PERCENT)) + 99n) / 100n +
+      INCLUSION_FEE_FLOOR_STROOPS,
+    "the extension offers its fee with the rent margin and one inclusion bid, as the sender declares it",
+  );
   assert.equal(EXTENSION_BID_PERCENT, 100n + BigInt(RENT_FEE_MARGIN_PERCENT));
+  // The calls that cannot be simulated first bid what the sender bids: the fee with its own margin
+  // (rounded up as `executeSmart` rounds it) plus one inclusion bid, read now or the floor.
+  assert.equal(STEP_BID_PERCENT, 100n + BigInt(RESOURCE_FEE_MARGIN_PERCENT));
+  const prove = cost.steps.find((st) => st.text === "prove the governance rule");
+  const senderBid = (fee: bigint, inclusion: bigint): bigint =>
+    (fee * (100n + BigInt(RESOURCE_FEE_MARGIN_PERCENT)) + 99n) / 100n + inclusion;
+  assert.equal(prove?.bid, senderBid(prove?.charge ?? 0n, INCLUSION_FEE_FLOOR_STROOPS));
+  const busy = estimateCreateCost(plan, { deploy: 700_000_000n, inclusionBid: 2_500_000n });
+  const proveBusy = busy.steps.find((st) => st.text === "prove the governance rule");
+  assert.equal(proveBusy?.bid, senderBid(proveBusy?.charge ?? 0n, 2_500_000n));
+  // The deployment is sent as simulated, so it offers its charge and no more.
+  assert.equal(cost.steps[0]?.bid, cost.steps[0]?.charge);
   // The first rule carries the shared policy contracts' rent, so it is the dearest step to start.
   const rule = cost.steps[1];
   assert.ok((rule?.charge ?? 0n) > (cost.steps[2]?.charge ?? 0n));

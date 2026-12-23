@@ -5,15 +5,18 @@
 
 import type { Keypair } from "@stellar/stellar-sdk";
 import { utf8 } from "../bytes.js";
+import { INCLUSION_FEE_FLOOR_STROOPS } from "../chain.js";
 import type { ClassicMemberPlan } from "../classic/carryover.js";
 import { DEFAULT_BASE_RESERVE_STROOPS } from "../classic/reserve.js";
 import { classicSpendable, type SpendableRecord } from "../classic/spendable.js";
 import { approxTime } from "../format.js";
 import type { GovernFinding } from "../govern/types.js";
 import { planToken } from "../plan-token.js";
+import { RENT_FEE_MARGIN_PERCENT } from "../rent/price.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { signDelegated, signDelegatedAsClassic, signEd25519 } from "./approvals.js";
 import { sha256 } from "./digest.js";
+import { RESOURCE_FEE_MARGIN_PERCENT } from "./execute.js";
 import { formatUnits } from "./headroom.js";
 import { MAX_RULE_NAME_BYTES } from "./linter.js";
 import { addressesBehind, peopleBehind, peopleText } from "./one-person.js";
@@ -598,16 +601,24 @@ export interface CostEstimate {
 }
 
 /**
- * What a step offers over what it is estimated to be charged, in percent, for the steps that
- * cannot be simulated first. The network refuses a step whose bid the balance cannot cover, and the
- * bid is more than the charge (the part not used is given back). Measured on 22 December 2026 with
- * fifteen signers per rule: the bids were 1.15 to 1.5 times the charges (264.37 against 229.87,
- * 1,031.00 against 747.09, 56.51 against 40.93, 89.39 against 64.76, 0.26 against 0.17 XLM).
+ * What a step offers over what it is estimated to be charged, for the steps that cannot be
+ * simulated first (the account they act on does not exist yet). It is the sender's own rule, so it
+ * cannot drift from it: `executeSmart` declares the simulated resource fee with
+ * `RESOURCE_FEE_MARGIN_PERCENT` on top and adds the inclusion bid (`inclusionFee`, between its floor
+ * and its cap), and the network checks the payer's balance against that bid. The estimated charge
+ * is a rounded-up resource fee, so the most such a step can bid is the charge with the margin plus
+ * one inclusion bid.
+ *
+ * What the plan cannot know before the account exists: the real resource fee of the call (it is
+ * simulated against the account at send time, and the estimate here is a measured, rounded-up
+ * figure), and the inclusion bid at send time, which follows the fee statistics of the moment. The
+ * plan takes the inclusion bid as read when it is made (the floor when it was not read) and no more
+ * margin than the sender's own.
  */
-export const STEP_BID_PERCENT = 140n;
+export const STEP_BID_PERCENT = BigInt(100 + RESOURCE_FEE_MARGIN_PERCENT);
 
-/** What the rent extension offers over its estimated charge: it is sent with 20 percent on its simulated fee. */
-export const EXTENSION_BID_PERCENT = 120n;
+/** What the rent extension offers over its estimated charge: the margin it declares on its simulated fee (the rent price can move by a ledger or two before inclusion). */
+export const EXTENSION_BID_PERCENT = BigInt(100 + RENT_FEE_MARGIN_PERCENT);
 
 /**
  * The amount the paying account must hold to start: the largest, over the steps in order, of what
@@ -634,16 +645,27 @@ export function estimateCreateCost(
   simulated: {
     readonly deploy: bigint;
     readonly batchDeploy?: bigint;
+    /** What the sender bids for inclusion now (see `inclusionFee`); without it the floor. */
+    readonly inclusionBid?: bigint;
     /** The rent price measured now (see `measureExtendRate`); without it the figure measured on 19 December. */
     readonly extendRate?: { readonly perEntryPerDay: bigint; readonly fixed: bigint };
   },
 ): CostEstimate {
   const lines: CostLine[] = [];
   const steps: StartStep[] = [];
-  const asStep = (text: string, charge: bigint, percent: bigint, add = 0n): StartStep => ({
+  const inclusion = simulated.inclusionBid ?? INCLUSION_FEE_FLOOR_STROOPS;
+  const asStep = (
+    text: string,
+    charge: bigint,
+    percent: bigint,
+    add = 0n,
+    bidsInclusion = false,
+  ): StartStep => ({
     text,
     charge: charge + add,
-    bid: ((charge + add) * percent) / 100n,
+    // A call sent through the sender's own rule bids its inclusion on top of the margin; a
+    // deployment is sent as simulated. The extension does the same (see maxFeeOf).
+    bid: ((charge + add) * percent + 99n) / 100n + (bidsInclusion ? inclusion : 0n),
   });
   // The later calls cannot be simulated before the account exists, so they are the fees measured on
   // 19 December scaled by how much more a deployment costs now than it did then: on 22 December 2026
@@ -672,7 +694,7 @@ export function estimateCreateCost(
     lines.push({ text: `add the rule "${r.name}"`, stroops, simulated: false });
     // Whoever adds the first rule also pays the shared policy contracts' own rent (the allowance below).
     steps.push(
-      asStep(`add the rule "${r.name}"`, stroops, STEP_BID_PERCENT, first ? allowance : 0n),
+      asStep(`add the rule "${r.name}"`, stroops, STEP_BID_PERCENT, first ? allowance : 0n, true),
     );
     first = false;
   }
@@ -681,8 +703,8 @@ export function estimateCreateCost(
     const remove = scale(SETUP_FEE_ESTIMATES.removeRule0 + nested);
     lines.push({ text: "prove the governance rule", stroops: prove, simulated: false });
     lines.push({ text: "remove rule 0", stroops: remove, simulated: false });
-    steps.push(asStep("prove the governance rule", prove, STEP_BID_PERCENT));
-    steps.push(asStep("remove rule 0", remove, STEP_BID_PERCENT));
+    steps.push(asStep("prove the governance rule", prove, STEP_BID_PERCENT, 0n, true));
+    steps.push(asStep("remove rule 0", remove, STEP_BID_PERCENT, 0n, true));
   }
   lines.push({
     text: "allowance for the shared policy contracts' own rent, paid by whoever touches them first",
@@ -699,7 +721,7 @@ export function estimateCreateCost(
         (simulated.extendRate?.perEntryPerDay ?? SETUP_FEE_ESTIMATES.extendPerEntryPerDay);
     const text = `extend the treasury's own entries to ${days} days (about ${ownEntryEstimate(plan)} entries)`;
     lines.push({ text, stroops, simulated: false });
-    steps.push(asStep(text, stroops, EXTENSION_BID_PERCENT));
+    steps.push(asStep(text, stroops, EXTENSION_BID_PERCENT, 0n, true));
   }
   return {
     lines,
