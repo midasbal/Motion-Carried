@@ -5,7 +5,6 @@ import type { NetworkConfig } from "../network.js";
 import type { PoolClient } from "../pool/client.js";
 import { readOpenProposals } from "../pool/open-proposals.js";
 import type { ChainReaders } from "../proposals/inflight.js";
-import type { Proposal } from "../proposals/model.js";
 import { readTreasuryState } from "../proposals/screen.js";
 import { readTreasuryHealth } from "../rent/treasury-health.js";
 import { whyText } from "../text.js";
@@ -61,7 +60,14 @@ export async function readAttention(
       )
     : undefined;
   const first = proposals?.proposals[0];
-  const read = first ? await readTreasuryState(readers, network, treasuryRef(treasury)) : undefined;
+  const read = first
+    ? await readTreasuryState(
+        readers,
+        network,
+        { kind: treasury.startsWith("G") ? "classic" : "smart", treasury },
+        [],
+      )
+    : undefined;
   if (read?.failure !== undefined) notChecked.push(`treasury state: ${read.failure}`);
   return attentionOf({
     treasury,
@@ -74,13 +80,4 @@ export async function readAttention(
     ...(options.labelOf ? { labelOf: options.labelOf } : {}),
     notChecked,
   });
-}
-
-/** What `readTreasuryState` reads a treasury through when no one proposal is the subject: its kind, its address and no chunks. */
-export function treasuryRef(treasury: string): Proposal {
-  return {
-    kind: treasury.startsWith("G") ? "classic" : "smart",
-    treasury,
-    chunks: [],
-  } as unknown as Proposal;
 }

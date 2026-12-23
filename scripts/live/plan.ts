@@ -98,7 +98,7 @@ export const PLAN_CEILING = 9_600;
  * plan.test.ts checks both against the needs below, so a set that asks for more cannot leave the
  * text stale. At higher prices the plan is larger and takes more roots (see `sizeXlm`).
  */
-export const FULL_PLAN_XLM = 11_050;
+export const FULL_PLAN_XLM = 11_150;
 export const FULL_ROOTS = 2;
 
 /** What a key made inside a set needs to create one treasury at these prices (a small account's amount and the creation above the first prices). */
@@ -125,11 +125,11 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   wallet: need(2, 1),
   proposals: need(1, 0, 1),
   "proposals-classic": need(5),
-  "classic-delegate": need(2, 1),
+  "classic-delegate": need(3, 1),
   hardening: need(4, 0, 1),
   batch: need(0, 0, 0, 1),
   pool: need(5, 1),
-  cli: need(4, 2),
+  cli: need(5, 2),
   payouts: need(13, 1),
   books: need(6, 1),
   artifacts: need(1),

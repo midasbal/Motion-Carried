@@ -600,7 +600,7 @@ try {
   );
 
   await step(
-    "the page refuses a list over the spending limit (the command line's words), a formula cell in a CSV, and a proposer who is not a signer: it offers only the treasury's signers, and a signature of any other key posts nothing",
+    "the page refuses a list over the spending limit (the command line's words), a formula cell in a CSV, and a proposer who is not a signer: it offers only the treasury's signers, and a signature of a key that is not a signer leaves the open proposals unchanged",
     async () => {
       const treasury = need(smartTreasury, "the smart treasury");
       const t = need(tab, "the browser tab");

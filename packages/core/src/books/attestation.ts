@@ -18,7 +18,6 @@ import { DEFAULT_ALLOWED_ORIGINS } from "../pool/origins.js";
 import { checkMessageProof } from "../pool/proof.js";
 import { type ActionProof, isPasskeyProof } from "../pool/wire.js";
 import type { ChainReaders } from "../proposals/inflight.js";
-import type { Proposal } from "../proposals/model.js";
 import { readTreasuryState } from "../proposals/screen.js";
 import {
   type AuditBody,
@@ -115,10 +114,13 @@ export async function signersToday(
   pack: AuditPack,
 ): Promise<TreasuryState | undefined> {
   const st = pack.statement;
-  const read = await readTreasuryState(readers, networkByName(st.network), {
-    kind: st.kind,
-    treasury: st.treasury,
-  } as Proposal);
+  // The pack names the treasury and nothing it was proposing, so no policy is being installed.
+  const read = await readTreasuryState(
+    readers,
+    networkByName(st.network),
+    { kind: st.kind, treasury: st.treasury },
+    [],
+  );
   return read.state;
 }
 

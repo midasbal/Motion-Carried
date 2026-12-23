@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { countFunded } from "./funded-count.js";
 import {
   BASELINE_PRICES,
   creationKeyXlm,
@@ -198,25 +199,36 @@ test("the header line names the measured prices, the sizes and the totals", () =
   assert.match(line, /1 faucet root\./);
 });
 
-test("each set's planned accounts are the funded() calls in its script", () => {
+test("each set's planned accounts are the funded() calls in its script, through the helpers that call it", () => {
   const files: Record<string, string> = {
     mixed: "mixed-signers",
     safe: "safe-treasury",
     wallet: "wallet-signing",
     checkfix: "check-fix",
   };
-  const sizes = ["small", "standard", "medium", "large", "creator"] as const;
   for (const [name, planned] of Object.entries(NEEDS)) {
     if (name === "mainnet" || name === "story") continue;
     const source = readFileSync(
       fileURLToPath(new URL(`../../live/${files[name] ?? name}.ts`, import.meta.url)),
       "utf8",
     );
-    const counted = { small: 0, standard: 0, medium: 0, large: 0, creator: 0 };
-    for (const m of source.matchAll(
-      /\bfunded\(\s*(?:"(small|standard|medium|large|creator)")?\s*\)/g,
-    ))
-      counted[(m[1] ?? "small") as (typeof sizes)[number]]++;
+    const { counted, unsettled } = countFunded(source);
+    assert.deepEqual(unsettled, [], `${name}: funded() runs in a loop, so its count is not known`);
     assert.deepEqual(counted, planned, `${name}: the plan and the script differ`);
   }
+});
+
+test("the counting follows a helper to every place it is called from, and reports a loop", () => {
+  const helper = `async function make() {\n  return await funded();\n}\nawait make();\nawait make();\nconst one = await funded("standard");\n`;
+  assert.deepEqual(countFunded(helper).counted, {
+    small: 2,
+    standard: 1,
+    medium: 0,
+    large: 0,
+    creator: 0,
+  });
+  const looped = `for (const x of xs) {\n  await funded();\n}\n`;
+  assert.equal(countFunded(looped).unsettled.length, 1);
+  const arrow = `const make = async () => {\n  return funded("small");\n};\nawait make();\nawait Promise.all([make(), make()]);\n`;
+  assert.equal(countFunded(arrow).counted.small, 3);
 });

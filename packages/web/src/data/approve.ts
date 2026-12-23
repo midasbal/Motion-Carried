@@ -23,6 +23,7 @@ import {
   type Proposal,
   passkeyCredentialsOf,
   plain,
+  policiesInstalledBy,
   type RevalidationState,
   readTreasuryState,
   type SmartProposal,
@@ -114,7 +115,8 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
   if (!OPEN.has(p.status)) {
     return unavailable(`This proposal is ${p.status}; it takes no more approvals.`);
   }
-  const state = (await readTreasuryState(app.readers, app.network, p)).state;
+  const state = (await readTreasuryState(app.readers, app.network, p, policiesInstalledBy(p)))
+    .state;
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
     payees: {},
   });
@@ -291,7 +293,7 @@ export async function postApprovals(app: AppEnv, view: ApproveView, taken: Taken
   const q = after.proposal;
   const standing = nextChunkStanding(
     q,
-    (await readTreasuryState(app.readers, app.network, q)).state,
+    (await readTreasuryState(app.readers, app.network, q, policiesInstalledBy(q))).state,
     "the Execute section below",
   );
   const took =

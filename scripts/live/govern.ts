@@ -438,7 +438,7 @@ await step(
 // ------------------------------------------------------------------ offboarding with a partly run payout
 
 await step(
-  "offboarding: a two-chunk payout runs one chunk, a signer is removed, a new signer's approval finishes it, and the removed signer cannot approve",
+  "offboarding: a two-chunk payout runs one chunk, a signer is removed, a new signer's approval finishes it, and carried refuses an approval from the removed signer",
   async () => {
     const made = await propose(
       T,
@@ -818,7 +818,7 @@ await step(
 // ------------------------------------------------------------------ the bridge, lite
 
 await step(
-  "bridge lite: a classic 2 of 3 account is read by the carry-over report, becomes one member of a new smart treasury, and a payout needs two of its keys",
+  "bridge lite: a classic 2 of 3 account is read by the carry-over report, becomes one member of a new smart treasury, carried refuses a payout approval with one of its keys, and two keys carry the payout out",
   async () => {
     const bank = addr.bank as string;
     const bankArgs = [

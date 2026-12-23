@@ -301,7 +301,7 @@ await step("two payouts through proposals are executed on the smart treasury", a
 
 let smartStatement: St;
 await step(
-  "the smart treasury's books prove themselves: opening at zero plus every movement equals the chain's balance at the same ledger",
+  "the smart treasury's XLM books prove themselves: opening at zero plus every XLM movement equals the balance read from the chain",
   async () => {
     await settleBooks(pool.url, smart);
     const r = await carriedOk(["books", smart, ...where, "--all"]);
@@ -361,7 +361,7 @@ await step(
 );
 
 await step(
-  "dust is shown in its own bucket, counted in every sum, and its sender is named",
+  "dust is shown in its own bucket, counted in the received total and the closing arithmetic, and its sender is named",
   async () => {
     const xlm = assetOf(smartStatement, "native");
     if (
@@ -980,7 +980,7 @@ await step(
 );
 
 await step(
-  "a current signer attests the audit pack and carried audit verify says who vouched for it; a key that is not a signer cannot, and the attestation does not fit a changed pack",
+  "a current signer attests the audit pack and carried audit verify says who vouched for it; carried audit attest refuses a key that is not a signer, and the attestation does not fit a changed pack",
   async () => {
     const attested = scratch.path("smart-audit-attested.json");
     const a = as("ann");

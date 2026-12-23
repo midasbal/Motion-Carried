@@ -89,13 +89,14 @@ function OrderItem({
   treasury,
   row,
   canSend,
-  onSent,
+  onDone,
 }: {
   app: PageProps["app"];
   treasury: string;
   row: OrderPageRow;
   canSend: boolean;
-  onSent: () => void;
+  /** Read the orders again: whatever the press found, the page then shows the order as it stands. */
+  onDone: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
@@ -109,7 +110,7 @@ function OrderItem({
     );
     setResult(done);
     setBusy(false);
-    if (done.kind === "sent") onSent();
+    onDone();
   }
   return (
     <li data-testid={`order-${row.rule}`} data-status={row.status}>
@@ -126,7 +127,7 @@ function OrderItem({
         </li>
         <li>Next due: {row.nextDue === "" ? "none" : row.nextDue}</li>
       </ul>
-      {canSend && row.status !== "finished" && (
+      {canSend && (row.status === "due" || row.status === "overdue") && (
         <p>
           <button
             type="button"
@@ -227,7 +228,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
                       treasury={address}
                       row={r}
                       canSend={v.sendRefusal === undefined}
-                      onSent={orders.reload}
+                      onDone={orders.reload}
                     />
                   ))}
                 </ul>

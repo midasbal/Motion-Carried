@@ -9,7 +9,7 @@ import {
   serveApp,
   type Tab,
 } from "./browser.js";
-import { carriedOk } from "./carried-driver.js";
+import { carried, carriedOk, keystoreAs, text } from "./carried-driver.js";
 import { startPool, stopPools } from "./localpool.js";
 import { ordersKit } from "./orders-kit.js";
 import { scratchDir } from "./scratch.js";
@@ -32,10 +32,12 @@ import { buildWebApp } from "./web-app.js";
 /**
  * The treasury page's standing orders, in a real headless Chrome, on the test network, against a
  * local pool: a treasury with an order (made through `carried`, as the orders set does) is listed
- * with the right status; once it is due the "Send this payment" button pays it from a key the page
- * made for that one payment and funded from the faucet, and the payee gains exactly the amount;
- * pressing it again in the same period gives the plain not-due sentence; and when the last payment
- * has gone the order is finished and shows no button.
+ * with the right status and no button while it is waiting; once it is due the "Send this payment"
+ * button pays it from a key the page made for that one payment and funded from the faucet, and the
+ * payee gains exactly the amount; the page then reads the order again, with no button and the next
+ * due time; a page opened while the order was due, whose payment was sent meanwhile through
+ * `carried order trigger`, answers its button with the not-due sentence, sends nothing and asks the
+ * faucet for nothing; and when the last payment has gone the order is finished and shows no button.
  *
  * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
  * set is a single SKIP with the reason.
@@ -45,7 +47,7 @@ const TITLE = "standing orders on the treasury page";
 const chrome = findChrome();
 if (!chrome) {
   skip(
-    "the treasury page lists an order with its status, its button pays a due order exactly, a second press in the same period gets the not-due sentence, and a finished order shows no button",
+    "the treasury page lists an order with its status, shows the button only when it is due, pays it exactly, answers a stale press with the not-due sentence, and shows a finished order with no button",
     "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
   );
   finish(TITLE);
@@ -60,6 +62,7 @@ const where = ["--pool", pool.url];
 const { govern, makeTreasury, orderArgs, rulesOf } = ordersKit(keys, where);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+const as = keystoreAs(keys);
 const root = await funded("small");
 const payee = Keypair.random();
 let app: AppServer | undefined;
@@ -85,6 +88,22 @@ async function openTreasury(t: Tab): Promise<void> {
     "the orders section to load",
     60_000,
   );
+}
+
+/** How many requests this page has made to the faucet since it was loaded. */
+const faucetRequests = (t: Tab): Promise<number> =>
+  t.evaluate<number>(
+    "performance.getEntriesByType('resource').filter((e) => e.name.includes('friendbot')).length",
+  );
+
+/** Reload the page until the order is due, so the page that is then on screen was read while it was due. */
+async function openWhenDue(t: Tab): Promise<void> {
+  for (;;) {
+    await openTreasury(t);
+    const status = await statusOf(t);
+    if (status === "due" || status === "overdue") return;
+    await sleep(10_000);
+  }
 }
 
 /** Whether something matching the selector is on the page now (no waiting). */
@@ -136,7 +155,7 @@ try {
   );
 
   await setup(
-    "a treasury of three signers with 5 XLM, and an order of two payments of 1 XLM a minute apart",
+    "a treasury of three signers with 5 XLM, and an order of three payments of 1 XLM a minute apart",
     async () => {
       const made = await makeTreasury(
         "orders page treasury",
@@ -146,7 +165,7 @@ try {
       );
       treasury = made.account as string;
       const sent = await sendNative(root, treasury, 5n * XLM);
-      const res = await govern(orderArgs(treasury, "pay-page", payee.publicKey(), 2), {
+      const res = await govern(orderArgs(treasury, "pay-page", payee.publicKey(), 3), {
         by: "alice",
         approvers: ["alice", "bob"],
       });
@@ -157,36 +176,36 @@ try {
   );
 
   await step(
-    "the page lists the order with its status (waiting before it is due, then due), the payee, the amount, the payments left, the next due time and the plain sentence",
+    "the page lists the order with its status, the payee, the amount, the payments left, the next due time and the plain sentence, and shows the button only once the order is due",
     async () => {
       const t = need(tab, "the browser tab");
       await openTreasury(t);
       const first = await statusOf(t);
       const box = await t.text(orderBox());
       if (!box.includes(payee.publicKey())) throw new Error(`the payee is not shown: ${box}`);
-      if (!/Payments left: 2 of 2/.test(box) || !/1 XLM/.test(box) || !/Next due: \d{4}-/.test(box))
+      if (!/Payments left: 3 of 3/.test(box) || !/1 XLM/.test(box) || !/Next due: \d{4}-/.test(box))
         throw new Error(`the order's facts are not as the chain has them: ${box}`);
       if (!/anyone may send exactly 1 XLM to/.test(box))
         throw new Error(`no plain sentence: ${box}`);
-      // Wait for the clock of the chain to pass the first due time, then read the page again.
-      for (;;) {
-        await openTreasury(t);
-        const status = await statusOf(t);
-        if (status === "due" || status === "overdue") break;
-        await sleep(10_000);
-      }
+      if (first === "waiting" && (await present(t, `${orderBox()} ${tid("order-send")}`)))
+        throw new Error("the button is shown for an order that is waiting");
+      await openWhenDue(t);
       const shown = await t.text(`${orderBox()} ${tid("order-status")}`);
       if (!/DUE/.test(shown)) throw new Error(`the due order shows: ${shown}`);
-      return `before it was due the page said ${first || "waiting"}; then "${shown}"; payee, 1 XLM, payments left 2 of 2 and the sentence are shown`;
+      if (!(await present(t, `${orderBox()} ${tid("order-send")}`)))
+        throw new Error("the button is not shown for an order that is due");
+      return `before it was due the page said ${first || "waiting"}${first === "waiting" ? " with no button" : ""}; then "${shown}" with the button; payee, 1 XLM, payments left 3 of 3 and the sentence are shown`;
     },
   );
 
   let paid = "";
   await step(
-    "the button pays the due order from a key the page made, the payee gains exactly the amount, and the page shows the payee check, the sentence and the transaction with its explorer link",
+    "the button pays the due order from a key the page made, the payee gains exactly the amount, the page shows the payee check, the sentence and the transaction with its explorer link, and then reads the order again: no button, the next due time",
     async () => {
       const t = need(tab, "the browser tab");
       const before = await nativeBalance(payee.publicKey());
+      const dueBefore = /Next due: (\S+ \S+)/.exec(await t.text(orderBox()))?.[1];
+      const asked = await faucetRequests(t);
       noteFaucetCall();
       await t.click(`${orderBox()} ${tid("order-send")}`);
       await t.waitFor<boolean>(
@@ -210,19 +229,53 @@ try {
       const after = await nativeBalance(payee.publicKey());
       if (after - before !== 1n * XLM)
         throw new Error(`the payee gained ${after - before} stroops`);
+      const requests = (await faucetRequests(t)) - asked;
+      if (requests !== 1) throw new Error(`the page asked the faucet ${requests} times, not once`);
       await allOnChain([hash]);
+      // The page reads the order again by itself: waiting, no button, the next due time moved on.
+      await t.waitFor<boolean>(
+        `document.querySelector(${JSON.stringify(orderBox())})?.getAttribute('data-status') === 'waiting' && !document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-send")}`)})`,
+        "the page to read the order again and show it waiting with no button",
+        60_000,
+      );
+      const box = await t.text(orderBox());
+      const dueAfter = /Next due: (\S+ \S+)/.exec(box)?.[1];
+      if (!/Payments left: 2 of 3/.test(box) || !dueAfter || dueAfter === dueBefore)
+        throw new Error(`the order after the payment: ${box}`);
       paid = hash;
-      return `the payee gained exactly 10000000 stroops; the page said: ${sentText.split("\n")[0]?.slice(0, 160)}; ${explorer(hash)}`;
+      return `the payee gained exactly 10000000 stroops; the page asked the faucet once; the page said: ${sentText.split("\n")[0]?.slice(0, 160)}; ${explorer(hash)}; then waiting, no button, payments left 2 of 3, next due ${dueAfter} (was ${dueBefore})`;
     },
   );
 
+  let meanwhile = "";
   await step(
-    "pressing the button again in the same period gives the plain not-due sentence, and nothing is sent",
+    "a page opened while the order was due, whose payment was sent meanwhile through the command line, answers its button with the not-due sentence, sends nothing, asks the faucet for nothing, and then shows the order waiting with no button",
     async () => {
       const t = need(tab, "the browser tab");
-      // The page may still be showing its reload: wait for the button of the waiting order.
-      await t.waitForSelector(`${orderBox()} ${tid("order-send")}`, 30_000);
+      await openWhenDue(t);
+      if (!(await present(t, `${orderBox()} ${tid("order-send")}`)))
+        throw new Error("the page opened while due has no button");
+      // Someone else sends the payment while this page is still showing the button.
+      const sent = await carried(
+        [
+          "order",
+          "trigger",
+          treasury,
+          "--rule",
+          String(rule),
+          ...as("alice").args,
+          "--yes",
+          "--json",
+        ],
+        { stdin: as("alice").stdin },
+      );
+      if (sent.code !== 0) throw new Error(`exit ${sent.code}: ${text(sent).slice(-400)}`);
+      meanwhile = sent.json.hash as string;
+      await allOnChain([meanwhile]);
       const before = await nativeBalance(payee.publicKey());
+      const asked = await faucetRequests(t);
+      if (!(await present(t, `${orderBox()} ${tid("order-send")}`)))
+        throw new Error("the page changed before the press, so it was not stale");
       await t.click(`${orderBox()} ${tid("order-send")}`);
       await t.waitFor<boolean>(
         `!!document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-refused")}`)})`,
@@ -234,19 +287,21 @@ try {
         throw new Error(`not a plain not-due sentence: ${said}`);
       if ((await nativeBalance(payee.publicKey())) !== before)
         throw new Error("the payee's balance moved");
-      return `the page said: ${said.slice(0, 200)}`;
+      if ((await faucetRequests(t)) !== asked) throw new Error("the page asked the faucet");
+      if (await present(t, `${orderBox()} ${tid("order-sent")}`))
+        throw new Error("the page says it sent a payment");
+      await t.waitFor<boolean>(
+        `document.querySelector(${JSON.stringify(orderBox())})?.getAttribute('data-status') === 'waiting' && !document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-send")}`)})`,
+        "the page to read the order again and show it waiting with no button",
+        60_000,
+      );
+      return `the command line paid ${explorer(meanwhile)}; the page's button then said: ${said.slice(0, 200)}; nothing was sent, the faucet was not asked, and the page now shows the order waiting with no button`;
     },
   );
 
   await step("after the last payment the order is finished and shows no button", async () => {
     const t = need(tab, "the browser tab");
-    // Wait for the next period, press the button of the due order (the faucet funds another key).
-    for (;;) {
-      await openTreasury(t);
-      const status = await statusOf(t);
-      if (status === "due" || status === "overdue") break;
-      await sleep(10_000);
-    }
+    await openWhenDue(t);
     const before = await nativeBalance(payee.publicKey());
     noteFaucetCall();
     await t.click(`${orderBox()} ${tid("order-send")}`);
@@ -267,12 +322,17 @@ try {
       )?.[1] ?? "";
     if (last === "") throw new Error("no transaction link for the last payment");
     await allOnChain([last]);
-    await openTreasury(t);
-    const status = await statusOf(t);
+    // The page reads the order again by itself.
+    await t.waitFor<boolean>(
+      `document.querySelector(${JSON.stringify(orderBox())})?.getAttribute('data-status') === 'finished'`,
+      "the page to read the order again and show it finished",
+      60_000,
+    );
     const button = await present(t, `${orderBox()} ${tid("order-send")}`);
-    if (status !== "finished" || button)
-      throw new Error(`status ${status}, button shown ${button}`);
-    return `the last payment paid exactly 1 XLM, ${explorer(last)}; the page reads finished with no button (the first payment was ${explorer(paid)})`;
+    const box = await t.text(orderBox());
+    if (button || !/Payments left: 0 of 3/.test(box))
+      throw new Error(`button shown ${button}: ${box}`);
+    return `the last payment paid exactly 1 XLM, ${explorer(last)}; the page reads finished with no button (the first payment was ${explorer(paid)}, the second was sent by the command line ${explorer(meanwhile)})`;
   });
 } finally {
   await browser?.close();

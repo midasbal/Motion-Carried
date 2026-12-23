@@ -132,6 +132,12 @@ export interface HeadroomRecord {
   readonly ledger: number;
 }
 
+/** A treasury as a reader needs to name it: which kind it is and its address. A proposal has both, and so does anything that only points at a treasury. */
+export interface TreasuryRef {
+  readonly kind: ProposalKind;
+  readonly treasury: string;
+}
+
 export interface Proposal {
   readonly version: 1;
   /** Hex SHA-256 over the canonical form of the immutable part (see `immutablePart`). */

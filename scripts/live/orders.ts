@@ -130,7 +130,7 @@ const policy = standingOrderPolicy(network);
 
 let orderRule = 0;
 await step(
-  "creating an order approved by payout-level signers only is refused, and the governance signers approve the real one",
+  "a payout-level signer is refused when approving the order's creation through the command line, and the governance signers approve and create the order",
   async () => {
     const cmd = orderArgs(T1, "pay-acme", payee(0));
     const dry = await carriedOk([...cmd, ...where, "--keys-dir", keys, "--dry-run"]);
@@ -174,7 +174,7 @@ await step(
 // ---------------------------------------------------------------- reading it
 
 await step(
-  "the order list and the plan's words match what the contract itself reports (get_order)",
+  "the order list matches what the contract itself reports (get_order), and its words mention the 60 second period",
   async () => {
     const list = await carriedOk(["order", "list", T1]);
     const row = (list.orders as Json[]).find((o) => o.rule === orderRule);
@@ -330,7 +330,7 @@ await step(
 );
 
 await step(
-  "a second payment in the same period is refused: by the command, and by the network with the typed error",
+  "a second payment in the same period is refused by the command, and its dry run reports the order as not due",
   async () => {
     const r = await triggerAs("stranger2", orderRule);
     if (r.code === 0) throw new Error("the second payment was sent");
@@ -350,7 +350,7 @@ await step(
 );
 
 await step(
-  "the next period pays again, shown with the close times read from the chain",
+  "the next period pays again: the payee gains exactly the amount once the order list reports it due",
   async () => {
     await waitUntilDue(T1, orderRule);
     const before = await payeeBalance(0);

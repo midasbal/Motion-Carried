@@ -134,7 +134,7 @@ await setup(
 // ------------------------------------------------------------------ the map
 
 await step(
-  "`carried authority` on the treasury says payments need 2 of 3, signer changes need 2 of 3, no key can act alone and no single key's loss stops anything, and prints its honest limits",
+  "`carried authority` on the treasury says payments need 2 of 3, signer changes need 2 of 3, no key can act alone and no single key's loss stops anything, and prints that it cannot know who holds which key",
   async () => {
     const j = await carriedOk(["authority", treasury, "--keys-dir", keys]);
     const cap = (id: string) => (j.capabilities as Json[]).find((c) => c.id === id);

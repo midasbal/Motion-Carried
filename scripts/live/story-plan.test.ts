@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { countFunded } from "./funded-count.js";
 import {
   BASELINE_PRICES,
   NEEDS,
@@ -10,7 +11,6 @@ import {
   planFor,
   planTotal,
   SIZE_XLM,
-  type Size,
   STANDALONE,
   sizeXlm,
 } from "./plan.js";
@@ -21,11 +21,8 @@ test("the story's planned accounts are the funded() calls in story.ts", () => {
     fileURLToPath(new URL("../../live/story.ts", import.meta.url)),
     "utf8",
   );
-  const counted: Record<Size, number> = { small: 0, standard: 0, medium: 0, large: 0, creator: 0 };
-  for (const m of source.matchAll(
-    /\bfunded\(\s*(?:"(small|standard|medium|large|creator)")?\s*\)/g,
-  ))
-    counted[(m[1] ?? "small") as Size]++;
+  const { counted, unsettled } = countFunded(source);
+  assert.deepEqual(unsettled, []);
   assert.deepEqual(counted, STORY_NEEDS);
   assert.deepEqual(planFor(["story"]), STORY_NEEDS);
   assert.equal(NEEDS.story, STORY_NEEDS);

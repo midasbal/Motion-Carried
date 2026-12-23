@@ -2,7 +2,6 @@ import { Address, xdr } from "@stellar/stellar-sdk";
 import { tokensNamed } from "../accounts/decode.js";
 import type { TokenUnits } from "../accounts/decode-support.js";
 import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
-import type { SmartProposal } from "../accounts/proposal.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import {
   classicProvenance,
@@ -15,8 +14,8 @@ import { readTokenUnits } from "../payout/facts.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import type { ChainReaders } from "./inflight.js";
-import { isSmartChunk, type Proposal } from "./model.js";
-import type { ClassicState, RevalidationState } from "./revalidate.js";
+import { isSmartChunk, type Proposal, type TreasuryRef } from "./model.js";
+import type { RevalidationState } from "./revalidate.js";
 import { readClassicState, readSmartState } from "./state.js";
 import { type CarriedApprovers, inspectProposal, type ProposalView } from "./view.js";
 
@@ -56,12 +55,11 @@ export interface ScreenOptions {
  * and the policy of an `add_policy`. Their code has to be read to tell what each one is (a standing
  * order policy is known by its code, not by an address).
  */
-export function policiesInstalledBy(p: Proposal): string[] {
+export function policiesInstalledBy(p: Pick<Proposal, "treasury" | "chunks">): string[] {
   const out = new Set<string>();
-  // A reference to a treasury (the attention read, an audit pack's treasury) has no chunks.
-  for (const c of p.chunks ?? []) {
+  for (const c of p.chunks) {
     if (!isSmartChunk(c.signable)) continue;
-    const { call } = c.signable as SmartProposal;
+    const { call } = c.signable;
     if (call.contract !== p.treasury) continue;
     try {
       const args = call.args.map((a) => xdr.ScVal.fromXDR(a, "base64"));
@@ -88,7 +86,8 @@ const addrText = (v: xdr.ScVal): string => {
 export async function readTreasuryState(
   readers: ChainReaders | undefined,
   network: NetworkConfig,
-  p: Proposal,
+  p: TreasuryRef,
+  installing: readonly string[],
 ): Promise<StateRead & { readonly note?: string }> {
   try {
     if (p.kind === "smart") {
@@ -103,13 +102,13 @@ export async function readTreasuryState(
           {
             units: NATIVE_UNITS,
             ...(readers.horizon ? { horizon: readers.horizon } : {}),
-            alsoCheck: policiesInstalledBy(p),
+            alsoCheck: [...installing],
           },
         ),
       };
     }
     if (!readers?.horizon) return { state: undefined };
-    return { state: (await readClassicState(readers.horizon, p.treasury)) as ClassicState };
+    return { state: await readClassicState(readers.horizon, p.treasury) };
   } catch (e) {
     const failure = e instanceof Error ? e.message : String(e);
     return {
@@ -132,9 +131,7 @@ async function unitsFor(
   state: RevalidationState | undefined,
   notRead: string,
 ): Promise<{ units: TokenUnits; note?: string }> {
-  const chunks = p.chunks.flatMap((c) =>
-    isSmartChunk(c.signable) ? [c.signable as SmartProposal] : [],
-  );
+  const chunks = p.chunks.flatMap((c) => (isSmartChunk(c.signable) ? [c.signable] : []));
   const tokens = tokensNamed(chunks, state && "rules" in state ? state.rules : []);
   let units: Record<string, UnitFormat> = { ...NATIVE_UNITS };
   let why = notRead;
@@ -171,7 +168,7 @@ export async function screenOfProposal(
   const done = p.chunks.every((c) => c.state === "executed");
   const read: Awaited<ReturnType<typeof readTreasuryState>> = done
     ? { state: undefined }
-    : await readTreasuryState(readers, network, p);
+    : await readTreasuryState(readers, network, p, policiesInstalledBy(p));
   const notes = read.note ? [read.note] : [];
   let units: TokenUnits | undefined;
   if (p.kind === "smart" && network.name === "testnet") {

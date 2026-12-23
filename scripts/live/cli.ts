@@ -486,7 +486,7 @@ await new Promise<void>((r) => receiver.listen(0, "127.0.0.1", r));
 const hookUrl = `http://127.0.0.1:${(receiver.address() as { port: number }).port}/hook-${Keypair.random().publicKey().slice(-8)}`;
 
 await step(
-  "webhooks: add (URL from a file), list (never shows the URL), deliver, remove by id",
+  "webhooks: add (URL from a file), list (does not show the URL), deliver, remove by id",
   async () => {
     const urlFile = scratch.path("hook.url");
     writeFileSync(urlFile, hookUrl, { mode: 0o600 });
@@ -697,7 +697,7 @@ await step(
 );
 
 await step(
-  "--offline is accepted where nothing needs the network and refused in one sentence where something does, and a group name alone lists its commands",
+  "--offline is accepted by `treasury list` and refused in one sentence by `propose`, and a group name alone lists its commands",
   async () => {
     const payees = ["--payees-dir", scratch.path("offline-payees")];
     const list = await carried(["treasury", "list", "--offline", ...payees]);

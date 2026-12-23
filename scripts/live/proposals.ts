@@ -298,7 +298,7 @@ await step("chunk 1 runs and is recorded; the proposal is executing", async () =
 });
 
 await step(
-  "governance removes A mid-run: the proposal becomes partially executed and chunk 1 is never run again",
+  "governance removes A mid-run: the proposal becomes partially executed, chunk 1 cannot be started again, and chunk 2 is held with nothing sent",
   async () => {
     const rules = (await live(account)).rules;
     const rule0 = rules.find((r) => r.id === 0);

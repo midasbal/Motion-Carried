@@ -147,7 +147,7 @@ export async function parseSignatureFile(text: string, p: Proposal): Promise<App
   if (f.proposal !== p.id || f.network !== p.network || f.treasury !== p.treasury) {
     throw new PoolTampered("These signatures are for a different proposal");
   }
-  const open = { ...p, status: p.status === "draft" ? "collecting" : p.status } as Proposal;
+  const open: Proposal = { ...p, status: p.status === "draft" ? "collecting" : p.status };
   try {
     await addApprovalSession(open, f.session, {
       now: Number.isSafeInteger(f.signedAt) ? (f.signedAt as number) : 0,

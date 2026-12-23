@@ -15,6 +15,7 @@ export * from "./run.js";
 export {
   NATIVE_UNITS,
   type ProposalScreen,
+  policiesInstalledBy,
   readTreasuryState,
   type ScreenOptions,
   type StateRead,

@@ -6,6 +6,7 @@ import {
   type ProposalScreen,
   type ProposalView,
   parseAmount as parseAmountText,
+  policiesInstalledBy,
   type RevalidationState,
   readTreasuryState,
   renderView,
@@ -59,7 +60,7 @@ const OFFLINE = { notRead: "this ran with --offline" } as const;
 
 /** The treasury as it is now, for a decode that names live rules and limits. Absent offline and where there is no reader. */
 export async function stateOf(ctx: Ctx, p: Proposal): Promise<RevalidationState | undefined> {
-  const read = await readTreasuryState(readersOf(ctx), ctx.network, p);
+  const read = await readTreasuryState(readersOf(ctx), ctx.network, p, policiesInstalledBy(p));
   if (read.note) sayNotes(ctx, [read.note]);
   return read.state;
 }

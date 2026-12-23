@@ -76,7 +76,7 @@ export async function readTreasury(
   if (classic) {
     if (!app.readers.horizon)
       throw new Error("No Horizon reader is configured, so the treasury cannot be read.");
-    return (await readClassicState(app.readers.horizon, treasury)) as TreasuryState;
+    return await readClassicState(app.readers.horizon, treasury);
   }
   if (!app.readers.rpc)
     throw new Error("No Soroban RPC is configured, so the treasury cannot be read.");

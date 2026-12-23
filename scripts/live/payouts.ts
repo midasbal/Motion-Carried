@@ -407,7 +407,7 @@ await step(
 // ------------------------------------------------------------------ re-run and look-alikes
 
 await step(
-  "a payout is run again from an earlier proposal; its payees are now known, so nobody is a first-time payee",
+  "a payout is run again from an earlier proposal: it pays exactly what the earlier one paid, and the check finds no blocked line",
   async () => {
     const ann = as("ann");
     const again = await carried(
@@ -498,7 +498,7 @@ await step(
 // ------------------------------------------------------------------ check, wallet-signed intake, adoption, slots
 
 await step(
-  "carried check reads the treasury and a real mainnet account, read only, and says in plain words who controls them",
+  "carried check reads the treasury and a real mainnet account and says in plain words how many signers control them and how few reach a payment",
   async () => {
     const mine = await carriedOk(["check", classic]);
     const codes = (mine.findings as { code: string }[]).map((f) => f.code);
@@ -1171,7 +1171,7 @@ await step(
 );
 
 await step(
-  "two lines to one missing account create it once, and two lines to one trustline are judged together against its limit",
+  "in the check, two lines to one missing account are treated as one creation, and two lines to one trustline are judged together against its limit",
   async () => {
     const fresh = Keypair.random();
     const twice = await carried([

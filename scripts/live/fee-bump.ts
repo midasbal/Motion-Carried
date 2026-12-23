@@ -279,7 +279,7 @@ await step(
 );
 
 await step(
-  "the most expensive transactions the product can make are sent wrapped at today's price: a treasury whose two rules each hold the most signers a rule allows, and a payout to eight new payees",
+  "a treasury whose two rules each hold 15 signers and a payout to eight new payees are sent wrapped in a fee-bump at today's price, and the highest bid is reported",
   async () => {
     const prices = await measurePriceFactor(server, network, TESTNET_READ_SOURCE);
     const MOST = 15;

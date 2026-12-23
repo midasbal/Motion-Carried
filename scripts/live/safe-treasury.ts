@@ -518,7 +518,7 @@ await step(
   },
 );
 await step(
-  "headroom: the boundary agrees with the chain (exactly what is left passes, one stroop more is refused)",
+  "headroom: the boundary agrees with the chain's simulation (exactly what is left simulates fine, one stroop more is refused by the spending limit)",
   async () => {
     const h = await readHeadroom(server, network, {
       policy: C.spendingLimitPolicy,
@@ -660,7 +660,7 @@ const simulateSetThreshold = async (threshold: number, rule: xdr.ScVal): Promise
   return "error" in sim ? `refused: ${sim.error.slice(0, 80)}` : "accepted";
 };
 await observed(
-  "the threshold policy checks a threshold against the rule it is handed, not against the account's own rule",
+  "the threshold policy's answer to a set_threshold above the real signer count is recorded, with the real rule and with a made-up rule of more signers",
   async () => {
     const { real, fake, extra } = await fabricatedRule();
     const live = (await readRules()).find((r) => r.id === payoutId) as RuleView;

@@ -189,7 +189,7 @@ await step(
 );
 
 await step(
-  "`--fix 1 --dry-run` shows the whole govern preview (who must approve, the sequence number, the thresholds after) and posts nothing",
+  "`--fix 1 --dry-run` shows the govern preview (the weight that must approve, the sequence number, the thresholds after) and posts nothing",
   async () => {
     const dry = await carriedOk(["check", weakId, "--fix", "1", "--dry-run", ...where]);
     if (dry.dryRun !== true || !/^[0-9a-f]{12}$/.test(dry.changeId)) throw new Error("no preview");
@@ -253,7 +253,7 @@ await step(
 // ------------------------------------------------------------------ refusals
 
 await step(
-  "a fix that would lock the account is listed as refused with the planner's reason, and choosing it creates nothing",
+  "a fix that would lock the account is listed as refused with the planner's reason, and choosing it with `--dry-run` is refused with that reason and posts nothing",
   async () => {
     const lockId = lock.publicKey();
     const list = await carriedOk(["check", lockId, "--fix"]);

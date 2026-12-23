@@ -464,7 +464,7 @@ try {
   const smartPayeeBefore = await nativeBalance(payees.smart.publicKey());
 
   await step(
-    "a passkey approves a payout from its page: the facts equal the command line's, the typed confirmation is asked, the virtual authenticator answers, and a second approval from the command line makes it ready",
+    "a passkey approves a payout from its page: the facts show the command line's payee in full, amount and fingerprint, the typed confirmation is asked, the virtual authenticator answers, and a second approval from the command line makes it ready",
     async () => {
       const proposal = need(smartId, "the smart proposal");
       const t = await proposalPage(proposal);
@@ -645,7 +645,7 @@ try {
   );
 
   await step(
-    "read access from the tokens page with the passkey: private reads on, a token issued and shown once, the pool answers with it and not without, and a revoked token is refused",
+    "read access from the tokens page with the passkey: private reads on, a token issued and shown on the page, the pool lists proposals with it and not without, and with the revoked token it lists none",
     async () => {
       const treasury = need(smartTreasury, "the smart treasury");
       const t = await open("/tokens");
@@ -796,7 +796,7 @@ try {
   );
 
   await step(
-    "a checker file that is not the recorded one is not trusted: the same build is served with one byte of the WebAssembly file changed, the approve section says the file is not the recorded one, every approve button stays disabled after the confirmation is typed, and nothing is posted to the pool",
+    "a checker file that is not the recorded one is not trusted: the same build is served with one byte of the WebAssembly file changed, the approve section says the file is not the recorded one, every approve button stays disabled after the confirmation is typed, and the pool still holds no approval of the proposal",
     async () => {
       const treasury = need(smartTreasury, "the smart treasury");
       const bob = as("bob");

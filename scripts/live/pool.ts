@@ -469,7 +469,7 @@ await step(
 
 if (!hosted)
   await step(
-    "restart: the pool is stopped and started again on its database, nothing is lost",
+    "restart: the pool is stopped and started again on its database, and the proposal and its approval are still there",
     async () => {
       await stopPool(pool);
       pool = await startPool(scratch.dir, {
@@ -728,7 +728,7 @@ if (!hosted) {
 // ------------------------------------------------------------------ the feed
 
 await step(
-  "the treasury feed: valid Atom with this run's events, conditional requests answer 304",
+  "the treasury feed is an Atom feed that holds this run's events, and a repeat request with its ETag answers 304",
   async () => {
     const url = `${pool.url}/v1/treasuries/${smart}/feed.atom`;
     const res = await fetch(url);
@@ -886,7 +886,7 @@ let proposalsBefore = 0;
 let bearer: { token: string; id: string } = { token: "", id: "" };
 
 await step(
-  "private reads: with them on, a treasury's reads are refused without a token exactly as an address the pool never saw is answered, and served with one",
+  "private reads: with them on, a treasury's reads are refused without a token exactly as an address the pool never saw is answered, and its list, a proposal and its events are served with one",
   async () => {
     const before = JSON.parse((await readRaw(listPath(classic), classic)).body) as {
       items: { id: string }[];
@@ -938,7 +938,7 @@ await step("private reads: a revoked token is refused at once, as no token", asy
 });
 
 await step(
-  "private reads: a feed token reads the Atom feed and nothing else, and the feed without it is the empty feed",
+  "private reads: a feed token reads the Atom feed, as a bearer token it opens no read, and the feed without it is the empty feed",
   async () => {
     const target = readTokenTarget("feed", DAY);
     const issued = await privateClient.issueReadToken(classic, {

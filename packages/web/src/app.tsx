@@ -13,14 +13,24 @@ import { VerifyPage } from "./pages/verify.js";
 import { findRoute } from "./route-match.js";
 import { Link, usePath } from "./router.js";
 
-interface Route {
+/** A page that is given the app's configured environment. */
+interface AppRoute {
   readonly path: string;
   readonly Page: ComponentType<PageProps>;
-  /** The lab pages sign and fund on the test network and do not use the app's configuration. */
-  readonly lab?: true;
-  /** The page reads the main network by itself and needs nothing from the app's configuration. */
-  readonly standalone?: true;
+  readonly standalone?: undefined;
 }
+
+/**
+ * A page that takes nothing from the app's configuration, so it is given nothing: the lab pages sign
+ * and fund on the test network, and the inspect page reads the main network by itself.
+ */
+interface StandaloneRoute {
+  readonly path: string;
+  readonly Page: ComponentType;
+  readonly standalone: true;
+}
+
+type Route = AppRoute | StandaloneRoute;
 
 const routes: Route[] = [
   { path: "/", Page: VerifyPage },
@@ -34,8 +44,8 @@ const routes: Route[] = [
 ];
 if (LAB_ENABLED) {
   routes.push(
-    { path: "/lab/passkeys", Page: lazy(() => import("./lab/passkeys.js")), lab: true },
-    { path: "/lab/wallet", Page: lazy(() => import("./lab/wallet.js")), lab: true },
+    { path: "/lab/passkeys", Page: lazy(() => import("./lab/passkeys.js")), standalone: true },
+    { path: "/lab/wallet", Page: lazy(() => import("./lab/wallet.js")), standalone: true },
   );
 }
 
@@ -86,8 +96,8 @@ export function App() {
   const path = usePath();
   const found = findRoute(routes, path);
   let page = <NotFound />;
-  if (found?.route.lab || found?.route.standalone) {
-    page = <found.route.Page app={undefined as never} params={found.params} />;
+  if (found?.route.standalone) {
+    page = <found.route.Page />;
   } else if (found && "problem" in app) {
     page = (
       <main data-state="error">
@@ -96,7 +106,8 @@ export function App() {
       </main>
     );
   } else if (found && "env" in app) {
-    page = <found.route.Page app={app.env} params={found.params} />;
+    const { route } = found;
+    if (!route.standalone) page = <route.Page app={app.env} params={found.params} />;
   }
   return (
     <>

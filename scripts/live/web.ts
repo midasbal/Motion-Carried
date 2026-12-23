@@ -448,7 +448,7 @@ try {
   );
 
   await step(
-    "the inspect page reads the locked mainnet token issuer from Horizon alone: it says it is read only, that no one can sign for the account, gives the check's first line, never calls books it cannot prove proved, and asks nothing but the site and Horizon while storing nothing",
+    "the inspect page reads the locked mainnet token issuer from Horizon alone: it says it is read only, that no one can sign for the account, gives the check's first line, says its books cannot be proved rather than proved or mismatched, and asks nothing but the site and Horizon while storing nothing",
     async () => {
       const t = need(tab, "the browser tab");
       const home = need(app, "the app").url;

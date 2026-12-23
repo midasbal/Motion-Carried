@@ -243,7 +243,7 @@ if (probeAccount) {
     CLASSIC_WEIGHT_REFUSED,
   );
   await step(
-    "two keys (weight 2) are accepted, so the HIGH threshold (3) is not what applies: MEDIUM (2) does",
+    "two keys (weight 2) are accepted, so the HIGH threshold (3) is not what applies; with the claim before, MEDIUM (2) does",
     async () => {
       const t = (await loadClassicAccount(horizon, probeClassic)).thresholds;
       if (t.low !== 1 || t.medium !== 2 || t.high !== 3)

@@ -418,7 +418,7 @@ await step(
 
 // ------------------------------------------------------------------ 6. mainnet, read only
 await step(
-  "`carried health` on mainnet is read only: a real contract's entries are read and a real classic account shows no rent, with no key and nothing signed",
+  "`carried health` on mainnet is read only: a real contract's entries are read and a real classic account shows no rent, with no key given, and extend on mainnet is refused by carried",
   async () => {
     const nativeSac = Asset.native().contractId(Networks.PUBLIC);
     const none = scratch.path("no-keys");

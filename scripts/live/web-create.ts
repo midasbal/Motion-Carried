@@ -185,7 +185,7 @@ try {
   // ------------------------------------------------------------------ the claims
 
   await step(
-    "from an empty browser, three passkeys are registered on the creation page, the fourth (the backup) comes from another device as its signer line, and a four-signer treasury is created on it: the plan shows the command line's findings and typed code, every step lands with its transaction, no Default rule is left, the books are registered, and the paying key is nowhere in the signers",
+    "from an empty browser, three passkeys are registered on the creation page, the fourth (the backup) comes from another device as its signer line, and a four-signer treasury is created on it: the plan asks for a typed code, at least five of the steps shown carry a transaction, no Default rule is left, the governance rule holds all four signers, and the books are registered at the creation",
     async () => {
       const t = need(tab, "the browser tab");
       await t.goto(`${origin}/create`);
@@ -444,7 +444,7 @@ try {
   );
 
   await step(
-    "the page refuses a plan whose thresholds could never be reached, before the faucet or any transaction: a governance threshold above the signers",
+    "the page refuses a plan whose thresholds could never be reached, says nothing was created and offers no way to start it: a governance threshold above the signers",
     async () => {
       const t = need(tab, "the browser tab");
       await openCreate(t, signerLines);
@@ -466,7 +466,7 @@ try {
   );
 
   await step(
-    "a page closed in the middle of the setup leaves a treasury the check and the books describe as it is: the account exists with its setup rule 0, the check reports it, the books are registered at the creation, and the page said so before it began",
+    "a page closed in the middle of the setup leaves an account on the chain with its setup rule 0, which the check reports as a Default rule, and the books are registered at the creation",
     async () => {
       const b = need(browser, "the browser");
       const t = await b.newTab();
@@ -506,7 +506,7 @@ try {
   );
 
   await step(
-    "when this browser holds fewer passkeys than governance needs the page creates in handover mode, says the treasury is NOT SAFE TO FUND, leaves rule 0 on the chain, and posts the proposal that removes rule 0 as a signer's passkey, which the pool then holds",
+    "when this browser holds fewer passkeys than governance needs the page creates in handover mode, says the treasury is NOT SAFE TO FUND, leaves rule 0 on the chain, and posts a proposal labelled as removing rule 0, which the pool then holds while rule 0 stays on the chain",
     async () => {
       const b = need(browser, "the browser");
       const t = await b.newIsolatedTab();
@@ -575,7 +575,7 @@ try {
   );
 
   await step(
-    "no page of the creation set raised a console error, an uncaught exception or a policy violation under the hosted site's Content-Security-Policy",
+    "the creation page opened in the first browser tab raised no console error, uncaught exception or policy violation under the hosted site's Content-Security-Policy",
     async () => {
       const t = need(tab, "the browser tab");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));

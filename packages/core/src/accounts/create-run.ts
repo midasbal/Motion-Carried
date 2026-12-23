@@ -186,10 +186,7 @@ export async function prepareCreate(
     ...simulated,
     inclusionBid: await inclusionFee(env.rpc),
   });
-  const spendable = spendableStroops(
-    payer as unknown as Parameters<typeof spendableStroops>[0],
-    await readBaseReserve(env.horizon),
-  );
+  const spendable = spendableStroops(payer, await readBaseReserve(env.horizon));
   // How far above its usual level the network is says the same whatever the plan: it is read from
   // one reference deployment, not from this plan's own (a rule with more signers costs more at any price).
   const prices: NetworkPrices = await readNetworkPrices(env.rpc, env.network, deployer).catch(

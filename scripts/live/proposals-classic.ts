@@ -316,7 +316,7 @@ await step(
 );
 
 await step(
-  "a withdraw or cancel proof works once: a replay is refused and a withdrawn approval given again stays",
+  "a withdraw proof works once: a replay is refused and a withdrawn approval given again stays; cancelling a cancelled proposal again is refused",
   async () => {
     const dir = scratchDir("proofs");
     const pool = await startPool(dir.dir);
