@@ -214,7 +214,11 @@ const secs = Math.round((Date.now() - started) / 1000);
 const fallbacks = faucetCallsAfterPrefund();
 const direct = directFaucetCalls();
 const faucetParts = [
-  ...(direct ? [`${direct} for \`carried key new --fund\``] : []),
+  ...(direct
+    ? [
+        `${direct} asked outside the planned accounts (a key made with \`carried key new --fund\`, a treasury or a page key funded directly)`,
+      ]
+    : []),
   ...(fallbacks ? [`${fallbacks} more because a set needed more accounts than planned`] : []),
 ];
 console.log(

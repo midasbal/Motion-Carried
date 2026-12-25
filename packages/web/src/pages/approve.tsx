@@ -17,6 +17,7 @@ import { failureText } from "../data/text.js";
 import { Confirmation, keyed, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -67,7 +68,15 @@ export function ApproveSection({
     <section data-testid="approve" data-state={state}>
       <h3>Approve</h3>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "loading" && <StillWaiting active what="the proposal from the pool" />}
+      {load.phase === "error" && (
+        <>
+          <p role="alert">{load.error}</p>
+          <p>
+            <Retry onRetry={load.retry} />
+          </p>
+        </>
+      )}
       {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
       {load.phase === "ready" && load.value.kind === "ready" && (
         <ApproveBody

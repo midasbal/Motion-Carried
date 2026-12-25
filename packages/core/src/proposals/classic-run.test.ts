@@ -72,7 +72,7 @@ interface Chain {
   onChain?: (hash: string) => object | undefined;
   /** The account's sequence number now. */
   sequence?: string;
-  submit?: (tx: { toXDR(): string }) => Promise<{ ledger: number }>;
+  submit?: (tx: { toXDR(): string }) => Promise<{ ledger: number; hash?: string }>;
   looked?: string[];
 }
 
@@ -181,6 +181,18 @@ test("a fee-bump answer is told by the inner transaction's code: failed in a led
     "no-answer",
     "without the inner code nothing can be told",
   );
+});
+
+test("an answer under another hash than the one sent settles nothing: the chain is asked about the chunk's own hash", async () => {
+  const { p, treasury, signers } = await ready();
+  const looked: string[] = [];
+  const r = await run(p, treasury, signers, {
+    submit: async () => ({ ledger: 11, hash: "ab".repeat(32) }),
+    looked,
+  });
+  assert.ok(r.error, "nothing is concluded from that answer");
+  assert.ok(looked.includes(hashOf(p)), "the chunk's own hash was looked up");
+  assert.notEqual(r.states.at(-1)?.chunks[0]?.state, "executed");
 });
 
 test("a fee-bump whose inner transaction failed in a ledger is failed, with the inner result code, never success", async () => {

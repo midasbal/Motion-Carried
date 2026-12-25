@@ -65,8 +65,9 @@ const elsewhere: Record<string, string> = {
   signNestedAsClassicAccount: "passphrase refused at its own call",
   signNestedWithKeypair: "passphrase refused at its own call",
   signSessionWithKey: "network of the proposal, through the signers above",
-  sendSmartChunk: "network of the run, assertSigningAllowed at its own call",
-  sendPlan: "network given, assertSigningAllowed at its own call",
+  sendSmartChunk:
+    "sends only through the function it is handed, which ends in a primitive of the table above",
+  sendPlan: "sends each transaction through sendPriced, which calls assertSigningAllowed",
   sendPriced: "network given, assertSigningAllowed at its own call",
   submitExecution: "network of the prepared execution, assertSigningAllowed at its own call",
   submitSignedExecution: "network given, assertSigningAllowed at its own call",

@@ -33,6 +33,7 @@ import {
   funded,
   nativeBalance,
   network,
+  noteFaucetCall,
   setup,
   skip,
   step,
@@ -235,6 +236,7 @@ await setup(
     smartTreasury = made.account as string;
     payoutRule = made.payoutRuleId as number;
     const faucet = await fetch(`https://friendbot.stellar.org/?addr=${smartTreasury}`);
+    noteFaucetCall();
     if (!faucet.ok) throw new Error(`the faucet answered ${faucet.status} for the treasury`);
     return `${smartTreasury}, payout rule ${payoutRule}, funded by the faucet`;
   },

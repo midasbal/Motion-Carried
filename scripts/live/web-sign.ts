@@ -1058,7 +1058,7 @@ try {
   };
 
   await step(
-    "a tab closed right after its transaction left does not make a second payment: a note of the sent transaction was kept in the browser, the payee gains exactly 1 XLM, the pool says executed and the page opened again sends no transaction",
+    "a tab closed right after its transaction left does not make a second payment: a note of the sent transaction was kept in the browser, the payee gains exactly 1 XLM, the pool says executed, and the page opened again sends no transaction and asks the faucet for nothing",
     async () => {
       const proposal = await readyProposal("tab closed during execution");
       const before = await nativeBalance(payees.smart.publicKey());
@@ -1087,33 +1087,57 @@ try {
       await second.goto(`${origin}/proposal/${proposal}`);
       await second.waitReady();
       const section = await second.waitFor<string>(
-        `document.querySelector(${json(EXECUTE)})?.dataset.state ?? false`,
-        "the execute section",
-        60_000,
+        `(() => { const s = document.querySelector(${json(EXECUTE)})?.dataset.state; return s && s !== 'working' ? s : false; })()`,
+        "the execute section to load",
+        90_000,
       );
       let said = "";
+      let seen = false;
       if (section === "idle") {
-        await second.fill(`${EXECUTE} input[name="executor"]`, funder.publicKey());
+        // Whatever the page says while it runs is kept, because it is replaced when the proposal is read again.
+        await second.evaluate(
+          `(() => {
+            window.__said = new Set();
+            const take = () => {
+              for (const id of ['execute-notes', 'execute-result']) {
+                const e = document.querySelector('[data-testid="' + id + '"]');
+                if (e && e.textContent) window.__said.add(e.textContent);
+              }
+            };
+            new MutationObserver(take).observe(document.body, { subtree: true, childList: true, characterData: true });
+          })()`,
+        );
         const asked = /\b([0-9a-f]{8,12})\b/.exec(await second.text(EXECUTE))?.[1];
         if (!asked || !proposal.startsWith(asked)) throw new Error("no short id is asked for");
         await confirmTyped(second, EXECUTE, asked, []);
-        const prepare = `${EXECUTE} ${tid("execute-paste")}`;
-        await second.waitEnabled(prepare, 10_000);
-        await second.click(prepare);
-        const result = await second.waitFor<string>(
-          `(() => {
-            if (document.querySelector(${json(`${EXECUTE} ${tid("paste-export")}`)})) return 'export';
-            const s = document.querySelector(${json(EXECUTE)})?.dataset.state;
-            return s === 'done' || s === 'error' || s === 'unavailable' ? s : false;
-          })()`,
-          "the reopened page to settle or offer a transaction",
-          120_000,
-        );
-        if (result === "export")
-          throw new Error(
-            "the reopened page offered a new transaction to sign for a payment already sent",
+        const keyButton = `${EXECUTE} ${tid("execute-page-key")}`;
+        for (let attempt = 0; attempt < 12 && !seen; attempt++) {
+          await second.waitEnabled(keyButton, 20_000);
+          await second.click(keyButton);
+          await second.waitFor<string>(
+            `(() => { const s = document.querySelector(${json(EXECUTE)})?.dataset.state; return s === 'done' || s === 'error' || s === 'unavailable' ? s : false; })()`,
+            "the reopened page to settle or stop",
+            120_000,
           );
-        said = await second.text(EXECUTE);
+          said = (await second.evaluate<string[]>("[...(window.__said ?? [])]"))
+            .join(" ")
+            .replace(/\s+/g, " ");
+          seen = /Earlier transaction for chunk 1 \([0-9a-f]{64}\)/.test(said);
+          if (!seen) {
+            // The earlier transaction may not have landed yet: the page must then send nothing and say so.
+            if (
+              !/may still land|Nothing was sent/.test(said) &&
+              (await second.state(EXECUTE)) !== "unavailable"
+            )
+              throw new Error(
+                `the reopened page neither settled the earlier transaction nor waited for it: ${said.slice(0, 400)}`,
+              );
+            if ((await second.state(EXECUTE)) === "unavailable") break;
+            await sleep(6000);
+          }
+        }
+        if (faucetRequests(second) > 0)
+          throw new Error("the reopened page asked the faucet although nothing was left to send");
       } else said = await second.text(EXECUTE);
       // Give the first transaction its time to land and the pool to be told.
       let status = "";
@@ -1129,7 +1153,10 @@ try {
       const got = (await nativeBalance(payees.smart.publicKey())) - before;
       if (got !== XLM) throw new Error(`the payee received ${got} stroops, not 1 XLM`);
       if (sendRequests(second) > 0) throw new Error("the reopened page sent a transaction");
-      return `the first tab was closed once its transaction had left (a note was kept: ${noteWritten}); the reopened page ${section === "idle" ? "settled it from the chain: " : "said: "}"${said.replace(/\s+/g, " ").slice(0, 160)}"; it sent nothing; the pool says executed and the payee gained exactly 1 XLM`;
+      const how = seen
+        ? "settled the earlier transaction from the chain before sending anything"
+        : "was not seen settling it (the pool had already recorded the payment from the chain, and the page said every chunk had run)";
+      return `the first tab was closed once its transaction had left (a note was kept: ${noteWritten}); the reopened page ${how}: "${said.replace(/\s+/g, " ").slice(0, 200)}"; it sent no transaction and asked the faucet for nothing; the pool says executed and the payee gained exactly 1 XLM`;
     },
   );
 

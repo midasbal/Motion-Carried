@@ -7,6 +7,7 @@ import { Link } from "../router.js";
 import { GovernPanel } from "./govern-panel.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 export function GovernPage({ app, params }: PageProps) {
   const named = recognise(params.address ?? "");
@@ -65,7 +66,17 @@ function Govern({ app, address }: { app: PageProps["app"]; address: string }) {
         <Link href={`/treasury/${address}`}>Back to the treasury</Link>
       </p>
       {rules.phase === "loading" && <p>Loading...</p>}
-      {rules.phase === "error" && <p role="alert">{rules.error}</p>}
+      {rules.phase === "loading" && (
+        <StillWaiting active what="the treasury's rules from the chain and the pool" />
+      )}
+      {rules.phase === "error" && (
+        <>
+          <p role="alert">{rules.error}</p>
+          <p>
+            <Retry onRetry={rules.retry} />
+          </p>
+        </>
+      )}
       {loaded?.kind === "unavailable" && <p data-testid="govern-unavailable">{loaded.why}</p>}
       {loaded?.kind === "ready" && (
         <section data-testid="govern-threshold">

@@ -530,6 +530,14 @@ export async function sendClassicChunk(
   );
   try {
     const sent = await submitRetrying(run.horizon, toSend, opts.sendPacing);
+    // What is settled is the transaction this program sent, never one the server names: an answer
+    // under another hash is looked up on the chain like an answer that never came.
+    const sentHash = toHex(toSend.hash());
+    if (typeof sent.hash === "string" && sent.hash.toLowerCase() !== sentHash) {
+      throw new SubmissionRefused(
+        `Horizon answered with the transaction hash ${sent.hash}, not the hash this program computed for what it sent (${sentHash}); nothing in that answer is trusted, so the chain is asked about ${chunkHash} before anything is concluded`,
+      );
+    }
     await publish(
       settleChunk(p, chunk.index, { ok: true, txHash: chunkHash, ledger: sent.ledger }, clock()),
     );

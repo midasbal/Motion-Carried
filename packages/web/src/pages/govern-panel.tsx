@@ -144,7 +144,17 @@ export function GovernPanel({
   return (
     <div data-testid="govern-panel" data-state={phase}>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "loading" && (
+        <StillWaiting active what="the treasury from the chain and the pool" />
+      )}
+      {load.phase === "error" && (
+        <>
+          <p role="alert">{load.error}</p>
+          <p>
+            <Retry onRetry={load.retry} />
+          </p>
+        </>
+      )}
       {load.phase === "ready" && load.value.kind === "unavailable" && (
         <p data-testid="govern-unavailable">{load.value.why}</p>
       )}

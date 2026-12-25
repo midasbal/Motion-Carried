@@ -156,7 +156,17 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     <main data-state={pageState}>
       <h1>Propose a payout from {address}</h1>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "loading" && (
+        <StillWaiting active what="the treasury from the chain and the pool" />
+      )}
+      {load.phase === "error" && (
+        <>
+          <p role="alert">{load.error}</p>
+          <p>
+            <Retry onRetry={load.retry} />
+          </p>
+        </>
+      )}
       {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
       {target && (
         <section data-testid="propose" data-state={phase}>

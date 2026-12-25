@@ -173,3 +173,84 @@ test("sqlite: a database from before the step is rewritten at the next start, an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Put the rows back as the earlier version wrote them: the clear path in host_key, the plain digest, no step 9. */
+async function backToEarlier(url: string): Promise<void> {
+  const sql = postgres(url, { max: 1, onnotice: () => {} });
+  try {
+    for (let n = 0; n < HOOKS.length; n++) {
+      const u = new URL((HOOKS[n] as (typeof HOOKS)[number]).url);
+      const shared = n < 3;
+      await sql`update webhooks set host_key = ${shared ? `${u.hostname}${u.pathname}` : u.hostname}, digest = ${sha(u.toString())} where id = ${hookOf(n).id}`;
+    }
+    await sql`delete from schema_version where version >= 9`;
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+/** One statement batch on its own connection, closed before the next: the test server serves one connection at a time. */
+async function onItsOwn<T>(url: string, run: (sql: postgres.Sql) => Promise<T>): Promise<T> {
+  const sql = postgres(url, { max: 1, onnotice: () => {} });
+  try {
+    return await run(sql);
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+test("postgres: a database from before the step is rewritten at the next start, a step that fails half way changes nothing and the next start finishes it", async () => {
+  await pg.reset();
+  const first = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  await register(first);
+  await first.close();
+  await backToEarlier(pg.url);
+  // The step fails on its second row: the first row it rewrote and the version it recorded are rolled back.
+  await onItsOwn(pg.url, (sql) =>
+    sql.unsafe(`
+      create function refuse_second() returns trigger as $$
+      begin
+        if new.id = '${hookOf(1).id}' then raise exception 'refused for the test'; end if;
+        return new;
+      end $$ language plpgsql;
+      create trigger refuse_second before update on webhooks for each row execute function refuse_second();`),
+  );
+  const failing = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  await assert.rejects(failing.stats(), /refused for the test/);
+  await failing.close();
+  const left = await onItsOwn(pg.url, async (sql) => ({
+    rows: await sql<{ host_key: string }[]>`select host_key from webhooks order by id`,
+    version: await sql<{ v: number }[]>`select max(version) as v from schema_version`,
+  }));
+  assert.ok(
+    left.rows.every((r) => !r.host_key.includes("~")),
+    "no row was rewritten",
+  );
+  assert.equal(Number(left.version[0]?.v), 8, "the step is not recorded");
+  await onItsOwn(pg.url, (sql) => sql.unsafe("drop trigger refuse_second on webhooks"));
+  // Requests that arrive while the next start is still migrating wait for it and never see a clear row.
+  const again = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  const early = await Promise.all([again.webhooksOf(NET, A), again.webhooksOf(NET, A)]);
+  for (const rows of early) assert.equal(rows.length, HOOKS.length);
+  await listing(again);
+  await again.upsertWebhook(hookOf(0), T0 + 99, { perTreasury: 10, perHost: 10 });
+  assert.equal((await again.webhooksOf(NET, A)).length, HOOKS.length);
+  await again.close();
+  const done = await onItsOwn(pg.url, async (sql) => ({
+    hooks: await sql`select * from webhooks`,
+    version: await sql<{ v: number }[]>`select max(version) as v from schema_version`,
+  }));
+  check(json(done.hooks));
+  assert.equal(Number(done.version[0]?.v), 9);
+  // A start that finds nothing left to do changes nothing, and an older pool refuses a newer database.
+  const third = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  await third.stats();
+  await third.close();
+  await onItsOwn(
+    pg.url,
+    (sql) => sql`insert into schema_version (version, name, applied_at) values (99, 'later', 0)`,
+  );
+  const older = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  await assert.rejects(older.stats(), /newer than this pool understands/);
+  await older.close();
+});

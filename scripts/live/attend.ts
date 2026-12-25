@@ -10,6 +10,7 @@ import {
   finish,
   funded,
   nativeBalance,
+  noteFaucetCall,
   setup,
   step,
   XLM,
@@ -94,6 +95,7 @@ await setup(
     treasury = made.account as string;
     payoutRule = made.payoutRuleId as number;
     const faucet = await fetch(`https://friendbot.stellar.org/?addr=${treasury}`);
+    noteFaucetCall();
     if (!faucet.ok) throw new Error(`the faucet answered ${faucet.status} for the treasury`);
     return treasury;
   },

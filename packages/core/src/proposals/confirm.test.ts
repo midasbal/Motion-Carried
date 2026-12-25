@@ -241,4 +241,12 @@ test("a standing order's payee goes through the same first-payee, look-alike and
   assert.equal(lookalike.payeeCheck?.critical.length, 1);
   assert.equal(lookalike.plan.kind, "type-id");
   assert.ok(lookalike.plan.reasons.includes("critical payee finding: lookalike"));
+  // A payee the treasury has paid before is not asked for again, as for a payout.
+  const paidBefore = await confirmScreen(undefined, noPool, TESTNET, orderProposal(to), {
+    payees: {
+      book: { label: "the browser's own list", known: [{ address: to, source: "book" }] },
+    },
+  });
+  assert.deepEqual(paidBefore.plan.firstPayees, []);
+  assert.equal(paidBefore.payeeCheck?.findings.length, 0);
 });
