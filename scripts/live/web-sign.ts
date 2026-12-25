@@ -20,6 +20,7 @@ import {
 } from "./browser.js";
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, keyLines, missingKeyLines } from "./decode-compare.js";
+import { assertPayingKeysNotStored, faucetRequests } from "./key-scan.js";
 import { startPool, stopPools } from "./localpool.js";
 import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
@@ -38,6 +39,8 @@ import {
   funded,
   nativeBalance,
   network,
+  noteFaucetCall,
+  sendNative,
   setup,
   skip,
   step,
@@ -144,6 +147,7 @@ await setup(
       VITE_POOL_URL: pool.url,
       VITE_NETWORK: "testnet",
       VITE_LAB: "off",
+      VITE_PASSKEY_ORIGINS: origin,
     };
     const dist = scratch.path("app");
     await buildWebApp(dist, env);
@@ -185,7 +189,7 @@ await setup(
 );
 
 await setup(
-  "`carried treasury create smart` takes the signer line with two keys of this machine, and the faucet funds the treasury at its address",
+  "`carried treasury create smart` takes the signer line with two keys of this machine, and the treasury is funded at its address",
   async () => {
     const deployer = Keypair.random();
     await createAccounts(funder, [deployer], await creationXlm(funder));
@@ -229,9 +233,8 @@ await setup(
       throw new Error(`mode ${made.mode}, safe to fund ${made.safeToFund}`);
     smartTreasury = made.account as string;
     payoutRule = made.payoutRuleId as number;
-    const faucet = await fetch(`https://friendbot.stellar.org/?addr=${smartTreasury}`);
-    if (!faucet.ok) throw new Error(`the faucet answered ${faucet.status} for the treasury`);
-    return `${smartTreasury}, funded by the faucet`;
+    const sent = await sendNative(funder, smartTreasury, 30n * XLM);
+    return `${smartTreasury}, funded with 30 XLM from the check's own account: ${explorer(sent)}`;
   },
 );
 
@@ -879,6 +882,308 @@ try {
       if (after !== before) throw new Error(`the pool holds ${after} approvals, not ${before}`);
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       return `the page says "${blocked.slice(0, 120)}"; ${buttons} approve buttons stay disabled after the confirmation; the pool still holds ${after} approvals`;
+    },
+  );
+
+  await step(
+    "a check that cannot run blocks approving by default and goes on only with the ticked box, and a ready payout is then executed with no wallet at all: the page makes a paying key, asks the faucet once only after the typed id, pays the fees with it, the payee gets exactly 1 XLM, and the key is in no storage and no request",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const bob = as("bob");
+      const proposed = await run(
+        [
+          "propose",
+          "smart",
+          ...where,
+          "--treasury",
+          treasury,
+          "--rule",
+          String(need(payoutRule, "the payout rule")),
+          "--payee",
+          `${payees.smart.publicKey()}:1`,
+          "--label",
+          "no second check, no wallet",
+          ...bob.args,
+          "--yes",
+        ],
+        bob.stdin,
+      );
+      const proposal = proposed.id as string;
+      const policy = contentSecurityPolicy(
+        webOrigins({
+          ...process.env,
+          VITE_POOL_URL: pool.url,
+          VITE_NETWORK: "testnet",
+          VITE_LAB: "off",
+        }),
+      );
+      const dist = scratch.path("app");
+      const wasmName = readdirSync(join(dist, "assets")).find((f) => f.endsWith(".wasm"));
+      if (!wasmName) throw new Error("the build holds no WebAssembly file");
+
+      // The site serves an error page where the checker file should be: the check cannot run.
+      await need(app, "the app server").close();
+      app = await serveApp(dist, policy, appPort, (path, body) =>
+        path.endsWith(wasmName) ? Buffer.from("<html>not found</html>") : body,
+      );
+      const t = await proposalPage(proposal);
+      await awaitState(t, APPROVE, ["idle"]);
+      const blocked = await wordsOf(t, tid("independent-blocked"));
+      if (!/could not run, so approving and posting are blocked/.test(blocked))
+        throw new Error(`the page does not say approving is blocked: ${blocked.slice(0, 300)}`);
+      const button = `${APPROVE} ${tid("approve-passkey")}`;
+      await confirmTyped(t, APPROVE, proposal.slice(0, 12), [payees.smart.publicKey()]);
+      if (await t.evaluate<boolean>(`document.querySelector(${json(button)})?.disabled === false`))
+        throw new Error(
+          "the passkey button is enabled with the check not run and the box unticked",
+        );
+      const box = `${APPROVE} ${tid("without-second-check")}`;
+      const note = await wordsOf(t, `${APPROVE} ${tid("without-second-check-note")}`);
+      if (!/nothing in this proposal was recomputed by a second implementation/.test(note))
+        throw new Error(`the page does not say what is lost: ${note}`);
+      if (!(await t.click(box))) throw new Error("there is no box to approve without the check");
+      await t.waitEnabled(button, 10_000);
+      await t.click(button);
+      await awaitState(t, APPROVE, ["done"]);
+      if ((await approvalsInPool(proposal)) !== 1)
+        throw new Error("the pool does not hold the one approval made with the box ticked");
+
+      // The normal site again; the second approval makes it ready.
+      await need(app, "the app server").close();
+      app = await serveApp(dist, policy, appPort);
+      const second = await run(["approve", proposal, ...where, ...bob.args, "--yes"], bob.stdin);
+      if (second.status !== "ready") throw new Error(`status ${second.status} after two approvals`);
+
+      const page = await proposalPage(proposal);
+      await awaitState(page, EXECUTE, ["idle"]);
+      const coverage = await linesOf(page, tid("independent-coverage"));
+      if (!/recomputed|did not read|decoded by one implementation/.test(coverage))
+        throw new Error(`the page shows no coverage line for the chunk: ${coverage.slice(0, 400)}`);
+      if ((await faucetRequests(page)) !== 0)
+        throw new Error("the page asked the faucet before anything was typed");
+      const payeeBefore = await nativeBalance(payees.smart.publicKey());
+      const asked = /\b([0-9a-f]{8,12})\b/.exec(await page.text(EXECUTE))?.[1];
+      if (!asked || !proposal.startsWith(asked))
+        throw new Error("the execute section does not print the short id it asks for");
+      const noteText = await page.text(tid("execute-page-key-note"));
+      if (!/approvals, not the key, authorize/.test(noteText) || !/never a signer/.test(noteText))
+        throw new Error(`the page does not say what the key is: ${noteText}`);
+      const keyButton = `${EXECUTE} ${tid("execute-page-key")}`;
+      if (
+        await page.evaluate<boolean>(
+          `document.querySelector(${json(keyButton)})?.disabled === false`,
+        )
+      )
+        throw new Error("the page-key button is enabled before the id is typed");
+      await confirmTyped(page, EXECUTE, asked, []);
+      await page.waitEnabled(keyButton, 10_000);
+      if ((await faucetRequests(page)) !== 0)
+        throw new Error("the page asked the faucet before the button was pressed");
+      await page.click(keyButton);
+      noteFaucetCall();
+      await awaitState(page, EXECUTE, ["done"], 300_000);
+      const said = await wordsOf(page, tid("execute-result"));
+      const asks = faucetRequests(page);
+      if (asks !== 1) throw new Error(`the faucet was asked ${asks} times, not once`);
+      for (let i = 0; i < 30 && !/landed|executed/.test(await linesOf(page, tid("chunks"))); i++)
+        await sleep(2000);
+      const chunks = await linesOf(page, tid("chunks"));
+      const hash = /\b[0-9a-f]{64}\b/.exec(chunks)?.[0];
+      if (!hash) throw new Error(`no landed chunk with a hash: ${chunks}; the page said: ${said}`);
+      await allOnChain([hash]);
+      const got = (await nativeBalance(payees.smart.publicKey())) - payeeBefore;
+      if (got !== XLM) throw new Error(`the payee received ${got} stroops, not 1 XLM`);
+      if ((await client().fetch(proposal)).proposal.status !== "executed")
+        throw new Error("the pool does not say executed");
+      const kept = await assertPayingKeysNotStored(page, 1);
+      if (page.problems.length > 0) throw new Error(page.problems.slice(0, 5).join(" | "));
+      return `blocked: "${blocked.slice(0, 90)}"; approved with the box ticked; coverage: "${coverage.split("\n")[0]?.slice(0, 160)}"; executed with a page key (${explorer(hash)}), one faucet request, ${kept}`;
+    },
+  );
+
+  /** A fresh payout of 1 XLM to the smart payee, approved by two command line keys: ready to execute. */
+  const readyProposal = async (label: string): Promise<string> => {
+    const treasury = need(smartTreasury, "the smart treasury");
+    const bob = as("bob");
+    const carol = as("carol");
+    const proposed = await run(
+      [
+        "propose",
+        "smart",
+        ...where,
+        "--treasury",
+        treasury,
+        "--rule",
+        String(need(payoutRule, "the payout rule")),
+        "--payee",
+        `${payees.smart.publicKey()}:1`,
+        "--label",
+        label,
+        ...bob.args,
+        "--yes",
+      ],
+      bob.stdin,
+    );
+    const id = proposed.id as string;
+    await run(["approve", id, ...where, ...bob.args, "--yes"], bob.stdin);
+    const ready = await run(["approve", id, ...where, ...carol.args, "--yes"], carol.stdin);
+    if (ready.status !== "ready") throw new Error(`status ${ready.status} after two approvals`);
+    return id;
+  };
+
+  const sentKey = (proposal: string): string => `motion-carried-sent:testnet:${proposal}`;
+  const sendRequests = (t: Tab): number =>
+    t.requests.filter((r) => r.method === "POST" && /"method":\s*"sendTransaction"/.test(r.body))
+      .length;
+
+  /** In an execute section opened afresh: type the id, prepare the transaction and have the funder sign it. */
+  const prepareAndSign = async (t: Tab, proposal: string): Promise<string> => {
+    await awaitState(t, EXECUTE, ["idle"]);
+    await t.fill(`${EXECUTE} input[name="executor"]`, funder.publicKey());
+    const asked = /\b([0-9a-f]{8,12})\b/.exec(await t.text(EXECUTE))?.[1];
+    if (!asked || !proposal.startsWith(asked)) throw new Error("no short id is asked for");
+    await confirmTyped(t, EXECUTE, asked, []);
+    const prepare = `${EXECUTE} ${tid("execute-paste")}`;
+    await t.waitEnabled(prepare, 10_000);
+    await t.click(prepare);
+    const exported = await t.waitFor<string>(
+      `document.querySelector(${json(`${EXECUTE} ${tid("paste-export")}`)})?.value || false`,
+      "the transaction to sign",
+    );
+    await t.fill(
+      `${EXECUTE} textarea[name="paste-signed"]`,
+      signedExport(exported, network.passphrase, funder),
+    );
+    return `${EXECUTE} ${tid("paste-submit")}`;
+  };
+
+  await step(
+    "a tab closed right after its transaction left does not make a second payment: a note of the sent transaction was kept in the browser, the payee gains exactly 1 XLM, the pool says executed and the page opened again sends no transaction",
+    async () => {
+      const proposal = await readyProposal("tab closed during execution");
+      const before = await nativeBalance(payees.smart.publicKey());
+      const b = need(browser, "the browser");
+      const first = await b.newTab();
+      await first.goto(`${origin}/proposal/${proposal}`);
+      await first.waitReady();
+      const submit = await prepareAndSign(first, proposal);
+      await first.waitEnabled(submit, 10_000);
+      await first.click(submit);
+      const left = await (async () => {
+        const end = Date.now() + 60_000;
+        while (Date.now() < end) {
+          if (sendRequests(first) > 0) return true;
+          await sleep(50);
+        }
+        return false;
+      })();
+      if (!left) throw new Error("the page never sent the transaction");
+      const noteWritten = await first
+        .evaluate<boolean>(`window.localStorage.getItem(${json(sentKey(proposal))}) !== null`)
+        .catch(() => false);
+      await first.close();
+      // Whatever the closed page was doing is over; the transaction is on its way or has landed.
+      const second = await b.newTab();
+      await second.goto(`${origin}/proposal/${proposal}`);
+      await second.waitReady();
+      const section = await second.waitFor<string>(
+        `document.querySelector(${json(EXECUTE)})?.dataset.state ?? false`,
+        "the execute section",
+        60_000,
+      );
+      let said = "";
+      if (section === "idle") {
+        await second.fill(`${EXECUTE} input[name="executor"]`, funder.publicKey());
+        const asked = /\b([0-9a-f]{8,12})\b/.exec(await second.text(EXECUTE))?.[1];
+        if (!asked || !proposal.startsWith(asked)) throw new Error("no short id is asked for");
+        await confirmTyped(second, EXECUTE, asked, []);
+        const prepare = `${EXECUTE} ${tid("execute-paste")}`;
+        await second.waitEnabled(prepare, 10_000);
+        await second.click(prepare);
+        const result = await second.waitFor<string>(
+          `(() => {
+            if (document.querySelector(${json(`${EXECUTE} ${tid("paste-export")}`)})) return 'export';
+            const s = document.querySelector(${json(EXECUTE)})?.dataset.state;
+            return s === 'done' || s === 'error' || s === 'unavailable' ? s : false;
+          })()`,
+          "the reopened page to settle or offer a transaction",
+          120_000,
+        );
+        if (result === "export")
+          throw new Error(
+            "the reopened page offered a new transaction to sign for a payment already sent",
+          );
+        said = await second.text(EXECUTE);
+      } else said = await second.text(EXECUTE);
+      // Give the first transaction its time to land and the pool to be told.
+      let status = "";
+      for (let i = 0; i < 60; i++) {
+        status = (await client().fetch(proposal)).proposal.status;
+        if (status === "executed") break;
+        await sleep(3000);
+      }
+      if (status !== "executed")
+        throw new Error(
+          `the pool says ${status} after the page was reopened; it said: ${said.slice(0, 300)}`,
+        );
+      const got = (await nativeBalance(payees.smart.publicKey())) - before;
+      if (got !== XLM) throw new Error(`the payee received ${got} stroops, not 1 XLM`);
+      if (sendRequests(second) > 0) throw new Error("the reopened page sent a transaction");
+      return `the first tab was closed once its transaction had left (a note was kept: ${noteWritten}); the reopened page ${section === "idle" ? "settled it from the chain: " : "said: "}"${said.replace(/\s+/g, " ").slice(0, 160)}"; it sent nothing; the pool says executed and the payee gained exactly 1 XLM`;
+    },
+  );
+
+  await step(
+    "two tabs executing the same proposal pay a chunk once: the payee gains exactly 1 XLM and the tab that was too late is told in words that the payment is already made or settling",
+    async () => {
+      const proposal = await readyProposal("two tabs at once");
+      const before = await nativeBalance(payees.smart.publicKey());
+      const b = need(browser, "the browser");
+      const one = await b.newTab();
+      const two = await b.newTab();
+      const submits: string[] = [];
+      for (const t of [one, two]) {
+        await t.goto(`${origin}/proposal/${proposal}`);
+        await t.waitReady();
+        submits.push(await prepareAndSign(t, proposal));
+      }
+      await one.click(submits[0] ?? "");
+      await two.click(submits[1] ?? "");
+      const ends = async (t: Tab): Promise<string> =>
+        t.waitFor<string>(
+          `(() => { const s = document.querySelector(${json(EXECUTE)})?.dataset.state; return s === 'done' || s === 'error' || s === 'unavailable' ? s : false; })()`,
+          "the execute section to end",
+          300_000,
+        );
+      const states = [await ends(one), await ends(two)];
+      const words = [await one.text(EXECUTE), await two.text(EXECUTE)].map((w) =>
+        w.replace(/\s+/g, " "),
+      );
+      let status = "";
+      for (let i = 0; i < 40; i++) {
+        status = (await client().fetch(proposal)).proposal.status;
+        if (status === "executed") break;
+        await sleep(3000);
+      }
+      if (status !== "executed") throw new Error(`the pool says ${status}`);
+      const got = (await nativeBalance(payees.smart.publicKey())) - before;
+      if (got !== XLM)
+        throw new Error(
+          `the payee received ${got} stroops, not 1 XLM (${words.join(" | ").slice(0, 400)})`,
+        );
+      const late = states.findIndex((s) => s !== "done");
+      const told =
+        late >= 0 ? words[late] : words.find((w) => /already|settled|still land|has run/i.test(w));
+      if (
+        !told ||
+        !/already|settled|still land|has run|landed|executed|nothing was sent|sequence|duplicate/i.test(
+          told,
+        )
+      )
+        throw new Error(
+          `neither tab says the payment was made once: ${words.join(" | ").slice(0, 600)}`,
+        );
+      return `tab one ended ${states[0]}, tab two ${states[1]}; the payee gained exactly 1 XLM, the pool says executed; the other tab said: "${told.slice(0, 200)}"`;
     },
   );
 } finally {

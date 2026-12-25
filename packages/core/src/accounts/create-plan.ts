@@ -827,6 +827,7 @@ export function renderCreatePlan(
   cost?: CostEstimate,
   spendable?: bigint,
   prices?: NetworkPrices,
+  fundedLater = false,
 ): string {
   const lines = [planBody(plan), "", "Findings:"];
   if (plan.findings.length === 0) lines.push("  none.");
@@ -850,7 +851,11 @@ export function renderCreatePlan(
     );
     if (prices && pricesElevated(prices)) lines.push(`  ${priceNotice(prices)}`);
     if (spendable !== undefined) {
-      lines.push(`  The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)}.`);
+      lines.push(
+        fundedLater
+          ? "  The paying key holds nothing yet: the test network's faucet funds it with 10,000 XLM only after you confirm."
+          : `  The paying account can spend ${lumens(spendable < 0n ? 0n : spendable)}.`,
+      );
     }
   }
   return lines.join("\n");
@@ -859,6 +864,32 @@ export function renderCreatePlan(
 // --------------------------------------------------------------------------------- running it
 
 const roundTrip = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/**
+ * How many approvals a full setup collects: the governance signers this machine signs for approve
+ * each step that the account itself must authorize (adding each rule, proving the governance rule,
+ * removing the setup rule). A handover collects none: the paying key holds the setup rule.
+ */
+export function setupApprovals(plan: CreatePlan): {
+  readonly steps: number;
+  readonly perStep: number;
+  readonly total: number;
+} {
+  if (plan.mode !== "full") return { steps: 0, perStep: 0, total: 0 };
+  const steps = plan.rules.length + 2;
+  const perStep = plan.signing.length;
+  return { steps, perStep, total: steps * perStep };
+}
+
+/** One sentence, said before the first prompt, on how many a full setup asks for and why. */
+export function setupApprovalsSentence(plan: CreatePlan): string {
+  const { steps, perStep, total } = setupApprovals(plan);
+  if (total === 0) {
+    return "No passkey prompt is needed to create this treasury: the paying key holds the setup rule until your governance signers remove it. One prompt follows later, to propose removing it.";
+  }
+  const rules = plan.rules.length;
+  return `This creation asks for ${total} passkey prompts in a row: each of the ${perStep} governance passkeys approves each of the ${steps} setup steps (adding ${rules === 1 ? "the rule" : `the ${rules} rules`}, proving the governance rule works, and removing the setup rule), because the treasury's governance rule must authorize every one of them.`;
+}
 
 /** The keys the plan needs opened from the keystore to carry it out: who signs, in the order they are used. */
 export function signingKeyNames(plan: CreatePlan): string[] {

@@ -5,6 +5,7 @@ import {
   settleChunk,
   TX_HASH_PATTERN,
 } from "@motion-carried/core";
+import { readAccess } from "../auth.js";
 import { chainCall, limited, mutate, type PoolContext, viewOf } from "../context.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
 
@@ -42,7 +43,10 @@ export async function executions(ctx: PoolContext, req: Request, ip: string, id:
   }
   const idx = index as number;
   const first = await ctx.store.get(id);
-  if (!first) return fail("not_found", "No proposal has this id.");
+  // A proposal of a private treasury is answered as an id nobody has until a read token is shown.
+  if (!first || !(await readAccess(ctx, req).may(first.proposal.treasury))) {
+    return fail("not_found", "No proposal has this id.");
+  }
   const chunk0 = first.proposal.chunks[idx];
   if (!chunk0) return fail("bad_request", `This proposal has no chunk ${idx}.`);
   if (chunk0.state === "executed") {

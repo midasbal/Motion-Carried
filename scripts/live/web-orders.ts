@@ -11,6 +11,7 @@ import {
   type Tab,
 } from "./browser.js";
 import { carried, keystoreAs, text } from "./carried-driver.js";
+import { assertPayingKeysNotStored } from "./key-scan.js";
 import { startPool, stopPools } from "./localpool.js";
 import {
   approveOnPage,
@@ -129,12 +130,14 @@ const faucetRequests = (t: Tab): Promise<number> =>
 
 /** Reload the page until the order is due, so the page that is then on screen was read while it was due. */
 async function openWhenDue(t: Tab): Promise<void> {
-  for (;;) {
+  const end = Date.now() + 600_000;
+  while (Date.now() < end) {
     await openTreasury(t);
     const status = await statusOf(t);
     if (status === "due" || status === "overdue") return;
     await sleep(10_000);
   }
+  throw new Error(`the order was not due after 10 minutes${await t.pageDump()}`);
 }
 
 /** Whether something matching the selector is on the page now (no waiting). */
@@ -219,6 +222,7 @@ try {
         VITE_POOL_URL: pool.url,
         VITE_NETWORK: "testnet",
         VITE_LAB: "off",
+        VITE_PASSKEY_ORIGINS: origin,
       };
       const dist = scratch.path("app");
       await buildWebApp(dist, env);
@@ -337,7 +341,8 @@ try {
       if (!/Payments left: 2 of 3/.test(box) || !dueAfter || dueAfter === dueBefore)
         throw new Error(`the order after the payment: ${box}`);
       paid = hash;
-      return `the payee gained exactly 10000000 stroops; the page asked the faucet once; the page said: ${sentText.split("\n")[0]?.slice(0, 160)}; ${explorer(hash)}; then waiting, no button, payments left 2 of 3, next due ${dueAfter} (was ${dueBefore})`;
+      const keyKept = await assertPayingKeysNotStored(t, 1);
+      return `the payee gained exactly 10000000 stroops; the page asked the faucet once; ${keyKept}; the page said: ${sentText.split("\n")[0]?.slice(0, 160)}; ${explorer(hash)}; then waiting, no button, payments left 2 of 3, next due ${dueAfter} (was ${dueBefore})`;
     },
   );
 
@@ -481,9 +486,12 @@ try {
       const boxB = tid(`order-${ruleB}`);
       // A page that shows the second order while it is due, with its button.
       const stale = await asOne(b, w, 1);
+      const dueBy = Date.now() + 600_000;
       for (;;) {
         await openTreasury(stale);
         if (await present(stale, `${boxB} ${tid("order-send")}`)) break;
+        if (Date.now() > dueBy)
+          throw new Error(`the second order was not due after 10 minutes${await stale.pageDump()}`);
         await sleep(10_000);
       }
       const cancelStart = c.mark();

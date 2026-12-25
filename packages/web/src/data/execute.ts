@@ -13,6 +13,8 @@ import {
   feePayerProblem,
   finishClassicExecution,
   finishSmartExecution,
+  fundFromFriendbot,
+  keypairSigner,
   NATIVE_UNITS,
   nextChunk,
   type PoolClient,
@@ -30,7 +32,7 @@ import {
   TESTNET_POLICIES,
   type TxSigner,
 } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { explorerTx } from "./links.js";
 import { STATE_TEXT } from "./proposal.js";
@@ -258,20 +260,13 @@ const executorProblem = (address: string): string | undefined =>
     ? undefined
     : "Give the G address of the account that pays the fees.";
 
-/**
- * Send every chunk that is ready with a connected wallet as the executor: it signs each transaction
- * (a smart treasury's) or each fee-bump (a classic treasury's), and pays. A chunk that cannot run
- * stops the run with the reason; the chunks before it have landed.
- */
-export async function executeWithWallet(
+/** Send every chunk that is ready, with `signer` as the account that pays: a chunk that cannot run stops the run. */
+async function sendChunks(
   app: AppEnv,
   id: string,
+  run: Run,
   signer: TxSigner,
-  typed: string,
 ): Promise<ExecuteOutcome> {
-  const bad = executorProblem(signer.publicKey);
-  if (bad) throw new Error(bad);
-  const run = await begin(app, id, typed);
   const smart = run.p.kind === "smart";
   if (!smart) {
     const context = classicContext(app);
@@ -298,6 +293,59 @@ export async function executeWithWallet(
     stopped = failureText(e);
   }
   return conclude(app, run, id, stopped);
+}
+
+/**
+ * Send every chunk that is ready with a connected wallet as the executor: it signs each transaction
+ * (a smart treasury's) or each fee-bump (a classic treasury's), and pays. A chunk that cannot run
+ * stops the run with the reason; the chunks before it have landed.
+ */
+export async function executeWithWallet(
+  app: AppEnv,
+  id: string,
+  signer: TxSigner,
+  typed: string,
+): Promise<ExecuteOutcome> {
+  const bad = executorProblem(signer.publicKey);
+  if (bad) throw new Error(bad);
+  return sendChunks(app, id, await begin(app, id, typed), signer);
+}
+
+/** What the page says about the key it makes for an execution, in one sentence. */
+export const PAGE_KEY_SENTENCE =
+  "This key is made in this page for this run only: it pays the fees, is funded from the test network's faucet, is never a signer, is never saved and is dropped when the run ends. The approvals, not the key, authorize the payment.";
+
+/** Why a page may not make a paying key for an execution, or undefined (the test network, with a faucet). */
+export function pageKeyRefusal(app: AppEnv): string | undefined {
+  const refused = signingRefusal(app);
+  if (refused) return refused;
+  if (app.network.name !== "testnet" || !app.network.friendbotUrl) {
+    return "A key made in this page is available on the test network only: it is funded from the faucet.";
+  }
+  return undefined;
+}
+
+/**
+ * Send every chunk that is ready, paying the fees with a key made here for this run: made only
+ * after the short id was typed and checked and every earlier transaction settled, funded from the
+ * test network's faucet, used as the fee source of each chunk and then dropped. It is never a
+ * signer and is never stored; a person's own secret key is never asked for.
+ */
+export async function executeWithPageKey(
+  app: AppEnv,
+  id: string,
+  typed: string,
+  note: (line: string) => void = () => undefined,
+): Promise<ExecuteOutcome> {
+  const refused = pageKeyRefusal(app);
+  if (refused) throw new Error(refused);
+  const run = await begin(app, id, typed);
+  if (!nextChunk(run.p)) return conclude(app, run, id);
+  const key = Keypair.random();
+  note("Asking the test network's faucet to fund a key made for this run.");
+  await fundFromFriendbot(app.network, key.publicKey());
+  run.notes.push(`Fees paid by ${key.publicKey()}, a key made in this page for this run.`);
+  return sendChunks(app, id, run, keypairSigner(key));
 }
 
 /** The transaction to sign somewhere else, and what to check before signing it. */

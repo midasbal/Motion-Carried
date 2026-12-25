@@ -21,6 +21,7 @@ import {
   type Tab,
 } from "./browser.js";
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE } from "./carried-driver.js";
+import { assertPayingKeysNotStored, faucetRequests } from "./key-scan.js";
 import { startPool, stopPools } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
 import { confirmationAnswers } from "./signing-pages.js";
@@ -34,6 +35,7 @@ import {
   nativeBalance,
   network,
   noteFaucetCall,
+  sendNative,
   server,
   setup,
   skip,
@@ -159,6 +161,7 @@ try {
         VITE_POOL_URL: pool.url,
         VITE_NETWORK: "testnet",
         VITE_LAB: "off",
+        VITE_PASSKEY_ORIGINS: origin,
       };
       const dist = scratch.path("app");
       await buildWebApp(dist, env);
@@ -185,7 +188,7 @@ try {
   // ------------------------------------------------------------------ the claims
 
   await step(
-    "from an empty browser, three passkeys are registered on the creation page, the fourth (the backup) comes from another device as its signer line, and a four-signer treasury is created on it: the plan asks for a typed code, at least five of the steps shown carry a transaction, no Default rule is left, the governance rule holds all four signers, and the books are registered at the creation",
+    "from an empty browser, three passkeys are registered on the creation page, the fourth (the backup) comes from another device as its signer line, and a four-signer treasury is created on it: the plan asks for a typed code, at least five of the steps shown carry a transaction, no Default rule is left, the governance rule holds all four signers, the books are registered at the creation, the page says how many passkey prompts follow and shows each as passkey n of N, the faucet is asked once and only after the confirmation, the page asks before it is left while it runs, the public record of the creation is kept, and the paying key is in no storage and no request",
     async () => {
       const t = need(tab, "the browser tab");
       await t.goto(`${origin}/create`);
@@ -248,7 +251,6 @@ try {
         .split("\n")
         .filter(Boolean);
       signerLines = lines;
-      noteFaucetCall();
       const plan = await confirmPlan(t);
       if (!/Mode: FULL/.test(plan))
         throw new Error(`the plan is not a full setup: ${plan.slice(0, 300)}`);
@@ -259,13 +261,53 @@ try {
       const closed = await t.text(tid("create-closed"));
       if (!/closes before it says the treasury is finished/.test(closed))
         throw new Error(`the page does not say what happens when it closes: ${closed}`);
+      // One sentence before the first prompt says how many follow and why.
+      const said = await t.text(tid("create-prompts"));
+      const total = Number(/asks for (\d+) passkey prompts in a row/.exec(said)?.[1]);
+      if (
+        !Number.isInteger(total) ||
+        total < 3 ||
+        !/each of the \d+ governance passkeys approves each of the \d+ setup steps/.test(said)
+      )
+        throw new Error(`the page does not say how many prompts follow and why: ${said}`);
+      // Checking the plan and confirming it have priced it without asking the faucet for anything.
+      const early = faucetRequests(t);
+      if (early !== 0)
+        throw new Error(`the faucet was asked ${early} times before the plan was confirmed`);
+      // The line "passkey n of N, step k of K" is recorded as the page changes it.
+      await t.evaluate(
+        `(() => {
+          window.__lines = new Set();
+          const take = () => {
+            const e = document.querySelector(${json(tid("create-prompt-line"))});
+            if (e) window.__lines.add(e.textContent);
+          };
+          new MutationObserver(take).observe(document.body, { subtree: true, childList: true, characterData: true });
+        })()`,
+      );
       await t.waitEnabled(tid("create-go"), 10_000);
       await t.click(tid("create-go"));
+      noteFaucetCall();
+      await t.waitForSelector(tid("create-prompt-line"), 60_000);
+      if (!(await t.hasWindowListener("beforeunload")))
+        throw new Error("a creation is running and the page does not ask before it is left");
       await t.waitFor<boolean>(
         `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
         "the page to finish the creation",
         540_000,
       );
+      const shownLines = await t.evaluate<string[]>("[...(window.__lines ?? [])]");
+      const numbered = shownLines
+        .map((l) => /^passkey (\d+) of (\d+), step (\d+) of (\d+): \S/.exec(l))
+        .filter((m): m is RegExpExecArray => m !== null);
+      const seen = new Set(numbered.map((m) => Number(m[1])));
+      if (numbered.some((m) => Number(m[2]) !== total) || seen.size !== total)
+        throw new Error(
+          `the progress line showed ${seen.size} different prompts of ${total}: ${shownLines.join(" | ")}`,
+        );
+      const asked = faucetRequests(t);
+      if (asked !== 1)
+        throw new Error(`the faucet was asked ${asked} times for one creation, not 1`);
       const state = await t.evaluate<string>(
         `document.querySelector(${json(tid("create-result"))})?.dataset.state ?? 'stopped'`,
       );
@@ -299,25 +341,26 @@ try {
       if (/default/i.test(json(checked.findings ?? [])))
         throw new Error(`the check still reports a Default rule: ${json(checked.findings)}`);
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
-      return `${treasury}: ${steps.length} steps, ${withTx} with a transaction link, rules ${rules.map((r) => r.id).join(",")}, books registered, no Default rule`;
+      const keysChecked = await assertPayingKeysNotStored(t, 1);
+      const kept = await t.evaluate<string>(
+        "window.localStorage.getItem('motion-carried.creations') ?? ''",
+      );
+      if (!kept.includes(treasury) || !/"stage":"finished"/.test(kept))
+        throw new Error(
+          `the public record of the creation is missing or not finished: ${kept.slice(0, 300)}`,
+        );
+      return `${treasury}: ${steps.length} steps, ${withTx} with a transaction link, rules ${rules.map((r) => r.id).join(",")}, books registered, no Default rule; the faucet was asked once, after the confirmation; ${seen.size} prompts shown as "passkey n of ${total}"; the public record is kept; ${keysChecked}`;
     },
   );
 
   await step(
-    "the treasury is funded from the page, a payout proposed on the proposing page by one passkey, approved on the proposal page by two and executed, and the payee receives exactly the amount",
+    "the treasury is funded, a payout proposed on the proposing page by one passkey, approved on the proposal page by two and executed, and the payee receives exactly the amount",
     async () => {
       const account = need(treasury, "the treasury");
       const t = need(tab, "the browser tab");
       const b = need(browser, "the browser");
-      // The creation page is still open on the finished treasury: one click funds it.
-      await t.waitEnabled(tid("create-fund"), 10_000);
-      await t.click(tid("create-fund"));
-      noteFaucetCall();
-      await t.waitFor<boolean>(
-        `/faucet funded/.test(document.querySelector(${json(tid("create-result"))})?.textContent ?? '')`,
-        "the faucet to fund the treasury",
-        60_000,
-      );
+      // The faucet button of the result is proved by the governance set; here the check's own account funds the treasury.
+      await sendNative(funder, account, 20n * XLM);
       const held = await t.send<{ credentials: Record<string, unknown>[] }>(
         "WebAuthn.getCredentials",
         { authenticatorId: need(authenticator, "the authenticator") },
@@ -466,16 +509,16 @@ try {
   );
 
   await step(
-    "a page closed in the middle of the setup leaves an account on the chain with its setup rule 0, which the check reports as a Default rule, and the books are registered at the creation",
+    "a page reloaded in the middle of the setup leaves an account on the chain with its setup rule 0, which the check reports as a Default rule, shows the creation's public record on the page, and sends nothing after the reload; the books are registered at the creation",
     async () => {
       const b = need(browser, "the browser");
       const t = await b.newTab();
       await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       await openCreate(t, signerLines);
-      noteFaucetCall();
       await confirmPlan(t);
       await t.waitEnabled(tid("create-go"), 10_000);
       await t.click(tid("create-go"));
+      noteFaucetCall();
       // The account is named by the deployment step, the first the page shows with an address.
       const account = await t.waitFor<string>(
         `(() => {
@@ -486,9 +529,34 @@ try {
         "the deployment step to name the account",
         240_000,
       );
-      await t.send("Page.close").catch(() => undefined);
+      const sentBefore = t.requests.length;
+      await t.evaluate("window.__stale = true");
+      await t.send("Page.reload");
+      await t.waitFor(
+        "window.__stale === undefined && document.readyState !== 'loading'",
+        "the page to reload",
+      );
+      await t.waitReady("main[data-state]", 60_000);
+      // Whatever the first page had already sent may still land; give it a little time to.
       await new Promise((r) => setTimeout(r, 8000));
+      const afterwards = await t.text(tid("create-kept"));
+      if (!afterwards.includes(account) || !/not finished|stopped|was started/.test(afterwards))
+        throw new Error(`after the reload the page says: ${afterwards.slice(0, 300)}`);
+      if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-steps"))})`))
+        throw new Error("the reloaded page shows steps of a run it no longer has");
+      const resent = t.requests
+        .slice(sentBefore)
+        .filter(
+          (r) =>
+            r.method === "POST" &&
+            /sendTransaction|"method":"sendTransaction"|\/transactions/.test(`${r.url} ${r.body}`),
+        );
+      if (resent.length > 0)
+        throw new Error(`the page sent ${resent.length} transaction requests after the reload`);
       const rules = await at("reading the rules", () => rulesOf(account));
+      const names = rules.map((r) => r.name);
+      if (new Set(names).size !== names.length)
+        throw new Error(`a rule was added twice: ${names.join(", ")}`);
       if (!rules.some((r) => r.id === 0 || r.scope.kind === "default"))
         throw new Error(
           "rule 0 was already gone: the page closed too late to test a stop in the middle",
@@ -501,78 +569,83 @@ try {
         throw new Error(`registration in the pool: ${json(book)}`);
       const books = await carried(["books", account, ...where, "--json"], { env: cliEnv });
       if (books.code !== 0 && books.code !== 2) throw new Error(`the books answered ${books.code}`);
-      return `${account}: rule ${rules.map((r) => r.id).join(",")} on chain, the check reports the Default rule, the books are registered at the creation`;
+      return `${account}: rules ${rules.map((r) => r.id).join(",")} on chain without a rule twice, the check reports the Default rule, the books are registered at the creation, the reloaded page says what happened and sent nothing`;
     },
   );
 
-  await step(
-    "when this browser holds fewer passkeys than governance needs the page creates in handover mode, says the treasury is NOT SAFE TO FUND, leaves rule 0 on the chain, and posts a proposal labelled as removing rule 0, which the pool then holds while rule 0 stays on the chain",
-    async () => {
-      const b = need(browser, "the browser");
-      const t = await b.newIsolatedTab();
-      await addVirtualAuthenticator(t);
-      await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-      await t.goto(`${origin}/create`);
-      await t.waitReady();
-      await t.waitForSelector(tid("create-add-passkey"));
-      for (const name of ["eve", "fay"]) {
-        const before = await signerCount(t);
-        await t.fill(tid("create-passkey-name"), name);
-        await t.click(tid("create-add-passkey"));
-        await t.waitFor<boolean>(
-          `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length > ${before}`,
-          `the passkey ${name} to be registered and listed`,
-          60_000,
-        );
-      }
-      const mine = await t.evaluate<string>(
-        `document.querySelector(${json(tid("create-signers"))}).value`,
-      );
-      await t.fill(
-        tid("create-signers"),
-        `${mine.trim()}\n${signerLines[2] ?? ""}\n${signerLines[3] ?? ""}`,
-      );
-      await t.fill(tid("create-limit"), "100");
-      noteFaucetCall();
-      const plan = await confirmPlan(t);
-      if (!/Mode: HANDOVER/.test(plan))
-        throw new Error(`the plan is not a handover: ${plan.slice(0, 200)}`);
-      if (!/NOT safe to fund/i.test(plan))
-        throw new Error("the plan does not say the treasury is not safe to fund");
-      await t.waitEnabled(tid("create-go"), 10_000);
-      await t.click(tid("create-go"));
+  const handoverClaim =
+    "when this browser holds fewer passkeys than governance needs the page creates in handover mode, says the treasury is NOT SAFE TO FUND, leaves rule 0 on the chain, and posts a proposal labelled as removing rule 0, which the pool then holds while rule 0 stays on the chain";
+  const handoverRun = async (): Promise<string> => {
+    const b = need(browser, "the browser");
+    const t = await b.newIsolatedTab();
+    await addVirtualAuthenticator(t);
+    await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await t.goto(`${origin}/create`);
+    await t.waitReady();
+    await t.waitForSelector(tid("create-add-passkey"));
+    for (const name of ["eve", "fay"]) {
+      const before = await signerCount(t);
+      await t.fill(tid("create-passkey-name"), name);
+      await t.click(tid("create-add-passkey"));
       await t.waitFor<boolean>(
-        `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
-        "the page to finish the handover setup",
-        540_000,
+        `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length > ${before}`,
+        `the passkey ${name} to be registered and listed`,
+        60_000,
       );
-      const state = await t.evaluate<string>(
-        `document.querySelector(${json(tid("create-result"))})?.dataset.state ?? 'stopped'`,
-      );
-      if (state !== "not-finished")
-        throw new Error(`state ${state}: ${await t.text(tid("create-message"))}`);
-      const account = (await t.text(tid("create-account"))).trim();
-      const said = await t.text(tid("create-handover"));
-      if (!/NOT SAFE TO FUND/.test(said)) throw new Error(`the page says: ${said.slice(0, 200)}`);
-      if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-fund"))})`))
-        throw new Error("the page offers to fund a treasury that is not safe to fund");
-      const rules = await at("reading the rules", () => rulesOf(account));
-      if (!rules.some((r) => r.id === 0)) throw new Error("rule 0 is gone in a handover");
-      await t.click(tid("create-remove-rule"));
-      await t.waitForSelector(tid("create-removal-link"), 120_000).catch(async (e: unknown) => {
-        throw new Error(`${(e as Error).message}: ${await t.text(tid("create-message"))}`);
-      });
-      const id = await t.evaluate<string>(
-        `document.querySelector(${json(tid("create-removal-link"))}).getAttribute('href').split('/').pop()`,
-      );
-      const held = (await at("the pool", () => client().fetch(id))).proposal;
-      if (!/remove rule 0/i.test(String(held.label ?? "")))
-        throw new Error(`the proposal in the pool is "${held.label}"`);
-      const still = await at("reading the rules", () => rulesOf(account));
-      if (!still.some((r) => r.id === 0)) throw new Error("rule 0 was removed without governance");
-      return `${account}: handover, rule 0 on chain, the page named it not safe to fund, and the removal proposal ${id.slice(0, 12)} is in the pool as ${held.creator.slice(0, 20)}...`;
-    },
-  );
+    }
+    const mine = await t.evaluate<string>(
+      `document.querySelector(${json(tid("create-signers"))}).value`,
+    );
+    await t.fill(
+      tid("create-signers"),
+      `${mine.trim()}\n${signerLines[2] ?? ""}\n${signerLines[3] ?? ""}`,
+    );
+    await t.fill(tid("create-limit"), "100");
+    const plan = await confirmPlan(t);
+    if (!/Mode: HANDOVER/.test(plan))
+      throw new Error(`the plan is not a handover: ${plan.slice(0, 200)}`);
+    if (!/NOT safe to fund/i.test(plan))
+      throw new Error("the plan does not say the treasury is not safe to fund");
+    await t.waitEnabled(tid("create-go"), 10_000);
+    await t.click(tid("create-go"));
+    noteFaucetCall();
+    await t.waitFor<boolean>(
+      `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
+      "the page to finish the handover setup",
+      540_000,
+    );
+    const state = await t.evaluate<string>(
+      `document.querySelector(${json(tid("create-result"))})?.dataset.state ?? 'stopped'`,
+    );
+    if (state !== "not-finished")
+      throw new Error(`state ${state}: ${await t.text(tid("create-message"))}`);
+    const account = (await t.text(tid("create-account"))).trim();
+    const said = await t.text(tid("create-handover"));
+    if (!/NOT SAFE TO FUND/.test(said)) throw new Error(`the page says: ${said.slice(0, 200)}`);
+    if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-fund"))})`))
+      throw new Error("the page offers to fund a treasury that is not safe to fund");
+    const rules = await at("reading the rules", () => rulesOf(account));
+    if (!rules.some((r) => r.id === 0)) throw new Error("rule 0 is gone in a handover");
+    await t.click(tid("create-remove-rule"));
+    await t.waitForSelector(tid("create-removal-link"), 120_000).catch(async (e: unknown) => {
+      throw new Error(`${(e as Error).message}: ${await t.text(tid("create-message"))}`);
+    });
+    const id = await t.evaluate<string>(
+      `document.querySelector(${json(tid("create-removal-link"))}).getAttribute('href').split('/').pop()`,
+    );
+    const held = (await at("the pool", () => client().fetch(id))).proposal;
+    if (!/remove rule 0/i.test(String(held.label ?? "")))
+      throw new Error(`the proposal in the pool is "${held.label}"`);
+    const still = await at("reading the rules", () => rulesOf(account));
+    if (!still.some((r) => r.id === 0)) throw new Error("rule 0 was removed without governance");
+    return `${account}: handover, rule 0 on chain, the page named it not safe to fund, and the removal proposal ${id.slice(0, 12)} is in the pool as ${held.creator.slice(0, 20)}...`;
+  };
+  if (process.env.LIVE_SKIP_HANDOVER === "1") {
+    skip(
+      handoverClaim,
+      "left out of this run on request (LIVE_SKIP_HANDOVER=1) to stay within the faucet requests of the round: the creation costs one faucet request",
+    );
+  } else await step(handoverClaim, handoverRun);
 
   await step(
     "the creation page opened in the first browser tab raised no console error, uncaught exception or policy violation under the hosted site's Content-Security-Policy",

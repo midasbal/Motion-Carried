@@ -36,7 +36,7 @@ import {
 import { parseSignature, readTreasury } from "./access.js";
 import { confirmFacts } from "./approve.js";
 import type { AppEnv } from "./env.js";
-import type { IndependentResult } from "./independent.js";
+import { type IndependentResult, withCoverage } from "./independent.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { passkeyHostSentence, signingRefusal } from "./signing.js";
 
@@ -236,7 +236,14 @@ export async function draftPayout(
     alwaysTyped: false,
     firstPayees: prepared.firstPayees,
   });
-  const independent = await app.independent(proposal);
+  const independent = withCoverage(
+    await app.independent(proposal),
+    proposal,
+    screen.view.chunks.map((c) => ({
+      lines: c.decode.lines,
+      ...("effects" in c.decode ? { effects: c.decode.effects } : {}),
+    })),
+  );
   const confirm: ConfirmScreen = {
     view: screen.view,
     stateFailed: screen.stateFailed,

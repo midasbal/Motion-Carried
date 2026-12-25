@@ -7,6 +7,7 @@ import {
   type GovernDrafted,
   governFailure,
 } from "../data/govern.js";
+import { goOnWithout } from "../data/independent.js";
 import {
   creatorOf,
   loadPropose,
@@ -18,9 +19,10 @@ import {
 } from "../data/propose.js";
 import { failureLines, short } from "../data/text.js";
 import { Link } from "../router.js";
-import { Confirmation, keyed, Screen } from "./parts.js";
+import { Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -67,6 +69,9 @@ export function GovernPanel({
   const [signature, setSignature] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState("");
+  const [skipCheck, setSkipCheck] = useState(false);
+  const [waitingFor, setWaitingFor] = useState("");
+  const [failedDraft, setFailedDraft] = useState(false);
   const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
   const changeKey = JSON.stringify(change, (_k, v: unknown) =>
     typeof v === "bigint" ? v.toString() : v,
@@ -84,7 +89,12 @@ export function GovernPanel({
 
   const target: ProposeTarget | undefined =
     load.phase === "ready" && load.value.kind === "ready" ? load.value.target : undefined;
-  const ready = drafted?.kind === "ready" ? drafted.draft : undefined;
+  const drafted_ = drafted?.kind === "ready" ? drafted.draft : undefined;
+  // The box for a check that could not run is ticked on this page; what is signed and posted sees the result with it.
+  const ready =
+    drafted_ !== undefined && skipCheck
+      ? { ...drafted_, independent: goOnWithout(drafted_.independent) }
+      : drafted_;
   const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
 
   async function check(t: ProposeTarget, c: GovernChange): Promise<void> {
@@ -95,6 +105,9 @@ export function GovernPanel({
       return;
     }
     setPhase("working");
+    setWaitingFor("the chain and the pool to check the change and draft the proposal");
+    setFailedDraft(false);
+    setSkipCheck(false);
     setMessage("");
     setDrafted(undefined);
     setTyped({ id: "", tails: [], yes: false });
@@ -103,6 +116,7 @@ export function GovernPanel({
       setPhase("idle");
     } catch (e) {
       setMessage(governFailure(e));
+      setFailedDraft(true);
       setPhase("error");
     }
   }
@@ -110,6 +124,8 @@ export function GovernPanel({
   async function sign(how: () => Promise<Proving>): Promise<void> {
     if (!ready || !confirmed(ready.plan, typed)) return;
     setPhase("working");
+    setWaitingFor("the signer's proof and the pool to post the proposal");
+    setFailedDraft(false);
     setMessage("");
     try {
       const proof = await proveProposer(app, ready, await how());
@@ -162,6 +178,12 @@ export function GovernPanel({
               Check the change and draft the proposal
             </button>
           </p>
+          <StillWaiting active={phase === "working"} what={waitingFor} />
+          {phase === "error" && failedDraft && change && (
+            <p>
+              <Retry onRetry={() => void check(target, change)} />
+            </p>
+          )}
           {drafted?.kind === "refused" && (
             <p role="alert" data-testid="govern-refused">
               {drafted.why}
@@ -179,11 +201,12 @@ export function GovernPanel({
                   <li key={f.key}>{f.line}</li>
                 ))}
               </ul>
-              {ready.independent.blocked !== undefined && (
-                <p role="alert" data-testid="independent-blocked">
-                  Posting is blocked here. {ready.independent.blocked}
-                </p>
-              )}
+              <SecondCheckGate
+                result={drafted_?.independent ?? ready.independent}
+                skip={skipCheck}
+                setSkip={setSkipCheck}
+                verb="Posting"
+              />
               <p data-testid="govern-change-id">
                 Change id {ready.changeId}. It is a digest of the treasury and the {ready.callsText}{" "}
                 above: type it to post.

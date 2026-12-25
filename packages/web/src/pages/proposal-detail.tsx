@@ -3,7 +3,7 @@ import type { ProposalPage } from "../data/proposal.js";
 import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
 import { ExecuteSection } from "./execute.js";
-import { Screen } from "./parts.js";
+import { CommandNote, Screen } from "./parts.js";
 
 /** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
 export interface Signing {
@@ -50,7 +50,18 @@ export function ProposalDetail({
         </ul>
       )}
       <p data-testid="recomputed">{page.recomputed}</p>
+      <CommandNote>
+        approving with a key kept on your machine (<code>carried approve --key</code>), signing
+        offline (<code>carried sign</code>), a wallet link for a classic proposal (
+        <code>carried sep7</code>) and moving a proposal with its approvals to another pool (
+        <code>carried export</code>, <code>carried import</code>).
+      </CommandNote>
       <p data-testid="independent">{page.independent}</p>
+      <ul data-testid="independent-coverage">
+        {page.independentCoverage.map((l) => (
+          <li key={l}>{l}</li>
+        ))}
+      </ul>
       <p data-testid="independent-scope">{page.independentScope}</p>
       {page.notes.length > 0 && (
         <ul data-testid="notes">

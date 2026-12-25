@@ -12,7 +12,7 @@ import {
   loadApprove,
   signingExport,
 } from "./approve.js";
-import { runIndependent } from "./independent.js";
+import { goOnWithout, runIndependent } from "./independent.js";
 import { checkerBytes, testChecker } from "./test-checker.js";
 import { classicTreasury, fakePool, ID, testApp } from "./test-support.js";
 
@@ -90,14 +90,23 @@ test("a check that disagreed stops every way of signing, with the sentence the c
   );
 });
 
-test("a check that did not run does not stop a signature", async () => {
+test("a check that did not run stops a signature until the box is ticked, and one that disagreed stops it whatever is ticked", async () => {
   const { proposal } = classicTreasury();
   const independent = await runIndependent(undefined, proposal);
   const view = { proposal, independent } as unknown as ApproveView;
+  await assert.rejects(approveWithPaste(testApp(fakePool({})), view, ""), /could not run/);
+  const ticked = { proposal, independent: goOnWithout(independent) } as unknown as ApproveView;
   await assert.rejects(
-    approveWithPaste(testApp(fakePool({})), view, ""),
+    approveWithPaste(testApp(fakePool({})), ticked, ""),
     /Paste the signed result first/,
   );
+  const disagreed = {
+    ...independent,
+    overridable: false,
+    blocked: "The independent check disagrees with this proposal (1 mismatch).",
+  };
+  const stuck = { proposal, independent: goOnWithout(disagreed) } as unknown as ApproveView;
+  await assert.rejects(approveWithPaste(testApp(fakePool({})), stuck, ""), /disagrees/);
 });
 
 test("on the main network nothing is signed and the section says why, before the pool is asked", async () => {

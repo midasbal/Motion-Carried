@@ -2,6 +2,7 @@ import { MAX_LIST_BYTES, recognise } from "@motion-carried/core";
 import { useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
+import { goOnWithout } from "../data/independent.js";
 import {
   creatorOf,
   type Drafted,
@@ -15,10 +16,11 @@ import {
 } from "../data/propose.js";
 import { failureLines, short } from "../data/text.js";
 import { Link } from "../router.js";
-import { Confirmation, keyed, Screen } from "./parts.js";
+import { CommandNote, Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -55,6 +57,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   const [signature, setSignature] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState("");
+  const [skipCheck, setSkipCheck] = useState(false);
+  const [waitingFor, setWaitingFor] = useState("");
+  const [failedDraft, setFailedDraft] = useState(false);
   const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
 
   const target: ProposeTarget | undefined =
@@ -106,6 +111,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       return;
     }
     setPhase("working");
+    setWaitingFor("the chain and the pool to check the list and draft the proposal");
+    setFailedDraft(false);
+    setSkipCheck(false);
     setMessage("");
     setDrafted(undefined);
     setTyped({ id: "", tails: [], yes: false });
@@ -114,12 +122,15 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       setPhase("idle");
     } catch (e) {
       setMessage(failureLines(e));
+      setFailedDraft(true);
       setPhase("error");
     }
   }
 
   async function sign(draft: ReadyDraft, how: () => Promise<Proving>): Promise<void> {
     setPhase("working");
+    setWaitingFor("the signer's proof and the pool to post the proposal");
+    setFailedDraft(false);
     setMessage("");
     try {
       const proof = await proveProposer(app, draft, await how());
@@ -135,6 +146,11 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     }
   }
 
+  const gated =
+    ready !== undefined && skipCheck
+      ? { ...ready, independent: goOnWithout(ready.independent) }
+      : ready;
+  const stopped = gated?.independent.blocked !== undefined;
   const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
   return (
     <main data-state={pageState}>
@@ -150,6 +166,13 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
             first-payment and look-alike checks run on what the pool and the chain know. Nothing is
             posted until a current signer proves they made it.
           </p>
+          <CommandNote>
+            a payout drafted from an earlier one (<code>carried rerun</code>), an unsigned classic
+            transaction made elsewhere (<code>carried adopt</code>), revoking a classic proposal (
+            <code>carried revoke</code>), the sequence slots of a classic treasury (
+            <code>carried slots</code>) and payee names kept on this machine (
+            <code>carried payee add</code>).
+          </CommandNote>
           <p>
             <label>
               Payees, one per line: address,amount[,asset[,memo]]
@@ -243,6 +266,12 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               Check the list and draft the proposal
             </button>
           </p>
+          <StillWaiting active={phase === "working"} what={waitingFor} />
+          {phase === "error" && failedDraft && (
+            <p>
+              <Retry onRetry={() => void check(target)} />
+            </p>
+          )}
           {drafted?.kind === "blocked" && (
             <div data-testid="propose-draft" data-state="blocked">
               <Screen testid="propose-preflight" text={drafted.preflight} />
@@ -267,11 +296,12 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   <li key={f.key}>{f.line}</li>
                 ))}
               </ul>
-              {ready.independent.blocked !== undefined && (
-                <p role="alert" data-testid="independent-blocked">
-                  Posting is blocked here. {ready.independent.blocked}
-                </p>
-              )}
+              <SecondCheckGate
+                result={ready.independent}
+                skip={skipCheck}
+                setSkip={setSkipCheck}
+                verb="Posting"
+              />
               <Confirmation
                 plan={ready.plan}
                 typed={typed}
@@ -284,9 +314,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   <button
                     type="button"
                     data-testid="propose-passkey"
-                    disabled={!ok || ready.independent.blocked !== undefined}
+                    disabled={!ok || stopped}
                     onClick={() =>
-                      void sign(ready, async () => ({
+                      void sign(gated ?? ready, async () => ({
                         kind: "passkey",
                         kit: (await import("../signers/kits.js")).passkeyKit(app.network),
                       }))
@@ -300,9 +330,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     <button
                       type="button"
                       data-testid="propose-wallet"
-                      disabled={!ok || ready.independent.blocked !== undefined}
+                      disabled={!ok || stopped}
                       onClick={() =>
-                        void sign(ready, async () => ({
+                        void sign(gated ?? ready, async () => ({
                           kind: "wallet",
                           kit: (await import("../signers/kits.js")).varialKit(app.network),
                         }))
@@ -328,7 +358,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   signedLabel="Signature (128 hexadecimal characters, or base64)"
                   signed={signature}
                   setSigned={setSignature}
-                  onSubmit={() => void sign(ready, async () => ({ kind: "paste", signature }))}
+                  onSubmit={() =>
+                    void sign(gated ?? ready, async () => ({ kind: "paste", signature }))
+                  }
                   disabled={!ok}
                 />
               )}

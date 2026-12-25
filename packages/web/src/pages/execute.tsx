@@ -4,15 +4,19 @@ import type { AppEnv } from "../data/env.js";
 import {
   type ExecuteOutcome,
   type ExecutePaste,
+  executeWithPageKey,
   executeWithWallet,
   finishExecutorPaste,
   loadExecute,
+  PAGE_KEY_SENTENCE,
+  pageKeyRefusal,
   prepareExecutorPaste,
 } from "../data/execute.js";
 import { walletTxSigner } from "../data/signers.js";
 import { failureText } from "../data/text.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -65,7 +69,9 @@ export function ExecuteSection({
   const [signed, setSigned] = useState("");
   const [outcome, setOutcome] = useState<ExecuteOutcome | undefined>();
   const [problem, setProblem] = useState("");
+  const [progress, setProgress] = useState("");
 
+  const keyRefusal = pageKeyRefusal(app);
   const state =
     load.phase === "loading"
       ? "working"
@@ -78,6 +84,7 @@ export function ExecuteSection({
   async function attempt(work: () => Promise<ExecuteOutcome | undefined>): Promise<void> {
     setPhase("working");
     setProblem("");
+    setProgress("");
     setOutcome(undefined);
     try {
       const done = await work();
@@ -102,6 +109,9 @@ export function ExecuteSection({
       return executeWithWallet(app, id, walletTxSigner(kit, address), typed);
     });
 
+  const pageKey = (): Promise<void> =>
+    attempt(() => executeWithPageKey(app, id, typed, setProgress));
+
   const prepare = (): Promise<void> =>
     attempt(async () => {
       setPaste(await prepareExecutorPaste(app, id, executor, typed));
@@ -115,7 +125,15 @@ export function ExecuteSection({
     <section data-testid="execute" data-state={state}>
       <h3>Execute</h3>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "loading" && <StillWaiting active what="the proposal from the pool" />}
+      {load.phase === "error" && (
+        <>
+          <p role="alert">{load.error}</p>
+          <p>
+            <Retry onRetry={load.retry} />
+          </p>
+        </>
+      )}
       {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
       {load.phase === "ready" && load.value.kind === "ready" && (
         <div>
@@ -168,7 +186,31 @@ export function ExecuteSection({
             >
               Prepare the transaction to sign in any wallet
             </button>
+            {keyRefusal === undefined && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  data-testid="execute-page-key"
+                  disabled={phase === "working" || !checkTypedId(load.value.plan, typed)}
+                  onClick={() => void pageKey()}
+                >
+                  Pay the fees with a key made in this page
+                </button>
+              </>
+            )}
           </p>
+          {keyRefusal === undefined && (
+            <p data-testid="execute-page-key-note">{PAGE_KEY_SENTENCE}</p>
+          )}
+          {phase === "working" && progress !== "" && (
+            <p data-testid="execute-progress">{progress}</p>
+          )}
+          <StillWaiting
+            active={phase === "working"}
+            what="the network, the pool or the faucet"
+            sends
+          />
           {paste && (
             <div>
               {paste.notes.length > 0 && (

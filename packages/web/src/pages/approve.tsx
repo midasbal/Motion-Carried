@@ -12,8 +12,9 @@ import {
   type Typed,
 } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
+import { goOnWithout } from "../data/independent.js";
 import { failureText } from "../data/text.js";
-import { Confirmation, keyed } from "./parts.js";
+import { Confirmation, keyed, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 
@@ -139,7 +140,11 @@ function ApproveBody(props: {
   onPaste: () => void;
   onSubmit: (view: ApproveView) => void;
 }) {
-  const { view, typed, phase } = props;
+  const { typed, phase } = props;
+  const [skip, setSkip] = useState(false);
+  const view = skip
+    ? { ...props.view, independent: goOnWithout(props.view.independent) }
+    : props.view;
   const blocked = view.independent.blocked;
   const ok = confirmed(view.plan, typed) && phase !== "working" && blocked === undefined;
   const smart = view.proposal.kind === "smart";
@@ -151,11 +156,12 @@ function ApproveBody(props: {
           <li key={f.key}>{f.line}</li>
         ))}
       </ul>
-      {blocked !== undefined && (
-        <p role="alert" data-testid="independent-blocked">
-          Approving is blocked here. {blocked}
-        </p>
-      )}
+      <SecondCheckGate
+        result={props.view.independent}
+        skip={skip}
+        setSkip={setSkip}
+        verb="Approving"
+      />
       <Confirmation plan={view.plan} typed={typed} setTyped={props.setTyped} verb="approve" />
       <p>
         {view.passkeys.length > 0 && (

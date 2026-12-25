@@ -15,6 +15,7 @@ import { measureExtendRate } from "../rent/rate.js";
 import { priceText } from "../rent/render.js";
 import { readArchivalSettings } from "../rent/ttl.js";
 import { DEFAULT_HORIZON_DAYS, daysText } from "../rent/types.js";
+import { TESTNET_READ_SOURCE } from "../testnet.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
   buildCreatePlan,
@@ -86,7 +87,16 @@ export interface PrepareCreateOptions {
    * A plan that names it as one is refused, so it cannot come to hold a say in the treasury.
    */
   readonly disposableCreator?: boolean;
+  /**
+   * The paying key does not exist on the network yet and is funded from the test network's faucet
+   * only after the person confirms. The plan is priced from a public read-only account, nothing
+   * is asked of the faucet, and the funds check assumes what the faucet gives.
+   */
+  readonly fundedLater?: boolean;
 }
+
+/** What the test network's faucet gives a new account: 10,000 XLM. */
+export const FAUCET_GRANT_STROOPS = 100_000_000_000n;
 
 /**
  * The plan of an input, with nothing read or sent: a plan that cannot be made throws `CreateStopped`
@@ -132,6 +142,13 @@ export async function prepareCreate(
     }
   }
   const deployer = input.deployer.address;
+  if (opts.fundedLater && !env.network.friendbotUrl) {
+    throw new CreateStopped(
+      `The ${env.network.name} has no faucet to fund the paying key later. Nothing was created.`,
+    );
+  }
+  // Simulations need an account that exists; a read-only public one stands in for a key not yet funded.
+  const simulateFrom = opts.fundedLater ? TESTNET_READ_SOURCE : deployer;
   const creator = ed25519Signer(
     TESTNET_CONTRACTS.ed25519Verifier,
     StrKey.decodeEd25519PublicKey(deployer),
@@ -140,16 +157,18 @@ export async function prepareCreate(
     plan.template,
     plan.mode === "handover" ? { signers: [creator], threshold: 1 } : undefined,
   );
-  let payer: Awaited<ReturnType<Horizon.Server["loadAccount"]>>;
-  try {
-    payer = await env.horizon.loadAccount(deployer);
-  } catch (e) {
-    if ((e as { response?: { status?: number } }).response?.status === 404) {
-      throw new CreateStopped(
-        `The paying account ${deployer} does not exist on the ${env.network.name}. Fund it first (on testnet the faucet does it). Nothing was created.`,
-      );
+  let payer: Awaited<ReturnType<Horizon.Server["loadAccount"]>> | undefined;
+  if (!opts.fundedLater) {
+    try {
+      payer = await env.horizon.loadAccount(deployer);
+    } catch (e) {
+      if ((e as { response?: { status?: number } }).response?.status === 404) {
+        throw new CreateStopped(
+          `The paying account ${deployer} does not exist on the ${env.network.name}. Fund it first (on testnet the faucet does it). Nothing was created.`,
+        );
+      }
+      throw e;
     }
-    throw e;
   }
   const extendRate =
     plan.input.extendDays === undefined ? undefined : await measureExtendRate(env.rpc, env.network);
@@ -162,7 +181,7 @@ export async function prepareCreate(
     ...(extendRate
       ? { extendRate: { ...extendRate, perEntryPerDay: (extendRate.perEntryPerDay * 3n) / 2n } }
       : {}),
-    deploy: await estimateSmartAccountDeploy(env.rpc, env.network, deployer, {
+    deploy: await estimateSmartAccountDeploy(env.rpc, env.network, simulateFrom, {
       wasmHash: TESTNET_CONTRACTS.accountWasmHash,
       signers: boot.signers,
       policies: boot.policies,
@@ -173,7 +192,7 @@ export async function prepareCreate(
       simulated.batchDeploy = await estimateContractDeploy(
         env.rpc,
         env.network,
-        deployer,
+        simulateFrom,
         batchWasmHash(),
       );
     } catch (e) {
@@ -186,10 +205,13 @@ export async function prepareCreate(
     ...simulated,
     inclusionBid: await inclusionFee(env.rpc),
   });
-  const spendable = spendableStroops(payer, await readBaseReserve(env.horizon));
+  const baseReserve = await readBaseReserve(env.horizon);
+  const spendable = payer
+    ? spendableStroops(payer, baseReserve)
+    : FAUCET_GRANT_STROOPS - 2n * baseReserve;
   // How far above its usual level the network is says the same whatever the plan: it is read from
   // one reference deployment, not from this plan's own (a rule with more signers costs more at any price).
-  const prices: NetworkPrices = await readNetworkPrices(env.rpc, env.network, deployer).catch(
+  const prices: NetworkPrices = await readNetworkPrices(env.rpc, env.network, simulateFrom).catch(
     () => ({
       deploy: Math.round((Number(simulated.deploy) / Number(DEPLOY_FEE_MEASURED)) * 10) / 10,
       ...(extendRate
@@ -211,7 +233,7 @@ export async function prepareCreate(
     cost,
     spendable,
     prices,
-    text: renderCreatePlan(plan, cost, spendable, prices),
+    text: renderCreatePlan(plan, cost, spendable, prices, opts.fundedLater === true),
     ...(short ? { short } : {}),
   };
 }

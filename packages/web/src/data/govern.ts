@@ -28,8 +28,9 @@ import {
   TESTNET_CONTRACTS,
   whyText,
 } from "@motion-carried/core";
-import { confirmFacts } from "./approve.js";
+import { confirmFacts, decodesOf } from "./approve.js";
 import type { AppEnv } from "./env.js";
+import { withCoverage } from "./independent.js";
 import { creatorOf, type Proposable, type ProposeTarget, placeholderProof } from "./propose.js";
 
 /** A governance change as the page's form states it. Each kind is composed by core, as the command line composes it. */
@@ -170,7 +171,7 @@ export async function draftGovernance(
     { token: changeId, reasons: governReasons(plan), alwaysTyped: true, payees: {} },
   );
   const confirm: ConfirmationPlan = screenOf.plan;
-  const independent = await app.independent(proposal);
+  const independent = withCoverage(await app.independent(proposal), proposal, decodesOf(screenOf));
   return {
     kind: "ready",
     draft: {

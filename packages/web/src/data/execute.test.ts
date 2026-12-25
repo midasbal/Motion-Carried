@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  executeWithPageKey,
   executeWithWallet,
   finishExecutorPaste,
   loadExecute,
+  PAGE_KEY_SENTENCE,
+  pageKeyRefusal,
   prepareExecutorPaste,
   requireTypedId,
 } from "./execute.js";
@@ -55,4 +58,16 @@ test("execute is confirmed by typing the proposal's short id, nothing else", () 
     /Type the proposal's short id \(abcdef012345\)/,
   );
   assert.throws(() => requireTypedId(plan, ""), /Nothing was sent/);
+});
+
+test("a key made in the page is offered on the test network only and never asks for a secret", async () => {
+  assert.equal(pageKeyRefusal(testApp(fakePool({}))), undefined);
+  const pool = fakePool({});
+  const main = testApp(pool, undefined, { VITE_NETWORK: "mainnet" });
+  assert.match(pageKeyRefusal(main) ?? "", /only reads from mainnet/);
+  await assert.rejects(executeWithPageKey(main, ID, "x"), /only reads from mainnet/);
+  assert.deepEqual(pool.calls, []);
+  // The sentence says what the key is and who authorizes the payment.
+  assert.match(PAGE_KEY_SENTENCE, /never a signer/);
+  assert.match(PAGE_KEY_SENTENCE, /approvals, not the key, authorize/);
 });

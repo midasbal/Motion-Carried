@@ -60,12 +60,16 @@ export function testApp(
   pool: ReturnType<typeof fakePool>,
   readers?: ChainReaders,
   env: Record<string, string> = {},
+  origin?: string,
+  sites?: readonly string[],
 ): AppEnv {
   const tokens = new TokenStore(memoryStore(), memoryStore());
   const app = makeAppEnv(webSettings({ VITE_POOL_URL: "https://pool.test", ...env }), tokens, {
     notes: browserSentNotes(memoryStore()),
     fetch: pool.fetch,
     now: () => 1000,
+    ...(origin ? { origin } : {}),
+    ...(sites ? { sites } : {}),
   });
   return readers ? { ...app, readers } : app;
 }

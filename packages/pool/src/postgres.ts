@@ -27,9 +27,9 @@ import {
   type NewEvent,
   webhookEvent,
 } from "./events.js";
-import { hostKeyOf } from "./hostkey.js";
+import { hostKeyOf, KEYED_DIGEST, storedDigestOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
-import { type SecretBox, sealStored } from "./secret-box.js";
+import { openStored, type SecretBox, sealStored } from "./secret-box.js";
 import {
   BookCapReached,
   type BookCaps,
@@ -162,13 +162,21 @@ export class PostgresStore implements PoolStore {
     return attempt;
   }
 
-  /** Seal the webhook values stored before a key was set. */
+  /**
+   * With a key: seal the webhook values stored before it was set, and replace the plain digest and
+   * the plain-hash host key of each hook with keyed ones.
+   */
   private async sealWebhooks(box: SecretBox): Promise<void> {
     await this.sql.begin(async (tx) => {
-      const rows = await tx<{ id: string; url: string; secret: string | null }[]>`
-        select id, url, secret from webhooks where url not like 'enc1:%'`;
+      const rows = await tx<
+        { id: string; url: string; secret: string | null; digest: string; host_key: string }[]
+      >`select id, url, secret, digest, host_key from webhooks
+        where url not like 'enc1:%' or digest not like ${`${KEYED_DIGEST}%`} or (host_key like '%~%' and host_key not like '%~k%')`;
       for (const r of rows) {
-        await tx`update webhooks set url = ${box.seal(r.url)}, secret = ${r.secret === null ? null : box.seal(r.secret)} where id = ${r.id}`;
+        const url = openStored(box, r.url);
+        const secret = r.secret === null ? null : box.seal(openStored(box, r.secret));
+        const digest = r.digest.startsWith(KEYED_DIGEST) ? r.digest : storedDigestOf(r.digest, box);
+        await tx`update webhooks set url = ${box.seal(url)}, secret = ${secret}, digest = ${digest}, host_key = ${hostKeyOf(url, box)} where id = ${r.id}`;
       }
     });
   }
@@ -314,7 +322,8 @@ export class PostgresStore implements PoolStore {
     await this.init();
     const events = canonicalJson(w.events);
     const labels = w.labels ? 1 : 0;
-    const hostKey = hostKeyOf(w.url);
+    const hostKey = hostKeyOf(w.url, this.box);
+    const digest = storedDigestOf(w.digest, this.box);
     const url = sealStored(this.box, w.url);
     const secret = w.secret === null ? null : sealStored(this.box, w.secret);
     // Count and write in one transaction, behind one lock, so two registrations cannot both fit
@@ -326,7 +335,7 @@ export class PostgresStore implements PoolStore {
       await tx`select pg_advisory_xact_lock(hashtext('motion-carried-webhooks'))`;
       const found = await tx<{ id: string; status: string }[]>`
         select id, status from webhooks
-        where network = ${w.network} and treasury = ${w.treasury} and digest = ${w.digest}`;
+        where network = ${w.network} and treasury = ${w.treasury} and digest = ${digest}`;
       const existing = found[0];
       if (caps) {
         if (!existing) {
@@ -347,7 +356,7 @@ export class PostgresStore implements PoolStore {
       // A hook that was switched off has one failure left, so a receiver that still fails is off again at once.
       const rows = await tx<WebhookDbRow[]>`
         insert into webhooks (id, network, treasury, url, digest, fingerprint, format, events, labels, secret, status, fail_streak, created_at, host_key)
-        values (${w.id}, ${w.network}, ${w.treasury}, ${url}, ${w.digest}, ${w.fingerprint}, ${w.format}, ${events}, ${labels}, ${secret}, 'active', 0, ${now}, ${hostKey})
+        values (${w.id}, ${w.network}, ${w.treasury}, ${url}, ${digest}, ${w.fingerprint}, ${w.format}, ${events}, ${labels}, ${secret}, 'active', 0, ${now}, ${hostKey})
         on conflict (network, treasury, digest) do update set
           format = excluded.format, events = excluded.events, labels = excluded.labels,
           secret = excluded.secret, status = 'active', reason = null,

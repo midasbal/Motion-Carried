@@ -1,7 +1,9 @@
 import {
+  type ChunkDecode,
   compareIndependent,
   type IndependentCheck,
   type IndependentReport,
+  independentCoverage,
   independentDisagreement,
   independentNotRun,
   independentRequests,
@@ -240,8 +242,39 @@ export interface IndependentResult {
   readonly text: string;
   /** What the check guards against and what it does not. */
   readonly scope: string;
-  /** Why an approval is refused: set when the check ran and disagreed. */
+  /**
+   * Why an approval or a post is refused now: the check ran and disagreed (no way past it), or it
+   * could not run (a person may go on, see `overridable`).
+   */
   readonly blocked: string | undefined;
+  /** True when `blocked` is only because the check did not run: a ticked box may go on without it. */
+  readonly overridable: boolean;
+  /** True once the person ticked the box and goes on without the second check. */
+  readonly skipped: boolean;
+  /** One line for each chunk: what the second implementation recomputed and compared, and what it did not read. */
+  readonly coverage: readonly string[];
+}
+
+/** The sentence that stops signing when the second check could not run, and says how to go on. */
+export const NOT_RUN_BLOCK =
+  'The second check could not run, so approving and posting are blocked here. Tick "Approve without the second check" to go on, or run carried verify on the proposal.';
+
+/** What the box costs, in one sentence, next to it. */
+export const WITHOUT_CHECK_SENTENCE =
+  "Approving without the second check means nothing in this proposal was recomputed by a second implementation: only the TypeScript decode stands behind what you are about to sign.";
+
+/** The same result once the person ticked the box: a check that did not run no longer stops signing. A check that disagreed still does. */
+export function goOnWithout(r: IndependentResult): IndependentResult {
+  return r.overridable ? { ...r, blocked: undefined, skipped: true } : r;
+}
+
+/** The result with its coverage lines made from what the checker returned and what each chunk's decode read. */
+export function withCoverage(
+  r: IndependentResult,
+  p: Proposal,
+  decodes: readonly ChunkDecode[],
+): IndependentResult {
+  return { ...r, coverage: independentCoverage(p, r.report, decodes) };
 }
 
 /** Run the check, never throwing; without a checker it reports that it did not run. */
@@ -261,7 +294,10 @@ export async function runIndependent(
     report,
     text: independentText(report, checker?.record, p.id),
     scope: INDEPENDENT_SCOPE,
-    blocked: independentDisagreement(report),
+    blocked: independentDisagreement(report) ?? (report.available ? undefined : NOT_RUN_BLOCK),
+    overridable: !report.available,
+    skipped: false,
+    coverage: [],
   };
 }
 
@@ -283,7 +319,7 @@ export function independentText(
 ): string {
   const by = `a second implementation written in Rust, compiled to WebAssembly, loaded from this site${record ? `, sha256 ${shortHash(record.sha256)}` : ""}`;
   if (!r.available) {
-    return `Independent check in this browser: NOT RUN${r.reason ? `, ${r.reason}` : ""}. Approving is not blocked by this, but nothing here was recomputed by a second implementation. Run carried verify ${proposalId} to run it.`;
+    return `Independent check in this browser: NOT RUN${r.reason ? `, ${r.reason}` : ""}. Nothing here was recomputed by a second implementation, so approving and posting are blocked here until you tick "Approve without the second check". Run carried verify ${proposalId} to run it.`;
   }
   const fileRow = r.checks.find((c) => c.what === CHECKER_FILE_ROW && !c.ok);
   if (fileRow) {

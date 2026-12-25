@@ -6,8 +6,10 @@ import {
   approvalFromAssertion,
   bookMessage,
   checkMessageProof,
+  draftOf,
   externalSigner,
   messageChallenge,
+  newProposal,
   proofFromAssertion,
   type SmartProposal,
   signerId,
@@ -152,4 +154,53 @@ test("a passkey proof from an untrusted site is refused for a webhook registrati
     true,
     "without an origin list nothing is checked",
   );
+});
+
+test("a creator's own passkey approval sent with a new proposal is checked against the accepted sites like a later approval", async () => {
+  const t = await passkeyTreasury();
+  const mine = (from: string, at: number) => {
+    const p = newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: t.passkeyId,
+      createdAt: at,
+      chunks: [t.world.smartChunk],
+      label: `by approval ${at}`,
+    });
+    return { p, from };
+  };
+  const post = async (from: string, at: number) => {
+    const { p } = mine(from, at);
+    const session = {
+      signer: t.passkeyId,
+      approvals: await Promise.all(
+        p.chunks.map(async (c) => ({
+          scheme: "smart" as const,
+          approval: await approvalFromAssertion(
+            c.signable as SmartProposal,
+            [t.key],
+            verifier,
+            {
+              credentialId: t.passkey.credentialId,
+              ...t.passkey.answer(verifySmartProposal(c.signable as SmartProposal).digest, from),
+            },
+            { rpId: new URL(from).hostname, origin: from },
+          ),
+        })),
+      ),
+    };
+    return call(t.pool, "POST", "/v1/proposals", {
+      draft: draftOf(p),
+      proof: { kind: "approval", signer: t.passkeyId },
+      session,
+    });
+  };
+  const evil = await post(EVIL, T0 + 11);
+  assert.equal(evil.status, 422, JSON.stringify(evil.json));
+  assert.match(evil.json.error.message, /evil\.example|site|origin/i);
+  const stored = await call(t.pool, "GET", `/v1/proposals?treasury=${t.proposal.treasury}`);
+  assert.equal(stored.json.items.length, 1, "the refused proposal was not stored");
+  const good = await post(PASSKEY_SITE, T0 + 12);
+  assert.equal(good.status, 201, JSON.stringify(good.json));
+  assert.equal(good.json.proposal.approvals.length, 1);
 });

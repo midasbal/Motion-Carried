@@ -20,3 +20,8 @@ export const utcDay = (seconds: number): string =>
 
 /** The first eight characters of an id, how people name a proposal or a token. */
 export const short = (id: string): string => id.slice(0, 8);
+
+/** What a read or step that has waited a while says: for what, how long, and what it means for the person. */
+export function stillWaitingText(what: string, seconds: number, sends = false): string {
+  return `Still waiting for ${what} (${seconds} seconds so far).${sends ? "" : " Nothing was sent."} It may answer yet; if it fails, a button offers to try again.`;
+}

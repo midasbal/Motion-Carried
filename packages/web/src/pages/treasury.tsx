@@ -1,6 +1,7 @@
 import { recognise } from "@motion-carried/core";
 import { useState } from "react";
 import { createRefusal, fundTreasury } from "../data/create.js";
+import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
 import {
   loadOrders,
   type OrderPageRow,
@@ -20,9 +21,10 @@ import {
 } from "../data/treasury.js";
 import { Link } from "../router.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
-import { Screen, Section } from "./parts.js";
+import { CommandNote, Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 export function TreasuryPage({ app, params }: PageProps) {
   const named = recognise(params.address ?? "");
@@ -225,6 +227,8 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   const orders = useAsync(`orders:${address}`, () =>
     isClassic(address) ? Promise.resolve(undefined) : loadOrders(app, address),
   );
+  const keptStore = browserListStore();
+  const made = keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined;
   // The page is done when every section has answered; a section that could not be read says so itself.
   const settled = [attention, open, authority, health, books, events, orders].every(
     (s) => s.phase !== "loading",
@@ -232,6 +236,11 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   return (
     <main data-state={settled ? "ready" : "loading"}>
       <h1>Treasury {address}</h1>
+      {made && (
+        <p data-testid="treasury-creation-record">
+          {creationLine(made)} (Kept in this browser as public data only.)
+        </p>
+      )}
       <p>
         <Link href={`/propose/${address}`} data-testid="propose-link">
           Propose a payout
@@ -241,7 +250,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
       <Section title="Needs attention" testid="attention" load={attention}>
         {(text) => <Screen text={text} />}
       </Section>
-      <Section title="Open proposals" testid="open-proposals" load={open}>
+      <Section title="Open proposals" from="the pool" testid="open-proposals" load={open}>
         {(v) =>
           v.rows.length === 0 ? (
             <p>{v.empty}</p>
@@ -262,7 +271,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
         }
       </Section>
       {!isClassic(address) && (
-        <Section title="Standing orders" testid="orders" load={orders}>
+        <Section title="Standing orders" from="the Soroban RPC" testid="orders" load={orders}>
           {(v) =>
             v === undefined ? null : (
               <>
@@ -291,7 +300,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           }
         </Section>
       )}
-      <Section title="Who can do what" testid="authority" load={authority}>
+      <Section title="Who can do what" from="the Soroban RPC" testid="authority" load={authority}>
         {(text) => (
           <>
             <Screen text={text} />
@@ -305,7 +314,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           </>
         )}
       </Section>
-      <Section title="Rent" testid="health" load={health}>
+      <Section title="Rent" from="the Soroban RPC" testid="health" load={health}>
         {(text) => <Screen text={text} />}
       </Section>
       <section data-testid="books" data-state={books.phase}>
@@ -318,7 +327,17 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             </button>
           </p>
         )}
-        {books.phase === "error" && <p role="alert">{books.error}</p>}
+        {books.phase === "loading" && (
+          <StillWaiting active what="the books from the pool and the Soroban RPC" />
+        )}
+        {books.phase === "error" && (
+          <>
+            <p role="alert">{books.error}</p>
+            <p>
+              <Retry onRetry={books.retry} />
+            </p>
+          </>
+        )}
         {books.phase === "ready" && (
           <>
             <p data-testid="proof">{books.value.headline}</p>
@@ -333,7 +352,15 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           </>
         )}
       </section>
-      <Section title="Recent events" testid="events" load={events}>
+      <CommandNote>
+        keys kept on your machine (<code>carried key</code>), classic multisig treasuries (
+        <code>carried treasury create classic</code>, <code>carried govern classic</code>), runs
+        that wait for approvals (<code>carried run</code>), watching events (
+        <code>carried watch</code>), webhooks (<code>carried webhook add</code>), a CSV statement (
+        <code>carried books export</code>), and a list of treasuries on this machine (
+        <code>carried treasury list</code>).
+      </CommandNote>
+      <Section title="Recent events" from="the pool" testid="events" load={events}>
         {(v) =>
           v.rows.length === 0 ? (
             <p>{v.empty}</p>

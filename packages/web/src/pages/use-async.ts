@@ -17,6 +17,8 @@ export type Loaded<T> = Settled<T> & {
   readonly stop: () => void;
   /** Read again without going back to loading: what is shown stays until the new answer arrives. */
   readonly reload: () => void;
+  /** Read again from the start: the section goes back to loading, as after a failure. */
+  readonly retry: () => void;
 };
 
 /**
@@ -64,6 +66,10 @@ export function useAsync<T>(key: string, load: (control: Control) => Promise<T>)
     stop: () => stopper.current(),
     reload: () => {
       quiet.current = true;
+      setRound((r) => r + 1);
+    },
+    retry: () => {
+      quiet.current = false;
       setRound((r) => r + 1);
     },
   };

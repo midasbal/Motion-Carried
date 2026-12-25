@@ -58,8 +58,8 @@ export function rememberedPasskeys(store: ListStore, host: string): RegisteredLi
 
 /** Said when this page is not one the product accepts approvals from, before a passkey is made for it. */
 export function unacceptedSite(app: AppEnv, origin: string): string | undefined {
-  if (app.passkey.origins.includes(origin)) return undefined;
-  return `Approvals made on ${plain(origin)} are not accepted by the hosted pool or the command line. Register on one of: ${app.passkey.origins.join(", ")}.`;
+  if (app.acceptedSites.includes(origin)) return undefined;
+  return `Approvals made on ${plain(origin)} are not accepted by the hosted pool or the command line. Register on one of: ${app.acceptedSites.join(", ")}.`;
 }
 
 export async function registerPasskeyLine(

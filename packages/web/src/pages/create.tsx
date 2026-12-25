@@ -5,7 +5,7 @@ import {
   type PreparedCreate,
   rentLines,
   ruleSummary,
-  type SetupStep,
+  setupApprovalsSentence,
   uniqueFindings,
 } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
@@ -19,23 +19,27 @@ import {
   type PriceRead,
   planCreate,
   postRemoval,
+  promptLine,
   proposerOf,
   readPriceWarning,
   runPlan,
+  type ShownStep,
 } from "../data/create.js";
+import {
+  browserListStore,
+  type CreationRecord,
+  creationLine,
+  creationsOf,
+} from "../data/creation-record.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
+import { linesOf } from "../data/signing.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
-import { Screen } from "./parts.js";
+import { CommandNote, Screen } from "./parts.js";
 import type { PageProps } from "./props.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
-function browserStore(): Storage | undefined {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
+const browserStore = browserListStore;
 const noStore = { getItem: () => null, setItem: () => undefined };
 
 const explorer = (tx: string): string => `https://stellar.expert/explorer/testnet/tx/${tx}`;
@@ -66,7 +70,11 @@ export function CreatePage({ app }: PageProps) {
   const [prepared, setPrepared] = useState<PreparedCreate | undefined>();
   const [typed, setTyped] = useState("");
   const [yes, setYes] = useState(false);
-  const [steps, setSteps] = useState<SetupStep[]>([]);
+  const [steps, setSteps] = useState<ShownStep[]>([]);
+  const [promptText, setPromptText] = useState("");
+  const [kept, setKept] = useState<CreationRecord[]>(() => creationsOf(store, app.network.name));
+  const [recordLost, setRecordLost] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
   const [outcome, setOutcome] = useState<CreateOutcome | undefined>();
   const [stopped, setStopped] = useState("");
   const [funded, setFunded] = useState("");
@@ -86,6 +94,18 @@ export function CreatePage({ app }: PageProps) {
       current = false;
     };
   }, [app, refusal]);
+
+  // A creation that is running, or a handover whose rule 0 is still in place, is lost with the page.
+  const leaving = phase === "creating" || outcome?.result.bootstrapRemoved === false;
+  useEffect(() => {
+    if (!leaving) return;
+    const guard = (e: BeforeUnloadEvent): void => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [leaving]);
 
   function edit<K extends keyof CreateForm>(key: K, value: CreateForm[K]): void {
     setForm((f) => ({ ...f, [key]: value }));
@@ -125,6 +145,7 @@ export function CreatePage({ app }: PageProps) {
 
   async function check(): Promise<void> {
     setPhase("planning");
+    setCheckFailed(false);
     setMessage("");
     setPrepared(undefined);
     setTyped("");
@@ -136,6 +157,7 @@ export function CreatePage({ app }: PageProps) {
       setPhase("ready");
     } catch (e) {
       setMessage(failureLines(e));
+      setCheckFailed(true);
       setPhase("idle");
     }
   }
@@ -147,10 +169,18 @@ export function CreatePage({ app }: PageProps) {
     setMessage("");
     setSteps([]);
     setStopped("");
+    setPromptText("");
+    setRecordLost(false);
     const { passkeyKit } = await import("../signers/kits.js");
-    const ended = await runPlan(app, p, key, passkeyKit(app.network), (s) =>
-      setSteps((rows) => [...rows, s]),
-    );
+    const ended = await runPlan(app, p, key, passkeyKit(app.network), {
+      onStep: (s) => setSteps((rows) => [...rows, s]),
+      onPrompt: (info) => setPromptText(promptLine(info)),
+      store,
+      signerLines: linesOf(form.signers),
+      onRecordLost: () => setRecordLost(true),
+    });
+    setPromptText("");
+    setKept(creationsOf(store, app.network.name));
     if (ended.outcome) {
       setOutcome(ended.outcome);
       setPhase("done");
@@ -214,9 +244,14 @@ export function CreatePage({ app }: PageProps) {
             This page makes a smart treasury from the safe template, with the code the command line
             runs: the same plan, the same findings, the same typed code, the same steps. The account
             that pays for it is a key made in this page for this creation only: it lives in memory,
-            is never a signer, is never saved, and is funded from the test network's faucet. Test
-            network only.
+            is never a signer, is never saved, and is funded from the test network's faucet only
+            after you have typed the plan's code and confirmed. Test network only.
           </p>
+          <CommandNote>
+            a classic multisig treasury (<code>carried treasury create classic</code>) and a smart
+            treasury with <code>ed25519:</code> signers (<code>carried treasury create smart</code>
+            ).
+          </CommandNote>
           <h2>Signers</h2>
           <p>
             One per line: a passkey line from the passkey page, or <code>delegated:G...</code> for a
@@ -361,10 +396,20 @@ export function CreatePage({ app }: PageProps) {
               Check the plan
             </button>
           </p>
+          <StillWaiting
+            active={phase === "planning"}
+            what="the Soroban RPC to price the plan (nothing is funded or sent while it is checked)"
+          />
+          {phase === "idle" && checkFailed && message !== "" && form.signers.trim() !== "" && (
+            <p>
+              <Retry onRetry={() => void check()} />
+            </p>
+          )}
           {prepared && (
             <div data-testid="create-plan" data-state={prepared.plan.mode}>
               <Screen testid="create-plan-text" text={prepared.text} />
               {prepared.short && <p role="alert">{prepared.short}</p>}
+              <p data-testid="create-prompts">{setupApprovalsSentence(prepared.plan)}</p>
               <p data-testid="create-closed">
                 {prepared.plan.mode === "full" ? CLOSED_FULL : CLOSED_HANDOVER}
               </p>
@@ -406,6 +451,17 @@ export function CreatePage({ app }: PageProps) {
               </p>
             </div>
           )}
+          {phase === "creating" && (
+            <p data-testid="create-prompt-line" role="status">
+              {promptText === "" ? "Working: no passkey prompt is open." : promptText}
+            </p>
+          )}
+          {recordLost && (
+            <p role="alert" data-testid="create-record-lost">
+              This browser could not keep the public record of this creation (its storage is
+              unavailable). Copy the account address from the first step before you close this page.
+            </p>
+          )}
           {steps.length > 0 && (
             <div data-testid="create-steps">
               <h2>Steps</h2>
@@ -418,7 +474,12 @@ export function CreatePage({ app }: PageProps) {
                     {s.txHash && (
                       <>
                         {" "}
-                        <a href={explorer(s.txHash)} data-testid="create-step-tx">
+                        <a
+                          href={explorer(s.txHash)}
+                          data-testid="create-step-tx"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
                           {s.txHash.slice(0, 12)}
                         </a>
                       </>
@@ -534,6 +595,28 @@ export function CreatePage({ app }: PageProps) {
           <pre data-testid="create-message" role={message ? "alert" : undefined}>
             {message}
           </pre>
+          {kept.length > 0 && (
+            <div data-testid="create-kept">
+              <h2>Creations started in this browser</h2>
+              <p>
+                Kept here as public data only (the account, the plan's code, the last step); no key
+                is ever kept.
+              </p>
+              <ul>
+                {kept.map((r) => (
+                  <li key={`${r.token}:${r.startedAt}`}>
+                    {creationLine(r)}
+                    {r.account && (
+                      <>
+                        {" "}
+                        <Link href={`/treasury/${r.account}`}>Open the treasury</Link>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
     </main>

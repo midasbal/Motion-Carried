@@ -1,3 +1,4 @@
+import type { DecodedLine, Effect } from "./accounts/decode-support.js";
 import { toHex, utf8 } from "./bytes.js";
 import { networkByName } from "./network.js";
 import { orderChangesOfEntry } from "./orders/changes.js";
@@ -214,4 +215,88 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
 export function independentDisagreement(r: IndependentReport): string | undefined {
   if (!r.available || r.failed === 0) return undefined;
   return `The independent check disagrees with this proposal (${r.failed} mismatch${r.failed === 1 ? "" : "es"}). Nothing was signed. Run carried verify on the proposal and do not sign it.`;
+}
+
+// ---------------------------------------------------------------- what the second implementation read
+
+/** The words for one change a call makes to the treasury's rules. */
+export function effectWords(e: Effect): string {
+  switch (e.kind) {
+    case "remove-rule":
+      return `removal of rule ${e.ruleId}`;
+    case "set-expiry":
+      return `expiry of rule ${e.ruleId}`;
+    case "remove-signer":
+      return `removal of a signer from rule ${e.ruleId}`;
+    case "add-signer":
+      return `a signer added to rule ${e.ruleId}`;
+    case "remove-policy":
+      return `removal of a policy from rule ${e.ruleId}`;
+    case "add-policy":
+      return `a policy added to rule ${e.ruleId}`;
+    case "set-threshold":
+      return `threshold of rule ${e.ruleId}`;
+    case "set-limit":
+      return `spending limit of rule ${e.ruleId}`;
+    case "add-rule":
+      return "a new rule";
+  }
+}
+
+/** What each chunk's decode says besides payments: the changes to the rules and any call that can move any amount. */
+export interface ChunkDecode {
+  readonly lines: readonly Pick<DecodedLine, "kind" | "text">[];
+  readonly effects?: readonly Effect[];
+}
+
+const CHECKED_BY_CHECKER = new Set(["power"]);
+
+/**
+ * One line for each chunk saying what the second implementation recomputed and compared, from the
+ * rows it returned (never from the kind of proposal), and what it did not read: the changes to the
+ * treasury's rules and any other call, which the TypeScript decode alone reads and which are gated
+ * by the typed id. A check that did not run says that nothing was recomputed.
+ */
+export function independentCoverage(
+  p: Proposal,
+  report: IndependentReport,
+  decodes: readonly ChunkDecode[],
+): string[] {
+  const many = p.chunks.length > 1;
+  return p.chunks.map((chunk, i) => {
+    const at = many ? `Chunk ${i + 1}: ` : "";
+    if (chunk.state === "executed")
+      return `${at}already executed: not read again by the second implementation.`;
+    if (!report.available) {
+      return `${at}the second implementation did not run: nothing in this chunk was recomputed by it.`;
+    }
+    const rows = report.checks.filter((c) => c.chunk === i);
+    const bad = rows.filter((c) => !c.ok).map((c) => c.what);
+    const good = [...new Set(rows.filter((c) => c.ok).map((c) => c.what))];
+    const read =
+      bad.length > 0
+        ? `it DISAGREES on ${bad.join(", ")}`
+        : good.length === 0
+          ? "it compared nothing"
+          : `it recomputed and compared ${good.join(", ")}`;
+    const d = decodes[i];
+    const changes = (d?.effects ?? []).map(effectWords);
+    const powers = (d?.lines ?? []).filter((l) => CHECKED_BY_CHECKER.has(l.kind)).length;
+    const unread: string[] = [];
+    if (changes.length > 0) {
+      unread.push(
+        `governance change: ${changes.join("; ")}, decoded by one implementation only, gated by the typed change id`,
+      );
+    }
+    if (powers > 0) {
+      unread.push(
+        `${powers === 1 ? "a call" : `${powers} calls`} that can move any amount or replace code, decoded by one implementation only, gated by the typed id`,
+      );
+    }
+    const tail =
+      unread.length > 0
+        ? `it did not read: ${unread.join("; ")}`
+        : "it did not read the sentences above or how an amount reads in a token's decimals; no governance change was found in this chunk";
+    return `${at}${read}; ${tail}.`;
+  });
 }

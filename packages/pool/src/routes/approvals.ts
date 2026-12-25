@@ -8,6 +8,7 @@ import {
   sessionPasskeyProblem,
   signerAllowed,
 } from "@motion-carried/core";
+import { readAccess } from "../auth.js";
 import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
 import { infoFor } from "../events.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
@@ -24,7 +25,10 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
   const raw = await readBody(req);
   const session = sessionOf(raw.session);
   const first = await ctx.store.get(id);
-  if (!first) return fail("not_found", "No proposal has this id.");
+  // A proposal of a private treasury is answered as an id nobody has until a read token is shown.
+  if (!first || !(await readAccess(ctx, req).may(first.proposal.treasury))) {
+    return fail("not_found", "No proposal has this id.");
+  }
   const p0 = first.proposal;
   if (!OPEN_STATUSES.includes(p0.status)) {
     return fail("wrong_state", `This proposal is ${p0.status} and takes no more approvals.`);

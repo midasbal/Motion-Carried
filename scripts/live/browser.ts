@@ -208,22 +208,53 @@ export function isStatusNoise(source: string, text: string): boolean {
   return source === "network" && /status of \d{3}/.test(text);
 }
 
-/** Runs in every document before its own scripts: a blocked request or script is said out loud. */
+/**
+ * Runs in every document before its own scripts: a blocked request or script is said out loud, and
+ * every 32-byte block of randomness the page asks for is remembered, so a claim can find the seed of
+ * a paying key the page made (the seed whose public key the faucet was asked to fund) and look for it.
+ */
 const REPORT_VIOLATIONS = `
   addEventListener("securitypolicyviolation", (e) =>
     console.error("CSP violation: " + e.violatedDirective + " blocked " + e.blockedURI));
+  (() => {
+    window.__random32 = [];
+    const original = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = (a) => {
+      const r = original(a);
+      if (a && a.byteLength === 32) {
+        window.__random32.push(Array.from(new Uint8Array(a.buffer, a.byteOffset, 32)));
+      }
+      return r;
+    };
+  })();
 `;
+
+/** One request the page sent: where, how, and what it carried. */
+export interface SentRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly body: string;
+}
 
 export class Tab {
   /** Console errors, uncaught exceptions and CSP violations seen since the tab opened. */
   readonly problems: string[] = [];
   /** Failed loads that carry an HTTP status (a 404 the app expects); not problems. */
   readonly statusErrors: string[] = [];
+  /** Every request the page sent since the tab opened, with its body. */
+  readonly requests: SentRequest[] = [];
+
+  private targetOf = "";
 
   private constructor(
     private readonly cdp: Cdp,
     private readonly session: string,
   ) {}
+
+  /** Close this tab the way a person does: without letting its page finish what it was doing. */
+  async close(): Promise<void> {
+    await this.cdp.send("Target.closeTarget", { targetId: this.targetOf });
+  }
 
   static async open(cdp: Cdp, browserContextId?: string): Promise<Tab> {
     const target = await cdp.send<{ targetId: string }>("Target.createTarget", {
@@ -235,10 +266,12 @@ export class Tab {
       flatten: true,
     });
     const tab = new Tab(cdp, attached.sessionId);
+    tab.targetOf = target.targetId;
     tab.listen();
     await tab.send("Runtime.enable");
     await tab.send("Page.enable");
     await tab.send("Log.enable");
+    await tab.send("Network.enable");
     await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: REPORT_VIOLATIONS });
     return tab;
   }
@@ -256,6 +289,16 @@ export class Tab {
       if (!mine(id)) return;
       const d = p.exceptionDetails as { text?: string; exception?: { description?: string } };
       this.problems.push(`exception: ${d.exception?.description ?? d.text ?? "unknown"}`);
+    });
+    // A page that asks before it is left shows a dialog; the check leaves it, so the dialog is accepted.
+    this.cdp.on("Page.javascriptDialogOpening", (_p, id) => {
+      if (mine(id))
+        void this.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => undefined);
+    });
+    this.cdp.on("Network.requestWillBeSent", (p, id) => {
+      if (!mine(id)) return;
+      const r = p.request as { url: string; method: string; postData?: string };
+      this.requests.push({ url: r.url, method: r.method, body: r.postData ?? "" });
     });
     this.cdp.on("Log.entryAdded", (p, id) => {
       const e = p.entry as { level: string; source: string; text: string; url?: string };
@@ -298,7 +341,73 @@ export class Tab {
       if (value) return value;
       await sleep(150);
     }
-    throw new Error(`Timed out waiting for ${what}`);
+    throw new Error(`Timed out waiting for ${what}${await this.pageDump()}`);
+  }
+
+  /** What the page showed when something timed out: its visible text and the state of every section that has one. */
+  async pageDump(): Promise<string> {
+    try {
+      const d = await this.evaluate<{ text: string; states: string[] }>(
+        `(() => ({
+          text: (document.body?.innerText ?? '').replace(/\\s+/g, ' ').slice(0, 1500),
+          states: [...document.querySelectorAll('[data-state]')].slice(0, 40).map((e) => (e.dataset.testid ?? e.tagName.toLowerCase()) + '=' + e.dataset.state),
+        }))()`,
+      );
+      return `\n  page text: ${d.text}\n  section states: ${d.states.join(", ")}`;
+    } catch (e) {
+      return `\n  (the page could not be read: ${e instanceof Error ? e.message : String(e)})`;
+    }
+  }
+
+  /** True when the page has a listener of this type on its window (the guard that asks before a page is left). */
+  async hasWindowListener(type: string): Promise<boolean> {
+    const w = await this.send<{ result: { objectId?: string } }>("Runtime.evaluate", {
+      expression: "window",
+    });
+    const objectId = w.result.objectId;
+    if (!objectId) return false;
+    const found = await this.send<{ listeners: { type: string }[] }>(
+      "DOMDebugger.getEventListeners",
+      { objectId },
+    );
+    return found.listeners.some((l) => l.type === type);
+  }
+
+  /** The 32-byte blocks of randomness the page asked for since it loaded (the seeds of the keys it made are among them). */
+  async random32(): Promise<number[][]> {
+    return this.evaluate<number[][]>("window.__random32 ?? []");
+  }
+
+  /** Everything this page's origin keeps: local and session storage and every IndexedDB store, as text (bytes as hex). */
+  storageDump(): Promise<string> {
+    return this.evaluate<string>(`(async () => {
+      const hex = (k, v) =>
+        v instanceof Uint8Array ? [...v].map((b) => b.toString(16).padStart(2, '0')).join('')
+        : v instanceof ArrayBuffer ? [...new Uint8Array(v)].map((b) => b.toString(16).padStart(2, '0')).join('')
+        : v;
+      const idb = {};
+      const dbs = (await indexedDB.databases?.()) ?? [];
+      for (const d of dbs) {
+        idb[d.name] = await new Promise((done) => {
+          const open = indexedDB.open(d.name);
+          open.onerror = () => done('unreadable');
+          open.onsuccess = async () => {
+            const db = open.result;
+            const out = {};
+            for (const name of db.objectStoreNames) {
+              out[name] = await new Promise((rs) => {
+                const q = db.transaction(name).objectStore(name).getAll();
+                q.onsuccess = () => rs(q.result);
+                q.onerror = () => rs('unreadable');
+              });
+            }
+            db.close();
+            done(out);
+          };
+        });
+      }
+      return JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, idb }, hex);
+    })()`);
   }
 
   waitForSelector(selector: string, timeoutMs?: number): Promise<boolean> {

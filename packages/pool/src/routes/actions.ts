@@ -18,6 +18,7 @@ import {
   withdrawApprovals,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
+import { readAccess } from "../auth.js";
 import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 
@@ -123,7 +124,10 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
     return fail("too_large", "A reason is at most 200 characters.");
   }
   const first = await ctx.store.get(id);
-  if (!first) return fail("not_found", "No proposal has this id.");
+  // A proposal of a private treasury is answered as an id nobody has until a read token is shown.
+  if (!first || !(await readAccess(ctx, req).may(first.proposal.treasury))) {
+    return fail("not_found", "No proposal has this id.");
+  }
   const p0 = first.proposal;
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");
@@ -203,7 +207,10 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
     return fail("bad_request", "Name the signer whose approval is withdrawn.");
   }
   const first = await ctx.store.get(id);
-  if (!first) return fail("not_found", "No proposal has this id.");
+  // A proposal of a private treasury is answered as an id nobody has until a read token is shown.
+  if (!first || !(await readAccess(ctx, req).may(first.proposal.treasury))) {
+    return fail("not_found", "No proposal has this id.");
+  }
   const p0 = first.proposal;
   if (isPasskeyProof(proof) && !ctx.chain.webauthnVerifiers.includes(proof.verifier)) {
     return fail("proof_invalid", "This passkey proof names a verifier this pool does not know.");

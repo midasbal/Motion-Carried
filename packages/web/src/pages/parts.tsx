@@ -1,25 +1,40 @@
 import type { ConfirmationPlan } from "@motion-carried/core";
 import type { ReactNode } from "react";
 import type { Typed } from "../data/approve.js";
+import { type IndependentResult, WITHOUT_CHECK_SENTENCE } from "../data/independent.js";
 import type { Loaded } from "./use-async.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 /** One block of a page that loads on its own: its heading, and its state in `data-state` for anyone who reads the page by machine. */
 export function Section<T>({
   title,
   testid,
   load,
+  from = "the network and the pool",
   children,
 }: {
   title: string;
   testid: string;
   load: Loaded<T>;
+  /** What the section reads from, named when it waits: "the pool", "the Soroban RPC". */
+  from?: string;
   children: (value: T) => ReactNode;
 }) {
   return (
     <section data-testid={testid} data-state={load.phase}>
       <h2>{title}</h2>
       {load.phase === "loading" && <p>Loading...{load.progress ? ` ${load.progress}` : ""}</p>}
-      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "loading" && (
+        <StillWaiting active what={`${title.toLowerCase()} from ${from}`} />
+      )}
+      {load.phase === "error" && (
+        <>
+          <p role="alert">{load.error}</p>
+          <p>
+            <Retry onRetry={load.retry} />
+          </p>
+        </>
+      )}
       {load.phase === "ready" && children(load.value)}
     </section>
   );
@@ -109,5 +124,57 @@ export function Confirmation({
         </p>
       ))}
     </div>
+  );
+}
+
+/**
+ * What stands between a person and the sign buttons when the second implementation did not agree
+ * or could not run: the sentence that blocks, and for a check that could not run the unticked box
+ * that goes on without it. A check that ran and disagreed has no box.
+ */
+export function SecondCheckGate({
+  result,
+  skip,
+  setSkip,
+  verb,
+}: {
+  result: IndependentResult;
+  skip: boolean;
+  setSkip: (v: boolean) => void;
+  /** "Approving" or "Posting". */
+  verb: string;
+}) {
+  return (
+    <>
+      {result.blocked !== undefined && !skip && (
+        <p role="alert" data-testid="independent-blocked">
+          {verb} is blocked here. {result.blocked}
+        </p>
+      )}
+      {result.overridable && (
+        <p data-testid="without-second-check-note">
+          <label>
+            <input
+              name="without-second-check"
+              data-testid="without-second-check"
+              type="checkbox"
+              checked={skip}
+              onChange={(e) => setSkip(e.target.checked)}
+            />{" "}
+            Approve without the second check
+          </label>{" "}
+          {WITHOUT_CHECK_SENTENCE}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** One plain line that names the command for something this app leaves to the command line by design. */
+export function CommandNote({ children }: { children: ReactNode }) {
+  return (
+    <p data-testid="command-note">
+      <small>Command line only, by design: {children} The README lists all of them.</small>
+    </p>
   );
 }

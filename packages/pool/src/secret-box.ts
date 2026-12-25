@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 
 const PREFIX = "enc1:";
 
@@ -17,6 +17,11 @@ export class SecretBox {
       throw new Error("POOL_SECRET_KEY must be 64 hexadecimal characters (32 random bytes).");
     }
     this.key = Buffer.from(keyHex, "hex");
+  }
+
+  /** A keyed hash of a value, told apart by `label`: what a dump holder cannot recompute from a guess without the key. */
+  mac(label: string, value: string): string {
+    return createHmac("sha256", this.key).update(`${label}\0${value}`).digest("hex");
   }
 
   seal(plain: string): string {

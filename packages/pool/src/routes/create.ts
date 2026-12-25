@@ -13,6 +13,7 @@ import {
   type ProposerProof,
   proofSigner,
   revalidateProposal,
+  sessionPasskeyProblem,
   verifyProposal,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -112,6 +113,9 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     const s = sessionOf(session);
     if (s.signer !== pr.signer)
       return fail("proof_invalid", "The session is by a different signer than the proof.");
+    const wrongSite = sessionPasskeyProblem(s, { origins: ctx.allowedOrigins });
+    if (wrongSite)
+      return fail("invalid_approval", `The creator's approval does not verify: ${wrongSite}.`);
     try {
       await addApprovalSession(openProposal(built, t), s, { now: t });
     } catch (e) {

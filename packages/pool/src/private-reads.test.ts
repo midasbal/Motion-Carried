@@ -13,7 +13,7 @@ import { render } from "./messages.js";
 import { txHashesOf } from "./store.js";
 import { booksPool, idOf } from "./test-support/books-pool.js";
 import type { Loose } from "./test-support/fixtures.js";
-import { call } from "./test-support/testkit.js";
+import { call, signed } from "./test-support/testkit.js";
 
 type Harness = ReturnType<typeof booksPool>;
 
@@ -477,4 +477,57 @@ test("a browser may send the Authorization header to the pool", async () => {
     }),
   );
   assert.match(res.headers.get("access-control-allow-headers") ?? "", /authorization/);
+});
+
+test("a proposal id of a private treasury gets the unknown-id answer from every write route too, until a token is shown", async () => {
+  const h = open();
+  const { proposal, draft } = h.world.smartDraft();
+  const [a, b] = h.world.keys as [Keypair, Keypair];
+  const made = await call(h.pool, "POST", "/v1/proposals", {
+    draft,
+    proof: h.world.proof(proposal, a),
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  assert.equal((await turnOn(h, proposal.treasury)).status, 200);
+  const token = (await issue(h, proposal.treasury)).json.token as string;
+  const unknown = "e".repeat(64);
+  const target = (id: string) => ({ id, network: "testnet" as const, treasury: proposal.treasury });
+  const bodyFor = (route: string, id: string): Loose => {
+    switch (route) {
+      case "executions":
+        return { chunk: 0, txHash: "ab".repeat(32) };
+      case "approvals":
+        return { session: h.world.smartSession(proposal, b) };
+      case "cancel":
+        return signed("cancel", target(id), a, h.clock.t);
+      default:
+        return { signer: h.world.signerIdOf(b), ...signed("withdraw", target(id), b, h.clock.t) };
+    }
+  };
+  const send = async (route: string, id: string, headers: Record<string, string> = {}) => {
+    const r = await h.pool.handle(
+      new Request(`http://pool.test/v1/proposals/${id}/${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(bodyFor(route, proposal.id)),
+      }),
+      { ip: "10.0.0.2" },
+    );
+    return {
+      status: r.status,
+      body: (await r.text()).replaceAll(id, "ID"),
+    };
+  };
+  for (const route of ["executions", "approvals", "cancel", "withdraw"]) {
+    const refused = await send(route, proposal.id);
+    assert.equal(refused.status, 404, `${route}: ${refused.body}`);
+    assert.deepEqual(refused, await send(route, unknown), route);
+    const stale = bearer(`mcr_${"0".repeat(16)}_${"0".repeat(64)}`);
+    assert.deepEqual(await send(route, proposal.id, stale), refused, `${route} with a stale token`);
+  }
+  // With the treasury's token the same calls reach the proposal.
+  const seen = await send("executions", proposal.id, bearer(token));
+  assert.notEqual(seen.status, 404, seen.body);
+  const approved = await send("approvals", proposal.id, bearer(token));
+  assert.equal(approved.status, 200, approved.body);
 });

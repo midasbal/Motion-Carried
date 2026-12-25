@@ -30,13 +30,15 @@ import {
   proposerProofFromAssertion,
   readNetworkPrices,
   runCreate,
+  setupApprovals,
   signerId,
   TESTNET_CONTRACTS,
   whyText,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
+import { noteCreation, startCreation } from "./creation-record.js";
 import type { AppEnv } from "./env.js";
-import type { RegisteredLine } from "./passkey.js";
+import type { ListStore, RegisteredLine } from "./passkey.js";
 import type { PasskeyKit } from "./signers.js";
 import { linesOf, passkeyHostSentence, signingRefusal } from "./signing.js";
 
@@ -182,7 +184,11 @@ export async function fundCreator(app: AppEnv, creator: Keypair): Promise<void> 
   await fundFromFriendbot(app.network, creator.publicKey());
 }
 
-/** The plan as the command line shows it, for this form; a plan that cannot be made throws a sentence. */
+/**
+ * The plan as the command line shows it, for this form; a plan that cannot be made throws a
+ * sentence. The paying key is not funded here: the plan is priced from a public account, and the
+ * faucet is asked only when the person has confirmed (see `runPlan`).
+ */
 export async function planCreate(
   app: AppEnv,
   form: CreateForm,
@@ -195,27 +201,63 @@ export async function planCreate(
   if (signers.length === 0) throw new Error("Add at least one signer.");
   const input = inputOf(app, form, signers, creator.publicKey());
   try {
-    // A plan that cannot be made is refused before the faucet is asked for anything.
     planOrStop(input);
-    await fundCreator(app, creator);
-    return await prepareCreate(createEnvOf(app), input, { disposableCreator: true });
+    return await prepareCreate(createEnvOf(app), input, {
+      disposableCreator: true,
+      fundedLater: true,
+    });
   } catch (e) {
     if (e instanceof CreateStopped) throw new Error(e.message);
     throw e;
   }
 }
 
+/** Where a passkey prompt stands in a full setup: shown before each one. */
+export interface PromptInfo {
+  readonly prompt: number;
+  readonly of: number;
+  readonly step: number;
+  readonly ofSteps: number;
+  /** What the step does, in words. */
+  readonly what: string;
+}
+
+/** What a setup step does, for a person: the shared code's words made plain. */
+export function stepWords(purpose: string): string {
+  if (purpose.startsWith("add rule ")) return `add the rule "${purpose.slice("add rule ".length)}"`;
+  if (purpose === "prove the governance rule") {
+    return "prove that the governance rule can authorize a real call";
+  }
+  if (purpose === "remove the bootstrap rule") return "remove setup rule 0";
+  return purpose;
+}
+
+/** The line shown while a prompt is open. */
+export const promptLine = (p: PromptInfo): string =>
+  `passkey ${p.prompt} of ${p.of}, step ${p.step} of ${p.ofSteps}: ${p.what}`;
+
 /**
  * The approvals of a full setup, one passkey prompt for each governance signer this browser
  * holds, each answer checked here before it is used. The page asks only the passkey it needs, so
- * nobody is made to pick from a list.
+ * nobody is made to pick from a list. `onPrompt` is told before each prompt opens.
  */
-export function passkeyApprover(app: AppEnv, plan: CreatePlan, kit: PasskeyKit): Approver {
-  return async (proposal) => {
+export function passkeyApprover(
+  app: AppEnv,
+  plan: CreatePlan,
+  kit: PasskeyKit,
+  onPrompt?: (p: PromptInfo) => void,
+): Approver {
+  const { steps, total } = setupApprovals(plan);
+  let step = 0;
+  let prompt = 0;
+  return async (proposal, purpose) => {
+    step += 1;
     const out: Approval[] = [];
     for (const s of plan.signing) {
       if (s.ref.kind !== "external") throw new Error("This page signs only for passkeys.");
       const credential = credentialOf(s.ref.keyData);
+      prompt += 1;
+      onPrompt?.({ prompt, of: total, step, ofSteps: steps, what: stepWords(purpose) });
       let response: Awaited<ReturnType<PasskeyKit["forProposal"]>>;
       try {
         response = await kit.forProposal(proposal, [credential]);
@@ -242,25 +284,81 @@ export interface CreateEnded {
   readonly error?: string;
 }
 
-/** Run the plan with the creator key and the passkeys held here; every step is reported as it lands. */
+/** A step as the page lists it. */
+export interface ShownStep {
+  readonly step: string;
+  readonly txHash?: string;
+  readonly detail?: string;
+}
+
+/** What the page wants to hear while a plan runs, and where it keeps its public record. */
+export interface RunHooks {
+  readonly onStep?: (step: ShownStep) => void;
+  readonly onPrompt?: (p: PromptInfo) => void;
+  /** Where the public record of this creation is kept; absent where storage is unavailable. */
+  readonly store?: ListStore;
+  /** The signer lines as typed, kept in the record. */
+  readonly signerLines?: readonly string[];
+  /** Called when the record could not be written. */
+  readonly onRecordLost?: () => void;
+}
+
+/**
+ * Fund the paying key from the faucet (this is the first and only faucet request of a creation,
+ * made after the person confirmed), then run the plan with it and the passkeys held here; every
+ * step is reported as it lands and written to the public record.
+ */
 export async function runPlan(
   app: AppEnv,
   prepared: PreparedCreate,
   creator: Keypair,
   kit: PasskeyKit,
-  onStep: Parameters<typeof runCreate>[2]["onStep"],
+  hooks: RunHooks = {},
 ): Promise<CreateEnded> {
   const progress: CreateProgress = {};
+  const { store, onRecordLost } = hooks;
+  const now = (): number => app.now();
+  const keep = (change: Parameters<typeof noteCreation>[2], start = false): void => {
+    if (!store) return;
+    const ok = start
+      ? startCreation(store, prepared.plan, hooks.signerLines ?? [], now())
+      : noteCreation(store, prepared.plan, change, now());
+    if (!ok) onRecordLost?.();
+  };
+  keep({}, true);
+  try {
+    await fundCreator(app, creator);
+  } catch (e) {
+    keep({ stage: "stopped", step: "" });
+    return {
+      progress,
+      error: `${plain(e instanceof Error ? e.message : String(e), { keep: "\n" })}\nNothing was created.`,
+    };
+  }
+  hooks.onStep?.({ step: "funded the paying key from the test network's faucet" });
   try {
     const outcome = await runCreate(createEnvOf(app), prepared.plan, {
       deployer: creator,
       keys: new Map(),
-      approve: passkeyApprover(app, prepared.plan, kit),
-      ...(onStep ? { onStep } : {}),
+      approve: passkeyApprover(app, prepared.plan, kit, hooks.onPrompt),
+      onStep: (s) => {
+        hooks.onStep?.(s);
+        keep({
+          step: s.step,
+          ...(s.id === "deploy" && s.detail
+            ? { account: s.detail, stage: "created" as const }
+            : {}),
+        });
+      },
       progress,
+    });
+    keep({
+      stage: outcome.result.bootstrapRemoved ? "finished" : "created",
+      account: outcome.result.account,
     });
     return { outcome, progress };
   } catch (e) {
+    keep({ stage: "stopped", ...(progress.account ? { account: progress.account } : {}) });
     const stopped = explainStop(prepared.plan, e, progress, { disposableCreator: true });
     return {
       progress,

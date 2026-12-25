@@ -22,7 +22,10 @@ export interface AppEnv {
   readonly secondRpcUrl: string | undefined;
   /** Made on first use, so a read that needs only Horizon never opens an RPC. Without an RPC address the RPC is absent. */
   readonly readers: ChainReaders;
+  /** The origins an approval is checked against when it is verified here: the product's and this page's own. */
   readonly passkey: PasskeyOrigins;
+  /** The sites the hosted pool and the command line accept passkey approvals from: the product's own list, never one that holds this page. */
+  readonly acceptedSites: readonly string[];
   readonly tokens: TokenStore;
   /** Where the notes of transactions this browser sent are kept, so a reload settles them from the chain first. */
   readonly notes: SentNotes;
@@ -42,6 +45,8 @@ export interface AppEnvOptions {
   readonly notes: SentNotes;
   /** The page's own origin, accepted for passkey approvals next to the product's. */
   readonly origin?: string;
+  /** More sites a passkey is accepted on besides the product's (a self-hosted copy: the build setting VITE_PASSKEY_ORIGINS). */
+  readonly sites?: readonly string[];
   readonly now?: () => number;
   readonly fetch?: typeof fetch;
   /** The independent check; without one every check reports that it did not run. */
@@ -68,13 +73,15 @@ export function makeAppEnv(
       return horizon;
     },
   };
-  const passkey = passkeyOriginsWith(options.origin ? [options.origin] : []);
+  const sites = options.sites ?? [];
+  const passkey = passkeyOriginsWith(options.origin ? [...sites, options.origin] : sites);
   return {
     network,
     poolUrl,
     secondRpcUrl,
     readers,
     passkey,
+    acceptedSites: passkeyOriginsWith(sites).origins,
     tokens,
     notes: options.notes,
     now,

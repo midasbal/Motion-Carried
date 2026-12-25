@@ -29,9 +29,9 @@ import {
   type NewEvent,
   webhookEvent,
 } from "./events.js";
-import { hostKeyOf } from "./hostkey.js";
+import { hostKeyOf, KEYED_DIGEST, storedDigestOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
-import { type SecretBox, sealStored } from "./secret-box.js";
+import { openStored, type SecretBox, sealStored } from "./secret-box.js";
 import {
   BookCapReached,
   type BookCaps,
@@ -137,15 +137,33 @@ export class SqliteStore implements PoolStore {
     return this.ready;
   }
 
-  /** Seal the webhook values stored before a key was set. */
+  /**
+   * With a key: seal the webhook values stored before it was set, and replace the plain digest and
+   * the plain-hash host key of each hook with keyed ones, so a copy of the database confirms
+   * nothing about a guessed URL.
+   */
   private sealWebhooks(box: SecretBox): void {
     const rows = this.db
-      .prepare("select id, url, secret from webhooks where url not like 'enc1:%'")
-      .all() as { id: string; url: string; secret: string | null }[];
+      .prepare(
+        `select id, url, secret, digest, host_key from webhooks
+         where url not like 'enc1:%' or digest not like '${KEYED_DIGEST}%' or (host_key like '%~%' and host_key not like '%~k%')`,
+      )
+      .all() as {
+      id: string;
+      url: string;
+      secret: string | null;
+      digest: string;
+      host_key: string;
+    }[];
     for (const r of rows) {
-      this.stmt("update webhooks set url = ?, secret = ? where id = ?").run(
-        box.seal(r.url),
-        r.secret === null ? null : box.seal(r.secret),
+      const url = openStored(box, r.url);
+      this.stmt(
+        "update webhooks set url = ?, secret = ?, digest = ?, host_key = ? where id = ?",
+      ).run(
+        box.seal(url),
+        r.secret === null ? null : box.seal(openStored(box, r.secret)),
+        r.digest.startsWith(KEYED_DIGEST) ? r.digest : storedDigestOf(r.digest, box),
+        hostKeyOf(url, box),
         r.id,
       );
     }
@@ -311,14 +329,15 @@ export class SqliteStore implements PoolStore {
     by?: string,
   ): Promise<WebhookRow> {
     await this.init();
-    const hostKey = hostKeyOf(w.url);
+    const hostKey = hostKeyOf(w.url, this.box);
+    const digest = storedDigestOf(w.digest, this.box);
     const url = sealStored(this.box, w.url);
     const secret = w.secret === null ? null : sealStored(this.box, w.secret);
     // Count and write in one transaction: two registrations cannot both fit under a cap for one.
     return this.transaction(() => {
       const existing = this.stmt(
         "select id, status from webhooks where network = ? and treasury = ? and digest = ?",
-      ).get(w.network, w.treasury, w.digest) as { id: string; status: string } | undefined;
+      ).get(w.network, w.treasury, digest) as { id: string; status: string } | undefined;
       if (caps) {
         if (!existing) {
           const n = this.stmt(
@@ -356,7 +375,7 @@ export class SqliteStore implements PoolStore {
           w.network,
           w.treasury,
           url,
-          w.digest,
+          digest,
           w.fingerprint,
           w.format,
           canonicalJson(w.events),
@@ -368,7 +387,7 @@ export class SqliteStore implements PoolStore {
       }
       const row = this.stmt(
         "select * from webhooks where network = ? and treasury = ? and digest = ?",
-      ).get(w.network, w.treasury, w.digest) as unknown as WebhookDbRow;
+      ).get(w.network, w.treasury, digest) as unknown as WebhookDbRow;
       if (by !== undefined) {
         this.writeEvents(
           [

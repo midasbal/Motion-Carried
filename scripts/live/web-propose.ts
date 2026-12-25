@@ -156,6 +156,7 @@ await setup(
       VITE_POOL_URL: pool.url,
       VITE_NETWORK: "testnet",
       VITE_LAB: "off",
+      VITE_PASSKEY_ORIGINS: origin,
     };
     const dist = scratch.path("app");
     await buildWebApp(dist, env);

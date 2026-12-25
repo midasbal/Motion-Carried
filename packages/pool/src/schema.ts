@@ -1,5 +1,5 @@
 import type { Proposal } from "@motion-carried/core";
-import { hostKeyOf, newFingerprintTag } from "./hostkey.js";
+import { hostKeyOf, isClearHostKey, newFingerprintTag, pathKey } from "./hostkey.js";
 import { txHashesOf } from "./store.js";
 
 /**
@@ -319,6 +319,28 @@ async function privateReads(db: SchemaDb): Promise<void> {
   );
 }
 
+/**
+ * A webhook for a shared chat service was counted under its host and path, and the path is the
+ * bearer secret of the channel. Each such key becomes the host and a hash of the path. The hook
+ * itself, its URL and its public name are untouched, so it still delivers and lists as before. A
+ * pool that has a secret key then replaces the plain hash with a keyed one when it starts (see the
+ * stores' `sealWebhooks`).
+ */
+async function hashedHostKeys(db: SchemaDb): Promise<void> {
+  const rows = await db.all<{ id: string; host_key: string }>(
+    "select id, host_key from webhooks where host_key like '%/%'",
+  );
+  for (const r of rows) {
+    if (!isClearHostKey(r.host_key)) continue;
+    const at = r.host_key.indexOf("/");
+    await db.run(
+      "update webhooks set host_key = ? where id = ?",
+      pathKey(r.host_key.slice(0, at), r.host_key.slice(at)),
+      r.id,
+    );
+  }
+}
+
 const STEPS: readonly Step[] = [
   { version: 1, name: "tables as first versioned", up: baseline },
   { version: 2, name: "transaction lookup table", up: transactionLookup },
@@ -328,6 +350,7 @@ const STEPS: readonly Step[] = [
   { version: 6, name: "webhook rotation time", up: webhookRotation },
   { version: 7, name: "folded rows above the dust line", up: bulkRows },
   { version: 8, name: "private reads", up: privateReads },
+  { version: 9, name: "webhook host keys without paths", up: hashedHostKeys },
 ];
 
 /** The highest version this build knows. A database above it was made by a newer pool. */

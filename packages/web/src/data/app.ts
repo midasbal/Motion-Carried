@@ -1,4 +1,4 @@
-import { webSettings } from "@motion-carried/core";
+import { originsFromEnv, webSettings } from "@motion-carried/core";
 import { type AppEnv, makeAppEnv } from "./env.js";
 import { browserIndependent } from "./independent-asset.js";
 import { browserSentNotes } from "./sent-notes.js";
@@ -19,6 +19,7 @@ function start(): App {
       env: makeAppEnv(webSettings(import.meta.env), tokens, {
         notes: browserSentNotes(local),
         origin: window.location.origin,
+        sites: originsFromEnv(import.meta.env.VITE_PASSKEY_ORIGINS),
         independent: browserIndependent,
       }),
     };

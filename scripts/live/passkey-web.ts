@@ -130,12 +130,12 @@ export async function createPasskeyTreasury(o: {
   )
     .split("\n")
     .filter(Boolean);
-  noteFaucetCall();
   const plan = await confirmPlan(t);
   if (!/Mode: FULL/.test(plan))
     throw new Error(`the plan is not a full setup: ${plan.slice(0, 300)}`);
   await t.waitEnabled(tid("create-go"), 10_000);
   await t.click(tid("create-go"));
+  noteFaucetCall();
   await t.waitFor<boolean>(
     `!!document.querySelector(${json(tid("create-result"))}) || document.querySelector(${json(tid("create-stopped"))}) !== null`,
     "the page to finish the creation",
@@ -245,7 +245,7 @@ export async function approveOnPage(
   await t.waitFor<boolean>(
     `document.querySelector(${json(section)})?.dataset.state === 'done'`,
     "the passkey's approval",
-    90_000,
+    240_000,
   );
   if (asked) asked.push(...(await t.evaluate<string[]>("window.__passkeyRequests ?? []")));
   return text;

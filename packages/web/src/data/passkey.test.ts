@@ -37,3 +37,25 @@ test("a site whose approvals would be refused makes no passkey", async () => {
     /not accepted/,
   );
 });
+
+test("a page served from a host the product does not list is refused although the app was built with that origin", async () => {
+  const origin = "https://preview-abc.vercel.app";
+  const app = testApp(fakePool({}), undefined, {}, origin);
+  assert.ok(
+    app.passkey.origins.includes(origin),
+    "the page's own origin is kept to verify assertions",
+  );
+  assert.ok(!app.acceptedSites.includes(origin));
+  const store = memory();
+  await assert.rejects(registerPasskeyLine(app, maker(origin), store, "ana"), /not accepted/);
+  assert.deepEqual(rememberedPasskeys(store, "preview-abc.vercel.app"), []);
+});
+
+test("a self-hosted copy built with its own site in the list makes passkeys there", async () => {
+  const origin = "https://treasury.example";
+  const app = testApp(fakePool({}), undefined, {}, origin, [origin]);
+  assert.ok(app.acceptedSites.includes(origin));
+  const store = memory();
+  const made = await registerPasskeyLine(app, maker(origin), store, "ana");
+  assert.deepEqual(rememberedPasskeys(store, "treasury.example"), [made]);
+});

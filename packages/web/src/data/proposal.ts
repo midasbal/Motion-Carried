@@ -10,6 +10,7 @@ import {
   screenOfProposal,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
+import { withCoverage } from "./independent.js";
 import { explorerTx } from "./links.js";
 
 export interface ChunkRow {
@@ -51,6 +52,8 @@ export interface ProposalPage {
   readonly held: readonly string[];
   /** What the independent check run in this browser found, in the command line's words. */
   readonly independent: string;
+  /** One line for each chunk: what the second implementation recomputed and compared, and what it did not read. */
+  readonly independentCoverage: readonly string[];
   /** What that check guards against and what it does not. */
   readonly independentScope: string;
   readonly recomputed: string;
@@ -86,7 +89,14 @@ export async function pageOfProposal(
           notRead: `this app is built for the ${app.network.name} and the proposal is for the ${p.network}`,
         },
   );
-  const independent = await app.independent(p);
+  const independent = withCoverage(
+    await app.independent(p),
+    p,
+    screen.view.chunks.map((c) => ({
+      lines: c.decode.lines,
+      ...("effects" in c.decode ? { effects: c.decode.effects } : {}),
+    })),
+  );
   const number =
     verified.number === undefined
       ? ""
@@ -123,6 +133,7 @@ export async function pageOfProposal(
       ...(verified.unverified ?? []).map((u) => plain(`Chunk ${u.chunk + 1}: ${u.reason}`)),
     ],
     independent: independent.text,
+    independentCoverage: independent.coverage,
     independentScope: independent.scope,
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
   };

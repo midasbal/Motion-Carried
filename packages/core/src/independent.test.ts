@@ -7,6 +7,7 @@ import { proposalFromFixture } from "./fixtures.js";
 import {
   type AskChecker,
   compareIndependent,
+  independentCoverage,
   independentDisagreement,
   independentNotRun,
   independentRequests,
@@ -244,5 +245,45 @@ test("a chunk that holds no order change adds no order row", async () => {
   assert.equal(
     compareIndependent(p, answers).checks.some((c) => c.what.startsWith("standing order")),
     false,
+  );
+});
+
+test("the coverage line of a chunk names what the checker returned and what it did not read, never more", async () => {
+  const p = asProposal(smart("smart-ed25519.json"));
+  const report = compareIndependent(p, await answersFor(p));
+  const none = independentCoverage(p, report, [{ lines: [], effects: [] }]);
+  assert.equal(none.length, 1);
+  assert.match(
+    none[0] ?? "",
+    /it recomputed and compared signature payload, digest every signer approves/,
+  );
+  assert.match(none[0] ?? "", /what is paid \(token, payee, amount\)/);
+  assert.match(none[0] ?? "", /no governance change was found in this chunk/);
+  assert.doesNotMatch(
+    none[0] ?? "",
+    /standing order/,
+    "a row the checker did not return is not claimed",
+  );
+
+  const governed = independentCoverage(p, report, [
+    {
+      lines: [{ kind: "governance", text: "set threshold" }],
+      effects: [{ kind: "set-threshold", ruleId: 2, policy: "C", threshold: 3 }],
+    },
+  ]);
+  assert.match(
+    governed[0] ?? "",
+    /it did not read: governance change: threshold of rule 2, decoded by one implementation only, gated by the typed change id/,
+  );
+
+  const notRun = independentCoverage(p, independentNotRun("no wasm"), [{ lines: [] }]);
+  assert.match(notRun[0] ?? "", /did not run: nothing in this chunk was recomputed by it/);
+
+  const [head, ...rest] = report.checks;
+  assert.ok(head);
+  const wrong = { ...report, failed: 1, checks: [{ ...head, ok: false }, ...rest] };
+  assert.match(
+    independentCoverage(p, wrong, [{ lines: [] }])[0] ?? "",
+    /it DISAGREES on signature payload/,
   );
 });

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CHECKER_FILE_ROW,
+  goOnWithout,
   INDEPENDENT_SCOPE,
   independentText,
+  NOT_RUN_BLOCK,
   runIndependent,
 } from "./independent.js";
 import { checkerBytes, recordedChecker, testChecker } from "./test-checker.js";
@@ -73,7 +75,7 @@ test("a file whose source stamp is not the recorded one is a failed check on the
   );
 });
 
-test("a file that cannot be had is a check that did not run, and does not block", async () => {
+test("a file that cannot be had is a check that did not run, and blocks signing until the box is ticked", async () => {
   const gone = await runIndependent(
     testChecker(async () => {
       throw new Error("the site answered 404");
@@ -82,8 +84,15 @@ test("a file that cannot be had is a check that did not run, and does not block"
   );
   assert.equal(gone.report.available, false);
   assert.match(gone.report.reason ?? "", /could not be fetched \(the site answered 404\)/);
-  assert.equal(gone.blocked, undefined);
-  assert.match(gone.text, /NOT RUN.*Approving is not blocked by this/);
+  assert.equal(gone.blocked, NOT_RUN_BLOCK);
+  assert.equal(gone.overridable, true);
+  assert.match(
+    gone.text,
+    /NOT RUN.*blocked here until you tick "Approve without the second check"/,
+  );
+  const onward = goOnWithout(gone);
+  assert.equal(onward.blocked, undefined);
+  assert.equal(onward.skipped, true);
   // An error page served in place of the file is a missing file, not a changed one.
   const page = await runIndependent(
     testChecker(async () => new TextEncoder().encode("<!doctype html><title>x</title>")),
@@ -107,7 +116,7 @@ test("a browser without WebAssembly reports that the check did not run", async (
     const result = await runIndependent(testChecker(), proposal);
     assert.equal(result.report.available, false);
     assert.equal(result.report.reason, "this browser has no WebAssembly");
-    assert.equal(result.blocked, undefined);
+    assert.equal(result.blocked, NOT_RUN_BLOCK);
   } finally {
     if (kept) Object.defineProperty(globalThis, "WebAssembly", kept);
   }
@@ -116,7 +125,19 @@ test("a browser without WebAssembly reports that the check did not run", async (
 test("an app started without the checker file says the check did not run", async () => {
   const result = await runIndependent(undefined, proposal);
   assert.equal(result.report.available, false);
-  assert.equal(result.blocked, undefined);
+  assert.equal(result.blocked, NOT_RUN_BLOCK);
+});
+
+test("a check that ran and disagreed stays blocked even when the box is ticked", async () => {
+  const stamp = "ab".repeat(32);
+  const result = await runIndependent(
+    testChecker(async () => checkerBytes(), { ...recordedChecker, sourceStamp: stamp }),
+    proposal,
+  );
+  assert.ok(result.blocked !== undefined);
+  assert.equal(result.overridable, false);
+  assert.equal(goOnWithout(result).blocked, result.blocked);
+  assert.equal(goOnWithout(result).skipped, false);
 });
 
 test("a disagreement is worded with its rows and blocks, and the scope names what it does not cover", () => {

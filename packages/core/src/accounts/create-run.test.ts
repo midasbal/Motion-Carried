@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
 import { INCLUSION_FEE_FLOOR_STROOPS } from "../chain.js";
 import { RENT_FEE_MARGIN_PERCENT } from "../rent/price.js";
+import { TESTNET_READ_SOURCE } from "../testnet.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
   amountToStart,
@@ -18,6 +19,8 @@ import {
   priceWarning,
   renderCreatePlan,
   STEP_BID_PERCENT,
+  setupApprovals,
+  setupApprovalsSentence,
   xlmText,
 } from "./create-plan.js";
 import { CreateStopped, explainStop, prepareCreate, recoveryText } from "./create-run.js";
@@ -274,4 +277,52 @@ test("the warning before a creation starts is silent at ordinary fees and one se
   );
   assert.match(high, /wait for the fees to fall if you can/);
   assert.ok(!/No treasury can be created|dear/.test(high));
+});
+
+test("a full setup says how many passkey prompts follow and why, and a handover says none", () => {
+  const four = [0, 1, 2, 3].map((n) => passkey(n, true));
+  const full = buildCreatePlan(input(four, creator));
+  const a = setupApprovals(full);
+  assert.equal(a.perStep, full.signing.length);
+  assert.equal(a.steps, full.rules.length + 2);
+  assert.equal(a.total, a.perStep * a.steps);
+  const text = setupApprovalsSentence(full);
+  assert.ok(text.includes(`${a.total} passkey prompts`));
+  assert.match(text, /each of the \d+ governance passkeys approves each of the \d+ setup steps/);
+  const handover = buildCreatePlan(
+    input([passkey(0, true), passkey(1, false), passkey(2, false), passkey(3, false)], creator),
+  );
+  assert.equal(setupApprovals(handover).total, 0);
+  assert.match(setupApprovalsSentence(handover), /No passkey prompt is needed/);
+});
+
+test("a plan for a key that is funded later is priced from a public account and never touches the paying key's account", async () => {
+  const seen: string[] = [];
+  const stop = new Error("stop after the first simulation source");
+  const env = {
+    network: { name: "testnet", friendbotUrl: "https://friendbot.test" },
+    rpc: {
+      getAccount: async (address: string) => {
+        seen.push(address);
+        throw stop;
+      },
+    },
+    horizon: {
+      loadAccount: async (address: string) => {
+        seen.push(`horizon ${address}`);
+        throw new Error("the paying key must not be looked up");
+      },
+    },
+  } as unknown as Parameters<typeof prepareCreate>[0];
+  const four = [0, 1, 2, 3].map((n) => passkey(n, true));
+  await assert.rejects(
+    prepareCreate(env, input(four, creator), { disposableCreator: true, fundedLater: true }),
+    (e: unknown) => e === stop,
+  );
+  assert.deepEqual(seen, [TESTNET_READ_SOURCE]);
+  const noFaucet = { ...env, network: { name: "mainnet" } } as unknown as typeof env;
+  await assert.rejects(
+    prepareCreate(noFaucet, input(four, creator), { fundedLater: true }),
+    (e: unknown) => e instanceof CreateStopped && /no faucet/.test(e.message),
+  );
 });
