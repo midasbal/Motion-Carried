@@ -19,10 +19,16 @@
 //! account creation in a classic transaction. The TypeScript decode, the sentences a person reads,
 //! is compared with this list.
 //!
-//! What this does not cover: any other call (it is not reported, so nothing is claimed about it),
-//! how an amount reads in a token's decimals, and that the account contract itself computes the same
-//! digest (a read-only simulation of `auth_digest` checks that separately).
+//! It reads what a signature changes about the treasury itself too (`gov.rs`): every call of a smart
+//! entry that is not a payment, and every operation of a classic transaction that is not a payment or
+//! an account creation. A call, contract or argument shape it does not know is reported as not read,
+//! never as agreement.
+//!
+//! What this does not cover: how an amount reads in a token's decimals, the calls and operations
+//! `gov.rs` reports as not read, and that the account contract itself computes the same digest (a
+//! read-only simulation of `auth_digest` checks that separately).
 
+pub mod gov;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -39,7 +45,7 @@ pub type Error = String;
 
 /// Bounds for every XDR read here: the entry and the envelope come from a proposal, which anyone
 /// who can post to a pool wrote, so nothing is parsed without a depth and a length limit.
-fn limits() -> Limits {
+pub(crate) fn limits() -> Limits {
     Limits {
         depth: 128,
         len: 1 << 20,
@@ -49,12 +55,13 @@ fn limits() -> Limits {
 /// The longest request line this program answers.
 const MAX_LINE: usize = 1 << 21;
 
-/// A stamp of the source this binary was built from: sha256 of `lib.rs`, `main.rs` then `wasm.rs`, embedded at
+/// A stamp of the source this binary was built from: sha256 of `lib.rs`, `gov.rs`, `main.rs` then `wasm.rs`, embedded at
 /// build time. The caller computes the same hash over the files it sees and refuses a binary whose
 /// stamp differs, so a checker built before the last change is never mistaken for the current one.
 pub fn source_stamp() -> String {
     let mut h = Sha256::new();
     h.update(include_str!("lib.rs").as_bytes());
+    h.update(include_str!("gov.rs").as_bytes());
     h.update(include_str!("main.rs").as_bytes());
     h.update(include_str!("wasm.rs").as_bytes());
     hex::encode(h.finalize())
@@ -249,7 +256,7 @@ fn amount_text(v: Option<&ScVal>) -> String {
 }
 
 /// A contract call of the tree: the contract, the function and its arguments.
-fn call(inv: &SorobanAuthorizedInvocation) -> Option<(String, String, &[ScVal])> {
+pub(crate) fn call(inv: &SorobanAuthorizedInvocation) -> Option<(String, String, &[ScVal])> {
     match &inv.function {
         SorobanAuthorizedFunction::ContractFn(c) => Some((
             c.contract_address.to_string(),
@@ -413,7 +420,8 @@ fn order_items(inv: &SorobanAuthorizedInvocation, account: &str, out: &mut Vec<S
             if let ScVal::Map(Some(policies)) = &args[4] {
                 for e in policies.0.iter() {
                     let policy = address_text(Some(&e.key));
-                    if let Some([amount, first_due, payee, payments, period]) = order_params(&e.val) {
+                    if let Some([amount, first_due, payee, payments, period]) = order_params(&e.val)
+                    {
                         out.push(format!(
                             "add|{name}|{policy}|{payee}|{amount}|{period}|{payments}|{first_due}|{ends}"
                         ));
@@ -445,7 +453,11 @@ pub fn orders_by_entry(entry_xdr_base64: &str) -> Result<String, Error> {
     };
     let mut out = Vec::new();
     order_items(&entry.root_invocation, &account, &mut out);
-    Ok(if out.is_empty() { "-".into() } else { out.join(";") })
+    Ok(if out.is_empty() {
+        "-".into()
+    } else {
+        out.join(";")
+    })
 }
 
 fn asset_text(asset: &Asset) -> String {
@@ -532,6 +544,8 @@ fn pass_of(pass_hex: &str) -> Result<String, Error> {
 ///   paid-entry <entryB64>                                -> <token|payee|amount;...> or -
 ///   paid-classic <envelopeB64>                           -> <token|payee|amount;...> or -
 ///   orders-entry <entryB64>                              -> the standing order rule changes (see `orders_by_entry`) or -
+///   governance-entry <entryB64>                          -> every call that is not a payment, one item each (see `gov.rs`) or -
+///   governance-classic <envelopeB64>                     -> every operation that is not a payment or an account creation or -
 ///
 /// For `entry` the account and the expiry are read from the entry, not given; the answer reports
 /// them so the caller compares them with what it recorded. The rule ids must be as many as the
@@ -577,6 +591,8 @@ pub fn answer(line: &str) -> Result<String, Error> {
         ["paid-entry", entry] => Ok(paid_line(&paid_by_entry(entry)?)),
         ["paid-classic", envelope] => Ok(paid_line(&paid_by_transaction(envelope)?)),
         ["orders-entry", entry] => orders_by_entry(entry),
+        ["governance-entry", entry] => gov::governance_by_entry(entry),
+        ["governance-classic", envelope] => gov::governance_by_transaction(envelope),
         _ => Err("unknown request".into()),
     }
 }
@@ -691,9 +707,10 @@ mod tests {
     }
 
     #[test]
-    fn the_stamp_is_the_hash_of_the_three_source_files() {
+    fn the_stamp_is_the_hash_of_the_four_source_files() {
         let mut h = Sha256::new();
         h.update(include_str!("lib.rs").as_bytes());
+        h.update(include_str!("gov.rs").as_bytes());
         h.update(include_str!("main.rs").as_bytes());
         h.update(include_str!("wasm.rs").as_bytes());
         assert_eq!(answer("version").unwrap(), hex::encode(h.finalize()));

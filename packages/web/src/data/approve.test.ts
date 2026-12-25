@@ -53,7 +53,7 @@ test("the facts a signer confirms on name the payee in full, the amount, the fin
   );
   assert.ok(facts.some((f) => /^Fingerprint to compare on another device: [0-9a-f ]+$/.test(f)));
   assert.ok(
-    facts.some((f) => /Independent check in this browser .*2 of 2 comparisons agree/.test(f)),
+    facts.some((f) => /Independent check in this browser .*3 of 3 comparisons agree/.test(f)),
   );
   assert.ok(facts.some((f) => /does not guard against this site serving a changed page/.test(f)));
 });

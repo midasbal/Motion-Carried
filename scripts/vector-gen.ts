@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { buildClassicProposal } from "@motion-carried/core";
+import {
+  buildClassicProposal,
+  standingOrderPolicy,
+  TESTNET,
+  TESTNET_CONTRACTS,
+} from "@motion-carried/core";
 import type {
   ClassicInput,
   DigestInput,
@@ -689,6 +694,11 @@ export interface GeneratedVector {
   readonly tags: string[];
   readonly proposal?: string;
   readonly chunk?: number;
+  /**
+   * The line the governance reading must give, written out from the values the case was built from
+   * (never from a reader), so the reference is checked against the construction.
+   */
+  readonly governance?: string;
 }
 
 /** A proposal of one to four chunks for one treasury: smart or classic. */
@@ -1088,6 +1098,790 @@ export function orderCases(seed: string): GeneratedVector[] {
   return out;
 }
 
+// ---------------------------------------------------------------- changes to the treasury
+
+const hexOf = (b: Uint8Array | string): string => Buffer.from(b).toString("hex");
+const u32 = (n: number): xdr.ScVal => xdr.ScVal.scvU32(n);
+const vec = (...items: xdr.ScVal[]): xdr.ScVal => xdr.ScVal.scvVec(items);
+
+/** A value built for the contract and the words the reading must give for it. */
+interface Said {
+  readonly sc: xdr.ScVal;
+  readonly text: string;
+}
+
+const signerDelegated = (a: string): Said => ({
+  sc: vec(sc.symbol("Delegated"), sc.address(a)),
+  text: `del:${a}`,
+});
+
+const signerExternal = (verifier: string, key: Uint8Array): Said => ({
+  sc: vec(sc.symbol("External"), sc.address(verifier), xdr.ScVal.scvBytes(Buffer.from(key))),
+  text: `ext:${verifier}:${hexOf(key)}`,
+});
+
+const listOf = (items: readonly Said[]): Said => ({
+  sc: xdr.ScVal.scvVec(items.map((i) => i.sc)),
+  text: items.length === 0 ? "-" : items.map((i) => i.text).join(","),
+});
+
+const scopeDefault: Said = { sc: vec(sc.symbol("Default")), text: "default" };
+const scopeCall = (c: string): Said => ({
+  sc: vec(sc.symbol("CallContract"), sc.address(c)),
+  text: `call:${c}`,
+});
+
+const mapOf = (fields: [string, xdr.ScVal][]): xdr.ScVal =>
+  xdr.ScVal.scvMap(fields.map(([k, v]) => entry(k, v)));
+
+const idsText = (xs: readonly number[]): string => (xs.length === 0 ? "-" : xs.join(","));
+
+/** The account's own rule struct, as a policy setter is handed it. */
+function ruleStruct(o: {
+  readonly id: number;
+  readonly scope: Said;
+  readonly name: string;
+  readonly until: number | undefined;
+  readonly signers: readonly Said[];
+  readonly signerIds: readonly number[];
+  readonly policies: readonly string[];
+  readonly policyIds: readonly number[];
+}): Said {
+  return {
+    sc: mapOf([
+      ["context_type", o.scope.sc],
+      ["id", u32(o.id)],
+      ["name", xdr.ScVal.scvString(o.name)],
+      ["policies", xdr.ScVal.scvVec(o.policies.map(sc.address))],
+      ["policy_ids", xdr.ScVal.scvVec(o.policyIds.map(u32))],
+      ["signer_ids", xdr.ScVal.scvVec(o.signerIds.map(u32))],
+      ["signers", listOf(o.signers).sc],
+      ["valid_until", o.until === undefined ? xdr.ScVal.scvVoid() : u32(o.until)],
+    ]),
+    text: `rule:${o.id}:${o.scope.text}:${hexOf(o.name)}:${o.until ?? "-"}:${listOf(o.signers).text}:${idsText(o.signerIds)}:${o.policies.length === 0 ? "-" : o.policies.join(",")}:${idsText(o.policyIds)}`,
+  };
+}
+
+const accountCall = (account: string, fn: string, args: xdr.ScVal[], subs?: Call[]): Call => ({
+  contract: account,
+  function: fn,
+  args,
+  ...(subs ? { subs } : {}),
+});
+
+/** A smart entry whose root is a contract creation holding the calls as sub-invocations. */
+function entryUnderCreation(
+  account: string,
+  calls: readonly Call[],
+  e: EntryChoices,
+  r: Rng,
+): string {
+  const creation = xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractHostFn(
+    new xdr.CreateContractArgs({
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: new Address(account).toScAddress(),
+          salt: r.bytes(32),
+        }),
+      ),
+      executable: xdr.ContractExecutable.contractExecutableWasm(r.bytes(32)),
+    }),
+  );
+  return new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(account).toScAddress(),
+        nonce: xdr.Int64.fromString(e.nonce.toString()),
+        signatureExpirationLedger: e.expiry,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: creation,
+      subInvocations: calls.map(invocation),
+    }),
+  }).toXDR("base64");
+}
+
+/**
+ * Changes to the treasury itself: the kinds the product drafts and the shapes around them a checker
+ * must not read. Each case names the line the reading must give, written from the values it was
+ * built from. Drawn from a generator of their own so the cases before them do not move.
+ */
+export function governanceCases(seed: string): GeneratedVector[] {
+  const r = new Rng(`${seed}-governance`);
+  const ctx = smartContext(r);
+  const { account, token } = ctx;
+  const thresholdPolicy = TESTNET_CONTRACTS.thresholdPolicy;
+  const weightedPolicy = TESTNET_CONTRACTS.weightedThresholdPolicy;
+  const limitPolicy = TESTNET_CONTRACTS.spendingLimitPolicy;
+  const orderPolicy = standingOrderPolicy(TESTNET) as string;
+  const verifier = TESTNET_CONTRACTS.ed25519Verifier;
+  const out: GeneratedVector[] = [];
+  const add = (root: Call, tag: string, governance: string): void => {
+    const tags = ["governance-change", tag];
+    const choices = entryChoices(r, tags);
+    out.push({
+      kind: "smart",
+      input: {
+        passphrase: r.pick(passphrases),
+        ruleIds: ruleIdsFor(r, countContexts(root)),
+        accountEntry: entryOf(account, root, choices),
+      },
+      tags,
+      governance,
+    });
+  };
+  const edSigner = (): Said => signerExternal(verifier, r.bytes(32));
+  const passkey = (): Said => signerExternal(TESTNET_CONTRACTS.webauthnVerifier, r.bytes(77));
+  const delSigner = (): Said => signerDelegated(gAddress(r));
+  const ruleId = (): number => r.range(0, 40);
+
+  // Signers.
+  for (const [tag, make] of [
+    ["add-signer-ed25519", edSigner],
+    ["add-signer-passkey", passkey],
+    ["add-signer-delegated", delSigner],
+  ] as const) {
+    const s = make();
+    const id = ruleId();
+    add(accountCall(account, "add_signer", [u32(id), s.sc]), tag, `add-signer|${id}|${s.text}`);
+  }
+  {
+    const signers = [edSigner(), passkey(), delSigner()];
+    const id = ruleId();
+    add(
+      accountCall(account, "batch_add_signer", [u32(id), listOf(signers).sc]),
+      "add-signers",
+      `add-signers|${id}|${listOf(signers).text}`,
+    );
+    add(
+      accountCall(account, "batch_add_signer", [u32(id), listOf([]).sc]),
+      "add-signers-empty",
+      `add-signers|${id}|-`,
+    );
+    const signerId = r.range(0, 12);
+    add(
+      accountCall(account, "remove_signer", [u32(id), u32(signerId)]),
+      "remove-signer",
+      `remove-signer|${id}|${signerId}`,
+    );
+  }
+  // Expiry, name, removal.
+  {
+    const id = ruleId();
+    const until = r.range(1_000_000, 90_000_000);
+    const name = "payroll \u00e9";
+    add(
+      accountCall(account, "update_context_rule_valid_until", [u32(id), u32(until)]),
+      "set-expiry",
+      `set-expiry|${id}|${until}`,
+    );
+    add(
+      accountCall(account, "update_context_rule_valid_until", [u32(id), xdr.ScVal.scvVoid()]),
+      "set-expiry-none",
+      `set-expiry|${id}|-`,
+    );
+    add(
+      accountCall(account, "update_context_rule_name", [u32(id), xdr.ScVal.scvString(name)]),
+      "rename-rule",
+      `rename-rule|${id}|${hexOf(name)}`,
+    );
+    add(accountCall(account, "remove_context_rule", [u32(id)]), "remove-rule", `remove-rule|${id}`);
+    add(
+      accountCall(account, "remove_context_rule", [u32(id)]),
+      "standing-order-cancel",
+      `remove-rule|${id}`,
+    );
+  }
+  // New rules with every kind of scope, and every pinned policy.
+  const thresholdParams = (n: number): Said => ({
+    sc: mapOf([["threshold", u32(n)]]),
+    text: `threshold:${n}`,
+  });
+  const limitParams = (amount: bigint, period: number): Said => ({
+    sc: mapOf([
+      ["period_ledgers", u32(period)],
+      ["spending_limit", sc.i128(amount)],
+    ]),
+    text: `limit:${amount}:${period}`,
+  });
+  const weightedParams = (threshold: number, signers: Said[], weights: number[]): Said => ({
+    sc: mapOf([
+      [
+        "signer_weights",
+        xdr.ScVal.scvMap(
+          signers.map((s, i) => new xdr.ScMapEntry({ key: s.sc, val: u32(weights[i] as number) })),
+        ),
+      ],
+      ["threshold", u32(threshold)],
+    ]),
+    text: `weighted:${threshold}:${signers.length === 0 ? "-" : signers.map((s, i) => `${s.text}=${weights[i]}`).join("+")}`,
+  });
+  const orderParamsSaid = (): Said => {
+    const to = gAddress(r);
+    const amount = r.big(40) + 1n;
+    const period = BigInt(r.range(60, 5_000_000));
+    const payments = r.range(1, 1000);
+    const firstDue = BigInt(1_800_000_000 + r.range(0, 9_000_000));
+    return {
+      sc: mapOf([
+        ["amount", sc.i128(amount)],
+        ["first_due", sc.u64(firstDue)],
+        ["payee", sc.address(to)],
+        ["payments", u32(payments)],
+        ["period_seconds", sc.u64(period)],
+      ]),
+      text: `order:${to}:${amount}:${period}:${payments}:${firstDue}`,
+    };
+  };
+  const newRule = (
+    scope: Said,
+    name: string,
+    until: number | undefined,
+    signers: Said[],
+    policies: [string, Said][],
+  ): { call: Call; text: string } => ({
+    call: accountCall(account, "add_context_rule", [
+      scope.sc,
+      xdr.ScVal.scvString(name),
+      until === undefined ? xdr.ScVal.scvVoid() : u32(until),
+      listOf(signers).sc,
+      xdr.ScVal.scvMap(
+        policies.map(([a, p]) => new xdr.ScMapEntry({ key: sc.address(a), val: p.sc })),
+      ),
+    ]),
+    text: `add-rule|${scope.text}|${hexOf(name)}|${until ?? "-"}|${listOf(signers).text}|${policies.length === 0 ? "-" : policies.map(([a, p]) => `${a}=${p.text}`).join(",")}`,
+  });
+  {
+    const rule = newRule(
+      scopeDefault,
+      "governance",
+      undefined,
+      [edSigner(), passkey()],
+      [[thresholdPolicy, thresholdParams(2)]],
+    );
+    add(rule.call, "add-rule-threshold", rule.text);
+  }
+  {
+    const signers = [edSigner(), delSigner(), passkey()];
+    const rule = newRule(
+      scopeCall(token),
+      "payroll",
+      r.range(1_000_000, 90_000_000),
+      [],
+      [
+        [weightedPolicy, weightedParams(3, signers, [1, 2, 3])],
+        [limitPolicy, limitParams((1n << 100n) + 7n, r.range(1, 5_000_000))],
+      ],
+    );
+    add(rule.call, "add-rule-weighted-and-limit", rule.text);
+  }
+  {
+    const hash = r.bytes(32);
+    const created: Said = {
+      sc: vec(sc.symbol("CreateContract"), xdr.ScVal.scvBytes(hash)),
+      text: `create:${hexOf(hash)}`,
+    };
+    const deploy = newRule(created, "deploy", undefined, [edSigner()], []);
+    add(deploy.call, "add-rule-create-contract", deploy.text);
+    const owner = cAddress(r);
+    const tag = "salt-1";
+    const ref = newRule(
+      {
+        sc: vec(
+          sc.symbol("CreateContractExternalRef"),
+          sc.address(owner),
+          xdr.ScVal.scvString(tag),
+        ),
+        text: `ref:${owner}:${hexOf(tag)}`,
+      },
+      "ref",
+      undefined,
+      [],
+      [],
+    );
+    add(ref.call, "add-rule-create-external-ref", ref.text);
+  }
+  {
+    const order = newRule(
+      scopeCall(token),
+      "rent",
+      undefined,
+      [],
+      [[orderPolicy, orderParamsSaid()]],
+    );
+    add(order.call, "standing-order-create", order.text);
+  }
+  // Policies added to and removed from a rule.
+  for (const [tag, policy, make] of [
+    ["add-policy-threshold", thresholdPolicy, () => thresholdParams(r.range(1, 9))],
+    ["add-policy-limit", limitPolicy, () => limitParams(r.big(60) + 1n, r.range(1, 5_000_000))],
+    ["add-policy-order", orderPolicy, orderParamsSaid],
+    [
+      "add-policy-weighted",
+      weightedPolicy,
+      () => weightedParams(2, [edSigner(), delSigner()], [1, 1]),
+    ],
+  ] as const) {
+    const id = ruleId();
+    const p = make();
+    add(
+      accountCall(account, "add_policy", [u32(id), sc.address(policy), p.sc]),
+      tag,
+      `add-policy|${id}|${policy}|${p.text}`,
+    );
+  }
+  {
+    const id = ruleId();
+    const policyId = r.range(0, 9);
+    add(
+      accountCall(account, "remove_policy", [u32(id), u32(policyId)]),
+      "remove-policy",
+      `remove-policy|${id}|${policyId}`,
+    );
+  }
+  // Thresholds and limits go through the account's execute, which makes the same call again as its
+  // sub-invocation: that one is not reported twice.
+  const liveRule = (id: number, signers: Said[]): Said =>
+    ruleStruct({
+      id,
+      scope: scopeCall(token),
+      name: "payroll",
+      until: r.range(1_000_000, 90_000_000),
+      signers,
+      signerIds: signers.map((_, i) => i),
+      policies: [thresholdPolicy],
+      policyIds: [0],
+    });
+  const setThreshold = (policy: string, n: number, rule: Said, who: string, subs = true): Call =>
+    accountCall(
+      account,
+      "execute",
+      [sc.address(policy), sc.symbol("set_threshold"), vec(u32(n), rule.sc, sc.address(who))],
+      subs
+        ? [
+            {
+              contract: policy,
+              function: "set_threshold",
+              args: [u32(n), rule.sc, sc.address(who)],
+            },
+          ]
+        : [],
+    );
+  {
+    const rule = liveRule(ruleId(), [edSigner(), edSigner()]);
+    const n = r.range(1, 5);
+    add(
+      setThreshold(thresholdPolicy, n, rule, account),
+      "set-threshold",
+      `set-threshold|${thresholdPolicy}|${n}|${account}|${rule.text}`,
+    );
+    add(
+      setThreshold(weightedPolicy, n, rule, account),
+      "set-threshold-weighted",
+      `set-threshold|${weightedPolicy}|${n}|${account}|${rule.text}`,
+    );
+    add(
+      setThreshold(thresholdPolicy, n, rule, account, false),
+      "set-threshold-without-sub-invocation",
+      `set-threshold|${thresholdPolicy}|${n}|${account}|${rule.text}`,
+    );
+    // A sub-invocation that is not the declared call is a call of its own, and is not read.
+    add(
+      {
+        ...setThreshold(thresholdPolicy, n, rule, account, false),
+        subs: [
+          {
+            contract: thresholdPolicy,
+            function: "set_threshold",
+            args: [u32(n + 1), rule.sc, sc.address(account)],
+          },
+        ],
+      },
+      "set-threshold-sub-invocation-differs",
+      `set-threshold|${thresholdPolicy}|${n}|${account}|${rule.text};notread|${thresholdPolicy}|set_threshold`,
+    );
+    const elsewhere = cAddress(r);
+    add(
+      setThreshold(thresholdPolicy, n, rule, elsewhere),
+      "set-threshold-other-account",
+      `set-threshold|${thresholdPolicy}|${n}|${elsewhere}|${rule.text}`,
+    );
+  }
+  {
+    const rule = liveRule(ruleId(), [edSigner()]);
+    const amount = r.big(70) + 1n;
+    const args = [sc.i128(amount), rule.sc, sc.address(account)];
+    add(
+      accountCall(
+        account,
+        "execute",
+        [sc.address(limitPolicy), sc.symbol("set_spending_limit"), vec(...args)],
+        [{ contract: limitPolicy, function: "set_spending_limit", args }],
+      ),
+      "set-limit",
+      `set-limit|${limitPolicy}|${amount}|${account}|${rule.text}`,
+    );
+  }
+  // What a stored summary can lie about: the same call with another key or another threshold in
+  // the bytes. The reading names what the bytes say.
+  {
+    const honest = edSigner();
+    const forged = edSigner();
+    const id = ruleId();
+    add(
+      accountCall(account, "add_signer", [u32(id), honest.sc]),
+      "summary-differs-signer-key-honest",
+      `add-signer|${id}|${honest.text}`,
+    );
+    add(
+      accountCall(account, "add_signer", [u32(id), forged.sc]),
+      "summary-differs-signer-key-forged",
+      `add-signer|${id}|${forged.text}`,
+    );
+    const rule = liveRule(id, [honest]);
+    add(
+      setThreshold(thresholdPolicy, 2, rule, account),
+      "summary-differs-threshold-honest",
+      `set-threshold|${thresholdPolicy}|2|${account}|${rule.text}`,
+    );
+    add(
+      setThreshold(thresholdPolicy, 1, rule, account),
+      "summary-differs-threshold-forged",
+      `set-threshold|${thresholdPolicy}|1|${account}|${rule.text}`,
+    );
+  }
+  // Calls and contracts that are not read.
+  const other = cAddress(r);
+  add(
+    accountCall(account, "upgrade", [xdr.ScVal.scvBytes(r.bytes(32))]),
+    "unknown-function-on-account",
+    `notread|${account}|upgrade`,
+  );
+  add(
+    { contract: other, function: "set_admin", args: [sc.address(gAddress(r))] },
+    "unknown-function-on-other-contract",
+    `notread|${other}|set_admin`,
+  );
+  {
+    const unknownPolicy = cAddress(r);
+    const rule = newRule(scopeDefault, "x", undefined, [], [[unknownPolicy, thresholdParams(1)]]);
+    add(rule.call, "unknown-policy-contract-in-new-rule", `notread|${account}|add_context_rule`);
+    add(
+      accountCall(account, "add_policy", [
+        u32(1),
+        sc.address(unknownPolicy),
+        thresholdParams(1).sc,
+      ]),
+      "unknown-policy-contract-added",
+      `notread|${account}|add_policy`,
+    );
+    add(
+      setThreshold(unknownPolicy, 1, liveRule(3, [edSigner()]), account),
+      "unknown-policy-contract-set-threshold",
+      `notread|${account}|execute`,
+    );
+  }
+  {
+    // An execute that declares a function the pinned policy has no setter of.
+    const rule = liveRule(3, [edSigner()]);
+    add(
+      accountCall(
+        account,
+        "execute",
+        [
+          sc.address(thresholdPolicy),
+          sc.symbol("set_admin"),
+          vec(u32(1), rule.sc, sc.address(account)),
+        ],
+        [],
+      ),
+      "execute-unknown-function-on-policy",
+      `notread|${account}|execute`,
+    );
+  }
+  // Arguments that are not the shape the contract declares.
+  add(
+    accountCall(account, "add_signer", [sc.u64(3n), edSigner().sc]),
+    "malformed-rule-id",
+    `notread|${account}|add_signer`,
+  );
+  add(
+    accountCall(account, "add_signer", [u32(3), vec(sc.symbol("Delegated"))]),
+    "malformed-signer",
+    `notread|${account}|add_signer`,
+  );
+  add(
+    accountCall(account, "add_signer", [u32(3), vec(sc.symbol("External"), sc.address(verifier))]),
+    "malformed-signer-key-missing",
+    `notread|${account}|add_signer`,
+  );
+  add(
+    accountCall(account, "remove_signer", [u32(3)]),
+    "malformed-remove-signer-arguments",
+    `notread|${account}|remove_signer`,
+  );
+  add(
+    accountCall(account, "add_policy", [
+      u32(2),
+      sc.address(thresholdPolicy),
+      mapOf([
+        ["threshold", u32(2)],
+        ["memo", u32(1)],
+      ]),
+    ]),
+    "malformed-threshold-parameters-extra-field",
+    `notread|${account}|add_policy`,
+  );
+  add(
+    accountCall(account, "add_policy", [
+      u32(2),
+      sc.address(limitPolicy),
+      mapOf([
+        ["period_ledgers", u32(5)],
+        ["spending_limit", sc.i64(5n)],
+      ]),
+    ]),
+    "malformed-limit-parameters-wrong-type",
+    `notread|${account}|add_policy`,
+  );
+  {
+    const rule = liveRule(3, [edSigner()]);
+    add(
+      accountCall(
+        account,
+        "execute",
+        [
+          sc.address(thresholdPolicy),
+          sc.symbol("set_threshold"),
+          vec(sc.i128(2n), rule.sc, sc.address(account)),
+        ],
+        [],
+      ),
+      "malformed-threshold-not-u32",
+      `notread|${account}|execute`,
+    );
+    const broken = mapOf([
+      ["context_type", scopeDefault.sc],
+      ["id", u32(1)],
+    ]);
+    add(
+      accountCall(
+        account,
+        "execute",
+        [
+          sc.address(thresholdPolicy),
+          sc.symbol("set_threshold"),
+          vec(u32(2), broken, sc.address(account)),
+        ],
+        [],
+      ),
+      "malformed-rule-struct",
+      `notread|${account}|execute`,
+    );
+  }
+  // Several changes in one entry with a payment among them, and a call under a contract creation.
+  {
+    const a = edSigner();
+    const b = delSigner();
+    const to = gAddress(r);
+    const amount = 5n + r.big(30);
+    add(
+      accountCall(
+        account,
+        "execute",
+        [],
+        [
+          accountCall(account, "add_signer", [u32(1), a.sc]),
+          transfer(token, account, to, sc.i128(amount)),
+          accountCall(account, "remove_signer", [u32(1), u32(4)]),
+          accountCall(
+            account,
+            "add_signer",
+            [u32(2), b.sc],
+            [accountCall(account, "remove_context_rule", [u32(9)])],
+          ),
+        ],
+      ),
+      "several-changes-and-a-payment",
+      `notread|${account}|execute;add-signer|1|${a.text};remove-signer|1|4;add-signer|2|${b.text};remove-rule|9`,
+    );
+  }
+  {
+    const tags = ["governance-change", "contract-creation"];
+    const choices = entryChoices(r, tags);
+    const s = edSigner();
+    const call = accountCall(account, "add_signer", [u32(1), s.sc]);
+    out.push({
+      kind: "smart",
+      input: {
+        passphrase: r.pick(passphrases),
+        ruleIds: [0, 0],
+        accountEntry: entryUnderCreation(account, [call], choices, r),
+      },
+      tags,
+      governance: `notread|host|create;add-signer|1|${s.text}`,
+    });
+  }
+  return out;
+}
+
+const rawKey = (r: Rng): string => StrKey.encodeEd25519PublicKey(r.bytes(32));
+
+interface OptionsSaid {
+  readonly source?: string;
+  readonly inflation?: string;
+  readonly clear?: string;
+  readonly set?: string;
+  readonly master?: string;
+  readonly low?: string;
+  readonly med?: string;
+  readonly high?: string;
+  readonly home?: string;
+  readonly signer?: string;
+}
+
+const optionsLine = (o: OptionsSaid): string =>
+  `set-options|${o.source ?? "-"}|inflation:${o.inflation ?? "-"}|clear:${o.clear ?? "-"}|set:${o.set ?? "-"}|master:${o.master ?? "-"}|low:${o.low ?? "-"}|med:${o.med ?? "-"}|high:${o.high ?? "-"}|home:${o.home ?? "-"}|signer:${o.signer ?? "-"}`;
+
+/**
+ * Classic transactions that change the account or are not payments: the operations of the
+ * product's own multisig changes and the ones around them, each with the line the reading must give.
+ */
+export function governanceClassicCases(seed: string): GeneratedVector[] {
+  const r = new Rng(`${seed}-governance-classic`);
+  const ctx = classicContext(r);
+  const out: GeneratedVector[] = [];
+  const add = (operations: xdr.Operation[], tag: string, governance: string): void => {
+    const passphrase = r.pick(passphrases);
+    const built = buildClassicProposal({
+      account: ctx.account,
+      accountSequence: ctx.sequence.toString(),
+      operations,
+      networkPassphrase: passphrase,
+      minTime: 0,
+      maxTime: r.range(1_800_000_000, 2_100_000_000),
+      baseFee: "100",
+    });
+    ctx.sequence += 1n;
+    out.push({
+      kind: "classic",
+      input: { passphrase, envelope: built.txXdr },
+      tags: ["governance-change", tag],
+      governance,
+    });
+  };
+  const key = rawKey(r);
+  add(
+    [Operation.setOptions({ signer: { ed25519PublicKey: key, weight: 2 } })],
+    "add-signer",
+    optionsLine({ signer: `${key}:2` }),
+  );
+  const gone = rawKey(r);
+  add(
+    [Operation.setOptions({ signer: { ed25519PublicKey: gone, weight: 0 } })],
+    "remove-signer",
+    optionsLine({ signer: `${gone}:0` }),
+  );
+  add(
+    [Operation.setOptions({ masterWeight: 0, lowThreshold: 1, medThreshold: 2, highThreshold: 3 })],
+    "thresholds-and-master",
+    optionsLine({ master: "0", low: "1", med: "2", high: "3" }),
+  );
+  add(
+    [Operation.setOptions({ masterWeight: 255, highThreshold: 255 })],
+    "thresholds-at-the-edge",
+    optionsLine({ master: "255", high: "255" }),
+  );
+  const pre = r.bytes(32);
+  add(
+    [Operation.setOptions({ signer: { preAuthTx: pre, weight: 1 } })],
+    "add-pre-authorised-transaction-signer",
+    optionsLine({ signer: `${StrKey.encodePreAuthTx(pre)}:1` }),
+  );
+  const hashX = r.bytes(32);
+  add(
+    [Operation.setOptions({ signer: { sha256Hash: hashX, weight: 1 } })],
+    "add-hash-signer",
+    optionsLine({ signer: `${StrKey.encodeSha256Hash(hashX)}:1` }),
+  );
+  const signedPayload = new xdr.SignerKeyEd25519SignedPayload({
+    ed25519: r.bytes(32),
+    payload: r.bytes(12),
+  });
+  const signedPayloadText = StrKey.encodeSignedPayload(signedPayload.toXDR());
+  add(
+    [Operation.setOptions({ signer: { ed25519SignedPayload: signedPayloadText, weight: 4 } })],
+    "add-signed-payload-signer",
+    optionsLine({ signer: `${signedPayloadText}:4` }),
+  );
+  const dest = rawKey(r);
+  add(
+    [
+      Operation.setOptions({
+        inflationDest: dest,
+        homeDomain: "example.org",
+        setFlags: 1,
+        clearFlags: 2,
+      }),
+    ],
+    "inflation-destination-home-domain-flags",
+    optionsLine({ inflation: dest, home: hexOf("example.org"), set: "1", clear: "2" }),
+  );
+  const source = ctx.account;
+  add(
+    [
+      Operation.setOptions({ source, lowThreshold: 4 }),
+      Operation.bumpSequence({ source, bumpTo: "7" }),
+    ],
+    "operation-sources",
+    `${optionsLine({ source, low: "4" })};bump-sequence|${source}|7`,
+  );
+  add(
+    [Operation.setOptions({ lowThreshold: 1 }), Operation.bumpSequence({ bumpTo: "123456789012" })],
+    "bump-sequence",
+    `${optionsLine({ low: "1" })};bump-sequence|-|123456789012`,
+  );
+  // Payments and account creations are not changes; everything else that is not read says so.
+  const to = rawKey(r);
+  add(
+    [
+      Operation.payment({ destination: to, asset: Asset.native(), amount: "10" }),
+      Operation.createAccount({ destination: rawKey(r), startingBalance: "5" }),
+    ],
+    "payments-only",
+    "-",
+  );
+  add(
+    [
+      Operation.payment({ destination: to, asset: Asset.native(), amount: "10" }),
+      Operation.manageData({ name: "k", value: "v" }),
+      Operation.changeTrust({ asset: new Asset("USD", rawKey(r)) }),
+      Operation.accountMerge({ destination: rawKey(r) }),
+      Operation.inflation(),
+      Operation.setOptions({ lowThreshold: 9 }),
+    ],
+    "operations-not-read",
+    `notread|op|managedata;notread|op|changetrust;notread|op|accountmerge;notread|op|inflation;${optionsLine({ low: "9" })}`,
+  );
+  add(
+    [
+      Operation.pathPaymentStrictSend({
+        sendAsset: Asset.native(),
+        sendAmount: "5",
+        destination: to,
+        destAsset: new Asset("USD", rawKey(r)),
+        destMin: "1",
+        path: [],
+      }),
+    ],
+    "path-payment-not-read",
+    "notread|op|pathpaymentstrictsend",
+  );
+  return out;
+}
+
 /** Everything in the published file, in order: curated cases, then seeded ones. */
 export function publishedCases(seed: string): GeneratedVector[] {
   const r = new Rng(seed);
@@ -1096,6 +1890,7 @@ export function publishedCases(seed: string): GeneratedVector[] {
   for (let i = 0; i < 24; i++) out.push(...proposalCase(r, `s${pad(i, 2)}`, "smart"));
   for (let i = 0; i < 18; i++) out.push(...proposalCase(r, `c${pad(i, 2)}`, "classic"));
   out.push(...orderCases(seed));
+  out.push(...governanceCases(seed), ...governanceClassicCases(seed));
   return out;
 }
 
@@ -1105,13 +1900,19 @@ export function toVectors(cases: readonly GeneratedVector[]): Vector[] {
   return cases.map((c) => {
     counts[c.kind] = (counts[c.kind] ?? 0) + 1;
     const tags = [...new Set(c.tags)];
+    const expected = referenceAnswer(c.kind, c.input);
+    if (c.governance !== undefined && expected.governance !== c.governance) {
+      throw new Error(
+        `${c.tags.join(" ")}: the governance reading is ${expected.governance}, the case was built to give ${c.governance}`,
+      );
+    }
     return {
       id: `${c.kind}-${pad(counts[c.kind] as number, 3)}`,
       kind: c.kind,
       ...(c.proposal === undefined ? {} : { proposal: c.proposal, chunk: c.chunk as number }),
       tags,
       input: c.input,
-      expected: referenceAnswer(c.kind, c.input),
+      expected,
     };
   });
 }

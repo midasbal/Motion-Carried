@@ -89,14 +89,7 @@ export async function pageOfProposal(
           notRead: `this app is built for the ${app.network.name} and the proposal is for the ${p.network}`,
         },
   );
-  const independent = withCoverage(
-    await app.independent(p),
-    p,
-    screen.view.chunks.map((c) => ({
-      lines: c.decode.lines,
-      ...("effects" in c.decode ? { effects: c.decode.effects } : {}),
-    })),
-  );
+  const independent = withCoverage(await app.independent(p), p);
   const number =
     verified.number === undefined
       ? ""

@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import {
+  assembleProposal,
+  type IndependentReport,
+  type Proposal,
+  summarizeContexts,
+  TESTNET,
+  TESTNET_CONTRACTS,
+} from "@motion-carried/core";
+import { xdr } from "@stellar/stellar-sdk";
 import {
   CHECKER_FILE_ROW,
   goOnWithout,
@@ -7,6 +17,7 @@ import {
   independentText,
   NOT_RUN_BLOCK,
   runIndependent,
+  withCoverage,
 } from "./independent.js";
 import { checkerBytes, recordedChecker, testChecker } from "./test-checker.js";
 import { classicTreasury } from "./test-support.js";
@@ -18,12 +29,12 @@ test("the shipped file is hashed against the record, runs, and agrees on a propo
   assert.equal(result.report.available, true);
   assert.equal(result.report.failed, 0);
   assert.equal(result.blocked, undefined);
-  // A classic payout: the transaction hash, and what it pays.
-  assert.equal(result.report.checks.length, 2);
+  // A classic payout: the transaction hash, what the transaction changes besides payments, and what it pays.
+  assert.equal(result.report.checks.length, 3);
   assert.match(
     result.text,
     new RegExp(
-      `^Independent check in this browser \\(a second implementation written in Rust, compiled to WebAssembly, loaded from this site, sha256 ${recordedChecker.sha256.slice(0, 12)}\\): 2 of 2 comparisons agree\\.`,
+      `^Independent check in this browser \\(a second implementation written in Rust, compiled to WebAssembly, loaded from this site, sha256 ${recordedChecker.sha256.slice(0, 12)}\\): 3 of 3 comparisons agree\\.`,
     ),
   );
   assert.match(result.scope, /guards against a fault in one of the two implementations/);
@@ -164,4 +175,87 @@ test("a disagreement is worded with its rows and blocks, and the scope names wha
   );
   assert.match(INDEPENDENT_SCOPE, /carried verify --full/);
   assert.match(INDEPENDENT_SCOPE, /npm run digest:wasm -- --check/);
+});
+
+/** A smart proposal over the entry of a published vector, with the hashes of that entry, as the product assembles one. */
+function proposalOfVector(tag: string): Proposal {
+  const file = JSON.parse(
+    readFileSync(
+      new URL("../../../../../contracts/digest-check/vectors.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    vectors: {
+      tags: string[];
+      input: { accountEntry: string; ruleIds: number[] };
+      expected: { account: string };
+    }[];
+  };
+  const v = file.vectors.find((x) => x.tags.includes(tag));
+  assert.ok(v, tag);
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(v.input.accountEntry, "base64");
+  const root = summarizeContexts(entry)[0];
+  assert.ok(root);
+  const signable = assembleProposal({
+    network: TESTNET,
+    account: v.expected.account,
+    wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+    call: { contract: root.contract, function: root.function, args: root.args },
+    entry,
+    ruleIds: v.input.ruleIds,
+  });
+  return { id: tag, chunks: [{ index: 0, signable, state: "pending" }] } as unknown as Proposal;
+}
+
+test("a governance change the checker reads and agrees on lets approval go on, with no box", async () => {
+  const p = proposalOfVector("set-threshold");
+  const result = withCoverage(await runIndependent(testChecker(), p), p);
+  assert.equal(result.report.failed, 0);
+  assert.equal(result.report.unread, undefined);
+  assert.equal(result.blocked, undefined);
+  assert.equal(result.overridable, false);
+  assert.match(result.text, /comparisons agree\. It recomputed .*changes to the treasury/);
+  assert.match(result.coverage[0] ?? "", /it recomputed and compared .*changes to the treasury/);
+  assert.doesNotMatch(result.coverage[0] ?? "", /no governance change was found/);
+});
+
+test("a call the checker does not read blocks, names the part, and may be gone past with the box", async () => {
+  for (const tag of ["unknown-function-on-account", "unknown-policy-contract-in-new-rule"]) {
+    const p = proposalOfVector(tag);
+    const result = withCoverage(await runIndependent(testChecker(), p), p);
+    assert.equal(result.report.available, true, tag);
+    assert.equal(result.report.failed, 0, tag);
+    assert.equal(result.report.unread, 1, tag);
+    assert.match(result.blocked ?? "", /did not read one part/, tag);
+    assert.match(result.blocked ?? "", /Tick "Approve without the second check"/, tag);
+    assert.equal(result.overridable, true, tag);
+    assert.match(result.text, /could not be made because the checker did not read that part/, tag);
+    assert.match(
+      result.coverage[0] ?? "",
+      /it did not read changes to the treasury .*not read by the checker/,
+      tag,
+    );
+    const onward = goOnWithout(result);
+    assert.equal(onward.blocked, undefined, tag);
+    assert.equal(onward.skipped, true, tag);
+  }
+});
+
+test("a disagreement is never overridable, even when another part was not read", () => {
+  const report: IndependentReport = {
+    available: true,
+    failed: 1,
+    unread: 1,
+    checks: [
+      { chunk: 0, what: "changes to the treasury", ok: false, detail: "change 1: x" },
+      { chunk: 0, what: "changes to the treasury", ok: false, unread: true, detail: "not read" },
+    ],
+  };
+  const checker = { record: recordedChecker, check: async () => report };
+  return runIndependent(checker, proposal).then((result) => {
+    assert.match(result.blocked ?? "", /disagrees/);
+    assert.equal(result.overridable, false);
+    assert.equal(goOnWithout(result).blocked, result.blocked);
+    assert.equal(goOnWithout(result).skipped, false);
+  });
 });

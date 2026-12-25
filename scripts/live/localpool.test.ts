@@ -90,3 +90,29 @@ test("a failure inside the proxy is answered 502 instead of ending the process",
     down.close();
   }
 });
+
+test("a lying pool that a browser page reads through answers the preflight and lets any origin read, and only when asked to", async () => {
+  const real = await upstream();
+  const open = await startLyingPool(real.url, {}, { cors: true });
+  const closed = await startLyingPool(real.url, {});
+  try {
+    const preflight = await fetch(`${open.url}/v1/proposals/${ID}`, {
+      method: "OPTIONS",
+      headers: { "access-control-request-headers": "authorization,content-type" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+    assert.equal(
+      preflight.headers.get("access-control-allow-headers"),
+      "authorization,content-type",
+    );
+    const read = await fetch(`${open.url}/v1/proposals/${ID}`);
+    assert.equal(read.headers.get("access-control-allow-origin"), "*");
+    const plain = await fetch(`${closed.url}/v1/proposals/${ID}`);
+    assert.equal(plain.headers.get("access-control-allow-origin"), null);
+  } finally {
+    open.close();
+    closed.close();
+    real.close();
+  }
+});

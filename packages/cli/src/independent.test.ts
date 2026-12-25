@@ -9,8 +9,12 @@ import {
   authDigest,
   buildClassicProposal,
   decodedPayments,
+  governanceOfEntry,
+  governanceOfTransaction,
+  type IndependentReport,
   type Proposal,
   paymentsText,
+  renderIndependent,
   type SmartProposal,
   signaturePayload,
   summarizeContexts,
@@ -382,8 +386,14 @@ test("a decode that reads another payee or amount than the checker stops a signa
   const proposal = { chunks: [{ signable: smart }] } as unknown as Proposal;
   const hashes = [smart.payload, smart.digest, smart.account, smart.expiryLedger, 1].join(" ");
   const paid = paymentsText(decodedPayments(smart));
-  const same = fakeChecker(stamp, [hashes, paid, "-"]);
-  const other = fakeChecker(stamp, [hashes, paid.replace(/250000000$/, "2500000000"), "-"]);
+  const changes = governanceOfEntry(smart.accountEntry);
+  const same = fakeChecker(stamp, [hashes, paid, "-", changes]);
+  const other = fakeChecker(stamp, [
+    hashes,
+    paid.replace(/250000000$/, "2500000000"),
+    "-",
+    changes,
+  ]);
   try {
     assert.equal((await independentCheck(proposal, same.bin)).failed, 0);
     const report = await independentCheck(proposal, other.bin);
@@ -443,7 +453,7 @@ function fakeChecker(stamp: string, answers: string[]): { bin: string; done: () 
 }
 
 /** A classic proposal that pays nothing, and its transaction hash. */
-const classicProposal = (): { proposal: Proposal; hash: string } => {
+const classicProposal = (): { proposal: Proposal; hash: string; changes: string } => {
   const built = buildClassicProposal({
     account: Keypair.random().publicKey(),
     accountSequence: "100",
@@ -454,16 +464,17 @@ const classicProposal = (): { proposal: Proposal; hash: string } => {
   return {
     proposal: { chunks: [{ signable: built }] } as unknown as Proposal,
     hash: built.txHash,
+    changes: governanceOfTransaction(built.txXdr),
   };
 };
 
 test("a checker built from other source than the repository's is refused as stale, not trusted", async () => {
   const stamp = currentSourceStamp();
   assert.match(stamp ?? "", /^[0-9a-f]{64}$/);
-  const { proposal, hash } = classicProposal();
-  const old = fakeChecker("0".repeat(64), [hash, "-"]);
-  const none = fakeChecker("not a stamp", [hash, "-"]);
-  const good = fakeChecker(stamp as string, [hash, "-"]);
+  const { proposal, hash, changes } = classicProposal();
+  const old = fakeChecker("0".repeat(64), [hash, "-", changes]);
+  const none = fakeChecker("not a stamp", [hash, "-", changes]);
+  const good = fakeChecker(stamp as string, [hash, "-", changes]);
   try {
     const stale = await independentCheck(proposal, old.bin);
     assert.equal(stale.available, false);
@@ -483,8 +494,8 @@ test("a checker built from other source than the repository's is refused as stal
 
 test("a failed independent check never reaches a signature, and a required one that did not run does not either", async () => {
   const stamp = currentSourceStamp() as string;
-  const { proposal } = classicProposal();
-  const liar = fakeChecker(stamp, ["cd".repeat(32), "-"]);
+  const { proposal, changes } = classicProposal();
+  const liar = fakeChecker(stamp, ["cd".repeat(32), "-", changes]);
   try {
     const report = await independentCheck(proposal, liar.bin);
     assert.equal(report.available, true);
@@ -511,13 +522,40 @@ test("a checker that never answers becomes a failed check within the time given"
   assert.ok(Date.now() - started < 5000);
 });
 
-test("the source stamp is the hash of lib.rs, main.rs and wasm.rs, and is the one the shipped WebAssembly file records", async () => {
+test("the source stamp is the hash of lib.rs, gov.rs, main.rs and wasm.rs, and is the one the shipped WebAssembly file records", async () => {
   const dir = `${repositoryRoot}/contracts/digest-check/src`;
   const hash = createHash("sha256");
-  for (const f of ["lib.rs", "main.rs", "wasm.rs"]) hash.update(readFileSync(`${dir}/${f}`));
+  for (const f of ["lib.rs", "gov.rs", "main.rs", "wasm.rs"])
+    hash.update(readFileSync(`${dir}/${f}`));
   assert.equal(currentSourceStamp(), hash.digest("hex"));
   const record = JSON.parse(
     readFileSync(`${repositoryRoot}/contracts/artifacts/digest_check.toolchain.json`, "utf8"),
   ) as { sourceStamp: string };
   assert.equal(currentSourceStamp(), record.sourceStamp);
+});
+
+test("a part the checker did not read stops a signature only when the check is required, and a disagreement always does", () => {
+  const unread: IndependentReport = {
+    available: true,
+    failed: 0,
+    unread: 1,
+    checks: [
+      {
+        chunk: 0,
+        what: "changes to the treasury",
+        ok: false,
+        unread: true,
+        detail: "not read by the checker: upgrade on C",
+      },
+    ],
+  };
+  refuseOnIndependent(unread, false);
+  assert.throws(
+    () => refuseOnIndependent(unread, true),
+    /--require-independent: .*did not read one part.*Nothing was signed/,
+  );
+  const both: IndependentReport = { ...unread, failed: 1 };
+  assert.throws(() => refuseOnIndependent(both, false), /disagrees.*Nothing was signed/);
+  assert.match(renderIndependent(unread).join("\n"), /1 part NOT READ[\s\S]*NOT READ not read by/);
+  assert.match(renderIndependent(both).join("\n"), /1 MISMATCH/);
 });

@@ -298,6 +298,9 @@ fn the_published_vectors_are_answered_as_published() {
                 let want = (!refused(expected, "orders"))
                     .then(|| expected.get("orders").unwrap().text().to_string());
                 check(id, "orders", &format!("orders-entry {entry}"), want);
+                let want = (!refused(expected, "governance"))
+                    .then(|| expected.get("governance").unwrap().text().to_string());
+                check(id, "governance", &format!("governance-entry {entry}"), want);
             }
             "classic" => {
                 let pass = hex::encode(input.get("passphrase").unwrap().text());
@@ -306,6 +309,14 @@ fn the_published_vectors_are_answered_as_published() {
                 check(id, "hashes", &format!("classic {pass} {envelope}"), want);
                 let want = (!refused(expected, "paid")).then(|| paid_answer(v, expected));
                 check(id, "paid", &format!("paid-classic {envelope}"), want);
+                let want = (!refused(expected, "governance"))
+                    .then(|| expected.get("governance").unwrap().text().to_string());
+                check(
+                    id,
+                    "governance",
+                    &format!("governance-classic {envelope}"),
+                    want,
+                );
             }
             other => panic!("{id}: unknown kind {other}"),
         }

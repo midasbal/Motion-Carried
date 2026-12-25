@@ -109,9 +109,24 @@ export interface LyingPool {
 export async function startLyingPool(
   poolUrl: string,
   forgeries: Readonly<Record<string, Forgery>>,
+  /** `cors`: answer a browser page that reads through the proxy (any origin may read it; for a local run only). */
+  options: { readonly cors?: boolean } = {},
 ): Promise<LyingPool> {
   let lie = "off";
+  const open: Record<string, string> = options.cors ? { "access-control-allow-origin": "*" } : {};
   const answer = async (req: IncomingMessage, res: ServerResponse, body: Buffer): Promise<void> => {
+    if (options.cors && req.method === "OPTIONS") {
+      res.writeHead(204, {
+        ...open,
+        "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+        "access-control-allow-headers": String(
+          req.headers["access-control-request-headers"] ?? "*",
+        ),
+        "access-control-max-age": "60",
+      });
+      res.end();
+      return;
+    }
     const target = await fetch(`${poolUrl}${req.url}`, {
       method: req.method ?? "GET",
       headers: {
@@ -128,7 +143,7 @@ export async function startLyingPool(
       forge(parsed);
       out = JSON.stringify(parsed);
     }
-    res.writeHead(target.status, { "content-type": "application/json" });
+    res.writeHead(target.status, { "content-type": "application/json", ...open });
     res.end(out);
   };
   const server: Server = createServer((req, res) => {

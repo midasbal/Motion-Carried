@@ -50,6 +50,11 @@ export interface IndependentCheck {
   readonly chunk: number;
   readonly what: string;
   readonly ok: boolean;
+  /**
+   * True when the checker ran and did not read this part: not a disagreement (`ok` is false, and
+   * the report does not count it as failed), and never an agreement either.
+   */
+  readonly unread?: boolean;
   /** One line a person can read. */
   readonly detail: string;
 }
@@ -59,7 +64,10 @@ export interface IndependentReport {
   /** The checker ran and its answers were read. False when there is none, or it is stale. */
   readonly available: boolean;
   readonly checks: readonly IndependentCheck[];
+  /** How many comparisons disagreed. A part the checker did not read is counted in `unread`, not here. */
   readonly failed: number;
+  /** How many parts the checker ran on and did not read; absent when none. */
+  readonly unread?: number;
   /** Why it did not run, when it did not: no binary, an out-of-date binary, WebAssembly not available. */
   readonly reason?: string;
 }
@@ -159,12 +167,14 @@ export function renderIndependent(r: IndependentReport): string[] {
     ];
   }
   const l = [
-    `Independent check (second implementation in Rust, official XDR types): ${r.failed === 0 ? "every value recomputed and equal" : `${r.failed} MISMATCH`}`,
+    `Independent check (second implementation in Rust, official XDR types): ${r.failed > 0 ? `${r.failed} MISMATCH` : (r.unread ?? 0) > 0 ? `${r.unread} part${r.unread === 1 ? "" : "s"} NOT READ` : "every value recomputed and equal"}`,
   ];
   for (const c of r.checks)
-    l.push(`  chunk ${c.chunk + 1} ${c.what}: ${c.ok ? "OK" : "MISMATCH"} ${c.detail}`);
+    l.push(
+      `  chunk ${c.chunk + 1} ${c.what}: ${c.ok ? "OK" : c.unread ? "NOT READ" : "MISMATCH"} ${c.detail}`,
+    );
   l.push(
-    "  Independent: the hash preimage structures, the encoding, the network id, for a smart entry the account, expiry and context count read from the signed entry, and the token, payee and amount of every transfer and payment. Not independent: the sentences above, how an amount reads in a token's decimals, any other call, the rule ids, and the entry itself, which it was given.",
+    "  Independent: the hash preimage structures, the encoding, the network id, for a smart entry the account, expiry and context count read from the signed entry, the token, payee and amount of every transfer and payment, and every change to the treasury's own signers, rules, thresholds, limits and standing orders that it knows the shape of. Not independent: the sentences above, how an amount reads in a token's decimals, a call or operation it does not know (reported as not read), the rule ids, and the entry itself, which it was given.",
   );
   return l;
 }

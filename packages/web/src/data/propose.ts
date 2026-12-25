@@ -236,14 +236,7 @@ export async function draftPayout(
     alwaysTyped: false,
     firstPayees: prepared.firstPayees,
   });
-  const independent = withCoverage(
-    await app.independent(proposal),
-    proposal,
-    screen.view.chunks.map((c) => ({
-      lines: c.decode.lines,
-      ...("effects" in c.decode ? { effects: c.decode.effects } : {}),
-    })),
-  );
+  const independent = withCoverage(await app.independent(proposal), proposal);
   const confirm: ConfirmScreen = {
     view: screen.view,
     stateFailed: screen.stateFailed,

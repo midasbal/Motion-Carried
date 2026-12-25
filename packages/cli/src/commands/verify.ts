@@ -71,10 +71,14 @@ export const verify: Command = {
         `\nRaw material to paste into Lab or a wallet (read it there against the decode above):\n${raw.map((r) => `  chunk ${r.chunk} ${r.what}:\n  ${r.xdr}`).join("\n")}\n`,
       );
     }
-    const missing = args.options["require-independent"] === true && !independent.available;
+    const missing =
+      args.options["require-independent"] === true &&
+      (!independent.available || (independent.unread ?? 0) > 0);
     const ok = independent.failed === 0 && !missing;
     if (!ctx.json && missing)
-      ctx.io.err("The independent check was required and is not available.\n");
+      ctx.io.err(
+        "The independent check was required and did not run, or did not read all of this proposal.\n",
+      );
     if (!ctx.json && independent.available && independent.failed > 0) {
       ctx.io.err("The second implementation disagrees with this proposal. Do not sign it.\n");
     }
@@ -98,6 +102,7 @@ export const verify: Command = {
         independent: {
           available: independent.available,
           failed: independent.failed,
+          ...(independent.unread ? { unread: independent.unread } : {}),
           ...(independent.reason ? { reason: independent.reason } : {}),
           checks: independent.checks,
         },

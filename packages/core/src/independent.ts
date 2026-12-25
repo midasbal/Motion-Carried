@@ -1,5 +1,5 @@
-import type { DecodedLine, Effect } from "./accounts/decode-support.js";
 import { toHex, utf8 } from "./bytes.js";
+import { governanceOfEntry, governanceOfTransaction } from "./govern/lines.js";
 import { networkByName } from "./network.js";
 import { orderChangesOfEntry } from "./orders/changes.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "./proposals/model.js";
@@ -42,12 +42,19 @@ export const ordersEntryRequest = (accountEntry: string): string => `orders-entr
 
 export const paidClassicRequest = (envelope: string): string => `paid-classic ${envelope}`;
 
+export const governanceEntryRequest = (accountEntry: string): string =>
+  `governance-entry ${accountEntry}`;
+
+export const governanceClassicRequest = (envelope: string): string =>
+  `governance-classic ${envelope}`;
+
 /** The line that asks which source a checker was built from. */
 export const VERSION_REQUEST = "version";
 
 /**
- * The request lines for every chunk, in order: the hashes, then what the same bytes pay, and for a
- * smart chunk also the standing order rule changes it holds. See `requestsPerChunk`.
+ * The request lines for every chunk, in order: the hashes, then what the same bytes pay, for a
+ * smart chunk the standing order rule changes it holds, and last every change the bytes make to the
+ * treasury itself. See `requestsPerChunk`.
  */
 export function independentRequests(p: Proposal): string[] {
   const requests: string[] = [];
@@ -62,17 +69,22 @@ export function independentRequests(p: Proposal): string[] {
         }),
         paidEntryRequest(s.accountEntry),
         ordersEntryRequest(s.accountEntry),
+        governanceEntryRequest(s.accountEntry),
       );
     } else if (isClassicChunk(s)) {
-      requests.push(classicRequest(s.networkPassphrase, s.txXdr), paidClassicRequest(s.txXdr));
+      requests.push(
+        classicRequest(s.networkPassphrase, s.txXdr),
+        paidClassicRequest(s.txXdr),
+        governanceClassicRequest(s.txXdr),
+      );
     }
   }
   return requests;
 }
 
-/** How many request lines a chunk has: three for a smart chunk, two for a classic one. */
+/** How many request lines a chunk has: four for a smart chunk, three for a classic one. */
 export const requestsPerChunk = (s: Proposal["chunks"][number]["signable"]): number =>
-  isSmartChunk(s) ? 3 : 2;
+  isSmartChunk(s) ? 4 : 3;
 
 /** What the TypeScript decode reads as standing order rule changes in a chunk, or why it could not say. */
 function typescriptOrders(accountEntry: string): string {
@@ -106,6 +118,112 @@ function typescriptPaid(signable: Proposal["chunks"][number]["signable"]): strin
     return `error: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
+
+/** What the TypeScript decode reads as changes to the treasury in a chunk, or why it could not say. */
+function typescriptGovernance(s: Proposal["chunks"][number]["signable"]): string {
+  try {
+    return isSmartChunk(s) ? governanceOfEntry(s.accountEntry) : governanceOfTransaction(s.txXdr);
+  } catch (e) {
+    return `error: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+const NOT_READ = "notread";
+
+/** An item in words: `add-signer`, or for one not read the call that was not. */
+function itemWords(item: string): string {
+  const f = item.split("|");
+  if (f[0] === NOT_READ) {
+    return f[1] === "op"
+      ? `the ${f[2]} operation`
+      : f[1] === "host"
+        ? "a contract creation"
+        : `${f[2]} on ${f[1]}`;
+  }
+  return f[0] ?? "";
+}
+
+/** The three ways two readings of a chunk's changes to the treasury can stand. */
+export interface GovernanceVerdict {
+  /** Every item is read, and the same in both. */
+  readonly ok: boolean;
+  /** Not a disagreement: the checker did not read at least one item that the decode did. */
+  readonly unread: boolean;
+  readonly detail: string;
+}
+
+/**
+ * Compare the two readings of one chunk, item by item and in order. Equal items agree. An item the
+ * checker reports as not read is never an agreement, and is not a disagreement either: it is a
+ * part of the chunk nothing recomputed. Any other difference, in number or in an item, is a
+ * disagreement, and so is an item the checker read where the TypeScript decode did not.
+ */
+export function compareGovernance(typescript: string, rust: string): GovernanceVerdict {
+  if (rust.startsWith("error")) {
+    return { ok: false, unread: false, detail: `the checker could not read it: ${rust}` };
+  }
+  if (typescript.startsWith("error")) {
+    return {
+      ok: false,
+      unread: false,
+      detail: `the TypeScript decode failed: ${typescript.slice(7)}`,
+    };
+  }
+  if (typescript === "-" && rust === "-") {
+    return {
+      ok: true,
+      unread: false,
+      detail: "no call or operation besides payments, in both decodes",
+    };
+  }
+  const a = typescript === "-" ? [] : typescript.split(";");
+  const b = rust === "-" ? [] : rust.split(";");
+  const said = (x: string | undefined): string =>
+    x === undefined ? "nothing" : x.split("|").join(" ");
+  if (a.length !== b.length) {
+    return {
+      ok: false,
+      unread: false,
+      detail: `the TypeScript decode reads ${a.length} change${a.length === 1 ? "" : "s"}, the Rust checker reads ${b.length}`,
+    };
+  }
+  const notRead: string[] = [];
+  for (let i = 0; i < a.length; i += 1) {
+    const ours = a[i] as string;
+    const theirs = b[i] as string;
+    const theirsUnread = theirs.startsWith(NOT_READ);
+    if (ours === theirs && !theirsUnread) continue;
+    if (theirsUnread && !ours.startsWith(NOT_READ)) {
+      notRead.push(itemWords(theirs));
+      continue;
+    }
+    if (ours === theirs) {
+      notRead.push(itemWords(theirs));
+      continue;
+    }
+    return {
+      ok: false,
+      unread: false,
+      detail: `change ${i + 1}: the TypeScript decode reads ${said(ours)}, the Rust checker reads ${said(theirs)}`,
+    };
+  }
+  if (notRead.length > 0) {
+    return {
+      ok: false,
+      unread: true,
+      detail: `not read by the checker: ${notRead.join(", ")}`,
+    };
+  }
+  return {
+    ok: true,
+    unread: false,
+    detail: `${a.length} change${a.length === 1 ? "" : "s"} read the same in both decodes: ${[...new Set(a.map(itemWords))].join(", ")}`,
+  };
+}
+
+/** The row every chunk gets for what its bytes do to the treasury itself. */
+export const GOVERNANCE_ROW =
+  "changes to the treasury (signers, rules, thresholds, limits, orders)";
 
 const ruleCount = (n: string | undefined, want: number): boolean => Number(n) === want;
 
@@ -142,10 +260,12 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
   let at = 0;
   p.chunks.forEach((c, i) => {
     const s = c.signable;
-    // The hashes, then what it pays, then (smart chunks) the order rule changes.
+    // The hashes, then what it pays, then (smart chunks) the order rule changes, then the changes
+    // to the treasury itself.
     const answer = answers[at] ?? "";
     const rust = answers[at + 1] ?? "";
-    const rustOrders = answers[at + 2];
+    const rustOrders = isSmartChunk(s) ? answers[at + 2] : undefined;
+    const rustGovernance = answers[at + (isSmartChunk(s) ? 3 : 2)];
     at += requestsPerChunk(s);
     if (answer.startsWith("error")) {
       checks.push({
@@ -186,6 +306,26 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
         });
       }
     }
+    if (!answer.startsWith("error")) {
+      if (rustGovernance === undefined) {
+        checks.push({
+          chunk: i,
+          what: GOVERNANCE_ROW,
+          ok: false,
+          unread: true,
+          detail: "the checker returned no reading of the changes in this chunk",
+        });
+      } else {
+        const v = compareGovernance(typescriptGovernance(s), rustGovernance);
+        checks.push({
+          chunk: i,
+          what: GOVERNANCE_ROW,
+          ok: v.ok,
+          ...(v.unread ? { unread: true } : {}),
+          detail: v.detail,
+        });
+      }
+    }
     const typescript = typescriptPaid(s);
     // Nothing is claimed about a chunk that pays nothing by either reading.
     if (typescript !== "-" || rust !== "-") {
@@ -205,7 +345,13 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
       });
     }
   });
-  return { available: true, checks, failed: checks.filter((c) => !c.ok).length };
+  const unread = checks.filter((c) => c.unread).length;
+  return {
+    available: true,
+    checks,
+    failed: checks.filter((c) => !c.ok && !c.unread).length,
+    ...(unread > 0 ? { unread } : {}),
+  };
 }
 
 /**
@@ -217,51 +363,26 @@ export function independentDisagreement(r: IndependentReport): string | undefine
   return `The independent check disagrees with this proposal (${r.failed} mismatch${r.failed === 1 ? "" : "es"}). Nothing was signed. Run carried verify on the proposal and do not sign it.`;
 }
 
+/**
+ * The sentence that stops a signature when the check ran and read part of the proposal and not the
+ * rest; nothing when everything was read or the check did not run (that has its own sentence).
+ * A person may go on past it, since nothing disagreed: the rest stands on the TypeScript decode
+ * and the typed id alone.
+ */
+export function independentNotRead(r: IndependentReport): string | undefined {
+  if (!r.available || r.failed > 0 || (r.unread ?? 0) === 0) return undefined;
+  return `The second check ran but did not read ${r.unread === 1 ? "one part" : `${r.unread} parts`} of this proposal, so nothing recomputed ${r.unread === 1 ? "it" : "them"}.`;
+}
+
 // ---------------------------------------------------------------- what the second implementation read
 
-/** The words for one change a call makes to the treasury's rules. */
-export function effectWords(e: Effect): string {
-  switch (e.kind) {
-    case "remove-rule":
-      return `removal of rule ${e.ruleId}`;
-    case "set-expiry":
-      return `expiry of rule ${e.ruleId}`;
-    case "remove-signer":
-      return `removal of a signer from rule ${e.ruleId}`;
-    case "add-signer":
-      return `a signer added to rule ${e.ruleId}`;
-    case "remove-policy":
-      return `removal of a policy from rule ${e.ruleId}`;
-    case "add-policy":
-      return `a policy added to rule ${e.ruleId}`;
-    case "set-threshold":
-      return `threshold of rule ${e.ruleId}`;
-    case "set-limit":
-      return `spending limit of rule ${e.ruleId}`;
-    case "add-rule":
-      return "a new rule";
-  }
-}
-
-/** What each chunk's decode says besides payments: the changes to the rules and any call that can move any amount. */
-export interface ChunkDecode {
-  readonly lines: readonly Pick<DecodedLine, "kind" | "text">[];
-  readonly effects?: readonly Effect[];
-}
-
-const CHECKED_BY_CHECKER = new Set(["power"]);
-
 /**
- * One line for each chunk saying what the second implementation recomputed and compared, from the
- * rows it returned (never from the kind of proposal), and what it did not read: the changes to the
- * treasury's rules and any other call, which the TypeScript decode alone reads and which are gated
- * by the typed id. A check that did not run says that nothing was recomputed.
+ * One line for each chunk saying what the second implementation recomputed and compared, and what
+ * it did not read, both from the rows it returned and never from the kind of proposal. A chunk it
+ * returned no reading of says so: nothing is claimed about what is in it. A check that did not run
+ * says that nothing was recomputed.
  */
-export function independentCoverage(
-  p: Proposal,
-  report: IndependentReport,
-  decodes: readonly ChunkDecode[],
-): string[] {
+export function independentCoverage(p: Proposal, report: IndependentReport): string[] {
   const many = p.chunks.length > 1;
   return p.chunks.map((chunk, i) => {
     const at = many ? `Chunk ${i + 1}: ` : "";
@@ -271,32 +392,19 @@ export function independentCoverage(
       return `${at}the second implementation did not run: nothing in this chunk was recomputed by it.`;
     }
     const rows = report.checks.filter((c) => c.chunk === i);
-    const bad = rows.filter((c) => !c.ok).map((c) => c.what);
+    const bad = rows.filter((c) => !c.ok && !c.unread).map((c) => c.what);
     const good = [...new Set(rows.filter((c) => c.ok).map((c) => c.what))];
+    const notRead = rows.filter((c) => c.unread);
     const read =
       bad.length > 0
         ? `it DISAGREES on ${bad.join(", ")}`
         : good.length === 0
           ? "it compared nothing"
           : `it recomputed and compared ${good.join(", ")}`;
-    const d = decodes[i];
-    const changes = (d?.effects ?? []).map(effectWords);
-    const powers = (d?.lines ?? []).filter((l) => CHECKED_BY_CHECKER.has(l.kind)).length;
-    const unread: string[] = [];
-    if (changes.length > 0) {
-      unread.push(
-        `governance change: ${changes.join("; ")}, decoded by one implementation only, gated by the typed change id`,
-      );
-    }
-    if (powers > 0) {
-      unread.push(
-        `${powers === 1 ? "a call" : `${powers} calls`} that can move any amount or replace code, decoded by one implementation only, gated by the typed id`,
-      );
-    }
-    const tail =
-      unread.length > 0
-        ? `it did not read: ${unread.join("; ")}`
-        : "it did not read the sentences above or how an amount reads in a token's decimals; no governance change was found in this chunk";
-    return `${at}${read}; ${tail}.`;
+    const tail = [
+      ...notRead.map((c) => `${c.what}: ${c.detail}`),
+      "the sentences above and how an amount reads in a token's decimals",
+    ];
+    return `${at}${read}; it did not read ${tail.join("; ")}.`;
   });
 }

@@ -28,7 +28,7 @@ import {
   TESTNET_CONTRACTS,
   whyText,
 } from "@motion-carried/core";
-import { confirmFacts, decodesOf } from "./approve.js";
+import { confirmFacts } from "./approve.js";
 import type { AppEnv } from "./env.js";
 import { withCoverage } from "./independent.js";
 import { creatorOf, type Proposable, type ProposeTarget, placeholderProof } from "./propose.js";
@@ -171,7 +171,7 @@ export async function draftGovernance(
     { token: changeId, reasons: governReasons(plan), alwaysTyped: true, payees: {} },
   );
   const confirm: ConfirmationPlan = screenOf.plan;
-  const independent = withCoverage(await app.independent(proposal), proposal, decodesOf(screenOf));
+  const independent = withCoverage(await app.independent(proposal), proposal);
   return {
     kind: "ready",
     draft: {

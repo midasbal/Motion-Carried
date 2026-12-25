@@ -9,6 +9,7 @@ import {
 } from "./accounts/proposal.js";
 import { fromHex, toHex } from "./bytes.js";
 import { parseClassicProposal } from "./classic/proposal.js";
+import { governanceOfEntry, governanceOfTransaction } from "./govern/lines.js";
 import { TESTNET } from "./network.js";
 import { orderChangesOfEntry } from "./orders/changes.js";
 import { decodedPayments } from "./proposals/payments.js";
@@ -57,7 +58,7 @@ export type VectorMemo =
   | { readonly type: "text" | "id" | "hash" | "return"; readonly value: string };
 
 /** What each request line asks; a request an implementation refuses is named in `refused`. */
-export type VectorRequest = "digest" | "hashes" | "paid" | "orders";
+export type VectorRequest = "digest" | "hashes" | "paid" | "orders" | "governance";
 
 export interface VectorExpected {
   /** Requests that must be refused with an error; the fields that belong to them are absent. */
@@ -74,6 +75,11 @@ export interface VectorExpected {
   readonly contexts?: number;
   /** smart: the standing order rule changes the entry holds, in the checker's line (`-` for none). */
   readonly orders?: string;
+  /**
+   * smart and classic: every call or operation that is not a payment, one item each, in the
+   * checker's line (`-` for none; `notread|...` for one it does not read).
+   */
+  readonly governance?: string;
   /** classic: the transaction hash every signer signs, hex. */
   readonly txHash?: string;
   /** smart and classic: what is paid, in order; empty when nothing is. */
@@ -138,7 +144,7 @@ function digestAnswer(input: DigestInput): VectorExpected {
 function smartAnswer(input: SmartInput): VectorExpected {
   const entry = xdr.SorobanAuthorizationEntry.fromXDR(input.accountEntry, "base64");
   const creds = addressCredentials(entry);
-  if (!creds) return refusal("hashes", "paid", "orders");
+  if (!creds) return refusal("hashes", "paid", "orders", "governance");
   const contexts = summarizeContexts(entry);
   const account = Address.fromScAddress(creds.address).toString();
   const root = contexts[0] as (typeof contexts)[number];
@@ -160,6 +166,7 @@ function smartAnswer(input: SmartInput): VectorExpected {
   const shared = {
     paid,
     orders: orderChangesOfEntry(input.accountEntry),
+    governance: governanceOfEntry(input.accountEntry),
     ...withDisplay(paid, input.tokenDecimals),
     ...withMuxed(paid),
   };
@@ -193,10 +200,12 @@ function classicAnswer(input: ClassicInput): VectorExpected {
   try {
     tx = TransactionBuilder.fromXDR(input.envelope, input.passphrase);
   } catch {
-    return refusal("hashes", "paid");
+    return refusal("hashes", "paid", "governance");
   }
   const txHash = toHex(tx.hash());
-  if (!("operations" in tx) || "innerTransaction" in tx) return { txHash, refused: ["paid"] };
+  if (!("operations" in tx) || "innerTransaction" in tx) {
+    return { txHash, refused: ["paid", "governance"] };
+  }
   const timeBounds = tx.timeBounds;
   const proposal = {
     version: 1 as const,
@@ -214,7 +223,13 @@ function classicAnswer(input: ClassicInput): VectorExpected {
     payee: p.payee,
     amount: p.amount,
   }));
-  return { txHash, paid, memo: memoOf(tx.memo), ...withMuxed(paid) };
+  return {
+    txHash,
+    paid,
+    governance: governanceOfTransaction(input.envelope),
+    memo: memoOf(tx.memo),
+    ...withMuxed(paid),
+  };
 }
 
 /** The answers this library gives for an input: what every other implementation must give. */
@@ -247,12 +262,14 @@ export function vectorRequests(v: Pick<Vector, "kind" | "input">): {
       },
       { request: "paid", line: `paid-entry ${i.accountEntry}` },
       { request: "orders", line: `orders-entry ${i.accountEntry}` },
+      { request: "governance", line: `governance-entry ${i.accountEntry}` },
     ];
   }
   const i = v.input as ClassicInput;
   return [
     { request: "hashes", line: `classic ${hex(i.passphrase)} ${i.envelope}` },
     { request: "paid", line: `paid-classic ${i.envelope}` },
+    { request: "governance", line: `governance-classic ${i.envelope}` },
   ];
 }
 
@@ -278,6 +295,7 @@ export function expectedAnswers(v: Pick<Vector, "kind" | "expected">): string[] 
     } else out.push(e.txHash as string);
     out.push(refused("paid") ? "error" : paidLine(e.paid ?? []));
     if (v.kind === "smart") out.push(refused("orders") ? "error" : (e.orders ?? "-"));
+    out.push(refused("governance") ? "error" : (e.governance ?? "-"));
   }
   return out;
 }

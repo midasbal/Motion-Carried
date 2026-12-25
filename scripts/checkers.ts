@@ -52,10 +52,10 @@ export async function wasmChecker(): Promise<LineChecker | { skip: string }> {
   return { name: "WebAssembly", ask: (lines) => lines.map(one) };
 }
 
-/** The stamp the native program must report: sha256 of the three source files it was built from. */
+/** The stamp the native program must report: sha256 of the four source files it was built from. */
 export function sourceStamp(): string {
   const h = createHash("sha256");
-  for (const f of ["lib.rs", "main.rs", "wasm.rs"]) {
+  for (const f of ["lib.rs", "gov.rs", "main.rs", "wasm.rs"]) {
     h.update(readFileSync(repoPath("contracts", "digest-check", "src", f)));
   }
   return h.digest("hex");

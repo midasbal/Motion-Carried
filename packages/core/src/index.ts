@@ -55,6 +55,7 @@ export * from "./govern/classic.js";
 export * from "./govern/compose.js";
 export * from "./govern/draft.js";
 export * from "./govern/impact.js";
+export * from "./govern/lines.js";
 export * from "./govern/smart.js";
 export * from "./govern/smart-text.js";
 export * from "./govern/types.js";

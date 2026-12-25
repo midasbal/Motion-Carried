@@ -4,7 +4,6 @@ import {
   approvalFromAssertion,
   approvedText,
   approverName,
-  type ChunkDecode,
   type ConfirmationPlan,
   type ConfirmScreen,
   checkTypedId,
@@ -87,14 +86,6 @@ export function confirmFacts(screen: ConfirmScreen, independent: IndependentResu
   return facts.map((f) => plain(f));
 }
 
-/** What each chunk's decode says besides payments, for the coverage lines. */
-export function decodesOf(screen: ConfirmScreen): ChunkDecode[] {
-  return screen.view.chunks.map((c) => ({
-    lines: c.decode.lines,
-    ...("effects" in c.decode ? { effects: c.decode.effects } : {}),
-  }));
-}
-
 /** What a person typed into the confirmation fields. */
 export interface Typed {
   readonly id: string;
@@ -129,7 +120,7 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
     payees: {},
   });
-  const independent = withCoverage(await app.independent(p), p, decodesOf(screen));
+  const independent = withCoverage(await app.independent(p), p);
   return {
     kind: "ready",
     view: {

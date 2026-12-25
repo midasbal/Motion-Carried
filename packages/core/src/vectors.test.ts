@@ -5,6 +5,8 @@ import {
   classicRequest,
   digestRequest,
   entryRequest,
+  governanceClassicRequest,
+  governanceEntryRequest,
   ordersEntryRequest,
   paidClassicRequest,
   paidEntryRequest,
@@ -66,6 +68,27 @@ test("the vectors cover the kinds, the edges and the refusals the format promise
     "credentials-v1",
     "credentials-v2",
     "refused-source-account-credentials",
+    "add-signer-ed25519",
+    "add-signer-passkey",
+    "add-signers",
+    "remove-signer",
+    "set-expiry",
+    "rename-rule",
+    "remove-rule",
+    "add-rule-threshold",
+    "add-rule-weighted-and-limit",
+    "add-policy-threshold",
+    "remove-policy",
+    "set-threshold",
+    "set-limit",
+    "standing-order-create",
+    "standing-order-cancel",
+    "summary-differs-signer-key-forged",
+    "summary-differs-threshold-forged",
+    "unknown-function-on-account",
+    "unknown-policy-contract-in-new-rule",
+    "operations-not-read",
+    "thresholds-and-master",
   ]) {
     assert.ok(tags.has(want), `no vector is tagged ${want}`);
   }
@@ -101,6 +124,7 @@ test("the request lines in the format are the ones the product sends its checker
           }),
           paidEntryRequest(i.accountEntry),
           ordersEntryRequest(i.accountEntry),
+          governanceEntryRequest(i.accountEntry),
         ],
         v.id,
       );
@@ -108,7 +132,11 @@ test("the request lines in the format are the ones the product sends its checker
       const i = v.input as ClassicInput;
       assert.deepEqual(
         lines,
-        [classicRequest(i.passphrase, i.envelope), paidClassicRequest(i.envelope)],
+        [
+          classicRequest(i.passphrase, i.envelope),
+          paidClassicRequest(i.envelope),
+          governanceClassicRequest(i.envelope),
+        ],
         v.id,
       );
     }

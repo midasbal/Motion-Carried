@@ -1,10 +1,10 @@
 import {
-  type ChunkDecode,
   compareIndependent,
   type IndependentCheck,
   type IndependentReport,
   independentCoverage,
   independentDisagreement,
+  independentNotRead,
   independentNotRun,
   independentRequests,
   type Proposal,
@@ -244,10 +244,10 @@ export interface IndependentResult {
   readonly scope: string;
   /**
    * Why an approval or a post is refused now: the check ran and disagreed (no way past it), or it
-   * could not run (a person may go on, see `overridable`).
+   * could not run or did not read part of the proposal (a person may go on, see `overridable`).
    */
   readonly blocked: string | undefined;
-  /** True when `blocked` is only because the check did not run: a ticked box may go on without it. */
+  /** True when `blocked` is only because the check did not run or did not read all of it: a ticked box may go on without it. */
   readonly overridable: boolean;
   /** True once the person ticked the box and goes on without the second check. */
   readonly skipped: boolean;
@@ -259,6 +259,14 @@ export interface IndependentResult {
 export const NOT_RUN_BLOCK =
   'The second check could not run, so approving and posting are blocked here. Tick "Approve without the second check" to go on, or run carried verify on the proposal.';
 
+/** The sentence that stops signing when the check ran and did not read part of the proposal. */
+function notReadBlock(r: IndependentReport): string | undefined {
+  const said = independentNotRead(r);
+  return said === undefined
+    ? undefined
+    : `${said} Approving and posting are blocked here. Tick "Approve without the second check" to go on, or run carried verify on the proposal.`;
+}
+
 /** What the box costs, in one sentence, next to it. */
 export const WITHOUT_CHECK_SENTENCE =
   "Approving without the second check means nothing in this proposal was recomputed by a second implementation: only the TypeScript decode stands behind what you are about to sign.";
@@ -268,13 +276,9 @@ export function goOnWithout(r: IndependentResult): IndependentResult {
   return r.overridable ? { ...r, blocked: undefined, skipped: true } : r;
 }
 
-/** The result with its coverage lines made from what the checker returned and what each chunk's decode read. */
-export function withCoverage(
-  r: IndependentResult,
-  p: Proposal,
-  decodes: readonly ChunkDecode[],
-): IndependentResult {
-  return { ...r, coverage: independentCoverage(p, r.report, decodes) };
+/** The result with its coverage lines made from what the checker returned for each chunk. */
+export function withCoverage(r: IndependentResult, p: Proposal): IndependentResult {
+  return { ...r, coverage: independentCoverage(p, r.report) };
 }
 
 /** Run the check, never throwing; without a checker it reports that it did not run. */
@@ -294,8 +298,9 @@ export async function runIndependent(
     report,
     text: independentText(report, checker?.record, p.id),
     scope: INDEPENDENT_SCOPE,
-    blocked: independentDisagreement(report) ?? (report.available ? undefined : NOT_RUN_BLOCK),
-    overridable: !report.available,
+    blocked:
+      independentDisagreement(report) ?? (report.available ? notReadBlock(report) : NOT_RUN_BLOCK),
+    overridable: !report.available || (report.failed === 0 && (report.unread ?? 0) > 0),
     skipped: false,
     coverage: [],
   };
@@ -326,11 +331,16 @@ export function independentText(
     return `Independent check in this browser: FAILED. The checker file is not the recorded one: ${fileRow.detail}. Do not approve this proposal here.`;
   }
   const n = r.checks.length;
+  const unread = r.checks.filter((c) => c.unread);
   if (r.failed === 0) {
-    const what = [...new Set(r.checks.map((c) => c.what))].join(", ");
-    return `Independent check in this browser (${by}): ${n} of ${n} comparisons agree. It recomputed ${what}.`;
+    const agreed = r.checks.filter((c) => c.ok);
+    const what = [...new Set(agreed.map((c) => c.what))].join(", ");
+    if (unread.length === 0) {
+      return `Independent check in this browser (${by}): ${n} of ${n} comparisons agree. It recomputed ${what}.`;
+    }
+    return `Independent check in this browser (${by}): ${agreed.length} of ${n} comparisons agree and ${unread.length} could not be made because the checker did not read that part. ${unread.map(rowText).join("; ")}. Nothing disagreed.`;
   }
-  const wrong = r.checks.filter((c) => !c.ok);
+  const wrong = r.checks.filter((c) => !c.ok && !c.unread);
   return `Independent check in this browser (${by}): ${r.failed} of ${n} comparisons DISAGREE. Do not approve this proposal. ${wrong.map(rowText).join("; ")}.`;
 }
 

@@ -7,6 +7,7 @@ import {
   compareIndependent,
   type IndependentReport,
   independentDisagreement,
+  independentNotRead,
   independentNotRun,
   independentRequests,
   type Proposal,
@@ -62,12 +63,13 @@ export function digestBinaryPath(explicit?: string): string | undefined {
   return undefined;
 }
 
-/** The stamp a checker built from the source files that are here would report: the hash of lib.rs, main.rs and wasm.rs, in that order. */
+/** The stamp a checker built from the source files that are here would report: the hash of lib.rs, gov.rs, main.rs and wasm.rs, in that order. */
 export function currentSourceStamp(root: string = repositoryRoot): string | undefined {
   try {
     const dir = join(root, "contracts", "digest-check", "src");
     return createHash("sha256")
       .update(readFileSync(join(dir, "lib.rs")))
+      .update(readFileSync(join(dir, "gov.rs")))
       .update(readFileSync(join(dir, "main.rs")))
       .update(readFileSync(join(dir, "wasm.rs")))
       .digest("hex");
@@ -156,8 +158,8 @@ export async function independentCheck(
 
 /**
  * The gate in front of a signature. A check that ran and disagreed always stops the command. A
- * check that did not run (no checker, an out-of-date one) stops it only when the person asked for
- * the independent check to be required.
+ * check that did not run (no checker, an out-of-date one), or ran and did not read part of the
+ * proposal, stops it only when the person asked for the independent check to be required.
  */
 export function refuseOnIndependent(r: IndependentReport, required: boolean): void {
   const disagrees = independentDisagreement(r);
@@ -166,5 +168,9 @@ export function refuseOnIndependent(r: IndependentReport, required: boolean): vo
     throw new UsageError(
       `--require-independent: the independent check did not run${r.reason ? ` (${r.reason})` : ""}. Nothing was signed. Build it with: npm run digest:build`,
     );
+  }
+  const unread = independentNotRead(r);
+  if (unread !== undefined && required) {
+    throw new UsageError(`--require-independent: ${unread} Nothing was signed.`);
   }
 }

@@ -8,7 +8,7 @@ import {
   TESTNET_CONTRACTS,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
-import { Keypair, scValToNative } from "@stellar/stellar-sdk";
+import { Keypair, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
   type AppServer,
@@ -19,7 +19,7 @@ import {
   serveApp,
   type Tab,
 } from "./browser.js";
-import { startPool, stopPools } from "./localpool.js";
+import { startLyingPool, startPool, stopPools } from "./localpool.js";
 import {
   approveOnPage,
   asOne,
@@ -92,6 +92,7 @@ const client = (): PoolClient =>
 const funder = await funded("standard");
 const executor = Keypair.random();
 let app: AppServer | undefined;
+let lyingApp: AppServer | undefined;
 let browser: Browser | undefined;
 let tab: Tab | undefined;
 let authenticator: string | undefined;
@@ -366,9 +367,117 @@ try {
       return `${needed} passkeys approved on the proposal page, executed on the proposal page ${explorer(hashes[0] ?? "")}; the payout rule now needs ${now} approvals on the chain; the approvals answered ${ceremonyText(counts.approvals)} (the page asked the passkey ${asked.length} times: ${asked.join(" | ")}), with the proposal holding ${chunkCount} chunk${chunkCount === 1 ? "" : "s"}; ceremonies: creation ${ceremonyText(counts.creation ?? { registrations: 0, assertions: 0 })}, drafting and post ${ceremonyText(counts.threshold ?? { registrations: 0, assertions: 0 })}`;
     },
   );
+
+  // A second governance change, left pending: what the proposal page says about it, and what it does
+  // when the pool serves the answer with another threshold than the signed bytes carry.
+  let pendingId = "";
+  await step(
+    "a second governance change (payout rule 3 to 2) is drafted and posted on the page, and its proposal page shows the second check agreeing for the governance chunk: the row for the changes to the treasury is among the comparisons that agree, the coverage line says the checker recomputed and compared them and names nothing it did not read about them, approving is not blocked and there is no box to go without the check",
+    async () => {
+      const w = need(world, "the treasury");
+      const x = await governAs(0);
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="threshold"]', "2");
+      const posted = await postDrafted(x);
+      pendingId = posted.id;
+      const view = (await client().fetch(pendingId)).proposal;
+      if (view.chunks.length !== 1) throw new Error(`${view.chunks.length} chunks, not one`);
+      const reader = await asOne(need(browser, "the browser"), w, 1);
+      await reader.goto(`${origin}/proposal/${pendingId}`);
+      await reader.waitReady("main[data-state]", 120_000);
+      const approve = tid("approve");
+      await reader.waitFor<boolean>(
+        `document.querySelector(${json(approve)})?.dataset.state === 'idle'`,
+        "the approve section",
+        90_000,
+      );
+      const independent = await reader.text(tid("independent"));
+      const coverage = await reader.text(tid("independent-coverage"));
+      if (!/(\d+) of \1 comparisons agree\./.test(independent))
+        throw new Error(`the second check did not agree: ${independent.slice(0, 500)}`);
+      if (!/It recomputed .*changes to the treasury/.test(independent))
+        throw new Error(`the governance change is not among what was recomputed: ${independent}`);
+      if (!/it recomputed and compared .*changes to the treasury/.test(coverage))
+        throw new Error(`the coverage line does not say the changes were compared: ${coverage}`);
+      if (
+        /did not read changes to the treasury|no governance change was found|DISAGREES/.test(
+          coverage,
+        )
+      )
+        throw new Error(`the coverage line claims the wrong thing: ${coverage}`);
+      for (const gone of ["independent-blocked", "without-second-check"]) {
+        if (await reader.evaluate<boolean>(`document.querySelector(${json(tid(gone))}) !== null`))
+          throw new Error(`the page shows ${gone} although the second check agreed`);
+      }
+      if (reader.problems.length > 0) throw new Error(reader.problems.slice(0, 3).join(" | "));
+      return `proposal ${pendingId.slice(0, 12)}: "${independent.replace(/\s+/g, " ").slice(0, 330)}"; coverage: "${coverage.replace(/\s+/g, " ").slice(0, 330)}"`;
+    },
+  );
+
+  await step(
+    "a pool that serves that proposal with another threshold in the stated call than the signed bytes carry (a local proxy between the page and the pool, which the page was built to read) is refused by the page: it shows no approve section, no box to go without the second check and no way past, and the same page reads the proposal when the proxy tells the truth",
+    async () => {
+      if (pendingId === "") throw new Error("the second change was not posted");
+      const liar = await startLyingPool(
+        pool.url,
+        {
+          threshold: (answer) => {
+            const call = answer.proposal.chunks[0].signable.call;
+            const inner = xdr.ScVal.fromXDR(call.args[2], "base64");
+            const items = inner.type === "scvVec" ? [...(inner.vec ?? [])] : [];
+            items[0] = xdr.ScVal.scvU32(1);
+            call.args[2] = xdr.ScVal.scvVec(items).toXDR("base64");
+          },
+        },
+        { cors: true },
+      );
+      try {
+        const port = await freePort();
+        const there = `http://localhost:${port}`;
+        const env = {
+          ...process.env,
+          VITE_POOL_URL: liar.url,
+          VITE_NETWORK: "testnet",
+          VITE_LAB: "off",
+          // The proposer approved on the first site, so this build accepts passkey proofs from both.
+          VITE_PASSKEY_ORIGINS: `${origin},${there}`,
+        };
+        const dist = scratch.path("app-lying");
+        await buildWebApp(dist, env);
+        lyingApp = await serveApp(dist, contentSecurityPolicy(webOrigins(env)), port);
+        const t = await need(browser, "the browser").newTab();
+        const open = async (): Promise<string> => {
+          await t.goto(`${there}/proposal/${pendingId}`);
+          return t.waitSettled("main[data-state]", 120_000);
+        };
+        const honest = await open();
+        if (honest !== "ready")
+          throw new Error(
+            `the page did not read the proposal through the honest proxy: ${await t.text("main")}`,
+          );
+        const lied = await liar.lying("threshold", open);
+        const said = (await t.text('main [role="alert"]')).replace(/\s+/g, " ");
+        if (lied !== "error") throw new Error(`the page ended in state ${lied}, not a refusal`);
+        if (!/stated call differs|does not verify|does not match|tampered/i.test(said))
+          throw new Error(`the refusal does not say the proposal differs from its bytes: ${said}`);
+        const shown = await t.evaluate<string[]>(
+          `[${["approve", "without-second-check", "approve-passkey", "independent", "decode"].map((n) => json(tid(n))).join(",")}].filter((q) => document.querySelector(q) !== null)`,
+        );
+        if (shown.length > 0)
+          throw new Error(`the page shows ${shown.join(", ")} for a proposal it refused`);
+        const again = await open();
+        if (again !== "ready")
+          throw new Error(`the page did not recover with the honest proxy: ${again}`);
+        return `through the honest proxy the page read the proposal; with the stated threshold changed from 2 to 1 the page ended in an error and said "${said.slice(0, 260)}", showed no approve section, no box and no decode, and read it again when the proxy told the truth`;
+      } finally {
+        liar.close();
+      }
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();
+  await lyingApp?.close();
 }
 
 stopPools();

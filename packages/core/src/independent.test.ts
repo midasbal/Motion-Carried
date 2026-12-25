@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { Asset, Keypair, Operation } from "@stellar/stellar-sdk";
+import { Asset, Keypair, Operation, xdr } from "@stellar/stellar-sdk";
+import { assembleProposal, summarizeContexts } from "./accounts/proposal.js";
 import { buildClassicProposal } from "./classic/proposal.js";
 import { proposalFromFixture } from "./fixtures.js";
 import {
   type AskChecker,
+  compareGovernance,
   compareIndependent,
+  GOVERNANCE_ROW,
   independentCoverage,
   independentDisagreement,
+  independentNotRead,
   independentNotRun,
   independentRequests,
   paidDetail,
@@ -16,6 +20,7 @@ import {
 } from "./independent.js";
 import { TESTNET } from "./network.js";
 import type { Proposal } from "./proposals/model.js";
+import { TESTNET_CONTRACTS } from "./testnet-contracts.js";
 
 /**
  * The comparison the command line and the browser share, run against the real checker: the
@@ -67,7 +72,7 @@ const classic = (amount: string, payee = Keypair.random().publicKey()) =>
 
 const failedRows = (p: Proposal, answers: readonly string[]): string[] =>
   compareIndependent(p, answers)
-    .checks.filter((c) => !c.ok)
+    .checks.filter((c) => !c.ok && !c.unread)
     .map((c) => c.what);
 
 /** The TypeScript decode refuses a chunk whose recorded hashes are not its own, which is a second failed row, the payments. */
@@ -92,6 +97,7 @@ test("every recorded smart proposal and a classic one agree with the checker, ro
         "account, read from the signed entry",
         "expiry ledger, read from the signed entry",
         "rule ids, one per authorization context",
+        GOVERNANCE_ROW,
         "what is paid (token, payee, amount)",
       ],
       name,
@@ -102,7 +108,7 @@ test("every recorded smart proposal and a classic one agree with the checker, ro
   assert.equal(report.failed, 0);
   assert.deepEqual(
     report.checks.map((x) => x.what),
-    ["transaction hash", "what is paid (token, payee, amount)"],
+    ["transaction hash", GOVERNANCE_ROW, "what is paid (token, payee, amount)"],
   );
 });
 
@@ -152,7 +158,7 @@ test("a payee or an amount read differently by the two implementations fails on 
   const sameChunk = (a: Proposal, b: Proposal): string[] => {
     const asked = independentRequests(a);
     const other = independentRequests(b);
-    return [asked[0] as string, other[1] as string].map(askLine);
+    return [asked[0] as string, other[1] as string, asked[2] as string].map(askLine);
   };
   const lines = sameChunk(here, otherAmount);
   const rows = compareIndependent(here, lines).checks.filter((c) => !c.ok);
@@ -169,6 +175,8 @@ test("a payee or an amount read differently by the two implementations fails on 
   const mixed = [
     independentRequests(smartHere)[0] as string,
     independentRequests(smartOther)[1] as string,
+    independentRequests(smartHere)[2] as string,
+    independentRequests(smartHere)[3] as string,
   ].map(askLine);
   assert.deepEqual(
     compareIndependent(smartHere, mixed)
@@ -180,7 +188,7 @@ test("a payee or an amount read differently by the two implementations fails on 
 
 test("a refusal by the checker is one failed row, and a check that disagrees gives one sentence to stop on", async () => {
   const p = asProposal(classic("5"));
-  const refused = compareIndependent(p, ["error: nonsense", "-"]);
+  const refused = compareIndependent(p, ["error: nonsense", "-", "-"]);
   assert.ok(refused.failed >= 1);
   assert.match(refused.checks[0]?.detail ?? "", /^the checker refused it: error: nonsense/);
   assert.equal(
@@ -206,15 +214,32 @@ test("two lists of payments are described by how many agree or by the first plac
   );
 });
 
-/** A smart chunk whose entry is the one of a published vector: the recorded hashes are its own. */
+/** A smart chunk whose entry is the one of a published vector, with the hashes of that entry as the product assembles them. */
 function chunkOfVector(tag: string): Proposal {
   const file = JSON.parse(
     readFileSync(new URL("../../../contracts/digest-check/vectors.json", import.meta.url), "utf8"),
-  ) as { vectors: { tags: string[]; input: { accountEntry: string } }[] };
+  ) as {
+    vectors: {
+      tags: string[];
+      input: { accountEntry: string; ruleIds: number[] };
+      expected: { account?: string };
+    }[];
+  };
   const v = file.vectors.find((x) => x.tags.includes(tag));
   assert.ok(v, tag);
-  const base = smart("smart-ed25519.json");
-  return asProposal({ ...base, accountEntry: v.input.accountEntry });
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(v.input.accountEntry, "base64");
+  const root = summarizeContexts(entry)[0];
+  assert.ok(root && v.expected.account, tag);
+  return asProposal(
+    assembleProposal({
+      network: TESTNET,
+      account: v.expected.account,
+      wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+      call: { contract: root.contract, function: root.function, args: root.args },
+      entry,
+      ruleIds: v.input.ruleIds,
+    }),
+  );
 }
 
 test("the order terms of a rule change are read by both programs and compared as a row of their own", async () => {
@@ -251,39 +276,130 @@ test("a chunk that holds no order change adds no order row", async () => {
 test("the coverage line of a chunk names what the checker returned and what it did not read, never more", async () => {
   const p = asProposal(smart("smart-ed25519.json"));
   const report = compareIndependent(p, await answersFor(p));
-  const none = independentCoverage(p, report, [{ lines: [], effects: [] }]);
+  const none = independentCoverage(p, report);
   assert.equal(none.length, 1);
   assert.match(
     none[0] ?? "",
     /it recomputed and compared signature payload, digest every signer approves/,
   );
   assert.match(none[0] ?? "", /what is paid \(token, payee, amount\)/);
-  assert.match(none[0] ?? "", /no governance change was found in this chunk/);
+  assert.match(none[0] ?? "", /changes to the treasury/);
+  assert.doesNotMatch(none[0] ?? "", /no governance change was found/);
   assert.doesNotMatch(
     none[0] ?? "",
-    /standing order/,
+    /standing order rule changes/,
     "a row the checker did not return is not claimed",
   );
 
-  const governed = independentCoverage(p, report, [
-    {
-      lines: [{ kind: "governance", text: "set threshold" }],
-      effects: [{ kind: "set-threshold", ruleId: 2, policy: "C", threshold: 3 }],
-    },
-  ]);
-  assert.match(
-    governed[0] ?? "",
-    /it did not read: governance change: threshold of rule 2, decoded by one implementation only, gated by the typed change id/,
-  );
-
-  const notRun = independentCoverage(p, independentNotRun("no wasm"), [{ lines: [] }]);
+  const notRun = independentCoverage(p, independentNotRun("no wasm"));
   assert.match(notRun[0] ?? "", /did not run: nothing in this chunk was recomputed by it/);
 
   const [head, ...rest] = report.checks;
   assert.ok(head);
   const wrong = { ...report, failed: 1, checks: [{ ...head, ok: false }, ...rest] };
+  assert.match(independentCoverage(p, wrong)[0] ?? "", /it DISAGREES on signature payload/);
+
+  // A chunk the checker returned no reading of the changes for says so, and claims nothing about it.
+  const short = compareIndependent(p, (await answersFor(p)).slice(0, 3));
+  assert.equal(short.unread, 1);
+  assert.equal(short.failed, 0);
   assert.match(
-    independentCoverage(p, wrong, [{ lines: [] }])[0] ?? "",
-    /it DISAGREES on signature payload/,
+    independentCoverage(p, short)[0] ?? "",
+    /it did not read changes to the treasury .*returned no reading/,
+  );
+});
+
+test("a change to the treasury is read by both programs, compared as a row of its own, and agrees", async () => {
+  for (const tag of [
+    "add-signer-ed25519",
+    "add-signers",
+    "set-threshold",
+    "set-limit",
+    "standing-order-create",
+    "standing-order-cancel",
+    "add-rule-weighted-and-limit",
+  ]) {
+    const p = chunkOfVector(tag);
+    const report = compareIndependent(p, await answersFor(p));
+    const row = report.checks.find((c) => c.what === GOVERNANCE_ROW);
+    assert.equal(row?.ok, true, `${tag}: ${row?.detail}`);
+    assert.equal(row?.unread, undefined, tag);
+    assert.match(row?.detail ?? "", /read the same in both decodes/, tag);
+  }
+});
+
+test("a call the checker does not read is neither an agreement nor a disagreement, and stops nothing but the second check", async () => {
+  for (const tag of [
+    "unknown-function-on-account",
+    "unknown-policy-contract-in-new-rule",
+    "unknown-policy-contract-set-threshold",
+    "malformed-threshold-parameters-extra-field",
+  ]) {
+    const p = chunkOfVector(tag);
+    const report = compareIndependent(p, await answersFor(p));
+    const row = report.checks.find((c) => c.what === GOVERNANCE_ROW);
+    assert.equal(row?.ok, false, tag);
+    assert.equal(row?.unread, true, tag);
+    assert.match(row?.detail ?? "", /^not read by the checker: /, tag);
+    assert.equal(report.unread, 1, tag);
+    assert.equal(independentDisagreement(report), undefined, tag);
+    assert.match(independentNotRead(report) ?? "", /did not read one part/, tag);
+  }
+});
+
+test("a signer key or a threshold that differs between what a pool states and the bytes is read from the bytes, and a reading that differs is a disagreement", async () => {
+  const honest = chunkOfVector("summary-differs-signer-key-honest");
+  const forged = chunkOfVector("summary-differs-signer-key-forged");
+  const honestAnswers = await answersFor(honest);
+  const forgedAnswers = await answersFor(forged);
+  assert.notEqual(honestAnswers[3], forgedAnswers[3]);
+  // The checker is given the bytes of one entry and the proposal holds the other.
+  for (const [mine, theirs] of [
+    [honest, forgedAnswers],
+    [forged, honestAnswers],
+    [
+      chunkOfVector("summary-differs-threshold-honest"),
+      await answersFor(chunkOfVector("summary-differs-threshold-forged")),
+    ],
+  ] as const) {
+    const report = compareIndependent(mine, theirs);
+    const row = report.checks.find((c) => c.what === GOVERNANCE_ROW);
+    assert.equal(row?.ok, false);
+    assert.equal(row?.unread, undefined);
+    assert.match(
+      row?.detail ?? "",
+      /^change 1: the TypeScript decode reads .*, the Rust checker reads /,
+    );
+    assert.match(independentDisagreement(report) ?? "", /disagrees/);
+    assert.equal(independentNotRead(report), undefined, "a disagreement is never a not-read");
+  }
+});
+
+test("two readings of a chunk's changes are compared item by item", () => {
+  const same = "add-signer|1|del:G";
+  assert.deepEqual(compareGovernance("-", "-"), {
+    ok: true,
+    unread: false,
+    detail: "no call or operation besides payments, in both decodes",
+  });
+  assert.equal(compareGovernance(same, same).ok, true);
+  const unread = compareGovernance("notread|C|f", "notread|C|f");
+  assert.equal(unread.unread, true);
+  assert.equal(compareGovernance(same, "notread|C|f").unread, true, "a part only one program read");
+  assert.equal(
+    compareGovernance("notread|C|f", same).ok,
+    false,
+    "read by the checker, not by the decode",
+  );
+  assert.equal(compareGovernance("notread|C|f", same).unread, false);
+  assert.equal(compareGovernance(same, "-").ok, false);
+  assert.match(compareGovernance(same, "-").detail, /reads 1 change, the Rust checker reads 0/);
+  assert.equal(compareGovernance("error: x", same).ok, false);
+  assert.equal(compareGovernance(same, "error: x").ok, false);
+  assert.match(compareGovernance("a|1;b|2", "a|1;b|3").detail, /^change 2: /);
+  assert.equal(
+    compareGovernance("a|1;notread|C|f", "a|2;notread|C|f").unread,
+    false,
+    "a disagreement is not hidden by a part not read",
   );
 });

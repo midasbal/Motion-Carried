@@ -22,7 +22,7 @@ const sourceDir = repoPath("contracts", "digest-check", "src");
 export interface WasmRecord {
   readonly file: string;
   readonly sha256: string;
-  /** sha256 of lib.rs, main.rs and wasm.rs in that order: what the checker's `version` answer says. */
+  /** sha256 of lib.rs, gov.rs, main.rs and wasm.rs in that order: what the checker's `version` answer says. */
   readonly sourceStamp: string;
   readonly builtWith: {
     readonly rustc: string;
@@ -38,10 +38,10 @@ export const PATHS =
 
 export const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 
-/** The stamp the checker reports as its version: the hash of its three source files. */
+/** The stamp the checker reports as its version: the hash of its four source files. */
 export function sourceStampOf(dir: string = sourceDir): string {
   const h = createHash("sha256");
-  for (const f of ["lib.rs", "main.rs", "wasm.rs"]) h.update(readFileSync(join(dir, f)));
+  for (const f of ["lib.rs", "gov.rs", "main.rs", "wasm.rs"]) h.update(readFileSync(join(dir, f)));
   return h.digest("hex");
 }
 
