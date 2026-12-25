@@ -148,14 +148,14 @@ export async function invokeAsSource(
     )
     .setTimeout(120)
     .build();
-  const { sent } = await sendSoroban(
+  const { sent, hash } = await sendSoroban(
     server,
     source,
     await prepareSorobanTransaction(server, built),
     network.passphrase,
   );
   refuseUnlessAccepted(sent);
-  return waitForTransaction(server, sent.hash);
+  return waitForTransaction(server, hash);
 }
 
 /** What the result codes a refused submission usually carries mean, in words for the person who sent it. */

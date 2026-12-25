@@ -55,22 +55,45 @@ export function orderCreateProblems(
   state: Pick<SmartState, "ledger" | "closeTime">,
   account: string,
   maxEntryTtl: number | undefined,
+  /** The policy, verifier and order policy contracts (and the treasury's rules' own), and the batch contracts: none is a token or a payee. */
+  contracts: { readonly policies: ReadonlySet<string>; readonly batches: readonly string[] } = {
+    policies: new Set(),
+    batches: [],
+  },
 ): string[] {
   const out: string[] = [];
   out.push(...termsProblems(order.terms, BigInt(MIN_PERIOD_SECONDS), MAX_PAYMENTS));
+  const upper = (a: string): string => a.trim().toUpperCase();
+  const isPolicy = (a: string): boolean => contracts.policies.has(upper(a));
+  const isBatch = (a: string): boolean => contracts.batches.some((b) => upper(b) === upper(a));
   if (!StrKey.isValidContract(order.token)) {
     out.push("A standing order pays one token, and its token must be a contract (a C address).");
   } else if (order.token === account) {
     out.push("The token cannot be the treasury itself.");
   } else if (order.token === order.policy) {
     out.push("The token cannot be the standing order policy.");
+  } else if (isPolicy(order.token)) {
+    out.push(
+      "The token cannot be a policy or verifier contract: it is not a token, and a rule scoped on it could change the treasury's thresholds and limits.",
+    );
+  } else if (isBatch(order.token)) {
+    out.push("The token cannot be the batch payout contract: it is not a token.");
   }
   if (!StrKey.isValidContract(order.policy))
     out.push("The standing order policy must be a contract (a C address).");
   try {
     const payee = describeRecipient(order.terms.payee);
-    if (payee.base === account)
+    if (payee.base === account) {
       out.push("The payee cannot be the treasury itself: it would move nothing.");
+    } else if (isPolicy(payee.base) || isBatch(payee.base) || payee.base === order.policy) {
+      out.push(
+        "The payee cannot be a policy, verifier or batch contract: it holds nothing and sends nothing on, so every payment there would be lost.",
+      );
+    } else if (payee.base === order.token) {
+      out.push(
+        "The payee cannot be the order's own token contract: tokens held at their own address cannot be recovered by anyone.",
+      );
+    }
   } catch {
     // reported by termsProblems
   }

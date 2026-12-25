@@ -9,7 +9,8 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { toHex } from "./bytes.js";
-import { type SendPacing, sendRetrying } from "./send.js";
+import { assertSigningPassphrase } from "./network.js";
+import { type SendPacing, SubmissionRefused, sendRetrying } from "./send.js";
 import { signWith, type TxSigner } from "./signer.js";
 
 /**
@@ -180,6 +181,7 @@ export async function signSoroban(
   passphrase: string,
   forceWrap: boolean = wrapForced(),
 ): Promise<{ readonly signed: Transaction | FeeBumpTransaction; readonly wrapped: boolean }> {
+  assertSigningPassphrase(passphrase);
   if (payer.publicKey !== tx.source) {
     throw new Error("The key that pays is not the account this transaction was prepared for");
   }
@@ -222,8 +224,15 @@ async function sendSigned(
   wrapped: boolean,
   opts: SorobanSendOptions,
 ): Promise<SorobanSent> {
+  assertSigningPassphrase(signed.networkPassphrase);
   const hash = toHex(signed.hash());
   await opts.beforeSend?.(hash);
   const sent = await sendRetrying(server, signed, opts.pacing);
+  // What is waited for is the transaction this program signed, never one the node names.
+  if (typeof sent.hash === "string" && sent.hash.toLowerCase() !== hash) {
+    throw new SubmissionRefused(
+      `the node answered with the transaction hash ${sent.hash}, not the hash this program computed for what it sent (${hash}); nothing in that answer is trusted, so look ${hash} up on an explorer before sending anything again`,
+    );
+  }
   return { sent, hash, wrapped };
 }

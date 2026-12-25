@@ -40,7 +40,7 @@ function slowNode(deployer: Keypair) {
     prepareTransaction: async (tx: Transaction) => tx,
     sendTransaction: async (tx: Transaction) => {
       sent.push(tx);
-      return { status: "PENDING", hash: "feedface" };
+      return { status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") };
     },
     getTransaction: async () => ({ status: "NOT_FOUND" }),
   } as unknown as rpc.Server;

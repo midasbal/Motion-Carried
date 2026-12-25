@@ -5,6 +5,7 @@ import {
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
 import { toHex } from "./bytes.js";
+import { assertSigningPassphrase } from "./network.js";
 import { ExecutionRefused } from "./refused.js";
 
 /**
@@ -23,6 +24,7 @@ export function keypairSigner(keypair: Keypair): TxSigner {
   return {
     publicKey: keypair.publicKey(),
     async sign(envelopeXdr, networkPassphrase) {
+      assertSigningPassphrase(networkPassphrase);
       const tx = TransactionBuilder.fromXDR(envelopeXdr, networkPassphrase);
       tx.sign(keypair);
       return tx.toXDR();
@@ -90,6 +92,7 @@ export async function signWith<T extends Transaction | FeeBumpTransaction>(
   tx: T,
   networkPassphrase: string,
 ): Promise<T> {
+  assertSigningPassphrase(networkPassphrase);
   return acceptSigned(
     tx,
     await signer.sign(tx.toXDR(), networkPassphrase),

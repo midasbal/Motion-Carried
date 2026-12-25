@@ -23,7 +23,7 @@ import {
 } from "../classic/proposal.js";
 import { describeResultCodes, type ResultCodes } from "../classic/result.js";
 import { transactionCategory } from "../classic/threshold.js";
-import { assertSigningAllowed, type NetworkConfig } from "../network.js";
+import { assertSigningAllowed, assertSigningPassphrase, type NetworkConfig } from "../network.js";
 import { type ChunkConfirmation, confirmChunk } from "../pool/confirm.js";
 import { noteClassicLanded } from "../read-after-write.js";
 import { NetworkBusy, type SendPacing, SubmissionRefused, submitRetrying } from "../send.js";
@@ -510,6 +510,7 @@ export async function sendClassicChunk(
   run: ClassicContext,
   opts: RunOptions = {},
 ): Promise<Proposal> {
+  assertSigningPassphrase(toSend.networkPassphrase);
   const clock = opts.now ?? nowSeconds;
   let p = planned.proposal;
   const { chunk, hash: chunkHash } = planned;

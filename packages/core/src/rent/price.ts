@@ -194,11 +194,11 @@ export async function sendPriced(
     inclusionFee: await inclusionFee(server),
     timeoutSeconds: TRANSACTION_WAIT_SECONDS,
   });
-  const { sent } = await sendSoroban(server, keypairSigner(payer), tx, network.passphrase, {
+  const { sent, hash } = await sendSoroban(server, keypairSigner(payer), tx, network.passphrase, {
     ...(pacing === undefined ? {} : { pacing }),
   });
   refuseUnlessAccepted(sent);
-  const outcome = await waitForTransaction(server, sent.hash);
+  const outcome = await waitForTransaction(server, hash);
   const charged = (outcome.raw as { resultXdr?: { feeCharged?: bigint | number | string } })
     .resultXdr?.feeCharged;
   return { outcome, ...(charged === undefined ? {} : { feeCharged: BigInt(charged) }) };

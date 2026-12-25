@@ -29,6 +29,12 @@ import {
   wholeNumber,
 } from "./decode-support.js";
 import {
+  productContracts,
+  ruleScopeReachesPolicy,
+  unsignedAccountRule,
+  weakerThanGovernance,
+} from "./policy-reach.js";
+import {
   isGovernanceScope,
   type PolicyView,
   policyKind,
@@ -530,6 +536,29 @@ function describeNewOrder(
   );
 }
 
+/** A standing order a call adds to the treasury: the token it pays, and its terms (the payee among them). */
+export interface AddedOrder {
+  readonly token: string;
+  readonly terms: OrderTerms;
+}
+
+/**
+ * The standing orders an `add_context_rule` call on the treasury installs: a rule scoped on one
+ * token with no signers and one policy whose parameters have the shape of an order. The same
+ * reading as the decode's, by shape alone (whichever contract the policy is), so a payee cannot
+ * be hidden from a check by pointing the rule at code this product does not know.
+ */
+export function ordersAddedBy(call: SetterCall, account: string): AddedOrder[] {
+  if (call.contract !== account || call.function !== "add_context_rule") return [];
+  const [scope, , , signers, policies] = call.args;
+  const token = readScope(scope, account, {}).callToken;
+  const entries = mapEntries(policies);
+  const none = signers?.type === "scvVec" ? (signers.vec ?? []).length === 0 : false;
+  if (token === undefined || !none || entries.length !== 1) return [];
+  const terms = readOrderParams(entries[0]?.val);
+  return terms ? [{ token, terms }] : [];
+}
+
 const describeAddContextRule: Describer = (env) => {
   const a = env.args;
   const scope = readScope(a[0], env.account, env.units);
@@ -602,17 +631,34 @@ const describeAddContextRule: Describer = (env) => {
           }
         : {}),
     }));
-    env.into.effects.push({
-      kind: "add-rule",
-      rule: {
-        id: -1 - env.into.effects.filter((e) => e.kind === "add-rule").length,
-        name: a[1] ? show(a[1]).replaceAll('"', "") : "",
-        scope: scope.scopeRef,
-        validUntil: until ?? null,
-        signers: signers.flatMap((s) => (s.ref ? [s.ref] : [])),
-        policies,
-      },
-    });
+    const added: RuleView = {
+      id: -1 - env.into.effects.filter((e) => e.kind === "add-rule").length,
+      name: a[1] ? show(a[1]).replaceAll('"', "") : "",
+      scope: scope.scopeRef,
+      validUntil: until ?? null,
+      signers: signers.flatMap((s) => (s.ref ? [s.ref] : [])),
+      policies,
+    };
+    const live = env.dctx.rules ?? [];
+    if (
+      added.scope.kind === "call" &&
+      ruleScopeReachesPolicy(added, productContracts(live)) &&
+      weakerThanGovernance(added, live, env.account)
+    ) {
+      env.warn(
+        "critical",
+        "rule-reaches-policy",
+        `This rule is scoped on a policy or verifier contract (${added.scope.contract}) and would need fewer approvals than governance. Its signers could then call that policy's setters directly and change a threshold or a spending limit, and so rewrite what governance and the payout rules require. Scope it to the account or to one token.`,
+      );
+    }
+    if (unsignedAccountRule(added, env.account)) {
+      env.warn(
+        "critical",
+        "unsigned-default",
+        `This rule covers ${added.scope.kind === "default" ? "every call that no more specific rule covers" : "the treasury itself"} and has ${added.signers.length === 0 ? "no signers" : "only policies this product cannot read"}: whatever its policies accept authorizes any call that scope covers, with no approval of a person.`,
+      );
+    }
+    env.into.effects.push({ kind: "add-rule", rule: added });
   }
 };
 
@@ -750,14 +796,27 @@ function ruleDifferences(arg: ArgRule, live: RuleView): string[] {
  * against a rule that no longer exists). Empty when it matches, and when the call is not one of the
  * setters this product reads, whether made directly or through the treasury's `execute`.
  */
-export function setterRuleProblems(
-  call: {
-    readonly contract: string;
-    readonly function: string;
-    readonly args: readonly xdr.ScVal[];
-  },
-  rules: readonly RuleView[],
-): string[] {
+export function setterRuleProblems(call: SetterCall, rules: readonly RuleView[]): string[] {
+  const setter = policySetterOf(call);
+  const given = setter ? setterArgs(setter.fn, setter.args)?.context_rule : undefined;
+  if (!setter || !given) return [];
+  const arg = readArgRule(given);
+  if (arg.id === undefined) return ["the call carries no readable rule"];
+  const live = rules.find((r) => r.id === arg.id);
+  return live ? ruleDifferences(arg, live) : [`the account no longer has rule ${arg.id}`];
+}
+
+/** The calls `setterRuleProblems` reads: a context of an authorized invocation. */
+export interface SetterCall {
+  readonly contract: string;
+  readonly function: string;
+  readonly args: readonly xdr.ScVal[];
+}
+
+/** True when the call is a setter of a known policy, made directly or through the treasury's `execute`. */
+export const callsPolicySetter = (call: SetterCall): boolean => policySetterOf(call) !== undefined;
+
+function policySetterOf(call: SetterCall): { fn: string; args: readonly xdr.ScVal[] } | undefined {
   let setter: { fn: string; args: readonly xdr.ScVal[] } | undefined;
   if (call.function === "execute") {
     const [target, fn, inner] = [call.args[0], call.args[1], vecItems(call.args[2])];
@@ -772,12 +831,7 @@ export function setterRuleProblems(
   } else if (isPolicySetter(call.contract, call.function, call.args)) {
     setter = { fn: call.function, args: call.args };
   }
-  const given = setter ? setterArgs(setter.fn, setter.args)?.context_rule : undefined;
-  if (!setter || !given) return [];
-  const arg = readArgRule(given);
-  if (arg.id === undefined) return ["the call carries no readable rule"];
-  const live = rules.find((r) => r.id === arg.id);
-  return live ? ruleDifferences(arg, live) : [`the account no longer has rule ${arg.id}`];
+  return setter;
 }
 
 /** True when the call is a setter of a policy contract this product knows, with the arguments that setter takes. */
@@ -882,7 +936,7 @@ export function describePolicyCall(env: CallEnv): void {
     const diffs = ruleDifferences(arg, live);
     if (diffs.length > 0) {
       env.warn(
-        "warning",
+        "critical",
         "policy-rule-differs",
         `The rule given in this call is not rule ${live.id} as the account stores it: ${diffs.join("; ")}. The policy trusts the rule it is given, so a made-up signer list can pass a threshold check the real rule would fail. This screen shows the account's own rule.`,
       );

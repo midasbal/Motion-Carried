@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Horizon, rpc, Transaction } from "@stellar/stellar-sdk";
+import { type Horizon, Networks, type rpc, type Transaction } from "@stellar/stellar-sdk";
 import {
   isHorizonBusy,
   NetworkBusy,
@@ -10,7 +10,7 @@ import {
   submitRetrying,
 } from "./send.js";
 
-const tx = { id: "signed" } as unknown as Transaction;
+const tx = { id: "signed", networkPassphrase: Networks.TESTNET } as unknown as Transaction;
 
 function server(answers: readonly string[]) {
   const seen: unknown[] = [];

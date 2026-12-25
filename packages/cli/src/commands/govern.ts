@@ -38,6 +38,7 @@ import { CONFIRM_OPTIONS } from "../confirm.js";
 import type { Ctx } from "../context.js";
 import { usage } from "../input.js";
 import { keysDirectory, namesByAddress } from "../keystore.js";
+import { payeeGate } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
 import type { Command } from "./command.js";
@@ -201,6 +202,8 @@ export async function runGovern(
     creator: kp.publicKey(),
     label: (o.label as string | undefined) ?? defaultGovernLabel(verb, plan),
   });
+  // A standing order's payee is checked here like a payout's: never paid, or a look-alike.
+  const gate = await payeeGate(ctx, p);
   const view = await showAndConfirm(
     ctx,
     p,
@@ -209,7 +212,8 @@ export async function runGovern(
       question: `Post this governance proposal (${governCallsText(plan)}) to the pool as ${kp.publicKey()}?`,
       alwaysGovernance: true,
       token: changeId,
-      reasons: governReasons(plan),
+      reasons: [...governReasons(plan), ...(gate.reasons ?? [])],
+      ...(gate.firstPayees ? { firstPayees: gate.firstPayees } : {}),
     },
     o,
   );

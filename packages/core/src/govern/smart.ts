@@ -18,6 +18,7 @@ import {
   MAX_SPENDING_LIMIT,
 } from "../accounts/linter.js";
 import { addressesBehind, peopleBehind, peopleText } from "../accounts/one-person.js";
+import { productContracts } from "../accounts/policy-reach.js";
 import type { SmartCall } from "../accounts/proposal.js";
 import {
   approvalsRequired,
@@ -229,15 +230,17 @@ function validate(
   label: (s: SignerRef) => string,
   account: string,
   maxEntryTtl: number | undefined,
+  batchContracts: readonly string[] = [],
 ): string[] {
   const out: string[] = [];
   const rules = state.rules;
+  const contracts = { policies: productContracts(rules), batches: batchContracts };
   const seen = new Set<string>();
   const addedTo = new Map<number, Set<string>>();
   const removedFrom = new Map<number, Set<string>>();
   for (const op of ops) {
     if (op.kind === "add-order") {
-      out.push(...orderCreateProblems(op, state, account, maxEntryTtl));
+      out.push(...orderCreateProblems(op, state, account, maxEntryTtl, contracts));
       if (rules.some((r) => r.name === op.name)) {
         out.push(
           `A rule named "${op.name}" already exists. Rule names must be unique: choose another name.`,
@@ -548,6 +551,9 @@ export const ORDER_DEFENSE: ReadonlySet<string> = new Set([
   "order-policy-scope",
 ]);
 
+/** Lint findings that refuse a change outright. */
+const REFUSED_LINT: ReadonlySet<string> = new Set(["rule-reaches-policy", "unsigned-default"]);
+
 const CRITICAL_LINT = new Set([
   "governance-ended",
   "governance-expiry-soon",
@@ -642,7 +648,14 @@ export function planSmartGovernance(
     spendingLimit: TESTNET_CONTRACTS.spendingLimitPolicy,
   };
   if (input.ops.length === 0) throw new GovernRefused(["There is nothing to change."]);
-  const problems = validate(input.ops, state, label, account, input.maxEntryTtl);
+  const problems = validate(
+    input.ops,
+    state,
+    label,
+    account,
+    input.maxEntryTtl,
+    input.batchContracts,
+  );
   if (problems.length > 0) throw new GovernRefused(problems);
   const via = chooseVia(state, input.ops, account, input.via);
   const removed = new Set(input.ops.filter((o) => o.kind === "remove-rule").map((o) => o.ruleId));
@@ -780,6 +793,10 @@ export function planSmartGovernance(
     const defense = ctxFor(afterRules).filter((f) => ORDER_DEFENSE.has(f.code));
     if (defense.length > 0) throw new GovernRefused(defense.map((f) => f.message));
   }
+  // A change that would leave a rule able to reach the policy contracts, or a rule no person
+  // answers for, is not built at all: reading a warning cannot make it safe.
+  const unsafe = lint.filter((f) => REFUSED_LINT.has(f.code));
+  if (unsafe.length > 0) throw new GovernRefused(unsafe.map((f) => f.message));
   for (const f of lint) {
     findings.push({
       code: f.code,
@@ -806,6 +823,15 @@ export function planSmartGovernance(
         caveats: [],
         unavailable: input.proposalsUnavailable ?? "the open proposals were not read",
       };
+
+  for (const item of impact.items) {
+    if (!item.lockout) continue;
+    findings.push({
+      code: "lockout-with-open-proposal",
+      severity: "critical",
+      message: `This change together with the open proposal ${item.label ?? item.proposalId} would leave no rule that can change the treasury itself, so its signers, rules and policies could never be changed again. Cancel that proposal first, or keep a governance rule that stays.`,
+    });
+  }
 
   return {
     account,

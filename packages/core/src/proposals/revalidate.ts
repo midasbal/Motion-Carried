@@ -1,5 +1,6 @@
 import { approvalSigner, classicDelegateShortfall } from "../accounts/approvals.js";
 import { approverName } from "../accounts/approver.js";
+import { describeProposal } from "../accounts/decode.js";
 import { setterRuleProblems } from "../accounts/decode-governance.js";
 import {
   checkPayoutFits,
@@ -211,7 +212,7 @@ function smartRuleFindings(
   // A policy setter carries the rule it is for and the policy trusts it. Drafted before the rule
   // changed, that struct is a rule the account no longer has, and nothing later brings it back; a
   // chunk further down the list is read when its turn comes, after the chunks before it have run.
-  const stale = isNext && contexts[0] ? setterRuleProblems(contexts[0], state.rules) : [];
+  const stale = isNext ? contexts.flatMap((c) => setterRuleProblems(c, state.rules)) : [];
   if (stale.length > 0) {
     findings.push(
       find(
@@ -221,6 +222,26 @@ function smartRuleFindings(
         `The rule inside this call is not the rule the treasury stores now: ${stale.join("; ")}. The policy would trust the old rule, so this call would be checked against something the treasury does not have. It must be made again.`,
       ),
     );
+  }
+  // What this chunk does to the rules, applied to the rules as they are now: another proposal may
+  // have run since this one was drafted, and two changes that are each safe alone can leave the
+  // treasury with no way to change itself. Only the chunk whose turn it is runs on today's rules.
+  if (isNext) {
+    const lockout = describeProposal(s, undefined, {
+      rules: state.rules,
+      ledger: state.ledger,
+      ...(state.closeTime === undefined ? {} : { closeTime: state.closeTime }),
+    }).warnings.find((w) => w.code === "lockout");
+    if (lockout) {
+      findings.push(
+        find(
+          "block",
+          "lockout",
+          true,
+          `${lockout.message} Another change has run since this was drafted, so it must be made again.`,
+        ),
+      );
+    }
   }
   for (const id of new Set(s.ruleIds)) {
     const rule = state.rules.find((r) => r.id === id);

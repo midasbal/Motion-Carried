@@ -155,8 +155,10 @@ const priced = (n: number, resourceFee = 10_000n): PricedTx => ({
 });
 
 /** A node that takes what it is sent and lands it; `outcomes` picks what each send gets. */
+const hashOf = (tx: Transaction): string => Buffer.from(tx.hash()).toString("hex");
 function sending(outcomes: ("ok" | "refused" | "failed" | "busy")[] = [], p90 = "300000") {
   const sent: Transaction[] = [];
+  const failed = new Set<string>();
   const server = {
     getAccount: async () => new Account(payer.publicKey(), "5"),
     getFeeStats: async () => ({ sorobanInclusionFee: { p90 } }),
@@ -176,10 +178,11 @@ function sending(outcomes: ("ok" | "refused" | "failed" | "busy")[] = [], p90 = 
           ),
         };
       }
-      return { status: "PENDING", hash: `h${sent.length}${how === "failed" ? "f" : ""}` };
+      if (how === "failed") failed.add(hashOf(tx));
+      return { status: "PENDING", hash: hashOf(tx) };
     },
     getTransaction: async (hash: string) => ({
-      status: hash.endsWith("f") ? "FAILED" : "SUCCESS",
+      status: failed.has(hash) ? "FAILED" : "SUCCESS",
       ledger: 77,
       resultXdr: { feeCharged: 1234n },
     }),
@@ -217,13 +220,17 @@ test("mainnet is never signed for", async () => {
 });
 
 test("a run that stops part way says what landed and that running the command again is safe", async () => {
-  const { server } = sending(["ok", "refused"]);
+  const { server, sent } = sending(["ok", "refused"]);
   const txs = [priced(1), priced(2), priced(3)];
   await assert.rejects(sendPlan(server, TESTNET, payer, txs, "extension"), (e: unknown) => {
     assert.ok(e instanceof RentStopped);
-    assert.deepEqual(e.hashes, ["h1"]);
+    const first = hashOf(sent[0] as Transaction);
+    assert.deepEqual(e.hashes, [first]);
     assert.equal(e.unknown, undefined);
-    assert.match(e.message, /^The extension stopped after 1 of 3 transactions landed \(h1\)\./);
+    assert.match(
+      e.message,
+      new RegExp(`^The extension stopped after 1 of 3 transactions landed \\(${first}\\)\\.`),
+    );
     assert.match(e.message, /txBadAuth|result code|Submission refused/);
     assert.match(e.message, /Run the same command again/);
     return true;
@@ -231,16 +238,15 @@ test("a run that stops part way says what landed and that running the command ag
   const failing = sending(["failed"]);
   await assert.rejects(
     sendPlan(failing.server, TESTNET, payer, [priced(1)], "restore"),
-    /The restore stopped after 0 of 1 transactions landed\. The restore failed on the network \(h1f\)\./,
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes(
+        `The restore stopped after 0 of 1 transactions landed. The restore failed on the network (${hashOf(failing.sent[0] as Transaction)}).`,
+      ),
   );
-  const landed = await sendPlan(
-    sending().server,
-    TESTNET,
-    payer,
-    [priced(1), priced(2)],
-    "extension",
-  );
-  assert.deepEqual(landed.hashes, ["h1", "h2"]);
+  const ok = sending();
+  const landed = await sendPlan(ok.server, TESTNET, payer, [priced(1), priced(2)], "extension");
+  assert.deepEqual(landed.hashes, ok.sent.map(hashOf));
   assert.equal(landed.feeCharged, 2468n);
   assert.equal(landed.landedAt.get(k(2).toXDR("base64")), 77);
 });

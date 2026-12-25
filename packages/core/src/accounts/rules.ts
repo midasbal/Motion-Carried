@@ -159,7 +159,13 @@ export interface WeightedRequirement {
 export function weightedRequirement(rule: RuleView): WeightedRequirement | undefined {
   const p = rule.policies.find((q) => q.kind === "weighted-threshold");
   if (!p || p.threshold === undefined || p.weights === undefined) return undefined;
-  const weights = p.weights.map((w) => w.weight).sort((a, b) => b - a);
+  // The policy keeps a weight for every signer it was ever given; only the rule's current signers
+  // can still approve, so a weight kept for a signer that left counts for nothing.
+  const current = new Set(rule.signers.map((s) => signerId(s)));
+  const weights = p.weights
+    .filter((w) => current.has(signerId(w.signer)))
+    .map((w) => w.weight)
+    .sort((a, b) => b - a);
   const totalWeight = weights.reduce((a, b) => a + b, 0);
   let sum = 0;
   let fewest: number | null = null;

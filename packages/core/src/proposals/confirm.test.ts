@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import { assembleProposal, type SmartCall } from "../accounts/proposal.js";
+import type { PolicyView, RuleView } from "../accounts/rules.js";
+import { delegatedSigner } from "../accounts/signers.js";
+import { TESTNET_POLICIES } from "../accounts/template.js";
+import { planSmartGovernance, smartGovernCalls } from "../govern/smart.js";
 import { TESTNET } from "../network.js";
+import { STANDING_ORDER_WASM_HASH } from "../orders/pin.js";
+import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { checkTypedId, checkTypedTail, confirmationPlan, TYPED_TAIL } from "./confirm.js";
 import { confirmScreen } from "./confirm-screen.js";
 import { createClassicPayout } from "./create.js";
 import { openProposal } from "./lifecycle.js";
+import { newProposal } from "./model.js";
 
 type Decodes = Parameters<typeof confirmationPlan>[0]["decodes"];
 
@@ -122,4 +130,115 @@ test("a look-alike of a payee already paid makes the proposal id typed", async (
   assert.equal(screen.payeeCheck?.critical.length, 1);
   assert.equal(screen.plan.kind, "type-id");
   assert.deepEqual(screen.plan.reasons, ["critical payee finding: lookalike"]);
+});
+
+// ---------------------------------------------------------------- a standing order's payee
+
+const ACCOUNT = StrKey.encodeContract(Buffer.alloc(32, 1));
+const POLICY = StrKey.encodeContract(Buffer.alloc(32, 7));
+const team = [1, 2, 3, 4].map((n) =>
+  delegatedSigner(StrKey.encodeEd25519PublicKey(Buffer.alloc(32, n))),
+);
+const thr = (n: number): PolicyView => ({
+  address: TESTNET_POLICIES.threshold,
+  kind: "threshold",
+  threshold: n,
+});
+const rules: RuleView[] = [
+  {
+    id: 1,
+    name: "governance",
+    scope: { kind: "call", contract: ACCOUNT },
+    validUntil: null,
+    signers: team,
+    policies: [thr(3)],
+  },
+];
+
+/** A proposal that creates an order paying `payee`, built the way the planner builds it. */
+function orderProposal(payee: string) {
+  const plan = planSmartGovernance({
+    account: ACCOUNT,
+    state: {
+      ledger: 1_000_000,
+      closeTime: NOW,
+      wasmHash: C.accountWasmHash,
+      rules,
+      wasmHashes: { [POLICY]: STANDING_ORDER_WASM_HASH },
+    },
+    ops: [
+      {
+        kind: "add-order",
+        ruleId: -1,
+        token: C.nativeAsset,
+        policy: POLICY,
+        name: "rent",
+        terms: {
+          payee,
+          amount: 100_0000000n,
+          periodSeconds: 2_592_000n,
+          payments: 3,
+          firstDue: BigInt(NOW) + 7n * 86_400n,
+        },
+        validUntil: null,
+      },
+    ],
+    maxEntryTtl: 3_110_400,
+    units: {},
+  });
+  const { calls, ruleIds } = smartGovernCalls(plan, new Map());
+  const chunks = calls.map((call: SmartCall, i: number) => ({
+    signable: assembleProposal({
+      network: TESTNET,
+      account: ACCOUNT,
+      wasmHash: C.accountWasmHash,
+      call,
+      entry: new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+          new xdr.SorobanAddressCredentials({
+            address: new Address(ACCOUNT).toScAddress(),
+            nonce: xdr.Int64.fromString(String(900 + i)),
+            signatureExpirationLedger: 6_000_000,
+            signature: xdr.ScVal.scvVoid(),
+          }),
+        ),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            new xdr.InvokeContractArgs({
+              contractAddress: new Address(call.contract).toScAddress(),
+              functionName: call.function,
+              args: [...call.args],
+            }),
+          ),
+          subInvocations: [],
+        }),
+      }),
+      ruleIds: [ruleIds[i] as number],
+    }),
+  }));
+  return openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: Keypair.random().publicKey(),
+      createdAt: NOW,
+      chunks: chunks.map((c) => c.signable),
+    }),
+    NOW,
+  );
+}
+
+test("a standing order's payee goes through the same first-payee, look-alike and typed confirmation as a payout's", async () => {
+  const to = Keypair.random().publicKey();
+  const screen = await confirmScreen(undefined, noPool, TESTNET, orderProposal(to), { payees: {} });
+  assert.deepEqual(screen.plan.firstPayees, [to]);
+  const known = `${to.slice(0, 8)}${to.slice(8, -8).split("").reverse().join("")}${to.slice(-8)}`;
+  const lookalike = await confirmScreen(undefined, noPool, TESTNET, orderProposal(to), {
+    payees: {
+      book: { label: "the browser's own list", known: [{ address: known, source: "book" }] },
+    },
+  });
+  assert.equal(lookalike.payeeCheck?.critical.length, 1);
+  assert.equal(lookalike.plan.kind, "type-id");
+  assert.ok(lookalike.plan.reasons.includes("critical payee finding: lookalike"));
 });

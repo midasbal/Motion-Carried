@@ -1,4 +1,5 @@
 import type { FeeBumpTransaction, Horizon, rpc, Transaction } from "@stellar/stellar-sdk";
+import { assertSigningPassphrase } from "./network.js";
 
 /** The network did not accept the transaction, so nothing was sent and sending again is safe. */
 export class SubmissionRefused extends Error {
@@ -64,6 +65,7 @@ export function sendRetrying(
   tx: Transaction | FeeBumpTransaction,
   pacing: SendPacing = {},
 ): Promise<rpc.Api.SendTransactionResponse> {
+  assertSigningPassphrase(tx.networkPassphrase);
   return untilNotBusy(async () => {
     const sent = await server.sendTransaction(tx);
     return sent.status === "TRY_AGAIN_LATER" ? BUSY : sent;
@@ -96,6 +98,7 @@ export function submitRetrying(
   tx: Parameters<Horizon.Server["submitTransaction"]>[0],
   pacing: SendPacing = {},
 ): Promise<Horizon.HorizonApi.SubmitTransactionResponse> {
+  assertSigningPassphrase(tx.networkPassphrase);
   return untilNotBusy(async () => {
     try {
       return await horizon.submitTransaction(tx);

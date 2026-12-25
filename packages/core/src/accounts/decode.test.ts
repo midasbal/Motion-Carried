@@ -625,7 +625,7 @@ test("set_threshold shows the account's own rule, and a made-up signer list cann
   assert.match(above?.message ?? "", /above the rule's real signer count/);
   assert.match(above?.message ?? "", /has 3 signers and the call asks for 5/);
   const differs = warn(d, "policy-rule-differs");
-  assert.equal(differs?.severity, "warning");
+  assert.equal(differs?.severity, "critical");
   assert.match(differs?.message ?? "", /named "treasurer" where the account names it "payout XLM"/);
   assert.match(differs?.message ?? "", /lists 6 signers where the account has 3/);
   // A threshold the real rule can meet is not critical, but the made-up rule is still said out loud.
@@ -1267,4 +1267,50 @@ test("two rules added by one proposal get two different numbers, and an unreadab
   const text = d.lines.map((l) => l.text).join("\n");
   assert.ok(!text.includes("NaN"));
   assert.match(text, /per an unreadable period/);
+});
+
+test("a new rule scoped on a policy contract with fewer approvals than governance is critical, and a Default rule with no signer is unsigned", () => {
+  const add = (
+    scope: Parameters<typeof scopeScVal>[0],
+    signers: SignerRef[],
+    policies: xdr.ScVal,
+    rules: RuleView[] = [govRule, payRule],
+  ) =>
+    describeProposal(
+      proposalFor(
+        accountCall("add_context_rule", [
+          scopeScVal(scope),
+          xdrString("tuner"),
+          voidVal(),
+          vec(signers.map(signerScVal)),
+          policies,
+        ]),
+      ),
+      undefined,
+      { rules, ledger: 4_990_000 },
+    );
+  const team = [
+    ed25519Signer(C.ed25519Verifier, raw(0x31)),
+    ed25519Signer(C.ed25519Verifier, raw(0x32)),
+  ];
+  const onPolicy = add(
+    { kind: "call", contract: C.thresholdPolicy },
+    team,
+    policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(1) }]),
+  );
+  const found = onPolicy.warnings.find((w) => w.code === "rule-reaches-policy");
+  assert.equal(found?.severity, "critical");
+  assert.match(found?.message ?? "", /fewer approvals than governance/);
+  const onToken = add(
+    { kind: "call", contract: C.nativeAsset },
+    team,
+    policiesMap([{ policy: C.thresholdPolicy, params: thresholdParams(1) }]),
+  );
+  assert.equal(
+    onToken.warnings.find((w) => w.code === "rule-reaches-policy"),
+    undefined,
+  );
+  const unknown = StrKey.encodeContract(Buffer.alloc(32, 77));
+  const unsigned = add({ kind: "default" }, [], policiesMap([{ policy: unknown, params: u32(1) }]));
+  assert.equal(unsigned.warnings.find((w) => w.code === "unsigned-default")?.severity, "critical");
 });

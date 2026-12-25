@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Networks } from "@stellar/stellar-sdk";
 import {
   type ClassicHorizon,
   ClassicOutcomeUnknown,
@@ -8,7 +9,7 @@ import {
   submitClassic,
 } from "./submit.js";
 
-const tx = { hash: () => Buffer.alloc(32, 0xab) };
+const tx = { hash: () => Buffer.alloc(32, 0xab), networkPassphrase: Networks.TESTNET };
 const HASH = "ab".repeat(32);
 
 const horizon = (

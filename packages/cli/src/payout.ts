@@ -303,3 +303,27 @@ export function rememberPaid(ctx: Ctx, p: Proposal, dir?: string): number {
   if (n > 0) saveBook(where, book);
   return n;
 }
+
+/**
+ * What the creator's payee guard would have said, asked again by whoever proposes or signs: a payee
+ * this treasury has never paid (a standing order's payee too) must have its last 8 characters typed,
+ * and a look-alike of one it has paid, or an address that only ever sent it dust, needs the id typed
+ * and refuses --yes. Prints the critical findings and what could not be read.
+ */
+export async function payeeGate(
+  ctx: Ctx,
+  p: Proposal,
+): Promise<{ firstPayees?: readonly string[]; reasons?: string[]; alwaysGovernance?: boolean }> {
+  const check = await checkProposalPayees(ctx, p);
+  for (const f of check.critical) ctx.io.err(`CRITICAL: ${f.message}\n`);
+  for (const u of check.unavailable) ctx.io.err(`NOTE: ${u}\n`);
+  return {
+    ...(check.firstPayees.length > 0 ? { firstPayees: check.firstPayees } : {}),
+    ...(check.critical.length > 0
+      ? {
+          alwaysGovernance: true,
+          reasons: check.critical.map((f) => `critical payee finding: ${f.code}`),
+        }
+      : {}),
+  };
+}

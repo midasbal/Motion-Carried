@@ -88,7 +88,10 @@ function recorder(answers: readonly string[] = ["PENDING"]) {
   const server = {
     sendTransaction: async (tx: Transaction | FeeBumpTransaction) => {
       sent.push(tx);
-      return { status: answers[Math.min(sent.length, answers.length) - 1], hash: "x" } as never;
+      return {
+        status: answers[Math.min(sent.length, answers.length) - 1],
+        hash: toHex(tx.hash()),
+      } as never;
     },
   };
   return { sent, server };
@@ -188,4 +191,26 @@ test("the preparation keeps the SDK's transaction when it fits and builds the wr
     ),
     /contract trapped/,
   );
+});
+
+test("a node that answers with another transaction's hash is not followed: one sentence, and the local hash is the one to look up", async () => {
+  const signer = keypairSigner(payer);
+  const lying = {
+    sendTransaction: async () => ({ status: "PENDING", hash: "ab".repeat(32) }) as never,
+  };
+  await assert.rejects(
+    sendSoroban(lying, signer, build(5_000_000n), passphrase, { pacing: instant }),
+    (e: unknown) =>
+      e instanceof Error &&
+      /answered with the transaction hash abab.* not the hash this program computed/.test(
+        e.message,
+      ) &&
+      /[0-9a-f]{64}/.test(e.message),
+  );
+  const honest = {
+    sendTransaction: async (tx: Transaction | FeeBumpTransaction) =>
+      ({ status: "PENDING", hash: toHex(tx.hash()) }) as never,
+  };
+  const out = await sendSoroban(honest, signer, build(5_000_000n), passphrase, { pacing: instant });
+  assert.equal(out.sent.hash, out.hash);
 });

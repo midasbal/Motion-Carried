@@ -20,6 +20,7 @@ import { RESOURCE_FEE_MARGIN_PERCENT } from "./execute.js";
 import { formatUnits } from "./headroom.js";
 import { MAX_RULE_NAME_BYTES } from "./linter.js";
 import { addressesBehind, peopleBehind, peopleText } from "./one-person.js";
+import { isProductContract, productContracts } from "./policy-reach.js";
 import type { SmartProposal } from "./proposal.js";
 import type { Approver, SetupParams, SetupResult } from "./setup.js";
 import { ed25519Signer, type SignerRef, signerId } from "./signers.js";
@@ -286,6 +287,13 @@ function inputProblems(input: CreateInput): string[] {
       out.push(
         `The token label "${t.label}" is too long: the rule is named "payout ${t.label}" and a rule name holds at most ${MAX_RULE_NAME_BYTES} bytes.`,
       );
+    }
+    if (isProductContract(t.contract, productContracts())) {
+      out.push(
+        `The ${t.label} token ${t.contract} is a policy or verifier contract, not a token: a payout rule scoped on it could change the treasury's thresholds and limits.`,
+      );
+    } else if (input.batch?.kind === "existing" && input.batch.contract === t.contract) {
+      out.push(`The ${t.label} token ${t.contract} is the batch payout contract, not a token.`);
     }
     if (t.limit !== null && t.limit <= 0n) {
       out.push(`The ${t.label} limit must be more than zero (or leave the limit out on purpose).`);

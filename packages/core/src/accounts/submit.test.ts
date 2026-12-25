@@ -59,8 +59,11 @@ function stub(opts: {
     getAccount: async () => new Account(payer.publicKey(), String(sequence++)),
     simulateTransaction: async () => opts.simulate(),
     sendTransaction: async (tx: { hash(): Uint8Array }) => {
-      sent.push(Buffer.from(tx.hash()).toString("hex"));
-      return replies.shift();
+      const hash = Buffer.from(tx.hash()).toString("hex");
+      sent.push(hash);
+      const reply = replies.shift() as { hash?: string } | undefined;
+      // The node names the transaction it was handed: a different hash is refused (see soroban-send).
+      return reply && "hash" in reply ? { ...reply, hash } : reply;
     },
     getTransaction: async () => opts.transaction?.() ?? { status: "NOT_FOUND" },
   } as unknown as rpc.Server;

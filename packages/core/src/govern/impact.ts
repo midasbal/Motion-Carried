@@ -30,7 +30,7 @@ const temporaryBlock = (rv: Revalidation) =>
 function judge(
   before: Revalidation,
   after: Revalidation,
-): { effect: ImpactEffect; detail: string } {
+): { effect: ImpactEffect; detail: string; lockout?: true } {
   const was = counted(before);
   const will = counted(after);
   const afterCodes = codesOf(after);
@@ -45,6 +45,13 @@ function judge(
     const why = after.chunks
       .flatMap((c) => c.findings)
       .find((f) => f.permanent && f.severity === "block");
+    if (why?.code === "lockout") {
+      return {
+        effect: "cannot-run",
+        lockout: true,
+        detail: `Together with this change it would leave no rule that can change the treasury itself, so it could never run: ${why.message}`,
+      };
+    }
     return {
       effect: "cannot-run",
       detail: `it can never run again${why ? `: ${why.message}` : ""}; a new proposal is needed`,

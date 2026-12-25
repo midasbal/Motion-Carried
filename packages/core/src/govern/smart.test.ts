@@ -825,3 +825,59 @@ test("a signer removed from the authorizing rule before the last call is said no
     false,
   );
 });
+
+test("two proposals that each pass alone cannot together lock the treasury: the second is blocked for good when its turn comes", () => {
+  const backup = rule(3, "backup", { kind: "call", contract: ACCOUNT }, [1, 2, 3], [thr(3)]);
+  const both = [gov(), backup, pay()];
+  // Drafted while both governance rules exist: removing the backup is fine.
+  const p = plan(both, [{ kind: "remove-rule", ruleId: 3 }]);
+  const { calls } = smartGovernCalls(p, new Map(both.map((r) => [r.id, structOf(r)])));
+  const proposal = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: calls.map((c, i) => chunkOf(c, 3, 500 + i)),
+    }),
+    NOW,
+  );
+  const lockout = (r: ReturnType<typeof revalidateProposal>) =>
+    r.chunks.flatMap((c) => c.findings).find((f) => f.code === "lockout");
+  assert.equal(lockout(revalidateProposal(proposal, state(both))), undefined);
+  // The other proposal removed rule 1 first: this one would now remove the last way in.
+  const after = revalidateProposal(proposal, state([backup, pay()]));
+  const finding = lockout(after);
+  assert.equal(finding?.severity, "block");
+  assert.equal(finding?.permanent, true);
+  assert.match(finding?.message ?? "", /no rule could authorize calls to the treasury itself/);
+  assert.equal(after.ready, false);
+  assert.equal(after.invalid, true);
+});
+
+test("a change that, with an open governance proposal, would leave no rule able to change the treasury says so before anything is made", () => {
+  const backup = rule(3, "backup", { kind: "call", contract: ACCOUNT }, [1, 2, 3], [thr(3)]);
+  const both = [gov(), backup, pay()];
+  const removeBackup = plan(both, [{ kind: "remove-rule", ruleId: 3 }]);
+  const { calls } = smartGovernCalls(removeBackup, new Map(both.map((r) => [r.id, structOf(r)])));
+  const open = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: calls.map((c, i) => chunkOf(c, 3, 600 + i)),
+    }),
+    NOW,
+  );
+  const together = plan(both, [{ kind: "remove-rule", ruleId: 1 }], { proposals: [open] });
+  const item = together.impact.items[0];
+  assert.equal(item?.effect, "cannot-run");
+  assert.match(item?.detail ?? "", /Together with this change/);
+  const finding = together.findings.find((f) => f.code === "lockout-with-open-proposal");
+  assert.equal(finding?.severity, "critical");
+  assert.equal(together.critical, true);
+  // The same change beside an unrelated open proposal says nothing of the kind.
+  const alone = plan(both, [{ kind: "remove-rule", ruleId: 1 }], { proposals: [] });
+  assert.equal(codes(alone).includes("lockout-with-open-proposal"), false);
+});

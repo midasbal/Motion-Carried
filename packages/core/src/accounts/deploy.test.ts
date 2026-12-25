@@ -29,7 +29,7 @@ test("a deployment whose result never shows up names the contract it would have 
       prepareTransaction: async (tx: Transaction) => tx,
       sendTransaction: async (tx: Transaction) => {
         sentTx = tx;
-        return { status: "PENDING", hash: "feedface" };
+        return { status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") };
       },
       getTransaction: async () => ({ status: "NOT_FOUND" }),
     } as unknown as rpc.Server;
@@ -45,7 +45,7 @@ test("a deployment whose result never shows up names the contract it would have 
     const e = await settled;
     assert.ok(e instanceof DeploymentUnknown);
     assert.ok(e instanceof TransactionUnknown);
-    assert.equal(e.hash, "feedface");
+    assert.equal(e.hash, Buffer.from((sentTx as Transaction).hash()).toString("hex"));
     assert.ok(StrKey.isValidContract(e.contract));
     assert.match(e.message, new RegExp(`the contract it created is ${e.contract}`));
     // The address is the one this very transaction's salt gives.

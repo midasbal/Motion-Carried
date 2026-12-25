@@ -292,3 +292,52 @@ test("cancelling an order is a plain removal of its rule, and the plan says what
     false,
   );
 });
+
+test("an order cannot pay a policy, a verifier, the batch contract or the treasury as its token", () => {
+  const batch = contract(30);
+  const refused = (token: string) =>
+    refusal(() =>
+      planSmartGovernance({
+        account: ACCOUNT,
+        state: state([gov, payout]),
+        ops: [{ ...op(), token }],
+        maxEntryTtl: MAX_TTL,
+        batchContracts: [batch],
+        units: {},
+      }),
+    ).join(" ");
+  for (const token of [
+    C.thresholdPolicy,
+    C.spendingLimitPolicy,
+    C.webauthnVerifier,
+    C.ed25519Verifier,
+    batch,
+    ACCOUNT,
+  ]) {
+    assert.match(
+      refused(token),
+      /cannot be (the treasury itself|the batch payout contract|a policy or verifier contract)/,
+      token,
+    );
+  }
+});
+
+test("an order cannot pay a policy, a verifier, the batch contract or its own token contract as its payee", () => {
+  const batch = contract(30);
+  const refused = (payee: string) =>
+    refusal(() =>
+      planSmartGovernance({
+        account: ACCOUNT,
+        state: state([gov, payout]),
+        ops: [op({ terms: { ...TERMS, payee } })],
+        maxEntryTtl: MAX_TTL,
+        batchContracts: [batch],
+        units: {},
+      }),
+    ).join(" ");
+  for (const payee of [C.thresholdPolicy, C.webauthnVerifier, batch]) {
+    assert.match(refused(payee), /payee cannot be a policy, verifier or batch contract/, payee);
+  }
+  assert.match(refused(TOKEN), /payee cannot be the order's own token contract/);
+  assert.match(refused(ACCOUNT), /payee cannot be the treasury itself/);
+});

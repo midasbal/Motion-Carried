@@ -193,6 +193,11 @@ async function orderOnPage(o: {
   await x.waitForSelector(`${tid("new-order")} select[name="govern-signer"]`, 90_000);
   await pickSigner(x, "govern-signer", w, 0);
   const posted = await postDrafted(x, tid("new-order"));
+  // The payee is paid later without a signature for each payment, so the page asks for its last characters, as for a payout.
+  if (posted.tails !== 1 || !posted.draft.includes(o.to))
+    throw new Error(
+      `the draft does not ask for the end of the payee's address (${posted.tails} asked): ${posted.draft.slice(0, 300)}`,
+    );
   const says = await x.text(tid("new-order"));
   if (!/pays nothing until the treasury's governance approves and executes/.test(says))
     throw new Error("the page does not say a new order pays nothing until governance acts");
@@ -238,7 +243,7 @@ try {
   );
 
   await setup(
-    "a treasury of four passkeys is made on the creation page and holds 5 XLM; an order of three payments of 1 XLM a minute apart is proposed on the treasury page, approved with passkeys on the proposal page and executed",
+    "a treasury of four passkeys is made on the creation page and holds 5 XLM; an order of three payments of 1 XLM a minute apart is proposed on the treasury page, which asks for the last characters of the payee's address as for a payout, approved with passkeys on the proposal page and executed",
     async () => {
       const c = need(counter, "the ceremony counter");
       const made = await createPasskeyTreasury({

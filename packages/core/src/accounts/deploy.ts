@@ -60,15 +60,15 @@ async function sendPrepared(
     .addOperation(operation)
     .setTimeout(120)
     .build();
-  const { sent } = await sendSoroban(
+  const { sent, hash } = await sendSoroban(
     server,
     source,
     await prepareSorobanTransaction(server, tx),
     network.passphrase,
   );
   refuseUnlessAccepted(sent);
-  const out = await waitForTransaction(server, sent.hash);
-  if (out.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} failed`);
+  const out = await waitForTransaction(server, hash);
+  if (out.status !== "SUCCESS") throw new Error(`Transaction ${hash} failed`);
   return out;
 }
 

@@ -277,6 +277,7 @@ export function feeBump(
   baseFee: string,
   networkPassphrase: string,
 ): FeeBumpTransaction {
+  assertSigningPassphrase(networkPassphrase);
   const bump = buildFeeBump(inner, payer.publicKey(), baseFee, networkPassphrase);
   bump.sign(payer);
   return bump;

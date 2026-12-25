@@ -38,6 +38,7 @@ import {
   classicDelegateShortfall,
 } from "./approvals.js";
 import { type BalanceCheckSummary, checkSimulatedBalances } from "./balances.js";
+import { callsPolicySetter, setterRuleProblems } from "./decode-governance.js";
 import {
   assertPinned,
   chainReader,
@@ -53,6 +54,7 @@ import {
   reconcileTransfers,
   transferEventsOf,
 } from "./reconcile.js";
+import { type RuleView, readAccountRules } from "./rules.js";
 import { TESTNET_POLICIES } from "./template.js";
 
 /**
@@ -192,6 +194,8 @@ export interface PrepareOptions {
   readonly readWasmHashes?: WasmHashReader;
   /** The policy contracts of the rules the proposal uses; the default reads the rules from the account. */
   readonly readRulePolicies?: (ruleIds: readonly number[]) => Promise<readonly string[]>;
+  /** Reads the treasury's rules as they are now; the default asks the account. Only read when the proposal calls a policy setter. */
+  readonly readRules?: () => Promise<readonly RuleView[]>;
   /** How long the transaction stays valid once built, in seconds (default 120). A transaction signed elsewhere and pasted back needs longer. */
   readonly timeoutSeconds?: number;
 }
@@ -236,6 +240,37 @@ async function checkPinnedCode(
   }
 }
 
+/**
+ * A policy setter carries the rule it is for, and the policy trusts that struct. Drafted before the
+ * rule changed, it names a rule the account no longer has, so the enforcing simulation would pass it
+ * against a stale signer list. Compared here with the rules as they are now, for every call of the
+ * authorized tree, on the way to being sent.
+ */
+async function checkSetterRules(
+  server: rpc.Server,
+  proposal: SmartProposal,
+  contexts: readonly ContextSummary[],
+  options: PrepareOptions,
+): Promise<void> {
+  if (!contexts.some(callsPolicySetter)) return;
+  const rules =
+    (await options.readRules?.()) ??
+    (await readAccountRules(
+      server,
+      networkByName(proposal.network),
+      TESTNET_POLICIES,
+      proposal.account,
+      options.payer,
+    ));
+  const problems = contexts.flatMap((c) => setterRuleProblems(c, rules));
+  if (problems.length > 0) {
+    throw new ExecutionRefused(
+      `The rule inside this call is not the rule the treasury stores now: ${problems.join("; ")}. The policy would trust the old rule, so this call would be checked against something the treasury does not have. Draft the proposal again.`,
+      problems.join("; "),
+    );
+  }
+}
+
 /** Refuse a classic multisig delegate whose keys no longer reach its medium threshold. */
 function checkDelegates(approvals: readonly Approval[], options: PrepareOptions): void {
   for (const a of approvals) {
@@ -275,6 +310,7 @@ export async function prepareExecution(
     );
   }
   await checkPinnedCode(server, proposal, verified.contexts, approvals, options);
+  await checkSetterRules(server, proposal, verified.contexts, options);
   checkDelegates(approvals, options);
   const auth = await assembleAuthEntries(proposal, approvals);
   const func = hostFunctionFor(proposal);
@@ -386,9 +422,9 @@ async function sendSigned(
   send: () => Promise<SorobanSent>,
   timing: SubmitTiming,
 ): Promise<TxOutcome | Stale> {
-  const { sent } = await send();
+  const { sent, hash } = await send();
   if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
-    return waitForTransaction(server, sent.hash, timing.pollAttempts, timing.pollIntervalMs);
+    return waitForTransaction(server, hash, timing.pollAttempts, timing.pollIntervalMs);
   }
   const refusal = sent.errorResult ? submissionRefusal(sent.errorResult) : "unknown error";
   if (sent.errorResult && resultCodeOf(sent.errorResult) === "txBadSeq") return { refusal };

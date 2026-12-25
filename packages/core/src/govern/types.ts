@@ -42,6 +42,8 @@ export interface ImpactItem {
   readonly effect: ImpactEffect;
   /** Plain words, with the approvals counted before and after when they change. */
   readonly detail: string;
+  /** True when the proposal, run after this change, would leave no rule that can change the treasury. */
+  readonly lockout?: true;
 }
 
 export interface ImpactReport {

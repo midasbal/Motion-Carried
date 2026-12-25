@@ -6,7 +6,7 @@ import {
   composeOrderCancel,
   composeOrderCreate,
   composeThreshold,
-  confirmationPlan,
+  confirmScreen,
   defaultGovernLabel,
   draftGovernanceProposal,
   type GovernEnv,
@@ -25,7 +25,6 @@ import {
   planGovernanceChange,
   proofSigner,
   proposerMessage,
-  screenOfProposal,
   TESTNET_CONTRACTS,
   whyText,
 } from "@motion-carried/core";
@@ -162,28 +161,23 @@ export async function draftGovernance(
       `${creatorOf(signer)} is not a current signer of the rule that approves this change, so it cannot propose it. Nothing was signed.`,
     );
   }
-  const screen = await screenOfProposal(app.readers, app.network, proposal, {});
-  const confirm: ConfirmationPlan = confirmationPlan({
-    token: changeId,
-    decodes: screen.view.chunks.map((c) => c.decode),
-    stateFailed: screen.stateFailed,
-    reasons: governReasons(plan),
-    alwaysTyped: true,
-  });
+  // The decode, and the payee guard for a standing order's payee, as the signers will see them.
+  const screenOf: ConfirmScreen = await confirmScreen(
+    app.readers,
+    () => app.client(false),
+    app.network,
+    proposal,
+    { token: changeId, reasons: governReasons(plan), alwaysTyped: true, payees: {} },
+  );
+  const confirm: ConfirmationPlan = screenOf.plan;
   const independent = await app.independent(proposal);
-  const screenOf: ConfirmScreen = {
-    view: screen.view,
-    stateFailed: screen.stateFailed,
-    notes: screen.notes,
-    plan: confirm,
-  };
   return {
     kind: "ready",
     draft: {
       proposal,
       signer,
       changeId,
-      shortId: screen.view.shortId,
+      shortId: screenOf.view.shortId,
       preview: plain(governPreviewLines(planned).join("\n"), { keep: "\n " }),
       facts: confirmFacts(screenOf, independent),
       plan: confirm,

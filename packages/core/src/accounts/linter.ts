@@ -3,6 +3,12 @@ import { utf8 } from "../bytes.js";
 import { approxTime } from "../format.js";
 import { isOrderRule } from "../orders/describe.js";
 import { orderFindings } from "../orders/lint.js";
+import {
+  productContracts,
+  ruleScopeReachesPolicy,
+  unsignedAccountRule,
+  weakerThanGovernance,
+} from "./policy-reach.js";
 import { knownVerifierWasm } from "./registry.js";
 import {
   approvalsRequired,
@@ -342,6 +348,38 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
       "error",
       [],
       "No active rule can authorize calls to the account itself, so signers, rules and policies can never be changed again. Add a rule scoped to the account.",
+    );
+  }
+  // A rule that can call a policy contract can call its setters: the threshold and the spending
+  // limit the account relies on. Only rules at least as strong as governance may reach them.
+  const policyContracts = productContracts(rules);
+  for (const r of active) {
+    if (r.scope.kind === "default" && r.id === 0) continue; // the setup rule has its own findings below
+    if (!ruleScopeReachesPolicy(r, policyContracts) || !weakerThanGovernance(r, rules, ctx.account))
+      continue;
+    const needs = approvalsRequired(r);
+    add(
+      "rule-reaches-policy",
+      "error",
+      [r.id],
+      `CRITICAL: rule ${ruleLabel(r)} ${
+        r.scope.kind === "default"
+          ? "has the Default scope, so it can call any contract, including the threshold and spending limit policies"
+          : `is scoped on a policy or verifier contract (${r.scope.kind === "call" ? r.scope.contract : ""})`
+      }, and ${needs === null ? "what it needs cannot be read" : `needs ${needs} approval${needs === 1 ? "" : "s"}`}, less than governance. Its signers could change a threshold or a spending limit directly, and so rewrite what governance and the payout rules require. Scope it to the account or to one token.`,
+    );
+  }
+  for (const r of active) {
+    if (!unsignedAccountRule(r, ctx.account)) continue;
+    add(
+      "unsigned-default",
+      "error",
+      [r.id],
+      `CRITICAL: rule ${ruleLabel(r)} covers ${
+        r.scope.kind === "default"
+          ? "every call that no more specific rule covers"
+          : "the account itself"
+      } and has ${r.signers.length === 0 ? "no signers" : "only policies this product cannot read"}. Whatever its policies accept authorizes any call that scope covers, with no approval of a person.`,
     );
   }
   const payouts = active.filter(

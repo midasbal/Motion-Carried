@@ -1,3 +1,5 @@
+import { ordersAddedBy } from "../accounts/decode-governance.js";
+import { type SmartProposal, verifySmartProposal } from "../accounts/proposal.js";
 import { type DustSuspect, dustSendersOfMovements } from "../books/dust.js";
 import { movementFromJson } from "../books/types.js";
 import type { PoolClient } from "../pool/client.js";
@@ -116,6 +118,29 @@ export function openPayments(p: Proposal): { lines: PayeeLine[]; creates: Set<st
   return { lines, creates };
 }
 
+/** The payees of the standing orders a proposal creates and has not yet created, as payee lines. */
+export function openOrderPayees(p: Proposal): PayeeLine[] {
+  if (p.kind !== "smart") return [];
+  const out: PayeeLine[] = [];
+  p.chunks.forEach((chunk) => {
+    if (chunk.state === "executed") return;
+    const s = chunk.signable as SmartProposal;
+    for (const c of verifySmartProposal(s).contexts) {
+      for (const o of ordersAddedBy(c, s.account)) {
+        out.push({
+          line: out.length + 1,
+          to: o.terms.payee,
+          amount: formatAmount(o.terms.amount),
+          units: o.terms.amount,
+          creates: false,
+          asset: { kind: "contract", contract: o.token },
+        });
+      }
+    }
+  });
+  return out;
+}
+
 /**
  * The payee guard for an existing proposal, as the signer who approves it needs it: the same
  * checks the creator saw (look-alike of a known payee, first payment, address that only sent dust,
@@ -128,7 +153,13 @@ export async function checkProposalPayees(
   p: Proposal,
   opts: { readonly book?: PayeeBook; readonly lookalike?: LookalikeWindow } = {},
 ): Promise<ProposalPayeeCheck> {
-  const { lines } = openPayments(p);
+  const paid = openPayments(p).lines;
+  // A standing order's payee is paid later without anyone signing for each payment, so it is the
+  // one place a wrong address is checked: it is read from the proposal and judged like a payout's.
+  const lines = [
+    ...paid,
+    ...openOrderPayees(p).map((o, i) => ({ ...o, line: paid.length + i + 1 })),
+  ];
   if (lines.length === 0) {
     return { findings: [], firstPayees: [], critical: [], unavailable: [], notes: [] };
   }

@@ -39,7 +39,7 @@ import type { Ctx } from "../context.js";
 import { assertFree, writeOutput } from "../files.js";
 import { digestBinaryPath, independentCheck, refuseOnIndependent } from "../independent.js";
 import { describeKey, keysDirectory, openKey, validName } from "../keystore.js";
-import { checkProposalPayees } from "../payout.js";
+import { payeeGate } from "../payout.js";
 import { fetchProposal } from "../private-hint.js";
 import { askPassphrase, KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -120,33 +120,14 @@ async function checkIndependent(
   refuseOnIndependent(report, options["require-independent"] === true);
 }
 
-/**
- * What the creator's payee guard would have said, asked again by the one who signs: a payee this
- * treasury has never paid must have its last 8 characters typed, and a look-alike of one it has
- * paid, or an address that only ever sent it dust, needs the proposal's id typed and refuses
- * --yes. Every signer runs this; the creator's screen is not the only one.
- */
-async function payeeGate(
-  ctx: Ctx,
-  p: Proposal,
-): Promise<{ firstPayees?: readonly string[]; reasons?: string[]; alwaysGovernance?: boolean }> {
+/** The payee guard (see `payeeGate` in payout.ts) and, for a smart treasury, the note that the balance check runs at execution. */
+async function approvalGate(ctx: Ctx, p: Proposal) {
   if (p.kind === "smart") {
     ctx.io.err(
       "NOTE  Balance check: not run at approval (the simulation needs every approval). It runs when the payout is executed, and for a token that is not a Stellar Asset Contract it checks the transfer events only.\n",
     );
   }
-  const check = await checkProposalPayees(ctx, p);
-  for (const f of check.critical) ctx.io.err(`CRITICAL: ${f.message}\n`);
-  for (const u of check.unavailable) ctx.io.err(`NOTE: ${u}\n`);
-  return {
-    ...(check.firstPayees.length > 0 ? { firstPayees: check.firstPayees } : {}),
-    ...(check.critical.length > 0
-      ? {
-          alwaysGovernance: true,
-          reasons: check.critical.map((f) => `critical payee finding: ${f.code}`),
-        }
-      : {}),
-  };
+  return payeeGate(ctx, p);
 }
 
 function schemeOption(value: unknown): SmartScheme | undefined {
@@ -326,7 +307,7 @@ async function signWithKey(
     {
       verb: "approve",
       question: `Sign every chunk of this proposal as ${signer.keypair.publicKey()}?`,
-      ...(await payeeGate(ctx, p)),
+      ...(await approvalGate(ctx, p)),
     },
     options,
   );
@@ -410,7 +391,7 @@ async function signAsMember(
     {
       verb: "approve",
       question: `Sign every chunk of this proposal as the member ${member}, with ${signing.length} of its keys (${signing.map((k) => k.name).join(", ")})?`,
-      ...(await payeeGate(ctx, p)),
+      ...(await approvalGate(ctx, p)),
     },
     options,
   );
@@ -470,7 +451,7 @@ export const sign: Command = {
       {
         verb: "sign",
         question: `Sign every chunk of this proposal as ${signer.keypair.publicKey()}?`,
-        ...(await payeeGate(ctx, p)),
+        ...(await approvalGate(ctx, p)),
       },
       args.options,
     );

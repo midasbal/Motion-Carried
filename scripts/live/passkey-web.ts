@@ -333,7 +333,10 @@ export const rulesOnChain = async (account: string) =>
  * Draft a change on a govern panel inside `scope` of the open page, type the change id and post it
  * with the proposer's passkey. Returns the proposal's id and the text of the draft.
  */
-export async function postDrafted(t: Tab, scope = ""): Promise<{ id: string; draft: string }> {
+export async function postDrafted(
+  t: Tab,
+  scope = "",
+): Promise<{ id: string; draft: string; tails: number }> {
   const at = (sel: string): string => `${scope} ${sel}`.trim();
   await t.waitEnabled(at(tid("govern-check")), 30_000);
   await t.click(at(tid("govern-check")));
@@ -351,7 +354,9 @@ export async function postDrafted(t: Tab, scope = ""): Promise<{ id: string; dra
   const draft = await t.text(at(tid("govern-draft")));
   const code = /Type (\S+) to post/.exec(draft)?.[1];
   if (!code) throw new Error(`the draft asks for no typed id: ${draft.slice(0, 300)}`);
-  await answerConfirmation(t, at(tid("govern-draft")), code);
+  // A standing order's payee the treasury never paid is typed back like a payout's: its last characters.
+  const tails = [...draft.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
+  await answerConfirmation(t, at(tid("govern-draft")), code, tails);
   await t.waitEnabled(at(tid("govern-passkey")), 10_000);
   await t.click(at(tid("govern-passkey")));
   const linked = await t.waitForSelector(at(tid("govern-link")), 90_000);
@@ -362,5 +367,5 @@ export async function postDrafted(t: Tab, scope = ""): Promise<{ id: string; dra
   const id = await t.evaluate<string>(
     `document.querySelector(${json(at(tid("govern-link")))}).getAttribute('href').split('/').pop()`,
   );
-  return { id, draft };
+  return { id, draft, tails: tails.length };
 }

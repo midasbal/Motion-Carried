@@ -184,6 +184,17 @@ test("validation: thresholds above the signers, repeats, a bad limit, no signers
     /too long/,
   );
   refuses({ tokens: [{ contract: XLM, label: "A B", decimals: 7, limit: 1n }] }, /no spaces/);
+  for (const contract of [
+    TESTNET_CONTRACTS.thresholdPolicy,
+    TESTNET_CONTRACTS.spendingLimitPolicy,
+    TESTNET_CONTRACTS.webauthnVerifier,
+    TESTNET_CONTRACTS.ed25519Verifier,
+  ]) {
+    refuses(
+      { tokens: [{ contract, label: "XLM", decimals: 7, limit: 1n }] },
+      /is a policy or verifier contract, not a token/,
+    );
+  }
   refuses(
     { tokens: [{ contract: XLM, label: "XLM", decimals: 7, limit: 1n, periodLedgers: 0 }] },
     /period/,
