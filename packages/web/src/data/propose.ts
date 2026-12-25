@@ -5,6 +5,7 @@ import {
   checkProposerProof,
   checkProposerProofAny,
   confirmationPlan,
+  decodesOf,
   draftOf,
   MAX_LIST_BYTES,
   type MessageSigner,
@@ -230,7 +231,7 @@ export async function draftPayout(
   const screen = await screenOfProposal(app.readers, app.network, proposal, {});
   const plan = confirmationPlan({
     token: screen.view.shortId,
-    decodes: screen.view.chunks.map((c) => c.decode),
+    decodes: decodesOf(screen.view),
     stateFailed: screen.stateFailed,
     reasons: prepared.reasons,
     alwaysTyped: false,

@@ -68,7 +68,27 @@ export function createPool(opts: PoolOptions): Pool {
       return fail("bad_request", "A proposal id is 64 hexadecimal characters.");
     const found = at.find((x) => x.route.method === req.method);
     if (!found) return fail("not_found", "There is nothing at this address.");
-    return found.route.run({ ctx, req, url, ip, param: (name) => found.params[name] ?? "" });
+    // A signed change that names a treasury makes the pool read it from the network before it can
+    // tell whether the key is a signer. An address that keeps sending keys that are not is
+    // stopped here for the rest of the minute, before another read is spent on it.
+    if (write && ctx.limiters.strangerProofs.blocked(ip)) {
+      limited(
+        { ok: false, retryAfter: ctx.limiters.strangerProofs.wait(ip) },
+        "requests from keys that are not signers from this address",
+      );
+    }
+    try {
+      return await found.route.run({
+        ctx,
+        req,
+        url,
+        ip,
+        param: (name) => found.params[name] ?? "",
+      });
+    } catch (e) {
+      if (e instanceof PoolError && e.code === "not_a_signer") ctx.limiters.strangerProofs.hit(ip);
+      throw e;
+    }
   }
 
   async function handle(req: Request, rc: RequestContext = {}): Promise<Response> {

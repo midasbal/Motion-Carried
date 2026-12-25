@@ -135,6 +135,7 @@ export interface PoolContext {
     readonly registrations: RateLimiter;
     readonly expensiveReads: RateLimiter;
     readonly publicChainReads: RateLimiter;
+    readonly strangerProofs: RateLimiter;
   };
   /** When each proposal was last checked against the chain, for the refresh throttle. */
   readonly refreshed: TtlMap;
@@ -191,6 +192,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
       registrations: new RateLimiter(lim.registrationsPerIpPerHour, 3600, now),
       expensiveReads: new RateLimiter(lim.expensiveReadsPerIpPerMinute, 60, now),
       publicChainReads: new RateLimiter(lim.publicChainReadsPerMinute, 60, now),
+      strangerProofs: new RateLimiter(lim.strangerProofsPerIpPerMinute, 60, now),
     },
     refreshed: new TtlMap(lim.refreshSeconds, 5000, now),
     located: new TtlMap(FIXED.locateEverySeconds, 5000, now),

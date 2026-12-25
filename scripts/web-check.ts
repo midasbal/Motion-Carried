@@ -178,3 +178,21 @@ export function problemsOf(
   }
   return out;
 }
+
+/**
+ * A build made on Vercel (its build sets VERCEL=1) is the hosted site, and the hosted site accepts
+ * passkeys from the product's own sites only: a `VITE_PASSKEY_ORIGINS` entry there would be one more
+ * site that can ask the hosted app's signers for an approval. A self-hosted build may list its own.
+ */
+export function hostedBuildProblems(env: Readonly<Record<string, string | undefined>>): string[] {
+  if (env.VERCEL !== "1") return [];
+  const extra = (env.VITE_PASSKEY_ORIGINS ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0);
+  return extra.length === 0
+    ? []
+    : [
+        "VITE_PASSKEY_ORIGINS is set in a build made on Vercel: the hosted site accepts passkeys from the product's own sites only, so remove it from the project's environment (a self-hosted build may list its own site).",
+      ];
+}

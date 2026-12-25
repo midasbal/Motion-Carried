@@ -37,7 +37,7 @@ import {
   sizeXlm,
   submitInHalves,
 } from "./plan.js";
-import { noteRefusalIn, priceBlock } from "./price-block.js";
+import { noteRefusalIn, priceSkipFor } from "./price-block.js";
 import { ClassicOutcomeUnknown, setupFee, submitClassic } from "./submit.js";
 
 export const network: NetworkConfig = TESTNET;
@@ -156,10 +156,11 @@ export async function attempt(
     if (e instanceof Skip) return { status: "SKIP", detail: e.message, ms: Date.now() - t0 };
     // The product refused to create a treasury because the network's fees are far above their
     // usual level: the claim is skipped with that sentence, never passed and never failed.
-    noteRefusalIn(describeError(e));
-    if (priceBlock.reason)
-      return { status: "SKIP", detail: priceBlock.reason, ms: Date.now() - t0 };
-    return { status: "FAIL", detail: describeError(e), ms: Date.now() - t0 };
+    const text = describeError(e);
+    noteRefusalIn(text);
+    const price = priceSkipFor(text);
+    if (price) return { status: "SKIP", detail: price, ms: Date.now() - t0 };
+    return { status: "FAIL", detail: text, ms: Date.now() - t0 };
   }
 }
 
@@ -206,9 +207,10 @@ export async function setup(
   } catch (e) {
     const text = describeError(e);
     noteRefusalIn(text);
-    if (priceBlock.reason) {
-      recordSetup(setName(), title, true, `SKIPPED: ${priceBlock.reason}`);
-      console.log(`setup    SKIPPED ${title}  ${priceBlock.reason}`);
+    const price = priceSkipFor(text);
+    if (price) {
+      recordSetup(setName(), title, true, `SKIPPED: ${price}`);
+      console.log(`setup    SKIPPED ${title}  ${price}`);
       return false;
     }
     recordSetup(setName(), title, false, text);

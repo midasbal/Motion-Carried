@@ -90,6 +90,14 @@ export async function run(
       io.out(commandHelp(command));
       return 0;
     }
+    // A word the command has no place for is refused, not dropped: `cancel ID1 ID2` would otherwise
+    // cancel one and say nothing about the other.
+    const places = command.maxPositionals ?? command.positionals.length;
+    if (parsed.positionals.length > places) {
+      throw new UsageError(
+        `Unexpected "${parsed.positionals[places]}". ${command.name} takes ${places === 0 ? "no arguments" : `${places} argument${places === 1 ? "" : "s"}`} (see carried help ${command.name}).`,
+      );
+    }
     refuseOffline(command, parsed);
     const globals: GlobalOptions = {
       ...(parsed.options.network !== undefined
@@ -146,4 +154,7 @@ function invokedDirectly(): boolean {
 
 if (invokedDirectly()) {
   process.exitCode = await run(process.argv.slice(2), processIo());
+  // A parent that wrote the passphrase and kept the pipe open must not keep the finished command alive.
+  process.stdin.pause();
+  (process.stdin as { unref?: () => void }).unref?.();
 }

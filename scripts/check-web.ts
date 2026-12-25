@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type BuiltApp, problemsOf } from "./web-check.js";
+import { type BuiltApp, hostedBuildProblems, problemsOf } from "./web-check.js";
 import { webOrigins } from "./web-config.js";
 
 /**
@@ -50,7 +50,10 @@ const vercel: unknown = JSON.parse(readFileSync(join(root, "vercel.json"), "utf8
 const labOff = process.env.VITE_LAB === "off";
 let problems: string[];
 try {
-  problems = problemsOf(app, vercel, webOrigins(process.env), labOff, recorded.sha256);
+  problems = [
+    ...hostedBuildProblems(process.env),
+    ...problemsOf(app, vercel, webOrigins(process.env), labOff, recorded.sha256),
+  ];
 } catch (e) {
   problems = [e instanceof Error ? e.message : String(e)];
 }

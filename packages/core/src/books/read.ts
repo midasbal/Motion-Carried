@@ -166,6 +166,8 @@ export interface ScanBudget {
   readonly deadline?: number;
   /** Stop once at least this many movements are in hand (the book's room), at a ledger boundary. */
   readonly room?: number;
+  /** Read only the events that name the treasury as the sender (its payments out), not what others send it. */
+  readonly outgoingOnly?: boolean;
 }
 
 /**
@@ -194,7 +196,9 @@ export async function scanTreasuryEvents(
     start = health.oldestLedger;
   }
   let movements: Movement[] = [];
-  const filters = treasuryFilters(treasury);
+  const filters = opts.outgoingOnly
+    ? treasuryFilters(treasury).slice(0, 1)
+    : treasuryFilters(treasury);
   let latest = health.latestLedger;
   let target = health.latestLedger;
   if (start > target) {

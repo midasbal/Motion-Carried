@@ -357,7 +357,11 @@ const STEPS: readonly Step[] = [
 export const SCHEMA_VERSION = STEPS[STEPS.length - 1]?.version ?? 0;
 
 /** Bring a database to the current schema. Safe to run again, and from several processes at once. */
-export async function migrate(db: Migrator, now: () => number): Promise<void> {
+export async function migrate(
+  db: Migrator,
+  now: () => number,
+  log: (line: string) => void = () => {},
+): Promise<void> {
   await db.exclusive(async (tx) => {
     await tx.run(
       "create table if not exists schema_version (version integer primary key, name text not null, applied_at bigint not null)",
@@ -374,6 +378,7 @@ export async function migrate(db: Migrator, now: () => number): Promise<void> {
     for (const step of STEPS) {
       if (step.version <= done) continue;
       await step.up(tx, now());
+      log(`database: schema step ${step.version} (${step.name}) applied`);
       await tx.run(
         "insert into schema_version (version, name, applied_at) values (?, ?, ?)",
         step.version,

@@ -60,7 +60,7 @@ export async function preflightProposal(
     network,
     source: TESTNET_READ_SOURCE,
   });
-  const known = await knownPayeesRead(client, readers, p.treasury, p.kind, opts.book);
+  const known = await knownPayeesRead(readers, network, p.treasury, p.kind, opts.book);
   const dust = await dustCheck(client, p.treasury);
   const notes = [...known.notes];
   for (const u of known.unavailable) {

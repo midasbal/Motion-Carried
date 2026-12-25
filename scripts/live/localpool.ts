@@ -48,6 +48,8 @@ export function startPool(dir: string, opts: StartOptions = {}): Promise<Started
     delete env.DATABASE_URL;
     if (opts.database) {
       env.DATABASE_URL = opts.database.url;
+      // The pool refuses Postgres without a key that seals webhook values; this one is for a throwaway database.
+      env.POOL_SECRET_KEY ??= "ab".repeat(32);
       env.POOL_DB_CONNECTIONS = String(opts.database.connections);
     }
     const proc = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", poolMain], {

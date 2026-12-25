@@ -29,9 +29,9 @@ import {
   type NewEvent,
   webhookEvent,
 } from "./events.js";
-import { hostKeyOf, KEYED_DIGEST, storedDigestOf } from "./hostkey.js";
+import { hostKeyOf, storedDigestOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
-import { openStored, type SecretBox, sealStored } from "./secret-box.js";
+import { type SecretBox, sealStored } from "./secret-box.js";
 import {
   BookCapReached,
   type BookCaps,
@@ -74,6 +74,7 @@ import {
   type WebhookDbRow,
   webhookOf,
 } from "./store-rows.js";
+import { resealed, unsealedWhere, type WebhookSecretRow } from "./webhook-seal.js";
 
 const paidOf = (p: Proposal): number => (p.chunks.some((c) => c.state === "executed") ? 1 : 0);
 
@@ -89,6 +90,7 @@ export class SqliteStore implements PoolStore {
   private readonly cache = new Map<string, StatementSync>();
   private readonly box: SecretBox | undefined;
   private readonly now: () => number;
+  private readonly log: (line: string) => void;
   private ready: Promise<void> | undefined;
 
   constructor(path: string, options: StoreOptions = {}) {
@@ -97,6 +99,7 @@ export class SqliteStore implements PoolStore {
     this.db.exec("pragma journal_mode = wal");
     this.db.exec("pragma synchronous = normal");
     this.box = options.secretBox;
+    this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
@@ -131,8 +134,9 @@ export class SqliteStore implements PoolStore {
           },
         },
         this.now,
+        this.log,
       );
-      if (this.box) this.sealWebhooks(this.box);
+      await this.reseal();
     })();
     return this.ready;
   }
@@ -140,33 +144,28 @@ export class SqliteStore implements PoolStore {
   /**
    * With a key: seal the webhook values stored before it was set, and replace the plain digest and
    * the plain-hash host key of each hook with keyed ones, so a copy of the database confirms
-   * nothing about a guessed URL.
+   * nothing about a guessed URL. With or without a key: no host key keeps a path as text.
    */
-  private sealWebhooks(box: SecretBox): void {
+  async sealWebhooks(): Promise<number> {
+    await this.init();
+    return this.reseal();
+  }
+
+  private async reseal(): Promise<number> {
+    const box = this.box;
     const rows = this.db
       .prepare(
-        `select id, url, secret, digest, host_key from webhooks
-         where url not like 'enc1:%' or digest not like '${KEYED_DIGEST}%' or (host_key like '%~%' and host_key not like '%~k%')`,
+        `select id, url, secret, digest, host_key from webhooks where ${unsealedWhere(box, (x) => `'${x}'`)}`,
       )
-      .all() as {
-      id: string;
-      url: string;
-      secret: string | null;
-      digest: string;
-      host_key: string;
-    }[];
+      .all() as unknown as WebhookSecretRow[];
     for (const r of rows) {
-      const url = openStored(box, r.url);
+      const n = resealed(r, box);
       this.stmt(
         "update webhooks set url = ?, secret = ?, digest = ?, host_key = ? where id = ?",
-      ).run(
-        box.seal(url),
-        r.secret === null ? null : box.seal(openStored(box, r.secret)),
-        r.digest.startsWith(KEYED_DIGEST) ? r.digest : storedDigestOf(r.digest, box),
-        hostKeyOf(url, box),
-        r.id,
-      );
+      ).run(n.url, n.secret, n.digest, n.host_key, r.id);
     }
+    if (rows.length > 0) this.log(`database: ${rows.length} webhook rows sealed`);
+    return rows.length;
   }
 
   private stmt(sql: string): StatementSync {
@@ -754,7 +753,15 @@ export class SqliteStore implements PoolStore {
   async countStored(network: NetworkName, treasury: string): Promise<number> {
     await this.init();
     const r = this.stmt(
-      "select count(*) as n from proposals where network = ? and treasury = ?",
+      "select count(*) as n from proposals where network = ? and treasury = ? and paid = 0",
+    ).get(network, treasury) as { n: number };
+    return Number(r.n);
+  }
+
+  async countPaid(network: NetworkName, treasury: string): Promise<number> {
+    await this.init();
+    const r = this.stmt(
+      "select count(*) as n from proposals where network = ? and treasury = ? and paid = 1",
     ).get(network, treasury) as { n: number };
     return Number(r.n);
   }
@@ -816,6 +823,13 @@ export class SqliteStore implements PoolStore {
       this.stmt(`delete from events where proposal in (${gone})`).run(time);
       this.stmt(`delete from proposal_txs where proposal in (${gone})`).run(time);
       const res = this.stmt(`delete from proposals where id in (${gone})`).run(time);
+      // Notices that belong to no proposal (a hook added or removed, access changed) are kept only
+      // while the treasury has a hook or private reads on; anyone's throwaway treasury would
+      // otherwise leave them for ever.
+      const idle =
+        "select id from events where proposal = '' and at < ? and not exists (select 1 from webhooks w where w.network = events.network and w.treasury = events.treasury) and not exists (select 1 from private_treasuries x where x.network = events.network and x.treasury = events.treasury)";
+      this.stmt(`delete from deliveries where event in (${idle})`).run(time);
+      this.stmt(`delete from events where id in (${idle})`).run(time);
       // Finished delivery records are kept only as long as proposals are. A record that was never
       // tried (its hook was removed or switched off) has no last_at, so its due time dates it.
       this.stmt(

@@ -2,6 +2,7 @@ import { ordersAddedBy } from "../accounts/decode-governance.js";
 import { type SmartProposal, verifySmartProposal } from "../accounts/proposal.js";
 import { type DustSuspect, dustSendersOfMovements } from "../books/dust.js";
 import { movementFromJson } from "../books/types.js";
+import { type NetworkConfig, networkByName } from "../network.js";
 import type { PoolClient } from "../pool/client.js";
 import type { ChainReaders } from "../proposals/inflight.js";
 import type { Proposal } from "../proposals/model.js";
@@ -56,18 +57,18 @@ export interface PayeeBook {
 }
 
 /**
- * Addresses this treasury has paid, from the pool's executed proposals, the chain (classic) and the
- * person's own book, with how far back the first two reach: an address paid earlier than that
- * counts as new.
+ * Addresses this treasury has paid, from the chain (Horizon for a classic account, the node's
+ * events for a smart one) and the person's own book, with how far back the chain reaches: an
+ * address paid earlier than that counts as new. The pool is not a source.
  */
 export async function knownPayeesRead(
-  client: () => PoolClient,
   readers: ChainReaders,
+  network: NetworkConfig,
   treasury: string,
   kind: "classic" | "smart",
   book?: PayeeBook,
 ): Promise<KnownPayeeRead> {
-  const read = await readKnownPayees(client, readers, treasury, kind, book?.label);
+  const read = await readKnownPayees(readers, network, treasury, kind, book?.label);
   if (!book) return read;
   return {
     known: uniquePayees([...read.known, ...book.known]),
@@ -163,7 +164,13 @@ export async function checkProposalPayees(
   if (lines.length === 0) {
     return { findings: [], firstPayees: [], critical: [], unavailable: [], notes: [] };
   }
-  const known = await knownPayeesRead(client, readers, p.treasury, p.kind, opts.book);
+  const known = await knownPayeesRead(
+    readers,
+    networkByName(p.network),
+    p.treasury,
+    p.kind,
+    opts.book,
+  );
   const dust = await dustCheck(client, p.treasury);
   const dustMap = new Map(dust.suspects.map((d) => [d.address, d.reason] as const));
   const findings = checkPayees(lines, known.known, opts.lookalike, dustMap).map((f) => ({

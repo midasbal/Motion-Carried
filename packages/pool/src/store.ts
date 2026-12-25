@@ -20,6 +20,8 @@ export interface StoreOptions {
   readonly secretBox?: SecretBox;
   /** The clock for schema steps that stamp a time. Seconds. */
   readonly now?: () => number;
+  /** Where one line goes when a schema step runs or webhook rows are sealed. Counts only, never a value. Silent when not given. */
+  readonly log?: (line: string) => void;
 }
 
 export interface StoredProposal {
@@ -377,8 +379,14 @@ export interface PoolStore extends BooksStore {
   listOpen(limit: number, after?: OpenCursor): Promise<readonly StoredProposal[]>;
   /** Proposals with a chunk whose transaction hash is `hash`. */
   findByTx(network: NetworkName, hash: string, limit: number): Promise<readonly StoredProposal[]>;
-  /** How many proposals a treasury has stored, ended ones included. */
+  /**
+   * How many proposals a treasury has stored that have not paid anything, ended ones included.
+   * Proposals that paid are kept for the books and do not count, so a busy honest treasury never
+   * reaches the cap by paying.
+   */
   countStored(network: NetworkName, treasury: string): Promise<number>;
+  /** How many proposals a treasury has that paid at least one chunk. */
+  countPaid(network: NetworkName, treasury: string): Promise<number>;
   stats(): Promise<{ readonly proposals: number; readonly open: number }>;
   footprint(): Promise<StoreFootprint>;
   /**
@@ -405,6 +413,12 @@ export interface PoolStore extends BooksStore {
    * book could not be rebuilt. Returns how many were released.
    */
   releaseIdleBooks(before: number): Promise<number>;
+  /**
+   * Bring every webhook row to the form this pool writes (sealed values, keyed digests, no path in a
+   * host key) and say how many were rewritten. The store does it once when it opens; it can be asked
+   * again because a build running beside this one during a deploy can still write an older form.
+   */
+  sealWebhooks(): Promise<number>;
   close(): Promise<void>;
 }
 

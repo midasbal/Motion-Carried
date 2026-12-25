@@ -9,6 +9,8 @@ export interface RuntimeLimits {
   readonly readsPerIpPerMinute: number;
   /** Reads that cost the pool a chain read or a long build (a statement, a transaction lookup, a proposal refreshed from the chain), per address per minute. */
   readonly expensiveReadsPerIpPerMinute: number;
+  /** Writes one address may send per minute whose proof is by a key that is not a signer; past it every write from that address is refused for the rest of the minute, before the pool reads the network for it. */
+  readonly strangerProofsPerIpPerMinute: number;
   /** Chain reads the pool spends on public GET requests, all addresses together, per minute. */
   readonly publicChainReadsPerMinute: number;
   readonly createsPerTreasuryPerHour: number;
@@ -23,6 +25,8 @@ export interface RuntimeLimits {
   readonly createsGlobalPerHour: number;
   /** Proposals the pool keeps in total; past it creation is refused until the sweep clears old ones. */
   readonly maxProposals: number;
+  /** The share of `maxProposals` kept for treasuries that have paid something or have books here: past the rest, a treasury with neither is refused, so strangers cannot fill the pool for everyone. */
+  readonly reservedShare: number;
   /** Execution hints one address may send per minute. */
   readonly hintsPerIpPerMinute: number;
   /** New execution hints one address may send for one proposal per hour. */
@@ -31,6 +35,8 @@ export interface RuntimeLimits {
   readonly clockSkewSeconds: number;
   /** How often one proposal is checked against the chain on reads, in seconds. */
   readonly refreshSeconds: number;
+  /** The longest a read of an open proposal waits for the pool's own look at the chain, in seconds; past it the stored copy is answered and the look finishes on its own. */
+  readonly refreshWaitSeconds: number;
   /** Webhooks one treasury may have, active or not. */
   readonly webhooksPerTreasury: number;
   /** Webhook registrations and removals one treasury accepts per hour. */
@@ -73,6 +79,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   writesPerIpPerMinute: 120,
   readsPerIpPerMinute: 1200,
   expensiveReadsPerIpPerMinute: 30,
+  strangerProofsPerIpPerMinute: 10,
   publicChainReadsPerMinute: 300,
   createsPerTreasuryPerHour: 20,
   createsPerCreatorPerHour: 20,
@@ -81,10 +88,12 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   createsPerIpPerHour: 60,
   createsGlobalPerHour: 3000,
   maxProposals: 50_000,
+  reservedShare: 0.2,
   hintsPerIpPerMinute: 20,
   hintsPerProposalPerHour: 60,
   clockSkewSeconds: 600,
   refreshSeconds: 10,
+  refreshWaitSeconds: 6,
   webhooksPerTreasury: 5,
   webhookChangesPerTreasuryPerHour: 20,
   privateTreasuries: 2000,
@@ -177,6 +186,18 @@ export class RateLimiter {
     }
     w.count += 1;
     return { ok: true };
+  }
+
+  /** True when `key` has used up its count in the current window; counts nothing. */
+  blocked(key: string): boolean {
+    const w = this.windows.get(key);
+    return w !== undefined && this.now() - w.start < this.windowSeconds && w.count >= this.limit;
+  }
+
+  /** The seconds until `key`'s window ends. */
+  wait(key: string): number {
+    const w = this.windows.get(key);
+    return w ? Math.max(1, this.windowSeconds - (this.now() - w.start)) : 1;
   }
 
   /** Forget windows that have ended. */

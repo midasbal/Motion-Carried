@@ -254,3 +254,118 @@ test("postgres: a database from before the step is rewritten at the next start, 
   await assert.rejects(older.stats(), /newer than this pool understands/);
   await older.close();
 });
+
+/** A row as a build that still keeps the path in the host key writes it, while the new one is already running. */
+const oldRow = (n: number): { host_key: string; digest: string } => {
+  const u = new URL((HOOKS[n] as (typeof HOOKS)[number]).url);
+  return { host_key: `${u.hostname}${u.pathname}`, digest: sha(u.toString()) };
+};
+
+test("sqlite: a row an older build writes after the start is sealed by the next look, and each pass logs a count and nothing else", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-paths-"));
+  const path = join(dir, "pool.sqlite");
+  const lines: string[] = [];
+  try {
+    const store = new SqliteStore(path, {
+      secretBox: new SecretBox(KEY),
+      log: (l) => lines.push(l),
+    });
+    await register(store);
+    assert.equal(await store.sealWebhooks(), 0, "nothing to do when every row is current");
+    const raw = new DatabaseSync(path);
+    try {
+      for (const n of [0, 1]) {
+        const o = oldRow(n);
+        raw
+          .prepare("update webhooks set host_key = ?, digest = ? where id = ?")
+          .run(o.host_key, o.digest, hookOf(n).id);
+      }
+      assert.match(json(raw.prepare("select * from webhooks").all()), /SLACKSECRETPATHxyz123/);
+    } finally {
+      raw.close();
+    }
+    assert.equal(await store.sealWebhooks(), 2);
+    assert.equal(await store.sealWebhooks(), 0, "a second look finds nothing");
+    await listing(store);
+    await store.close();
+    const after2 = new DatabaseSync(path);
+    try {
+      check(json(after2.prepare("select * from webhooks").all()));
+    } finally {
+      after2.close();
+    }
+    const said = lines.join("\n");
+    assert.match(said, /schema step 9/);
+    assert.match(said, /2 webhook rows sealed/);
+    for (const s of SECRETS) assert.ok(!said.includes(s), "a log line names a path");
+    assert.ok(!said.includes("https://"), "a log line names a URL");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sqlite: a pool without a key still takes a path out of a host key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-paths-"));
+  const path = join(dir, "pool.sqlite");
+  try {
+    const store = new SqliteStore(path);
+    await register(store);
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare("update webhooks set host_key = ? where id = ?")
+        .run(oldRow(0).host_key, hookOf(0).id);
+    } finally {
+      raw.close();
+    }
+    assert.equal(await store.sealWebhooks(), 1);
+    assert.equal(await store.sealWebhooks(), 0);
+    const rows = await store.webhooksOf(NET, A);
+    assert.equal(rows.length, HOOKS.length);
+    await store.close();
+    const after2 = new DatabaseSync(path);
+    try {
+      const keys = (
+        after2.prepare("select host_key from webhooks").all() as { host_key: string }[]
+      ).map((r) => r.host_key);
+      assert.ok(
+        keys.every((k) => !k.includes("/")),
+        keys.join(" "),
+      );
+    } finally {
+      after2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("postgres: a row an older build wrote is sealed when the store opens, logged as a count, and the next look finds nothing", async () => {
+  await pg.reset();
+  const first = new PostgresStore(pg.url, 1, { secretBox: new SecretBox(KEY) });
+  await register(first);
+  assert.equal(await first.sealWebhooks(), 0);
+  // The test server serves one connection at a time, so the store lets go of its own while the row is put back.
+  await first.close();
+  const o = oldRow(0);
+  await onItsOwn(
+    pg.url,
+    (sql) =>
+      sql`update webhooks set host_key = ${o.host_key}, digest = ${o.digest} where id = ${hookOf(0).id}`,
+  );
+  const lines: string[] = [];
+  const again = new PostgresStore(pg.url, 1, {
+    secretBox: new SecretBox(KEY),
+    log: (l) => lines.push(l),
+  });
+  assert.equal(await again.sealWebhooks(), 0, "the start already sealed it");
+  await listing(again);
+  await again.close();
+  const done = await onItsOwn(pg.url, (sql) => sql`select * from webhooks`);
+  check(json(done));
+  assert.ok(
+    lines.some((l) => /^database: 1 webhook rows sealed$/.test(l)),
+    lines.join("\n"),
+  );
+  for (const s of SECRETS) assert.ok(!lines.join("\n").includes(s), "a log line names a path");
+});

@@ -11,7 +11,7 @@ import { ensurePrivateDirectory, replaceAtomically } from "./files.js";
  * The pool's data is public, so a name ("Ana, design contractor") must never go there; the pool
  * only ever sees addresses. The book is a small JSON file per treasury under the user's config
  * directory (mode 600 in a directory of mode 700). The set of addresses a treasury has paid is not
- * a secret and is rebuilt from the pool's executed proposals and the chain; the book adds the names
+ * a secret and is rebuilt from the chain; the book adds the names
  * and the addresses this person executed from here.
  */
 export interface BookEntry {

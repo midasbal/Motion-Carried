@@ -24,3 +24,20 @@ export function priceRefusalIn(output: string): string | undefined {
 export function noteRefusalIn(output: string): void {
   priceBlock.reason ??= priceRefusalIn(output);
 }
+
+/** What a claim says when the treasury it needs was never made: the words every set's accessor throws with. */
+const NEEDS_THE_MISSING = /is missing: an earlier setup failed|was not made, so this could not run/;
+
+/**
+ * Why a failed step is a SKIP because of the price refusal, or undefined when it is a real failure.
+ * Only an error that carries the product's refusal sentence, or one that says it needs what the
+ * refused creation would have made, is skipped: any other error stays a failure while the flag is
+ * set, so a wrong decode or a tampered pool that was accepted is never hidden behind a price spike.
+ */
+export function priceSkipFor(error: string): string | undefined {
+  const own = priceRefusalIn(error);
+  if (own) return own;
+  return priceBlock.reason !== undefined && NEEDS_THE_MISSING.test(error)
+    ? priceBlock.reason
+    : undefined;
+}

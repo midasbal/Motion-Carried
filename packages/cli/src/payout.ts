@@ -202,8 +202,8 @@ export function knownPayeesRead(
   payeesDir?: string,
 ): Promise<KnownPayeeRead> {
   return coreKnownPayeesRead(
-    () => ctx.client(false),
     chainReaders(ctx),
+    ctx.network,
     treasury,
     kind,
     bookOf(ctx, treasury, payeesDir),

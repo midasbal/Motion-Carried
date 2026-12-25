@@ -2,6 +2,7 @@ import {
   type AddressNames,
   type ChainReaders,
   confirmationPlan,
+  decodesOf,
   type Proposal,
   type ProposalScreen,
   type ProposalView,
@@ -124,7 +125,7 @@ export async function showAndConfirm(
   const { view, stateFailed } = await screenOf(ctx, p);
   const plan = confirmationPlan({
     token: action.token ?? view.shortId,
-    decodes: view.chunks.map((c) => c.decode),
+    decodes: decodesOf(view),
     stateFailed,
     ...(action.reasons ? { reasons: action.reasons } : {}),
     alwaysTyped: action.alwaysGovernance === true,

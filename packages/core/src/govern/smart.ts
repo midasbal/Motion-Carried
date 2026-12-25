@@ -130,7 +130,8 @@ const ruleById = (rules: readonly RuleView[], id: number): RuleView | undefined 
 
 const ledgerOf = (state: SmartState): number => state.ledger;
 
-const usable = (r: RuleView, ledger: number): boolean => ruleUnusable(r, ledger) === undefined;
+const usable = (r: RuleView, ledger: number, account: string): boolean =>
+  ruleUnusable(r, ledger, isGovernanceScope(r.scope, account) ? account : undefined) === undefined;
 
 const thresholdPolicyOf = (r: RuleView) => r.policies.filter((p) => p.kind === "threshold");
 
@@ -380,6 +381,7 @@ function validate(
  * approvals nobody has given.
  */
 function unsafeBecause(
+  account: string,
   rules: readonly RuleView[],
   start: readonly RuleView[],
   removed: ReadonlySet<number>,
@@ -389,20 +391,24 @@ function unsafeBecause(
 ): Unsafe[] {
   const out: Unsafe[] = [];
   for (const r of start) {
-    if (removed.has(r.id) || !usable(r, ledger)) continue;
+    if (removed.has(r.id) || !usable(r, ledger, account)) continue;
     const now = ruleById(rules, r.id);
     if (!now) {
       out.push({ ruleId: r.id, text: `${ruleLabel(r)} is gone` });
       continue;
     }
-    const why = ruleUnusable(now, ledger);
+    const why = ruleUnusable(
+      now,
+      ledger,
+      isGovernanceScope(now.scope, account) ? account : undefined,
+    );
     if (why)
       out.push({ ruleId: r.id, text: `${ruleLabel(now)} could not authorize anything: ${why}` });
   }
   if (more) {
     const was = ruleById(start, via);
     const now = ruleById(rules, via);
-    if (!now || !usable(now, ledger)) {
+    if (!now || !usable(now, ledger, account)) {
       out.push({
         ruleId: via,
         text: `the rule that authorizes the rest of the change (rule ${via}) stops working`,
@@ -478,6 +484,7 @@ interface Walk {
 
 /** Run the changes in this order and collect what is unsafe in every state, and the steps. */
 function walk(
+  account: string,
   order: readonly GovernOp[],
   state: SmartState,
   via: number,
@@ -495,7 +502,15 @@ function walk(
     rules = projectRules(rules, effects);
     steps.push({ op, summary, effects, rulesAfter: rules });
     const last = i === order.length - 1;
-    for (const p of unsafeBecause(rules, state.rules, removed, ledgerOf(state), via, !last)) {
+    for (const p of unsafeBecause(
+      account,
+      rules,
+      state.rules,
+      removed,
+      ledgerOf(state),
+      via,
+      !last,
+    )) {
       problems.push(last ? p : { ...p, text: `after "${summary}": ${p.text}` });
     }
   });
@@ -512,7 +527,7 @@ function chooseVia(
 ): number {
   const removing = new Set(ops.filter((o) => o.kind === "remove-rule").map((o) => o.ruleId));
   const candidates = state.rules.filter(
-    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger),
+    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger, account),
   );
   if (want !== undefined) {
     const r = ruleById(state.rules, want);
@@ -571,7 +586,7 @@ function oneKeyFromLoss(
   const out: GovernFinding[] = [];
   const risky = (r: RuleView): string | undefined => {
     const need = approvalsRequired(r);
-    if (need === null || !isGovernanceScope(r.scope, account) || !usable(r, ledger))
+    if (need === null || !isGovernanceScope(r.scope, account) || !usable(r, ledger, account))
       return undefined;
     if (r.signers.length === 1) return "has a single signer";
     if (r.signers.length > 1 && need >= r.signers.length) {
@@ -662,7 +677,8 @@ export function planSmartGovernance(
   if (removed.has(via)) {
     // The authorizing rule can only go last; it is the one being removed, so nothing may follow it.
     const others = state.rules.filter(
-      (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger) && r.id !== via,
+      (r) =>
+        isGovernanceScope(r.scope, account) && usable(r, state.ledger, account) && r.id !== via,
     );
     if (others.length === 0) {
       throw new GovernRefused([
@@ -685,7 +701,7 @@ export function planSmartGovernance(
   for (const attempt of attempts) {
     let w: Walk;
     try {
-      w = walk(attempt, state, via, label, policies, input.units ?? {});
+      w = walk(account, attempt, state, via, label, policies, input.units ?? {});
     } catch (e) {
       // An order that names a rule an earlier call removed is no order at all.
       if (e instanceof GovernRefused) {
@@ -715,10 +731,10 @@ export function planSmartGovernance(
   const afterRules = steps[steps.length - 1]?.rulesAfter ?? state.rules;
   // Governance must remain after the change.
   const govAfter = afterRules.filter(
-    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger),
+    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger, account),
   );
   const govBefore = state.rules.filter(
-    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger),
+    (r) => isGovernanceScope(r.scope, account) && usable(r, state.ledger, account),
   );
   if (govBefore.length > 0 && govAfter.length === 0) {
     throw new GovernRefused([

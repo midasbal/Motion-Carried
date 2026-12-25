@@ -83,6 +83,33 @@ export async function health(ctx: PoolContext, req: Request, client: string): Pr
   return reply(200, out);
 }
 
+/**
+ * The pool's look at the chain for one open proposal, waited for at most `refreshWaitSeconds`. A
+ * node that is behind can take far longer than a page is willing to wait, so past the deadline the
+ * stored copy is answered (the same document, a little older) and the look carries on by itself:
+ * what it writes lands after the answer, and a failure of it is logged once, never raised.
+ */
+async function refreshWithin(ctx: PoolContext, s: StoredProposal): Promise<StoredProposal> {
+  const look = refresh(ctx, s);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), ctx.lim.refreshWaitSeconds * 1000);
+  });
+  try {
+    const first = await Promise.race([look, late]);
+    if (first !== "late") return first;
+    look.catch((e: unknown) =>
+      console.error(
+        "pool: a late look at the chain failed:",
+        e instanceof Error ? e.message : String(e),
+      ),
+    );
+    return s;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getOne(
   ctx: PoolContext,
   req: Request,
@@ -96,7 +123,7 @@ export async function getOne(
   }
   // Looking the proposal up on the chain costs the pool a read, so a visitor who has used their
   // share is given the stored answer instead of an error: it is the same proposal, a little older.
-  if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip)) s = await refresh(ctx, s);
+  if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip)) s = await refreshWithin(ctx, s);
   const etag = etagOf(s.version);
   if (etagMatches(req, etag)) return notModified(etag);
   return reply(200, viewOf(ctx, s), { etag });

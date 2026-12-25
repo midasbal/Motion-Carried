@@ -1,4 +1,5 @@
 import {
+  decodesOf,
   feePayerProblem,
   governanceReasons,
   PROPOSAL_ID_PATTERN,
@@ -21,7 +22,7 @@ export const MAX_WAIT_SECONDS = 86_400;
 
 /** Everything about a decode that a person weighed when they confirmed it. */
 export function findingsOf(view: ProposalView, stateFailed: boolean): string[] {
-  const decodes = view.chunks.map((c) => c.decode);
+  const decodes = decodesOf(view);
   return [
     ...new Set([
       ...governanceReasons(decodes),

@@ -323,7 +323,7 @@ test("payees: first-time payees are information; a look-alike of a known payee i
   const nl = (to: string, n: number): PayeeLine => line(to, "1", { kind: "native" }, {}, n);
   const findings = checkPayees(
     [nl(impostor, 1), nl(known, 2), nl(other, 3)],
-    [{ address: known, source: "pool" }],
+    [{ address: known, source: "chain" }],
     window,
   );
   const mine = findings.filter((x) => x.line !== 3 || x.code === "first-payment");
@@ -403,7 +403,7 @@ test("payees: an address that only ever sent dust is critical to pay, and a dust
   // A payee the treasury has actually paid is not flagged, even if it once sent dust.
   const paid = checkPayees(
     [nl(poison, 1)],
-    [{ address: poison, source: "pool" }],
+    [{ address: poison, source: "chain" }],
     undefined,
     new Set([poison]),
   );

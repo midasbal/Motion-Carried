@@ -890,7 +890,29 @@ async function privateReadsContract(store: PoolStore): Promise<void> {
   assert.equal((await store.getReadToken("b2"))?.revokedAt, undefined);
 }
 
+/** Notices that belong to no proposal are kept while a treasury has a hook or private reads on, and cleared with the sweep when it has neither. */
+async function idleNoticesContract(store: PoolStore): Promise<void> {
+  const NET2 = "testnet" as const;
+  const idle = "CIDLE";
+  const kept = "CKEPT";
+  for (const t of [idle, kept]) {
+    assert.equal(await store.enablePrivate(NET2, t, "GISSUER", T0, 5), true);
+    assert.equal(await store.disablePrivate(NET2, t, T0 + 1, "GISSUER"), true);
+  }
+  // `kept` turns private reads on again: it is a treasury the pool still has a reason to remember.
+  assert.equal(await store.enablePrivate(NET2, kept, "GISSUER", T0 + 2, 5), true);
+  const count = async (t: string): Promise<number> =>
+    (await store.listEvents({ network: NET2, treasury: t, limit: 100 })).length;
+  assert.equal(await count(idle), 2);
+  assert.equal(await count(kept), 3);
+  await store.pruneEnded(T0 + 1000);
+  assert.equal(await count(idle), 0, "an idle treasury's notices are cleared");
+  assert.equal(await count(kept), 3, "a treasury with private reads on keeps them");
+  assert.equal((await store.eventMark(NET2, idle)).count, 0);
+}
+
 const cases: [string, (store: PoolStore) => Promise<void>][] = [
+  ["notices of an idle treasury are cleared by the sweep", idleNoticesContract],
   ["private reads: switch, tokens, caps, revocation and the sweep's page", privateReadsContract],
   ["books: registration, resumable idempotent sync, gaps and ordered movements", booksContract],
   ["proposals, listing, paging, pruning and transaction lookup", proposalsContract],

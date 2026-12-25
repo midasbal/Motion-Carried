@@ -112,6 +112,8 @@ export function plainIo(io: Io, json: boolean): Io {
   };
 }
 
+let brokenPipeIgnored = false;
+
 /**
  * The real process. Standard input is read only when it is a pipe or a file: a terminal would echo
  * a secret key or passphrase as it is typed, so reading one from a terminal is refused (the
@@ -124,6 +126,16 @@ export function processIo(stdin: AsyncIterable<Buffer> & { isTTY?: boolean } = p
   // The start of a line whose end has not arrived yet.
   let partial = "";
   let ended = false;
+  // A reader that closes the pipe early (`carried verify X | head`) must not turn the rest of the
+  // output into a crash: the command carries on and ends with its own exit status.
+  if (!brokenPipeIgnored) {
+    brokenPipeIgnored = true;
+    for (const stream of [process.stdout, process.stderr]) {
+      stream.on("error", (e: NodeJS.ErrnoException) => {
+        if (e.code !== "EPIPE") throw e;
+      });
+    }
+  }
   return {
     out: (t) => void process.stdout.write(t),
     err: (t) => void process.stderr.write(t),

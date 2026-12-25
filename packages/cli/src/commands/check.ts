@@ -166,6 +166,7 @@ export const check: Command = {
   positionals: [
     { name: "address", help: "a G address (classic account) or a C address (smart account)" },
   ],
+  maxPositionals: 2,
   options: {
     fix: {
       type: "boolean",

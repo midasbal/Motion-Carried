@@ -35,6 +35,11 @@ export interface ConfirmationPlan {
   readonly typedTail: number;
 }
 
+/** The decode of every chunk of a proposal view, in order: what a confirmation is judged on. One place, so no screen reads them its own way. */
+export const decodesOf = (view: {
+  readonly chunks: readonly { readonly decode: Decoded }[];
+}): readonly Decoded[] => view.chunks.map((c) => c.decode);
+
 export interface ConfirmationInput {
   readonly token: string;
   readonly decodes: readonly Decoded[];

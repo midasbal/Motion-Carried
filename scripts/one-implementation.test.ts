@@ -236,3 +236,36 @@ test("every Soroban transaction is built, signed and sent by the one sender, so 
     );
   }
 });
+
+test("every product file that signs, sends or asks the faucet names the main-network guard, or is on a short reviewed list", () => {
+  const sign = /\.sign\(|signAuthEntry|signTransaction\(|\.sendTransaction\(|fundFromFriendbot\(/;
+  const guarded =
+    /assertSigningAllowed|assertSigningPassphrase|signingNetwork|createRefusal|pageKeyRefusal|signingRefusal/;
+  // Each of these only names a signing call in a type or a sentence, or signs a message that is not a transaction.
+  const reviewed: Readonly<Record<string, string>> = {
+    "packages/web/src/pages/approve.tsx":
+      "a sentence that names signAuthEntry for a person to read",
+    "packages/web/src/data/signers.ts":
+      "the wallet's interface; the page's callers are guarded where they sign",
+    "packages/core/src/proposals/signing.ts":
+      "a comment naming a wallet's call; it builds preimages and signs nothing",
+    "packages/core/src/pool/proof.ts":
+      "signs a message for the pool (a proposer or an action proof), never a transaction",
+  };
+  const unguarded = productSources()
+    .map((path) => relative(repoPath(), path).split("\\").join("/"))
+    .filter((name) => name.startsWith("packages/") && !name.includes("/lab/"))
+    .filter((name) => {
+      const text = readFileSync(repoPath(name), "utf8");
+      return sign.test(text) && !guarded.test(text);
+    });
+  for (const name of unguarded) {
+    assert.ok(
+      name in reviewed,
+      `${name} signs, sends or asks the faucet and does not name the main-network guard: guard it, or review it onto the list with the reason`,
+    );
+  }
+  for (const name of Object.keys(reviewed)) {
+    assert.ok(unguarded.includes(name), `${name} no longer needs to be on the reviewed list`);
+  }
+});

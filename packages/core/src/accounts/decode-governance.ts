@@ -49,6 +49,7 @@ import {
   unsignedAccountRule,
   weakerThanGovernance,
 } from "./policy-reach.js";
+import { knownVerifierWasm } from "./registry.js";
 import {
   isGovernanceScope,
   type PolicyView,
@@ -1170,9 +1171,27 @@ const rulesNow = (rules: readonly RuleView[]): Map<number, RuleView> =>
   new Map(rules.map((r) => [r.id, r]));
 
 /** Why a rule could never authorize anything, or undefined when it can. Without a ledger, expiry is not judged. */
-export function ruleUnusable(rule: RuleView, ledger: number | undefined): string | undefined {
+export function ruleUnusable(
+  rule: RuleView,
+  ledger: number | undefined,
+  governing?: string,
+): string | undefined {
   if (ledger !== undefined && rule.validUntil !== null && rule.validUntil < ledger) {
     return `it expired at ledger ${rule.validUntil}`;
+  }
+  // For a rule that governs `governing` (the account itself): a signer that is the account's own
+  // address never authorizes the account's own functions, and a signer behind a verifier this
+  // product has not reviewed cannot be shown to authorize anything. A rule with nothing else is
+  // no way to change the treasury.
+  if (governing !== undefined && rule.signers.length > 0) {
+    const deadEnd = (s: SignerRef): boolean =>
+      (s.kind === "delegated" && s.address === governing) ||
+      (s.kind === "external" && knownVerifierWasm(s.verifier) === undefined);
+    if (rule.signers.every(deadEnd)) {
+      return rule.signers.every((s) => s.kind === "delegated")
+        ? "its only signers are the treasury itself, which never authorizes the treasury's own functions"
+        : "none of its signers can be shown to authorize anything: each is the treasury itself or sits behind a verifier this product has not reviewed";
+    }
   }
   const thresholds = rule.policies.filter((p) => p.kind === "threshold");
   const weighted = weightedRequirement(rule);
@@ -1324,14 +1343,16 @@ export function finishGovernance(
   const before = dctx.rules;
   const after = projectRules(before, into.effects);
   const afterById = rulesNow(after);
-  const usable = (r: RuleView): boolean => ruleUnusable(r, dctx.ledger) === undefined;
+  const usable = (r: RuleView): boolean =>
+    ruleUnusable(r, dctx.ledger, isGovernanceScope(r.scope, account) ? account : undefined) ===
+    undefined;
   const govBefore = before.filter((r) => isGovernanceScope(r.scope, account) && usable(r));
   const govAfter = after.filter((r) => isGovernanceScope(r.scope, account) && usable(r));
   if (govBefore.length > 0 && govAfter.length === 0) {
     const causes = govBefore.map((r) => {
       const now = afterById.get(r.id);
       return now
-        ? `${nameOf(r)}: ${ruleUnusable(now, dctx.ledger)}`
+        ? `${nameOf(r)}: ${ruleUnusable(now, dctx.ledger, account)}`
         : `${nameOf(r)}: it is removed`;
     });
     warn(

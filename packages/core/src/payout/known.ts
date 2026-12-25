@@ -1,13 +1,14 @@
-import type { PoolClient } from "../pool/client.js";
+import { jsonRpc, scanTreasuryEvents } from "../books/read.js";
+import type { NetworkConfig } from "../network.js";
 import type { ChainReaders } from "../proposals/inflight.js";
 import { whyText } from "../text.js";
 import { type KnownPayee, knownFromPayments } from "./book.js";
-import { proposalPayments } from "./payments.js";
 
-/** How many executed proposals of the pool, and how many payments of Horizon, the known-payee check reads at most. */
-const KNOWN_POOL_PROPOSALS = 20;
+/** How many payments of Horizon, and how much of the node's event window, the known-payee check reads at most. */
 const KNOWN_HORIZON_PAGE = 200;
 const KNOWN_HORIZON_PAGES = 3;
+const KNOWN_EVENT_PAGES = 25;
+const KNOWN_EVENT_SECONDS = 12;
 
 export interface KnownPayeeRead {
   readonly known: KnownPayee[];
@@ -28,14 +29,16 @@ export function uniquePayees(list: readonly KnownPayee[]): KnownPayee[] {
 }
 
 /**
- * Addresses this treasury has paid, from the pool's executed proposals and (for a classic account)
- * its payments on Horizon, with how far back they reach: an address paid earlier than that counts
- * as new. A source that cannot be read is named in `unavailable` and the rest still counts.
+ * Addresses this treasury has paid, read from the chain and nowhere else: its payments on Horizon
+ * (a classic account) or the transfers out of it in the events the node still holds (a smart one),
+ * with how far back they reach: an address paid earlier than that counts as new, which is the safe
+ * way to be wrong. The pool is not a source: a pool that lied could make a stranger's address look
+ * like an old payee and silence the first-payment guard. A source that cannot be read is named in
+ * `unavailable` and the rest still counts.
  */
 export async function readKnownPayees(
-  /** Made when the pool is asked, so a pool that cannot even be addressed (none is configured) is a source that is unavailable, not a failure. */
-  client: () => PoolClient,
   readers: ChainReaders,
+  network: NetworkConfig,
   treasury: string,
   kind: "classic" | "smart",
   /** Another source the caller adds to the list (the person's own book), named in the note about how far back the list reaches. */
@@ -44,32 +47,40 @@ export async function readKnownPayees(
   const out: KnownPayee[] = [];
   const notes: string[] = [];
   const unavailable: string[] = [];
-  let poolMore = false;
-  let poolRead = 0;
-  try {
-    const pool = client();
-    const list = await pool.list(treasury, { status: ["executed"], limit: KNOWN_POOL_PROPOSALS });
-    poolMore = list.next !== undefined;
-    for (const item of list.items) {
-      try {
-        const view = await pool.get(item.id);
-        if (!view.unchanged)
-          out.push(...knownFromPayments(proposalPayments(view.view.proposal), "pool"));
-        poolRead++;
-      } catch {
-        // One proposal that cannot be read does not stop the others.
-      }
-    }
-    if (poolRead < list.items.length) {
-      notes.push(
-        `${list.items.length - poolRead} executed proposals could not be read from the pool.`,
-      );
-    }
-  } catch (e) {
-    unavailable.push(`the pool's executed proposals (${whyText(e)})`);
-  }
   let horizonMore = false;
   let horizonRead = 0;
+  if (kind === "smart") {
+    try {
+      if (!network.rpcUrl) throw new Error("this network has no Soroban RPC address");
+      const scan = await scanTreasuryEvents(
+        jsonRpc(network.rpcUrl),
+        treasury,
+        network.passphrase,
+        1,
+        {
+          maxPages: KNOWN_EVENT_PAGES,
+          deadline: Date.now() + KNOWN_EVENT_SECONDS * 1000,
+          outgoingOnly: true,
+        },
+      );
+      out.push(
+        ...knownFromPayments(
+          scan.movements.flatMap((m) =>
+            m.kind === "transfer" && m.delta < 0n && m.counterparty ? [{ to: m.counterparty }] : [],
+          ),
+          "chain",
+        ),
+      );
+      const first = scan.gaps[0]?.to;
+      if (scan.gaps.length > 0 || scan.throughLedger < scan.latestLedger) {
+        notes.push(
+          `Known payees are based on the transfers out of this treasury in the ledgers the node still holds (${scan.oldestLedger} to ${scan.throughLedger})${first === undefined ? "" : ", not on anything older"}${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before that counts as a first payment.`,
+        );
+      }
+    } catch (e) {
+      unavailable.push(`the treasury's transfers on the network (${whyText(e)})`);
+    }
+  }
   if (kind === "classic") {
     try {
       if (!readers.horizon) throw new Error("no Horizon reader was given");
@@ -106,9 +117,9 @@ export async function readKnownPayees(
       unavailable.push(`the treasury's payments on Horizon (${whyText(e)})`);
     }
   }
-  if (poolMore || horizonMore) {
+  if (horizonMore) {
     notes.push(
-      `Known payees are based on the last ${poolRead} executed pool proposals${poolMore ? " (there are more)" : ""}${kind === "classic" ? ` and the last ${horizonRead} Horizon payments${horizonMore ? " (there are more)" : ""}` : ""}${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before that counts as a first payment.`,
+      `Known payees are based on the last ${horizonRead} Horizon payments (there are more)${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before that counts as a first payment.`,
     );
   }
   return { known: uniquePayees(out), notes, unavailable };

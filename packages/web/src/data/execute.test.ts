@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { TESTNET } from "@motion-carried/core";
 import {
   executeWithPageKey,
   executeWithWallet,
   finishExecutorPaste,
+  forgetPageKey,
   loadExecute,
   PAGE_KEY_SENTENCE,
+  pageKeyFor,
   pageKeyRefusal,
   prepareExecutorPaste,
   requireTypedId,
@@ -70,4 +73,34 @@ test("a key made in the page is offered on the test network only and never asks 
   // The sentence says what the key is and who authorizes the payment.
   assert.match(PAGE_KEY_SENTENCE, /never a signer/);
   assert.match(PAGE_KEY_SENTENCE, /approvals, not the key, authorize/);
+});
+
+test("one funded page key serves every try of a page load: a retry asks the faucet for nothing, and a key whose funding failed is funded again, not replaced", async () => {
+  forgetPageKey();
+  const asked: string[] = [];
+  const faucet = async (address: string): Promise<void> => {
+    asked.push(address);
+  };
+  const first = await pageKeyFor(TESTNET, () => undefined, faucet);
+  const retry = await pageKeyFor(TESTNET, () => undefined, faucet);
+  assert.equal(retry.publicKey(), first.publicKey());
+  assert.deepEqual(asked, [first.publicKey()], "one faucet request for the whole load");
+
+  forgetPageKey();
+  let fail = true;
+  const flaky = async (address: string): Promise<void> => {
+    asked.push(address);
+    if (fail) throw new Error("the faucet did not answer");
+  };
+  asked.length = 0;
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, flaky),
+    /did not answer/,
+  );
+  fail = false;
+  const again = await pageKeyFor(TESTNET, () => undefined, flaky);
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0], asked[1], "the same key was funded on the second try");
+  assert.equal(again.publicKey(), asked[1]);
+  forgetPageKey();
 });

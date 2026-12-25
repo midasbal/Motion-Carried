@@ -27,9 +27,9 @@ import {
   type NewEvent,
   webhookEvent,
 } from "./events.js";
-import { hostKeyOf, KEYED_DIGEST, storedDigestOf } from "./hostkey.js";
+import { hostKeyOf, storedDigestOf } from "./hostkey.js";
 import { migrate, type Param, type SchemaDb } from "./schema.js";
-import { openStored, type SecretBox, sealStored } from "./secret-box.js";
+import { type SecretBox, sealStored } from "./secret-box.js";
 import {
   BookCapReached,
   type BookCaps,
@@ -71,6 +71,7 @@ import {
   type WebhookDbRow,
   webhookOf,
 } from "./store-rows.js";
+import { resealed, unsealedWhere, type WebhookSecretRow } from "./webhook-seal.js";
 
 export interface PostgresStoreOptions extends StoreOptions {
   /** Called with the text of every statement sent to the database (tests and diagnostics). */
@@ -121,6 +122,7 @@ export class PostgresStore implements PoolStore {
   private readonly sql: postgres.Sql;
   private readonly box: SecretBox | undefined;
   private readonly now: () => number;
+  private readonly log: (line: string) => void;
   private ready: Promise<void> | undefined;
 
   /** `connections` is the size of the connection pool; an engine that serves one session (the embedded one used in tests) needs 1. */
@@ -134,6 +136,7 @@ export class PostgresStore implements PoolStore {
         : {}),
     });
     this.box = options.secretBox;
+    this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
@@ -151,8 +154,9 @@ export class PostgresStore implements PoolStore {
           },
         },
         this.now,
+        this.log,
       );
-      if (this.box) await this.sealWebhooks(this.box);
+      await this.reseal();
     })();
     this.ready = attempt;
     // A failed first connection is not kept for the life of the process: the next call tries again.
@@ -164,21 +168,28 @@ export class PostgresStore implements PoolStore {
 
   /**
    * With a key: seal the webhook values stored before it was set, and replace the plain digest and
-   * the plain-hash host key of each hook with keyed ones.
+   * the plain-hash host key of each hook with keyed ones. With or without a key: no host key keeps
+   * a path as text.
    */
-  private async sealWebhooks(box: SecretBox): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      const rows = await tx<
-        { id: string; url: string; secret: string | null; digest: string; host_key: string }[]
-      >`select id, url, secret, digest, host_key from webhooks
-        where url not like 'enc1:%' or digest not like ${`${KEYED_DIGEST}%`} or (host_key like '%~%' and host_key not like '%~k%')`;
+  async sealWebhooks(): Promise<number> {
+    await this.init();
+    return this.reseal();
+  }
+
+  private async reseal(): Promise<number> {
+    const box = this.box;
+    const count = await this.sql.begin(async (tx) => {
+      const rows = await tx.unsafe<WebhookSecretRow[]>(
+        `select id, url, secret, digest, host_key from webhooks where ${unsealedWhere(box, (x) => `'${x}'`)}`,
+      );
       for (const r of rows) {
-        const url = openStored(box, r.url);
-        const secret = r.secret === null ? null : box.seal(openStored(box, r.secret));
-        const digest = r.digest.startsWith(KEYED_DIGEST) ? r.digest : storedDigestOf(r.digest, box);
-        await tx`update webhooks set url = ${box.seal(url)}, secret = ${secret}, digest = ${digest}, host_key = ${hostKeyOf(url, box)} where id = ${r.id}`;
+        const n = resealed(r, box);
+        await tx`update webhooks set url = ${n.url}, secret = ${n.secret}, digest = ${n.digest}, host_key = ${n.host_key} where id = ${r.id}`;
       }
+      return rows.length;
     });
+    if (count > 0) this.log(`database: ${count} webhook rows sealed`);
+    return count;
   }
 
   async get(id: string): Promise<StoredProposal | undefined> {
@@ -702,7 +713,15 @@ export class PostgresStore implements PoolStore {
     await this.init();
     const rows = await this.sql<
       { n: string }[]
-    >`select count(*) as n from proposals where network = ${network} and treasury = ${treasury}`;
+    >`select count(*) as n from proposals where network = ${network} and treasury = ${treasury} and paid = 0`;
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async countPaid(network: NetworkName, treasury: string): Promise<number> {
+    await this.init();
+    const rows = await this.sql<
+      { n: string }[]
+    >`select count(*) as n from proposals where network = ${network} and treasury = ${treasury} and paid = 1`;
     return Number(rows[0]?.n ?? 0);
   }
 
@@ -762,6 +781,12 @@ export class PostgresStore implements PoolStore {
       await tx`delete from events where proposal in (${gone})`;
       await tx`delete from proposal_txs where proposal in (${gone})`;
       const res = await tx`delete from proposals where id in (${gone})`;
+      // Notices that belong to no proposal (a hook added or removed, access changed) are kept only
+      // while the treasury has a hook or private reads on; anyone's throwaway treasury would
+      // otherwise leave them for ever.
+      const idle = tx`select id from events where proposal = '' and at < ${time} and not exists (select 1 from webhooks w where w.network = events.network and w.treasury = events.treasury) and not exists (select 1 from private_treasuries x where x.network = events.network and x.treasury = events.treasury)`;
+      await tx`delete from deliveries where event in (${idle})`;
+      await tx`delete from events where id in (${idle})`;
       // A record that was never tried (its hook was removed or switched off) has no last_at, so its due time dates it.
       await tx`delete from deliveries where status != 'pending' and coalesce(last_at, next_at) < ${time}`;
       return res.count;

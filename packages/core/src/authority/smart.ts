@@ -12,6 +12,7 @@ import { isEd25519Verifier, pinnedContract } from "../accounts/registry.js";
 import {
   approvalsRequired,
   hasLimit,
+  isGovernanceScope,
   type RuleView,
   requirementText,
   ruleLabel,
@@ -376,7 +377,11 @@ export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
       return route;
     }
     const reading = readRequirement(rule);
-    const dead = ruleUnusable(rule, state.ledger);
+    const dead = ruleUnusable(
+      rule,
+      state.ledger,
+      isGovernanceScope(rule.scope, account) ? account : undefined,
+    );
     const own = seedFor(rule.scope, account, kindOf, state);
     const notes: string[] = [];
     if (rule.scope.kind === "default") {

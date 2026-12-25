@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import {
   canonicalJson,
   POOL_LIMITS,
@@ -108,6 +109,9 @@ export async function readBody(req: Request): Promise<Json> {
   const text = await req.text();
   if (utf8(text).length > POOL_LIMITS.bodyBytes)
     fail("too_large", `A request may be at most ${POOL_LIMITS.bodyBytes} bytes.`);
+  if (nestingOf(text) > MAX_BODY_DEPTH) {
+    return fail("bad_request", "The request body is nested too deeply.");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -116,6 +120,29 @@ export async function readBody(req: Request): Promise<Json> {
   }
   if (!isRecord(parsed)) return fail("bad_request", "The request body must be a JSON object.");
   return parsed;
+}
+
+/** The deepest a request body may nest arrays and objects; every shape the pool reads is far shallower. */
+const MAX_BODY_DEPTH = 32;
+
+/** How deep the arrays and objects of a JSON text nest, counted without parsing it (strings are skipped). */
+export function nestingOf(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92) i += 1;
+      else if (c === 34) inString = false;
+    } else if (c === 34) inString = true;
+    else if (c === 91 || c === 123) {
+      depth += 1;
+      if (depth > deepest) deepest = depth;
+      if (deepest > MAX_BODY_DEPTH) return deepest;
+    } else if (c === 93 || c === 125) depth -= 1;
+  }
+  return deepest;
 }
 
 /**
@@ -132,6 +159,12 @@ export async function readBody(req: Request): Promise<Json> {
 export function limiterKey(address: string): string {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
   if (mapped?.[1]) return mapped[1];
+  const hexMapped = /^(?:0{0,4}:){0,5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address);
+  if (hexMapped?.[1] && hexMapped[2]) {
+    const hi = Number.parseInt(hexMapped[1], 16);
+    const lo = Number.parseInt(hexMapped[2], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
   if (!address.includes(":") || address.includes(".")) return address;
   const [head, tail = ""] = address.toLowerCase().split("::");
   const front = head ? head.split(":") : [];
@@ -161,8 +194,10 @@ function rawClientAddress(
   clientIpHeader?: string,
 ): string {
   if (clientIpHeader) {
+    // Only an address counts: a header that carries anything else (a client's own text, a list)
+    // would give every request its own key and no budget would hold.
     const value = req.headers.get(clientIpHeader)?.trim();
-    if (value && value.length <= 64 && !value.includes(",")) return value;
+    if (value && isIP(value) !== 0) return value;
   }
   if (trustedHops > 0) {
     const list = (req.headers.get("x-forwarded-for") ?? "")
@@ -172,7 +207,7 @@ function rawClientAddress(
     // Each trusted proxy appends the address it saw connect. Entries to the left of those can be
     // forged by the client, so the address is counted from the right and never taken from the left.
     const hop = list[list.length - trustedHops];
-    if (hop) return hop;
+    if (hop && isIP(hop) !== 0) return hop;
   }
   return peer || "unknown";
 }

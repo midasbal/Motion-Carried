@@ -4,8 +4,8 @@ import type { PayeeLine } from "./list.js";
 /** An address this treasury has paid before, and how that is known. */
 export interface KnownPayee {
   readonly address: string;
-  /** Where the fact comes from: the pool's executed proposals, the chain, or the person's own book. */
-  readonly source: "pool" | "chain" | "book";
+  /** Where the fact comes from: the chain, or the person's own book. The pool is never a source: it could say anything. */
+  readonly source: "chain" | "book";
   /** A name only the person's own book can hold; it never leaves their machine. */
   readonly name?: string;
 }

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BuiltApp, originsIn, policyOf, problemsOf } from "./web-check.js";
+import {
+  type BuiltApp,
+  hostedBuildProblems,
+  originsIn,
+  policyOf,
+  problemsOf,
+} from "./web-check.js";
 import { contentSecurityPolicy, webOrigins } from "./web-config.js";
 
 const origins = webOrigins({});
@@ -137,4 +143,25 @@ test("code run from a string is reported, a method or a longer name is not", () 
     },
   });
   assert.deepEqual(problems(fine, good, origins, true), []);
+});
+
+test("a build made on Vercel fails with any extra passkey site, and a self-hosted build may list its own", () => {
+  assert.deepEqual(hostedBuildProblems({ VERCEL: "1" }), []);
+  assert.deepEqual(hostedBuildProblems({ VERCEL: "1", VITE_PASSKEY_ORIGINS: " , " }), []);
+  assert.match(
+    hostedBuildProblems({ VERCEL: "1", VITE_PASSKEY_ORIGINS: "https://mine.example" }).join(""),
+    /VITE_PASSKEY_ORIGINS is set in a build made on Vercel/,
+  );
+  assert.equal(
+    hostedBuildProblems({
+      VERCEL: "1",
+      VITE_PASSKEY_ORIGINS: "http://localhost:5173,https://a.example",
+    }).length,
+    1,
+  );
+  assert.deepEqual(hostedBuildProblems({ VITE_PASSKEY_ORIGINS: "https://mine.example" }), []);
+  assert.deepEqual(
+    hostedBuildProblems({ VERCEL: "0", VITE_PASSKEY_ORIGINS: "https://mine.example" }),
+    [],
+  );
 });

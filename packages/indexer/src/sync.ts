@@ -143,11 +143,20 @@ export async function syncBook(
     return store.applySync(reg.network, reg.treasury, {
       movements: [],
       throughLedger: state.throughLedger,
-      error: e instanceof Error ? e.message : String(e),
+      error: publicMessage(e),
       now,
     });
   }
 }
+
+/**
+ * A failure as a book shows it to every reader. An address in the text is removed: an operator's
+ * node address can carry a key, and a book is public.
+ */
+export const publicMessage = (e: unknown): string =>
+  (e instanceof Error ? e.message : String(e))
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "(address removed)")
+    .slice(0, 400);
 
 /** What a read may add: rows in all, and rows incoming transfers may take before they are all folded. */
 const roomOf = (state: BookState): { room: number; noiseRoom: number } => ({
@@ -457,7 +466,7 @@ async function crossCheckSecondRpc(
           !known.some((m) => m.asset === asset && m.ledger > after && m.ledger <= through);
         balances = await compareBalances(env, env.rpc, env.rpc2, reg.treasury, assets, quiet);
       } catch (e) {
-        balanceFailure = e instanceof Error ? e.message : String(e);
+        balanceFailure = publicMessage(e);
       }
     }
     const problems = [
@@ -495,7 +504,7 @@ async function crossCheckSecondRpc(
     check = {
       id: "second-rpc",
       ok: false,
-      text: `The second RPC could not be read (${e instanceof Error ? e.message : String(e)}), so its comparison is missing.`,
+      text: `The second RPC could not be read (${publicMessage(e)}), so its comparison is missing.`,
       checkedAt: env.now(),
       fromLedger: start,
       toLedger: state.throughLedger,

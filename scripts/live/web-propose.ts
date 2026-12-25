@@ -508,6 +508,14 @@ const paymentsOf = async (id: string): Promise<string[]> =>
 const chunkCount = async (id: string): Promise<number> =>
   (await client().fetch(id)).proposal.chunks.length;
 
+/**
+ * The known-payee note names the ledgers the node holds, which move every few seconds, and the
+ * command line adds that it also read this machine's payee book. Neither is a difference in what
+ * the check found, so both are made equal before the words of the page and the command line are compared.
+ */
+const calm = (words: string): string =>
+  words.replace(/\(\d+ to \d+\)/g, "(WINDOW)").replace(", and your payee book here", "");
+
 /** The page's proposal and the command line's for one list agree on everything a signer reads. */
 async function equalProposals(
   page: Page,
@@ -515,7 +523,7 @@ async function equalProposals(
   cli: { id: string; stderr: string },
   who: readonly string[],
 ): Promise<string> {
-  if (!cli.stderr.includes(page.preflight))
+  if (!calm(cli.stderr).includes(calm(page.preflight)))
     throw new Error(
       `the preflight words differ.\npage: ${page.preflight.slice(0, 500)}\ncommand line: ${cli.stderr.slice(0, 800)}`,
     );
@@ -640,7 +648,7 @@ try {
         ],
         { env: cliEnv, stdin: bob.stdin },
       );
-      if (cliOver.code === 0 || !cliOver.stderr.includes(overWords))
+      if (cliOver.code === 0 || !calm(cliOver.stderr).includes(calm(overWords)))
         throw new Error(
           `the command line does not refuse in the page's words (exit ${cliOver.code}): ${cliOver.stderr.slice(0, 600)}`,
         );

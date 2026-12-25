@@ -592,6 +592,21 @@ test("the pool refuses to start with the loopback switch on a hosted setup", () 
   }
 });
 
+test("the pool refuses to start on Postgres without a secret key, in one sentence", () => {
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const refused = spawnSync(process.execPath, [cli], {
+    env: { PATH: process.env.PATH ?? "", DATABASE_URL: "postgres://127.0.0.1:1/none" },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.notEqual(refused.status, 0);
+  assert.match(
+    refused.stderr,
+    /POOL_SECRET_KEY must be set when the pool keeps its data in Postgres/,
+  );
+  assert.doesNotMatch(refused.stderr, /not ready yet/, "it stops before it waits for the database");
+});
+
 test("a change to a treasury's webhooks is an event its other hooks and its feed show, naming the signer and never a URL", async () => {
   const { world, pool, io, clock, store } = build();
   const [a, b] = world.keys as [Keypair, Keypair];

@@ -401,14 +401,8 @@ export async function loadBooks(
     o.knownPayees ??
     (pool
       ? async () =>
-          (
-            await readKnownPayees(
-              () => pool.client,
-              o.readers,
-              treasury,
-              smart ? "smart" : "classic",
-            )
-          ).known
+          (await readKnownPayees(o.readers, env.network, treasury, smart ? "smart" : "classic"))
+            .known
       : undefined);
   if (known) notes.push(...(await poisoningNotes(known, statement)));
   const asked = pool !== undefined;

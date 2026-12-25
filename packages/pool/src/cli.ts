@@ -24,6 +24,9 @@ process.on("unhandledRejection", (e) => {
   console.error("unhandled rejection, still serving:", e instanceof Error ? e.message : String(e));
 });
 
+/** How long after the start webhook rows are looked at once more, in seconds. */
+const LATE_SEAL_SECONDS = 120;
+
 /** The database may come up after the pool (a rolling deploy): try for a while before giving up. */
 async function reachable(store: PoolStore): Promise<void> {
   let last: unknown;
@@ -45,7 +48,11 @@ async function reachable(store: PoolStore): Promise<void> {
 async function main(): Promise<void> {
   const env = process.env;
   const network = networkByName(env.POOL_NETWORK ?? "testnet");
-  const storeOptions = env.POOL_SECRET_KEY ? { secretBox: new SecretBox(env.POOL_SECRET_KEY) } : {};
+  const log = (line: string): void => console.log(line);
+  const storeOptions = {
+    log,
+    ...(env.POOL_SECRET_KEY ? { secretBox: new SecretBox(env.POOL_SECRET_KEY) } : {}),
+  };
   const store: PoolStore = env.DATABASE_URL
     ? new PostgresStore(env.DATABASE_URL, setting(env, "POOL_DB_CONNECTIONS", 1, 5), storeOptions)
     : new SqliteStore(env.POOL_DB ?? ".motion-carried/pool.sqlite", storeOptions);
@@ -61,6 +68,11 @@ async function main(): Promise<void> {
   ) {
     throw new Error(
       "POOL_ALLOW_LOOPBACK_WEBHOOKS is for live checks on one machine and cannot be used on a hosted pool.",
+    );
+  }
+  if (env.DATABASE_URL && !env.POOL_SECRET_KEY) {
+    throw new Error(
+      "POOL_SECRET_KEY must be set when the pool keeps its data in Postgres: it seals the webhook addresses and secrets the database holds (a pool on SQLite for one machine does not need it).",
     );
   }
   await reachable(store);
@@ -136,6 +148,15 @@ async function main(): Promise<void> {
         console.error("sweep failed:", e instanceof Error ? e.message : String(e)),
       );
   }, 10_000);
+  // A build running beside this one during a deploy can still write a webhook row in an older form
+  // for a short while, so the rows are looked at once more a little after the start (one timer).
+  setTimeout(() => {
+    store
+      .sealWebhooks()
+      .catch((e: unknown) =>
+        console.error("sealing webhooks failed:", e instanceof Error ? e.message : String(e)),
+      );
+  }, LATE_SEAL_SECONDS * 1000).unref();
   console.log(
     `Pool for ${network.name} listening on ${url} (store: ${store.kind}). Health: ${url}/v1/health`,
   );

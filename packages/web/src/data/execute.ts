@@ -313,7 +313,7 @@ export async function executeWithWallet(
 
 /** What the page says about the key it makes for an execution, in one sentence. */
 export const PAGE_KEY_SENTENCE =
-  "This key is made in this page for this run only: it pays the fees, is funded from the test network's faucet, is never a signer, is never saved and is dropped when the run ends. The approvals, not the key, authorize the payment.";
+  "This key is made in this page for this page load only: it pays the fees, is funded once from the test network's faucet and used again by any retry until the page is closed or reloaded, is never a signer, is never saved and is gone with the page. The approvals, not the key, authorize the payment.";
 
 /** Why a page may not make a paying key for an execution, or undefined (the test network, with a faucet). */
 export function pageKeyRefusal(app: AppEnv): string | undefined {
@@ -326,9 +326,9 @@ export function pageKeyRefusal(app: AppEnv): string | undefined {
 }
 
 /**
- * Send every chunk that is ready, paying the fees with a key made here for this run: made only
+ * Send every chunk that is ready, paying the fees with the key this page load made: made only
  * after the short id was typed and checked and every earlier transaction settled, funded from the
- * test network's faucet, used as the fee source of each chunk and then dropped. It is never a
+ * test network's faucet once, used as the fee source of each chunk and again by a retry. It is never a
  * signer and is never stored; a person's own secret key is never asked for.
  */
 export async function executeWithPageKey(
@@ -341,11 +341,40 @@ export async function executeWithPageKey(
   if (refused) throw new Error(refused);
   const run = await begin(app, id, typed);
   if (!nextChunk(run.p)) return conclude(app, run, id);
-  const key = Keypair.random();
-  note("Asking the test network's faucet to fund a key made for this run.");
-  await fundFromFriendbot(app.network, key.publicKey());
-  run.notes.push(`Fees paid by ${key.publicKey()}, a key made in this page for this run.`);
+  const key = await pageKeyFor(app.network, note);
+  run.notes.push(`Fees paid by ${key.publicKey()}, a key made in this page for this load.`);
   return sendChunks(app, id, run, keypairSigner(key));
+}
+
+/** The one paying key this page load has made, with whether the faucet has funded it. Never written anywhere: a reload forgets it. */
+let loadKey: { readonly network: string; readonly key: Keypair; funded: boolean } | undefined;
+
+/**
+ * The key that pays fees for executions on this page load: made the first time it is needed, funded
+ * from the faucet once, and used again by every retry on the same load, so a failed attempt does not
+ * cost another faucet request. A key whose funding failed is funded again, never replaced.
+ */
+export async function pageKeyFor(
+  network: AppEnv["network"],
+  note: (line: string) => void = () => undefined,
+  fund: (address: string) => Promise<void> = (address) => fundFromFriendbot(network, address),
+): Promise<Keypair> {
+  if (loadKey?.network !== network.name)
+    loadKey = { network: network.name, key: Keypair.random(), funded: false };
+  const mine = loadKey;
+  if (mine.funded) {
+    note("Using the key this page already made and funded for this load.");
+    return mine.key;
+  }
+  note("Asking the test network's faucet to fund a key made for this load.");
+  await fund(mine.key.publicKey());
+  mine.funded = true;
+  return mine.key;
+}
+
+/** Forget the key of this load (a test starts from none). */
+export function forgetPageKey(): void {
+  loadKey = undefined;
 }
 
 /** The transaction to sign somewhere else, and what to check before signing it. */

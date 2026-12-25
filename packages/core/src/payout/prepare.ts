@@ -8,13 +8,15 @@ import { readBaseReserve } from "../classic/reserve.js";
 import { highestOpen, type SlotChunk, slotCollision } from "../classic/slots.js";
 import type { NetworkConfig } from "../network.js";
 import type { PoolClient } from "../pool/client.js";
+import { POOL_LIMITS } from "../pool/wire.js";
 import { createSmartPayoutChecked } from "../proposals/create.js";
 import type { ChainReaders } from "../proposals/inflight.js";
 import { isClassicChunk, type Proposal, type ProposalStatus } from "../proposals/model.js";
 import { NATIVE_UNITS } from "../proposals/screen.js";
 import { readSmartState } from "../proposals/state.js";
-import { ReadRefused } from "../refused.js";
+import { InputRefused, ReadRefused } from "../refused.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
+import { hasControls } from "../text.js";
 import { composeClassicPayout, planClassicChunks, smartPayoutOf, totalsOf } from "./compose.js";
 import { type ChainFacts, gatherFacts } from "./facts.js";
 import type { KnownPayeeRead } from "./known.js";
@@ -93,13 +95,13 @@ export interface PreflightParams {
   readonly treasuryFee?: bigint;
 }
 
-/** The addresses this treasury has paid, read through the pool and the chain, joined with the machine's book when it has one. */
+/** The addresses this treasury has paid, read from the chain, joined with the machine's book when it has one. */
 export function knownPayeesOf(
   env: PayoutEnv,
   treasury: string,
   kind: "classic" | "smart",
 ): Promise<KnownPayeeRead> {
-  return knownPayeesRead(env.client, env.readers, treasury, kind, env.book);
+  return knownPayeesRead(env.readers, env.network, treasury, kind, env.book);
 }
 
 /** Read the chain once for the whole list and evaluate every rule. */
@@ -297,6 +299,17 @@ export interface Prepared {
 export const blockedSentence = (run: PreflightRun): string =>
   `${run.report.failures} blocked line${run.report.failures === 1 ? "" : "s"}: nothing was created. Fix or remove them and run the same command again.`;
 
+/** Why a label cannot be kept with a proposal, or undefined: the pool refuses the same ones, so a draft that passed here is not refused only after it was signed. */
+export function labelProblem(label: string): string | undefined {
+  if (label.length > POOL_LIMITS.label) {
+    return `A label is at most ${POOL_LIMITS.label} characters.`;
+  }
+  if (hasControls(label)) {
+    return "A label is plain text on one line: it may not hold control characters, line breaks or invisible direction marks.";
+  }
+  return undefined;
+}
+
 /**
  * Check a payout against the chain and draft it: the one path the command line and the web page take.
  * A list the preflight blocks comes back without a proposal; the caller shows the report and stops.
@@ -304,6 +317,8 @@ export const blockedSentence = (run: PreflightRun): string =>
  */
 export async function preparePayout(env: PayoutEnv, input: PrepareInput): Promise<Prepared> {
   const { kind, treasury, lines } = input;
+  const bad = input.label === undefined ? undefined : labelProblem(input.label);
+  if (bad) throw new InputRefused(bad);
   // One token per smart payout: a mixed list is refused before the chain is asked anything.
   if (kind === "smart") smartPayoutOf(lines, env.network.passphrase, 7);
   const fee = kind === "classic" ? await chooseClassicFee(env, input.fee, lines.length) : undefined;

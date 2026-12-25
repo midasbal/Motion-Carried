@@ -4,7 +4,7 @@ import { type ChainRecording, replayHorizon, replayRpc } from "@motion-carried/c
 import { loadFixture } from "@motion-carried/core/fixtures";
 import { nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { MemoryBooks } from "./memory.js";
-import { type BooksEnv, bookStatement, syncBook } from "./sync.js";
+import { type BooksEnv, bookStatement, publicMessage, syncBook } from "./sync.js";
 import type { BookRegistration } from "./types.js";
 
 const rec = loadFixture<ChainRecording & { accounts: Record<string, { label: string }> }>(
@@ -281,4 +281,15 @@ test("the words about a pool are said only when a pool was used, and a gap is sa
   for (const n of chain.notes) assert.doesNotMatch(n, /\bpool\b/i, n);
   // The opening is announced in one note, never twice.
   assert.equal(chain.notes.filter((n) => /opening balance is not known/.test(n)).length, 1);
+});
+
+test("a failure a book shows to every reader holds no address, since an operator's node address can carry a key", () => {
+  const text = publicMessage(
+    new Error(
+      "request to https://rpc.example.com/v1/SECRETKEY123/soroban failed, retry http://10.0.0.5:8000/x",
+    ),
+  );
+  assert.doesNotMatch(text, /SECRETKEY123|rpc\.example|10\.0\.0\.5/);
+  assert.match(text, /request to .* failed/);
+  assert.ok(publicMessage("x".repeat(5000)).length <= 400);
 });

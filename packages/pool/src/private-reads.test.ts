@@ -10,6 +10,7 @@ import {
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { render } from "./messages.js";
+import { ROUTES } from "./routes/table.js";
 import { txHashesOf } from "./store.js";
 import { booksPool, idOf } from "./test-support/books-pool.js";
 import type { Loose } from "./test-support/fixtures.js";
@@ -530,4 +531,33 @@ test("a proposal id of a private treasury gets the unknown-id answer from every 
   assert.notEqual(seen.status, 404, seen.body);
   const approved = await send("approvals", proposal.id, bearer(token));
   assert.equal(approved.status, 200, approved.body);
+});
+
+test("every read route that names a treasury, a proposal or a transaction is one the byte-for-byte test above covers", () => {
+  // A route added later fails here until it is added to the list the test above walks.
+  const covered = new Set([
+    "/v1/proposals",
+    "/v1/proposals/{id}",
+    "/v1/transactions/{hash}",
+    "/v1/treasuries/{address}/events",
+    "/v1/treasuries/{address}/feed.atom",
+    "/v1/treasuries/{address}/books",
+    "/v1/treasuries/{address}/movements",
+    "/v1/treasuries/{address}/statement",
+    "/v1/treasuries/{address}/webhooks",
+    "/v1/treasuries/{address}/read-tokens",
+  ]);
+  const reads = ROUTES.filter((r) => r.method === "GET" && r.path !== "/v1/health").map(
+    (r) => r.path,
+  );
+  assert.deepEqual(
+    reads.filter((p) => !covered.has(p)),
+    [],
+    "a read route the private-reads test does not walk",
+  );
+  assert.deepEqual(
+    [...covered].filter((p) => !reads.includes(p)),
+    [],
+    "a path the test walks that is no longer a route",
+  );
 });

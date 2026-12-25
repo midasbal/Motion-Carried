@@ -137,7 +137,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   if ((await ctx.store.countStored(built.network, built.treasury)) >= ctx.lim.storedPerTreasury) {
     return fail(
       "wrong_state",
-      `This treasury already has ${ctx.lim.storedPerTreasury} proposals stored. Ended ones are cleared ${Math.round(ctx.retention / 86400)} days after they end.`,
+      `This treasury already has ${ctx.lim.storedPerTreasury} proposals stored that paid nothing. Ended ones are cleared ${Math.round(ctx.retention / 86400)} days after they end; ones that paid do not count.`,
     );
   }
   const state = await chainCall(() => ctx.chain.state(built.kind, built.treasury));
@@ -195,12 +195,28 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   // by the address the request comes from, by the pool as a whole, and by the rows it keeps.
   limited(ctx.limiters.createsByIp.hit(ip), "new proposals from this address");
   limited(ctx.limiters.createsGlobal.hit("all"), "new proposals to this pool");
-  if ((await ctx.store.stats()).proposals >= ctx.lim.maxProposals) {
+  const held = (await ctx.store.stats()).proposals;
+  if (held >= ctx.lim.maxProposals) {
     return fail(
       "rate_limited",
       "This pool keeps as many proposals as it is set to hold. Try again after old ones are cleared, or run your own pool.",
       { retryAfter: 3600 },
     );
+  }
+  // The last share of the room is for treasuries the pool already has a reason to keep: one that paid
+  // something, or one with books. A stranger who fills the rest with throwaway treasuries cannot
+  // shut those out.
+  if (held >= ctx.lim.maxProposals * (1 - ctx.lim.reservedShare)) {
+    const known =
+      (await ctx.store.countPaid(built.network, built.treasury)) > 0 ||
+      (await ctx.store.getBook(built.network, built.treasury)) !== undefined;
+    if (!known) {
+      return fail(
+        "rate_limited",
+        "This pool is nearly full and keeps the rest of its room for treasuries that have paid something or have books here. Try again after old proposals are cleared, or run your own pool.",
+        { retryAfter: 3600 },
+      );
+    }
   }
   let p = openProposal(built, t);
   if (pr.kind === "approval") {

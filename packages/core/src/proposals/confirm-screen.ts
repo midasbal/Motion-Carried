@@ -6,7 +6,7 @@ import {
   type ProposalPayeeCheck,
 } from "../payout/proposal-check.js";
 import type { PoolClient } from "../pool/client.js";
-import { type ConfirmationPlan, confirmationPlan } from "./confirm.js";
+import { type ConfirmationPlan, confirmationPlan, decodesOf } from "./confirm.js";
 import type { ChainReaders } from "./inflight.js";
 import type { Proposal } from "./model.js";
 import { type ProposalScreen, screenOfProposal } from "./screen.js";
@@ -61,7 +61,7 @@ export async function confirmScreen(
   const critical = payeeCheck?.critical ?? [];
   const plan = confirmationPlan({
     token: opts.token ?? screen.view.shortId,
-    decodes: screen.view.chunks.map((c) => c.decode),
+    decodes: decodesOf(screen.view),
     stateFailed: screen.stateFailed,
     reasons: [...critical.map((f) => `critical payee finding: ${f.code}`), ...(opts.reasons ?? [])],
     alwaysTyped: opts.alwaysTyped === true || critical.length > 0,

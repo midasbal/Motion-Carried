@@ -13,6 +13,7 @@ import { AttestSection } from "./attest.js";
 import { Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
+import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "loading" | "ready" | "error";
 
@@ -59,9 +60,11 @@ export function VerifyPage({ app }: PageProps) {
   const [result, setResult] = useState<VerifyResult>();
   const [error, setError] = useState<string>();
   const latest = useRef(0);
+  const lastText = useRef("");
 
   async function run(text: string): Promise<void> {
     const mine = ++latest.current;
+    lastText.current = text;
     const found = recognise(text);
     setRecognised(recognisedSentence(found));
     setResult(undefined);
@@ -143,8 +146,18 @@ export function VerifyPage({ app }: PageProps) {
       </form>
       <p data-testid="recognised">{recognised}</p>
       <section data-testid="result">
-        {phase === "loading" && <p>Loading...</p>}
-        {error && <p role="alert">{error}</p>}
+        {phase === "loading" && (
+          <>
+            <p>Loading...</p>
+            <StillWaiting active what="the answer to this lookup" />
+          </>
+        )}
+        {error && (
+          <>
+            <p role="alert">{error}</p>
+            <Retry onRetry={() => void run(lastText.current)} />
+          </>
+        )}
         {result && <Result app={app} result={result} />}
       </section>
     </main>
