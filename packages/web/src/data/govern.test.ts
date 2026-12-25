@@ -3,8 +3,12 @@ import { test } from "node:test";
 import {
   TESTNET_CONTRACTS as C,
   changeIdOf,
+  composeAddSigner,
+  composeExpiry,
   composeOrderCancel,
   composeOrderCreate,
+  composeRemoveRule,
+  composeRemoveSigner,
   composeThreshold,
   ed25519Signer,
   type GovernEnv,
@@ -191,4 +195,54 @@ test("a fixed input gives the plan text and the change id written here, for each
     cancel.text,
     'Change to the treasury CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526\n\n1 call, one transaction each, in this order:\n  1. Remove "order-x" (rule 3)\n\nAuthorized by "governance" (rule 1), which needs 3 of 4 approvals (signers: GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)).\n\nRules, now -> after:\n  "order-x" (rule 3): REMOVED (it had 0 signers, needed 1 of 0 approvals)\n\nRules that can change the treasury itself after the change: "governance" (rule 1): 4 signers (GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)); needs 3 of 4 approvals; never ends\n\nFindings: none.\n\nOpen proposals: not checked (the open proposals were not read). A change to the rules can end or hold a proposal that is waiting for approvals; run carried slots or look in the pool first.',
   );
+});
+
+test("a signer, a limit, an end and a rule removal on the page reach the same composers as the govern commands, with the same operations and change id", async () => {
+  const dana = person(5);
+  const add = await governBuild(
+    app,
+    { kind: "signers-add", signers: [dana], rules: [], thresholds: ["1=4"] },
+    env,
+  )(run);
+  const cliAdd = composeAddSigner({
+    rules,
+    treasury: ACCOUNT,
+    signers: [dana],
+    thresholds: ["1=4"],
+  });
+  assert.deepEqual(add, cliAdd);
+  // With no rule named, a new signer joins every rule that carries the whole team, then the threshold is raised.
+  assert.deepEqual(
+    add.map((o) => o.kind),
+    ["add-signer", "add-signer", "set-threshold"],
+  );
+  assert.equal(changeIdOf(planOf(add)), changeIdOf(planOf(cliAdd)));
+  const remove = await governBuild(
+    app,
+    { kind: "signers-remove", signers: [person(4)], rules: [2], thresholds: [] },
+    env,
+  )(run);
+  assert.deepEqual(remove, composeRemoveSigner({ rules, signers: [person(4)], ruleTokens: ["2"] }));
+  assert.deepEqual(remove, [{ kind: "remove-signer", ruleId: 2, signer: person(4) }]);
+  const limited = await governBuild(
+    app,
+    { kind: "limit", rule: 2, amount: "250" },
+    env,
+    undefined,
+    async () => 7,
+  )(run);
+  assert.deepEqual(limited, [{ kind: "set-limit", ruleId: 2, limit: parse("250", 7) }]);
+  const ends = await governBuild(
+    app,
+    { kind: "expiry", rule: 2, end: "days", value: 30 },
+    env,
+  )(run);
+  assert.deepEqual(
+    ends,
+    composeExpiry({ rules, ledger: state.ledger, ruleTokens: ["2"], untilDays: 30 }),
+  );
+  const never = await governBuild(app, { kind: "expiry", rule: 2, end: "none" }, env)(run);
+  assert.deepEqual(never, [{ kind: "set-expiry", ruleId: 2, ledger: null }]);
+  const gone = await governBuild(app, { kind: "rule-remove", rule: 2 }, env)(run);
+  assert.deepEqual(gone, composeRemoveRule({ rules, ruleTokens: ["2"] }));
 });

@@ -9,6 +9,7 @@ import {
   passkeyOriginsWith,
   poolKey,
   type SentNotes,
+  type SignerNames,
   type WebSettings,
 } from "@motion-carried/core";
 import { type BrowserChecker, type IndependentResult, runIndependent } from "./independent.js";
@@ -29,6 +30,8 @@ export interface AppEnv {
   readonly tokens: TokenStore;
   /** Where the notes of transactions this browser sent are kept, so a reload settles them from the chain first. */
   readonly notes: SentNotes;
+  /** The names this browser holds for signers (passkeys registered here), read when a screen is drawn: the one label of a signer adds them. */
+  readonly signerNames: () => SignerNames;
   /** Unix seconds. */
   readonly now: () => number;
   /** The independent check of a proposal, run in this browser by the second implementation; never throws. */
@@ -42,6 +45,8 @@ export interface AppEnv {
 }
 
 export interface AppEnvOptions {
+  /** The names held for signers; absent where a screen has none. */
+  readonly signerNames?: () => SignerNames;
   readonly notes: SentNotes;
   /** The page's own origin, accepted for passkey approvals next to the product's. */
   readonly origin?: string;
@@ -84,6 +89,7 @@ export function makeAppEnv(
     acceptedSites: passkeyOriginsWith(sites).origins,
     tokens,
     notes: options.notes,
+    signerNames: options.signerNames ?? (() => ({})),
     now,
     independent: (p) => runIndependent(options.independent, p),
     client(check = true, only) {

@@ -1,0 +1,261 @@
+import {
+  type ActingSigner,
+  type ActionProof,
+  actionProofFromAssertion,
+  type ConfirmationPlan,
+  cancelMessage,
+  checkActionProof,
+  confirmScreen,
+  type MessageSigner,
+  messageSignerLabel,
+  messageSignersOf,
+  OPEN_STATUSES,
+  ownApprovalOf,
+  type Proposal,
+  plain,
+  recognise,
+  toHex,
+  whyText,
+  withdrawMessage,
+} from "@motion-carried/core";
+import { StrKey } from "@stellar/stellar-sdk";
+import { parseSignature, readTreasury } from "./access.js";
+import type { AppEnv } from "./env.js";
+import type { PasskeyKit, WalletKit } from "./signers.js";
+import { passkeyHostSentence, signingRefusal } from "./signing.js";
+
+export type LifecycleKind = "cancel" | "withdraw";
+
+/** A signer who can act on this proposal, as the page lists them. */
+export interface Actor {
+  readonly signer: MessageSigner;
+  /** The one label of the signer, with the name this browser holds for it. */
+  readonly label: string;
+  /** The approval this signer gave the proposal as the pool stores it; absent when they gave none. */
+  readonly approval?: string;
+  /** Why this signer is offered: a current signer of the treasury, or the proposal's creator. */
+  readonly why: "signer" | "creator";
+}
+
+/** What the cancel and withdraw section shows before anything is signed. */
+export interface LifecycleView {
+  readonly proposal: Proposal;
+  readonly actors: readonly Actor[];
+  /** What must be typed to cancel: the proposal's short id when the decode carries a warning or the change is governance. */
+  readonly plan: ConfirmationPlan;
+  /** The facts the confirmation names, one line each. */
+  readonly facts: readonly string[];
+}
+
+export type LifecycleLoad =
+  | { readonly kind: "unavailable"; readonly why: string }
+  | { readonly kind: "ready"; readonly view: LifecycleView };
+
+const unavailable = (why: string): LifecycleLoad => ({ kind: "unavailable", why: plain(why) });
+
+const actingOf = (s: MessageSigner): ActingSigner =>
+  s.kind === "g-key"
+    ? { kind: "g-key", address: s.address }
+    : {
+        kind: "passkey",
+        passkey: { verifier: s.passkey.verifier, keyDataHex: s.passkey.keyDataHex },
+      };
+
+/**
+ * The proposal and who can cancel or withdraw on it: the current signers of the treasury that can
+ * sign a message for the pool, and the creator when the creator is a G key that is no longer one.
+ * The pool decides in the end; this only offers the signers it would accept.
+ */
+export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleLoad> {
+  const refusal = signingRefusal(app);
+  if (refusal) return unavailable(refusal);
+  const { proposal: p } = await app.client().fetch(id);
+  if (p.network !== app.network.name) {
+    return unavailable(
+      `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so it is not changed here.`,
+    );
+  }
+  if (!OPEN_STATUSES.includes(p.status)) {
+    return unavailable(
+      `This proposal is ${p.status}: there is nothing left to cancel or withdraw.`,
+    );
+  }
+  const named = recognise(p.treasury);
+  const state = await readTreasury(app, p.treasury, named.kind === "treasury" && named.classic);
+  const names = app.signerNames();
+  const signers = messageSignersOf(state);
+  const actors: Actor[] = signers.map((signer) => {
+    const approval = ownApprovalOf(p, actingOf(signer));
+    return {
+      signer,
+      label: plain(messageSignerLabel(signer, names)),
+      ...(approval === undefined ? {} : { approval }),
+      why: "signer" as const,
+    };
+  });
+  if (
+    StrKey.isValidEd25519PublicKey(p.creator) &&
+    !signers.some((s) => s.kind === "g-key" && s.address === p.creator)
+  ) {
+    const signer: MessageSigner = { kind: "g-key", address: p.creator };
+    actors.push({
+      signer,
+      label: plain(`${messageSignerLabel(signer, names)} (the creator)`),
+      ...(ownApprovalOf(p, actingOf(signer)) === undefined
+        ? {}
+        : { approval: ownApprovalOf(p, actingOf(signer)) as string }),
+      why: "creator",
+    });
+  }
+  const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
+    payees: {},
+  });
+  return {
+    kind: "ready",
+    view: {
+      proposal: p,
+      actors,
+      plan: screen.plan,
+      facts: [
+        `Proposal ${screen.view.shortId}${p.label ? `: ${plain(p.label)}` : ""} on ${p.treasury}, ${p.status}, ${p.approvals.length} approval${p.approvals.length === 1 ? "" : "s"} in the pool.`,
+      ],
+    },
+  };
+}
+
+export const CANCEL_SENTENCE =
+  "Cancelling marks the proposal cancelled in the pool: nobody can approve or run it through the pool again. It does not unsign anything: approvals already shared stay valid until the proposal expires, and a classic treasury's sequence number is only freed by revoking (carried revoke).";
+
+export const WITHDRAW_SENTENCE =
+  "Withdrawing removes this signer's approval from the pool's record. A copy someone already took can still be used until the proposal expires: this is housekeeping, not revocation.";
+
+/** The action as it will be signed: the message carries the proposal, the network, the treasury and the time. */
+export interface PreparedAction {
+  readonly kind: LifecycleKind;
+  readonly proposal: Proposal;
+  readonly actor: Actor;
+  readonly at: number;
+  readonly message: string;
+  readonly reason?: string;
+}
+
+/** Fix the time and the message the signer will sign. A withdrawal needs an approval of this signer on the proposal. */
+export function prepareAction(
+  app: AppEnv,
+  view: LifecycleView,
+  kind: LifecycleKind,
+  actor: Actor,
+  reason?: string,
+): PreparedAction {
+  if (kind === "withdraw" && actor.approval === undefined) {
+    throw new Error(
+      `${actor.label} has no approval on this proposal, so there is nothing to withdraw.`,
+    );
+  }
+  const p = view.proposal;
+  const target = { id: p.id, network: p.network, treasury: p.treasury, at: app.now() };
+  const trimmed = reason?.trim();
+  return {
+    kind,
+    proposal: p,
+    actor,
+    at: target.at,
+    message: kind === "cancel" ? cancelMessage(target) : withdrawMessage(target),
+    ...(trimmed ? { reason: trimmed } : {}),
+  };
+}
+
+export type Proving =
+  | { readonly kind: "passkey"; readonly kit: PasskeyKit }
+  | { readonly kind: "wallet"; readonly kit: WalletKit }
+  | { readonly kind: "paste"; readonly signature: string };
+
+/** The signer's proof of the action, checked here before the pool is asked. */
+export async function proveAction(
+  app: AppEnv,
+  action: PreparedAction,
+  how: Proving,
+): Promise<ActionProof> {
+  const p = action.proposal;
+  const target = { id: p.id, network: p.network, treasury: p.treasury, at: action.at };
+  const who = action.actor.signer;
+  let proof: ActionProof;
+  if (how.kind === "passkey") {
+    if (who.kind !== "passkey") {
+      throw new Error(
+        "The signer chosen is a G key, not a passkey. Choose a wallet or a pasted signature, or choose a passkey.",
+      );
+    }
+    let response: Awaited<ReturnType<PasskeyKit["forMessage"]>>;
+    try {
+      response = await how.kit.forMessage(action.message, [who.passkey]);
+    } catch (e) {
+      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e)));
+    }
+    const same =
+      who.passkey.credentialId.length === response.credentialId.length &&
+      who.passkey.credentialId.every((b, i) => b === response.credentialId[i]);
+    if (!same) {
+      throw new Error("The passkey that answered is not the signer chosen. Nothing was sent.");
+    }
+    proof = await actionProofFromAssertion(
+      action.kind,
+      target,
+      who.passkey,
+      who.passkey.verifier,
+      response,
+      { rpId: how.kit.rpId, origin: how.kit.origin },
+    );
+  } else {
+    if (who.kind !== "g-key") {
+      throw new Error("The signer chosen is a passkey. Sign with that passkey, or choose a G key.");
+    }
+    let signature: Uint8Array;
+    if (how.kind === "wallet") {
+      const address = await how.kit.connect();
+      if (address !== who.address) {
+        throw new Error(
+          `The wallet is connected to ${address}, but the signer chosen is ${who.address}. Nothing was signed.`,
+        );
+      }
+      signature = await how.kit.signMessage(action.message, address);
+    } else {
+      signature = parseSignature(how.signature);
+    }
+    proof = { publicKey: who.address, signature: toHex(signature) };
+  }
+  const check = await checkActionProof(action.kind, target, proof, app.passkey);
+  if (!check.ok) throw new Error(`The proof does not hold: ${check.reason}.`);
+  return proof;
+}
+
+/** What the pool says after the action: the proposal's state in the pool, said in words. */
+export interface Acted {
+  readonly text: string;
+  readonly status: string;
+  readonly approvals: number;
+}
+
+/** Send the proof to the pool, as the command line does, and say what the pool holds afterwards. */
+export async function sendAction(
+  app: AppEnv,
+  action: PreparedAction,
+  proof: ActionProof,
+): Promise<Acted> {
+  const client = app.client();
+  const p = action.proposal;
+  const after =
+    action.kind === "cancel"
+      ? await client.cancel(p.id, proof, action.at, action.reason)
+      : await client.withdraw(p.id, action.actor.approval as string, proof, action.at);
+  const now = after.proposal;
+  return {
+    status: now.status,
+    approvals: now.approvals.length,
+    text: plain(
+      action.kind === "cancel"
+        ? `The proposal is ${now.status} (cancelled). Approvals already shared stay valid until they expire.`
+        : `The approval of ${action.actor.label} is withdrawn. The proposal is ${now.status} with ${now.approvals.length} approval${now.approvals.length === 1 ? "" : "s"} in the pool.`,
+    ),
+  };
+}

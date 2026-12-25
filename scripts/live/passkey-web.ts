@@ -1,5 +1,6 @@
 import {
   parsePasskeySignerText,
+  passkeyFingerprint,
   readSmartState,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
@@ -171,11 +172,9 @@ export async function asOne(browser: Browser, world: PasskeyTreasury, n: number)
   return x;
 }
 
-/** The first eight hexadecimal characters of the n-th signer's key, as the proposer list writes them. */
+/** The eight character fingerprint of the n-th signer's key: the one label every page gives that passkey. */
 export const passkeyHex8 = (world: PasskeyTreasury, n: number): string =>
-  Buffer.from(parsePasskeySignerText(world.signerLines[n] ?? "").keyData)
-    .toString("hex")
-    .slice(0, 8);
+  passkeyFingerprint(parsePasskeySignerText(world.signerLines[n] ?? "").keyData);
 
 /** Choose the n-th signer in the select named `name` on the page. */
 export async function pickSigner(

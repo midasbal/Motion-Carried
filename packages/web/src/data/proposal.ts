@@ -1,5 +1,4 @@
 import {
-  approverName,
   heldReasons,
   PoolError,
   type PoolProposal,
@@ -8,6 +7,7 @@ import {
   recomputedSummary,
   renderView,
   screenOfProposal,
+  storedSignerLabel,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
 import { withCoverage } from "./independent.js";
@@ -114,7 +114,7 @@ export async function pageOfProposal(
     }),
     approvals: screen.view.signers.map((s) => ({
       id: plain(s.signer),
-      signer: plain(approverName(s.signer)),
+      signer: plain(storedSignerLabel(s.signer, app.signerNames())),
       chunks: s.chunks,
       ...(s.counts ? { counts: plain(s.counts) } : {}),
       ...(s.ran ? { ran: plain(s.ran) } : {}),

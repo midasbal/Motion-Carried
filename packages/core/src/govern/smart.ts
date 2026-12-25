@@ -1,6 +1,7 @@
 // Changing a smart treasury's signers, thresholds, limits and rules as a proposal: the plan that
 // orders the calls so every state in between is safe, the rules after every step, the findings, and
 // what the change does to the proposals that are open. Nothing here signs or sends anything.
+
 import type { rpc, xdr } from "@stellar/stellar-sdk";
 import { projectRules, ruleUnusable } from "../accounts/decode-governance.js";
 import { type Effect, signerConcern } from "../accounts/decode-support.js";
@@ -18,6 +19,7 @@ import {
   MAX_SPENDING_LIMIT,
 } from "../accounts/linter.js";
 import { addressesBehind, peopleBehind, peopleText } from "../accounts/one-person.js";
+import { outOfOrderRisks } from "../accounts/order-safety.js";
 import { productContracts } from "../accounts/policy-reach.js";
 import type { SmartCall } from "../accounts/proposal.js";
 import {
@@ -779,6 +781,18 @@ export function planSmartGovernance(
       code: "standing-order-unsigned",
       severity: "warning",
       message: unsignedWarning(o.terms, o.token, (n) => formatUnits(n, unit), state.rules, 5),
+    });
+  }
+  for (const [i, why] of outOfOrderRisks(
+    steps.map((st, i) => ({ index: i, effects: st.effects })),
+    state.rules,
+    state.ledger,
+    account,
+  )) {
+    findings.push({
+      code: "chunk-order",
+      severity: "warning",
+      message: `Call ${i + 1} ("${steps[i]?.summary}") is safe where it stands but unsafe out of order: ${why}. The chain does not enforce the order of the calls of a proposal; this product runs them in order and refuses to run one earlier, and every signer is shown this warning on that call.`,
     });
   }
   findings.push(...sharedSignerFindings(input.ops, afterRules, label));

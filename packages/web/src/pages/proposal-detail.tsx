@@ -3,6 +3,7 @@ import type { ProposalPage } from "../data/proposal.js";
 import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
 import { ExecuteSection } from "./execute.js";
+import { LifecycleSection } from "./lifecycle.js";
 import { CommandNote, Screen } from "./parts.js";
 
 /** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
@@ -108,6 +109,12 @@ export function ProposalDetail({
             onChanged={signing.onChanged}
           />
           <ExecuteSection
+            app={signing.app}
+            id={page.id}
+            revision={revision}
+            onChanged={signing.onChanged}
+          />
+          <LifecycleSection
             app={signing.app}
             id={page.id}
             revision={revision}

@@ -1,6 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { type DecodedProposal, describeProposal, type TokenUnits } from "../accounts/decode.js";
 import { projectRules } from "../accounts/decode-governance.js";
+import { outOfOrderRisks } from "../accounts/order-safety.js";
 import { pinnedContract } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { type DecodedClassic, describeClassic } from "../classic/decode.js";
@@ -141,7 +142,7 @@ export function inspectProposal(
   // no longer fits): decoded alone against the live rules, the second would look like a lockout.
   let rulesAhead: readonly RuleView[] | undefined =
     state && isSmartState(state) ? state.rules : undefined;
-  const chunks: ChunkView[] = p.chunks.map((c) => {
+  const chunksRead: ChunkView[] = p.chunks.map((c) => {
     const decode = (() => {
       const ran = c.state === "executed";
       if (isSmartChunk(c.signable)) {
@@ -184,6 +185,39 @@ export function inspectProposal(
       ...(c.failure === undefined ? {} : { failure: c.failure }),
       decode,
       ...(standing ? { standing } : {}),
+    };
+  });
+  // The chain does not enforce the order of chunks. A chunk that would leave the treasury somewhere
+  // unplanned if it ran before the chunks that come first says so, on the decode every signer reads.
+  const risks =
+    state && isSmartState(state)
+      ? outOfOrderRisks(
+          chunksRead.flatMap((c) =>
+            c.state !== "executed" && "effects" in c.decode
+              ? [{ index: c.index, effects: c.decode.effects }]
+              : [],
+          ),
+          state.rules,
+          state.ledger,
+          p.treasury,
+        )
+      : new Map<number, string>();
+  const chunks: ChunkView[] = chunksRead.map((c) => {
+    const why = risks.get(c.index);
+    if (why === undefined || !("effects" in c.decode)) return c;
+    return {
+      ...c,
+      decode: {
+        ...c.decode,
+        warnings: [
+          ...c.decode.warnings,
+          {
+            severity: "critical" as const,
+            code: "chunk-order",
+            message: `The chain does not enforce the order of the chunks of a proposal, and this one is unsafe out of order: ${why}. This product runs the chunks in order and refuses to run this one earlier, but anyone who holds the approvals can send a chunk by other tools.`,
+          },
+        ],
+      },
     };
   });
   const signers: SignerView[] = [...new Set(p.approvals.map((a) => a.signer))].map((signer) => {

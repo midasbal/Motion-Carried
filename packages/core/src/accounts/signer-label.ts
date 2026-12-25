@@ -1,0 +1,79 @@
+import { StrKey } from "@stellar/stellar-sdk";
+import { fromHex } from "../bytes.js";
+import { signerName } from "./approver.js";
+import { type SignerRef, signerId } from "./signers.js";
+
+/**
+ * The names a person has given signers where they are looking: a keystore's names by G address on a
+ * machine, the names of passkeys registered in a browser by their fingerprint. A treasury itself
+ * stores none, so a screen without any shows the stable form alone.
+ */
+export interface SignerNames {
+  /** By the G address of a key. */
+  readonly byAddress?: (address: string) => string | undefined;
+  /** By the stored identity of a signer (`signerId`). */
+  readonly byId?: ReadonlyMap<string, string>;
+  /** By the eight character fingerprint of a passkey. */
+  readonly byFingerprint?: ReadonlyMap<string, string>;
+}
+
+/**
+ * The one label a signer carries on every screen of the app and the command line: the name the
+ * person gave it when there is one, then the stable form (a passkey's eight character fingerprint, a
+ * key's G address, an account's address). A page or a command never makes up its own.
+ */
+export function signerLabel(s: SignerRef, names: SignerNames = {}): string {
+  const base = signerName(s);
+  const name = nameOf(s, names);
+  return name === undefined ? base : `${name} (${base})`;
+}
+
+function nameOf(s: SignerRef, names: SignerNames): string | undefined {
+  const byId = names.byId?.get(signerId(s));
+  if (byId !== undefined) return byId;
+  if (s.kind === "delegated") return names.byAddress?.(s.address);
+  if (s.keyData.length === 32) {
+    return names.byAddress?.(StrKey.encodeEd25519PublicKey(s.keyData as never));
+  }
+  const fingerprint = /^passkey ([0-9a-f]{8})$/.exec(signerName(s))?.[1];
+  return fingerprint === undefined ? undefined : names.byFingerprint?.get(fingerprint);
+}
+
+/** The signer of an approval as stored (a classic key's G address, or the text of `signerId`), labelled the same way. */
+export function storedSignerLabel(signer: string, names: SignerNames = {}): string {
+  if (StrKey.isValidEd25519PublicKey(signer)) {
+    const name = names.byAddress?.(signer) ?? names.byId?.get(signer);
+    return name === undefined ? signer : `${name} (${signer})`;
+  }
+  const ref = refOfId(signer);
+  return ref === undefined ? signer : signerLabel(ref, names);
+}
+
+function refOfId(id: string): SignerRef | undefined {
+  const delegated = /^delegated:([GC][A-Z2-7]{55})$/.exec(id)?.[1];
+  if (delegated !== undefined) return { kind: "delegated", address: delegated };
+  const external = /^external:(C[A-Z2-7]{55}):((?:[0-9a-f]{2})+)$/.exec(id);
+  if (!external) return undefined;
+  return {
+    kind: "external",
+    verifier: external[1] as string,
+    keyData: fromHex(external[2] as string),
+  };
+}
+
+/** A signer that can sign a message for the pool (a key or a passkey of a treasury), labelled as a signer is everywhere. */
+export function messageSignerLabel(
+  s:
+    | { readonly kind: "g-key"; readonly address: string }
+    | {
+        readonly kind: "passkey";
+        readonly passkey: { readonly verifier: string; readonly keyDataHex: string };
+      },
+  names: SignerNames = {},
+): string {
+  if (s.kind === "g-key") return storedSignerLabel(s.address, names);
+  return signerLabel(
+    { kind: "external", verifier: s.passkey.verifier, keyData: fromHex(s.passkey.keyDataHex) },
+    names,
+  );
+}

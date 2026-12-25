@@ -4,6 +4,7 @@ import {
   measurePriceFactor,
   PoolClient,
   parsePasskeySignerText,
+  passkeyFingerprint,
   passkeyOriginsWith,
   readSmartState,
   TESTNET_POLICIES,
@@ -393,9 +394,7 @@ try {
       await proposer.goto(`${origin}/propose/${account}`);
       await proposer.waitReady();
       await proposer.waitForSelector(tid("propose-list"), 90_000);
-      const hex8 = Buffer.from(parsePasskeySignerText(signerLines[0] ?? "").keyData)
-        .toString("hex")
-        .slice(0, 8);
+      const hex8 = passkeyFingerprint(parsePasskeySignerText(signerLines[0] ?? "").keyData);
       const picked = await proposer.evaluate<boolean>(
         `(() => {
           const s = document.querySelector('select[name="signer"]');

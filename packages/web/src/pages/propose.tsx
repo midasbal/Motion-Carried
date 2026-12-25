@@ -1,4 +1,4 @@
-import { MAX_LIST_BYTES, recognise } from "@motion-carried/core";
+import { MAX_LIST_BYTES, messageSignerLabel, recognise } from "@motion-carried/core";
 import { useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
@@ -14,7 +14,7 @@ import {
   proveProposer,
   type ReadyDraft,
 } from "../data/propose.js";
-import { failureLines, short } from "../data/text.js";
+import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import { CommandNote, Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -37,19 +37,13 @@ export function ProposePage({ app, params }: PageProps) {
   return <Propose app={app} address={named.address} />;
 }
 
-/** The signer as a person picks it: a G key or a passkey, by the end of its identity. */
-function signerLabel(s: ProposeTarget["signers"][number]): string {
-  return s.kind === "g-key"
-    ? `G key ${s.address}`
-    : `passkey ${short(creatorOf(s).split(":").slice(2).join(":"))}`;
-}
-
 function Propose({ app, address }: { app: AppEnv; address: string }) {
   const load = useAsync(`propose:${address}`, () => loadPropose(app, address));
   const [list, setList] = useState("");
   const [asset, setAsset] = useState("");
   const [label, setLabel] = useState("");
   const [chosenRule, setRule] = useState("");
+  const names = app.signerNames();
   const [signerIndex, setSignerIndex] = useState("0");
   const [drafted, setDrafted] = useState<Drafted | undefined>();
   const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
@@ -260,7 +254,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               >
                 {target.signers.map((s, i) => (
                   <option key={creatorOf(s)} value={String(i)}>
-                    {signerLabel(s)}
+                    {messageSignerLabel(s, names)}
                   </option>
                 ))}
               </select>

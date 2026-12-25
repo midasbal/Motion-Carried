@@ -2,13 +2,12 @@
 // The command line and the web app both call these, so a change is composed once. Every refusal
 // is an `InputRefused` with the sentence the person reads.
 import { StrKey } from "@stellar/stellar-sdk";
-import { signerName } from "../accounts/approver.js";
 import { sha256 } from "../accounts/digest.js";
 import { isGovernanceScope, type RuleView } from "../accounts/rules.js";
+import { signerLabel } from "../accounts/signer-label.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import { toHex } from "../bytes.js";
 import { InputRefused } from "../refused.js";
-import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { type GovernOp, ledgerAfterDays, type SmartGovernPlan } from "./smart.js";
 
 /** A rule by name or number, refused when it is unknown or the name is ambiguous. */
@@ -219,18 +218,8 @@ export function signerLabeller(
   byAddress: ReadonlyMap<string, string>,
   named: ReadonlyMap<string, string>,
 ) {
-  return (s: SignerRef): string => {
-    if (s.kind === "delegated") {
-      const name = named.get(signerId(s)) ?? byAddress.get(s.address);
-      return `${name ? `${name} ` : ""}account ${s.address}`;
-    }
-    const address =
-      s.verifier === TESTNET_CONTRACTS.ed25519Verifier && s.keyData.length === 32
-        ? StrKey.encodeEd25519PublicKey(s.keyData as never)
-        : undefined;
-    const name = named.get(signerId(s)) ?? (address ? byAddress.get(address) : undefined);
-    return `${name ? `${name} ` : ""}${signerName(s)}`;
-  };
+  return (s: SignerRef): string =>
+    signerLabel(s, { byAddress: (a) => byAddress.get(a), byId: named });
 }
 
 const jsonSafe = (_k: string, v: unknown): unknown =>

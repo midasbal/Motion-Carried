@@ -6,10 +6,11 @@ import {
   signEd25519,
 } from "../accounts/approvals.js";
 import type { PasskeyCredential } from "../accounts/passkey.js";
+import { passkeyFingerprint } from "../accounts/passkey-signer.js";
 import type { SmartProposal } from "../accounts/proposal.js";
 import type { RuleView } from "../accounts/rules.js";
 import { signerId } from "../accounts/signers.js";
-import { toHex } from "../bytes.js";
+import { fromHex, toHex } from "../bytes.js";
 import { type ClassicProposal, signClassic } from "../classic/proposal.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
@@ -171,6 +172,49 @@ export function passkeyCredentialsOf(
     p.chunks.flatMap((c) => (isSmartChunk(c.signable) ? c.signable.ruleIds : [])),
   );
   return passkeysOfRules(state.rules.filter((r) => used.has(r.id)));
+}
+
+/**
+ * The passkeys that can still approve: signers of the rules the chunk uses (every chunk that has
+ * not run when none is named) that have no approval recorded for it. A prompt that offers any other
+ * passkey either spends the person's touch on a refusal ("this signer has already approved") or
+ * makes the browser probe the device a second time.
+ */
+export function passkeysToApprove(
+  state: RevalidationState | undefined,
+  p: Proposal,
+  chunk?: number,
+): PasskeySigner[] {
+  if (!state || !("rules" in state)) return [];
+  const pending = p.chunks.filter(
+    (c) => c.state !== "executed" && (chunk === undefined || c.index === chunk),
+  );
+  const used = new Set(
+    pending.flatMap((c) => (isSmartChunk(c.signable) ? c.signable.ruleIds : [])),
+  );
+  const approved = new Set(
+    p.approvals.filter((a) => chunk === undefined || a.chunk === chunk).map((a) => a.signer),
+  );
+  return passkeysOfRules(state.rules.filter((r) => used.has(r.id))).filter(
+    (k) => !approved.has(`external:${k.verifier}:${k.keyDataHex}`),
+  );
+}
+
+/**
+ * The passkeys to put in a prompt: those that can still approve, narrowed to the ones this browser
+ * registered when it holds any of them (a person's own passkey is on this device; the others would
+ * only make the browser probe for them). Passkeys held nowhere known are all offered: a signer may
+ * use a passkey that lives on a phone.
+ */
+export function passkeysToAsk(
+  candidates: readonly PasskeySigner[],
+  heldFingerprints: ReadonlySet<string> | undefined,
+): PasskeySigner[] {
+  if (!heldFingerprints || heldFingerprints.size === 0) return [...candidates];
+  const mine = candidates.filter((k) =>
+    heldFingerprints.has(passkeyFingerprint(fromHex(k.keyDataHex))),
+  );
+  return mine.length > 0 ? mine : [...candidates];
 }
 
 // ---------------------------------------------------------------- classic, signed in any wallet

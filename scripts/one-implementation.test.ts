@@ -135,6 +135,7 @@ test("the web pages and the command line plan, draft and compose a governance ch
     source("packages", "web", "src", "data", "govern-rules.ts"),
     source("packages", "web", "src", "pages", "govern-panel.tsx"),
     source("packages", "web", "src", "pages", "govern.tsx"),
+    source("packages", "web", "src", "pages", "govern-forms.tsx"),
     source("packages", "web", "src", "pages", "order-forms.tsx"),
     source("packages", "web", "src", "pages", "treasury.tsx"),
   ].join("\n");
@@ -156,14 +157,18 @@ test("the web pages and the command line plan, draft and compose a governance ch
     "composeRemoveRule",
   ]) {
     assert.match(govern, new RegExp(`\\b${name}\\b`), `the govern command does not call ${name}`);
-    assert.doesNotMatch(
-      web,
-      new RegExp(`\\b${name}\\b`),
-      `the web page composes with ${name} on its own`,
-    );
+    assert.match(web, new RegExp(`\\b${name}\\b`), `the web page does not call ${name}`);
   }
   assert.match(order, /\bcomposeOrderCreate\b/);
   assert.match(order, /\bcomposeOrderCancel\b/);
+  // Cancelling a proposal and withdrawing an approval: the same proof messages, the same pool calls,
+  // and the same reading of whose approval is whose, from core.
+  const lifecycleWeb = source("packages", "web", "src", "data", "lifecycle.ts");
+  const lifecycleCli = source("packages", "cli", "src", "commands", "cancel.ts");
+  for (const name of ["ownApprovalOf", "\\.cancel\\(", "\\.withdraw\\("]) {
+    assert.match(lifecycleWeb, new RegExp(name), `the web page does not use ${name}`);
+    assert.match(lifecycleCli, new RegExp(name), `the command line does not use ${name}`);
+  }
   for (const [who, text] of [
     ["web page", web],
     ["govern command", govern],

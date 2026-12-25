@@ -15,7 +15,7 @@ import {
   signerScVal,
 } from "../accounts/signers.js";
 import { TESTNET } from "../network.js";
-import { openProposal } from "../proposals/lifecycle.js";
+import { beginChunk, openProposal } from "../proposals/lifecycle.js";
 import { addApprovalSession, newProposal, type Proposal } from "../proposals/model.js";
 import type { SmartState } from "../proposals/revalidate.js";
 import { revalidateProposal } from "../proposals/revalidate.js";
@@ -713,7 +713,10 @@ test("the view reads each chunk against the rules the chunks before it leave: th
   );
   const view = inspectProposal(proposal, state(rules));
   for (const c of view.chunks) {
-    const critical = c.decode.warnings.filter((w) => w.severity === "critical").map((w) => w.code);
+    // The one critical warning that remains is the order note, which is about running a chunk early, not about the order given.
+    const critical = c.decode.warnings
+      .filter((w) => w.severity === "critical" && w.code !== "chunk-order")
+      .map((w) => w.code);
     assert.deepEqual(critical, [], `chunk ${c.index + 1}`);
   }
   // Alone against the live rules, the removal would be reported as a lockout.
@@ -880,4 +883,87 @@ test("a change that, with an open governance proposal, would leave no rule able 
   // The same change beside an unrelated open proposal says nothing of the kind.
   const alone = plan(both, [{ kind: "remove-rule", ruleId: 1 }], { proposals: [] });
   assert.equal(codes(alone).includes("lockout-with-open-proposal"), false);
+});
+
+// ---------------------------------------------------------------- the order of chunks is not enforced by the chain
+
+function proposalOf(rules: RuleView[], ops: Parameters<typeof planSmartGovernance>[0]["ops"]) {
+  const p = plan(rules, ops);
+  const { calls, ruleIds } = smartGovernCalls(p, new Map(rules.map((r) => [r.id, structOf(r)])));
+  const proposal = openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: PAYEE,
+      createdAt: NOW,
+      chunks: calls.map((c, i) => chunkOf(c, ruleIds[i] as number, 500 + i)),
+    }),
+    NOW,
+  );
+  return { p, proposal };
+}
+
+const orderWarning = (view: ReturnType<typeof inspectProposal>, chunk: number) =>
+  view.chunks[chunk]?.decode.warnings.find((w) => w.code === "chunk-order");
+
+test("a chunk that is only safe after the chunk before it says so on its decode and in the plan, and the chunk before it does not", () => {
+  const rules = [gov([1, 2, 3], 3), pay([1, 2, 3])];
+  const { p, proposal } = proposalOf(rules, [
+    { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    { kind: "set-threshold", ruleId: 1, threshold: 2 },
+  ]);
+  assert.deepEqual(
+    p.steps.map((s) => s.op.kind),
+    ["set-threshold", "remove-signer"],
+  );
+  const view = inspectProposal(proposal, state(rules));
+  assert.equal(orderWarning(view, 0), undefined);
+  const w = orderWarning(view, 1);
+  assert.equal(w?.severity, "critical");
+  assert.match(w?.message ?? "", /does not enforce the order/);
+  assert.match(w?.message ?? "", /run before chunk 1/);
+  assert.match(w?.message ?? "", /rule 1 "governance"/);
+  // The drafter is told in the preview, on the call that needs the ones before it.
+  const f = p.findings.find((x) => x.code === "chunk-order");
+  assert.match(f?.message ?? "", /Call 2/);
+  assert.equal(p.findings.filter((x) => x.code === "chunk-order").length, 1);
+});
+
+test("once the first chunk has run the second is no longer out of order, and a plan whose calls do not depend on each other says nothing", () => {
+  const rules = [gov([1, 2, 3], 3), pay([1, 2, 3])];
+  const { proposal } = proposalOf(rules, [
+    { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    { kind: "set-threshold", ruleId: 1, threshold: 2 },
+  ]);
+  const lowered = [gov([1, 2, 3], 2), pay([1, 2, 3])];
+  const afterFirst = {
+    ...proposal,
+    chunks: proposal.chunks.map((c, i) => (i === 0 ? { ...c, state: "executed" as const } : c)),
+  };
+  assert.equal(orderWarning(inspectProposal(afterFirst, state(lowered)), 1), undefined);
+  const free = proposalOf(rules, [
+    { kind: "set-threshold", ruleId: 2, threshold: 3 },
+    { kind: "set-expiry", ruleId: 2, ledger: LEDGER + 400_000 },
+  ]);
+  assert.equal(free.proposal.chunks.length, 2);
+  assert.equal(
+    free.p.findings.some((x) => x.code === "chunk-order"),
+    false,
+  );
+  const view = inspectProposal(free.proposal, state(rules));
+  assert.equal(orderWarning(view, 0), undefined);
+  assert.equal(orderWarning(view, 1), undefined);
+});
+
+test("a chunk is never sent before the chunks that come first, whoever asks", () => {
+  const rules = [gov([1, 2, 3], 3), pay([1, 2, 3])];
+  const { proposal } = proposalOf(rules, [
+    { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    { kind: "set-threshold", ruleId: 1, threshold: 2 },
+  ]);
+  const ready = { ...proposal, status: "ready" as const };
+  assert.throws(
+    () => beginChunk(ready, 1, { txHash: "ab".repeat(32), at: NOW, validUntil: NOW + 60 }),
+    /Chunks run in order/,
+  );
 });

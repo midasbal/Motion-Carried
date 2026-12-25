@@ -3,7 +3,6 @@ import {
   type ApprovalSession,
   approvalFromAssertion,
   approvedText,
-  approverName,
   type ConfirmationPlan,
   type ConfirmScreen,
   checkTypedId,
@@ -17,17 +16,21 @@ import {
   intakeDelegatedSignatures,
   intakeSignedXdrs,
   loadClassicAccount,
+  messageSignerLabel,
   nextChunkStanding,
   type PasskeySigner,
   type PoolProposal,
   type Proposal,
   passkeyCredentialsOf,
+  passkeysToApprove,
+  passkeysToAsk,
   plain,
   policiesInstalledBy,
   type RevalidationState,
   readTreasuryState,
   type SmartProposal,
   sessionOf,
+  storedSignerLabel,
   whyText,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
@@ -42,8 +45,10 @@ export interface ApproveView {
   readonly facts: readonly string[];
   /** What must be typed before the approve buttons work, and why. */
   readonly plan: ConfirmationPlan;
-  /** The passkeys of the rules this proposal uses; empty for a classic treasury. */
+  /** The passkeys of the rules this proposal uses that have not approved yet; empty for a classic treasury. */
   readonly passkeys: readonly PasskeySigner[];
+  /** What the page says about the passkeys: who can still approve, or that none can; empty when no passkey is a signer. */
+  readonly passkeyNote: string;
   readonly state: RevalidationState | undefined;
   /** What the independent check found, run in this browser before anything is signed. */
   readonly independent: IndependentResult;
@@ -121,17 +126,39 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
     payees: {},
   });
   const independent = withCoverage(await app.independent(p), p);
+  const passkeys = passkeysToApprove(state, p);
   return {
     kind: "ready",
     view: {
       proposal: p,
       facts: confirmFacts(screen, independent),
       plan: screen.plan,
-      passkeys: passkeyCredentialsOf(state, p),
+      passkeys,
+      passkeyNote: passkeyNoteOf(app, passkeyCredentialsOf(state, p).length, passkeys),
       state,
       independent,
     },
   };
+}
+
+/** What the page says about the passkeys of a proposal's rules: who can still approve and whether this browser holds any of them. */
+export function passkeyNoteOf(app: AppEnv, all: number, left: readonly PasskeySigner[]): string {
+  if (all === 0) return "";
+  if (left.length === 0) {
+    return "Every passkey signer of the rules this proposal uses has already approved it, so there is no passkey left to ask. A wallet or a pasted signature can still approve for a delegated signer.";
+  }
+  const names = app.signerNames();
+  const held = passkeysToAsk(left, new Set(names.byFingerprint?.keys() ?? []));
+  const here =
+    held.length < left.length || ((names.byFingerprint?.size ?? 0) > 0 && held.length > 0);
+  const labels = left.map((k) => messageSignerLabel({ kind: "passkey", passkey: k }, names));
+  return plain(
+    `Passkeys that can still approve: ${labels.join("; ")}.${
+      here
+        ? ""
+        : " None of them was registered in this browser, so the browser will ask the device for any of them (a phone or a security key will do)."
+    }`,
+  );
 }
 
 /** A check that ran and disagreed stops every way of signing, whatever page asked: the same sentence the command line gives. */
@@ -149,23 +176,44 @@ export async function approveWithPasskey(
 ): Promise<ApprovalSession> {
   assertIndependent(view);
   const p = view.proposal;
-  const signers = view.passkeys;
-  const first = signers[0];
+  const first = view.passkeys[0];
   if (p.kind !== "smart" || !first) {
     throw new Error(
-      "No passkey is a signer of the rules this proposal uses, as the treasury has them now, so there is nothing to ask the browser for.",
+      view.passkeyNote !== ""
+        ? view.passkeyNote
+        : "No passkey is a signer of the rules this proposal uses, as the treasury has them now, so there is nothing to ask the browser for.",
     );
   }
+  const held = new Set(app.signerNames().byFingerprint?.keys() ?? []);
   const approvals: ApprovalData[] = [];
-  let only: readonly PasskeySigner[] = signers;
+  let answered: Uint8Array | undefined;
   for (const c of p.chunks) {
     const chunk = c.signable as SmartProposal;
+    // Only a signer of this chunk's rules who has not approved it is offered, and of those the ones
+    // this browser registered when it holds any: nothing else could answer, and a longer list makes
+    // the browser probe the device before the real prompt.
+    const signers =
+      c.state === "executed" ? view.passkeys : passkeysToApprove(view.state, p, c.index);
+    let only: readonly PasskeySigner[] = passkeysToAsk(signers, held);
+    // The passkey that answered signs the other chunks too: the same person is not asked to pick again.
+    if (answered) {
+      const id = answered;
+      only = signers.filter(
+        (k) => k.credentialId.length === id.length && k.credentialId.every((b, i) => b === id[i]),
+      );
+    }
+    if (only.length === 0) {
+      throw new Error(
+        "No passkey is left that can approve this chunk, so nothing was asked of the browser.",
+      );
+    }
     let response: Awaited<ReturnType<PasskeyKit["forProposal"]>>;
     try {
       response = await kit.forProposal(chunk, only);
     } catch (e) {
       throw new Error(passkeyHostSentence(app, kit.rpId, whyText(e)));
     }
+    answered = response.credentialId;
     approvals.push({
       scheme: "smart",
       approval: await approvalFromAssertion(chunk, signers, first.verifier, response, {
@@ -173,12 +221,6 @@ export async function approveWithPasskey(
         origin: kit.origin,
       }),
     });
-    // The passkey that answered signs the other chunks too: the same person is not asked to pick again.
-    only = signers.filter(
-      (s) =>
-        s.credentialId.length === response.credentialId.length &&
-        s.credentialId.every((b, i) => b === response.credentialId[i]),
-    );
   }
   return sessionOf(approvals);
 }
@@ -220,7 +262,7 @@ async function classicSessions(app: AppEnv, p: Proposal, texts: readonly string[
   }
   const partial = found.partial.map(
     (x) =>
-      `${approverName(x.signer)} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
+      `${storedSignerLabel(x.signer, app.signerNames())} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
   );
   if (found.sessions.length === 0) {
     throw new Error(

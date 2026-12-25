@@ -1,6 +1,8 @@
 import { originsFromEnv, webSettings } from "@motion-carried/core";
+import { browserListStore } from "./creation-record.js";
 import { type AppEnv, makeAppEnv } from "./env.js";
 import { browserIndependent } from "./independent-asset.js";
+import { signerNamesHere } from "./passkey.js";
 import { browserSentNotes } from "./sent-notes.js";
 import { failureText } from "./text.js";
 import { type KeyValueStore, storageOrRefusal, TokenStore } from "./tokens.js";
@@ -21,6 +23,7 @@ function start(): App {
         origin: window.location.origin,
         sites: originsFromEnv(import.meta.env.VITE_PASSKEY_ORIGINS),
         independent: browserIndependent,
+        signerNames: () => signerNamesHere(browserListStore(), window.location.hostname),
       }),
     };
   } catch (e) {

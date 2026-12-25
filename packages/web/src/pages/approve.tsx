@@ -172,6 +172,7 @@ function ApproveBody(props: {
         verb="Approving"
       />
       <Confirmation plan={view.plan} typed={typed} setTyped={props.setTyped} verb="approve" />
+      {view.passkeyNote !== "" && <p data-testid="approve-passkeys">{view.passkeyNote}</p>}
       <p>
         {view.passkeys.length > 0 && (
           <button

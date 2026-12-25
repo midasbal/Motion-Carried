@@ -22,6 +22,7 @@ export * from "./accounts/reconcile.js";
 export * from "./accounts/registry.js";
 export * from "./accounts/rules.js";
 export * from "./accounts/setup.js";
+export * from "./accounts/signer-label.js";
 export * from "./accounts/signer-line.js";
 export * from "./accounts/signers.js";
 export * from "./accounts/template.js";

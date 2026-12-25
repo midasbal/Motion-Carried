@@ -1,4 +1,4 @@
-import { PROPOSAL_ID_PATTERN, signAction, toHex } from "@motion-carried/core";
+import { ownApprovalOf, PROPOSAL_ID_PATTERN, signAction } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { fetchProposal } from "../private-hint.js";
@@ -68,21 +68,7 @@ export const withdraw: Command = {
     const p = (await fetchProposal(ctx, client, id)).proposal;
     const signer = await loadSigner(args.options, ctx.network, ctx.io);
     const g = signer.keypair.publicKey();
-    const raw = toHex(signer.keypair.rawPublicKey());
-    const mine = [
-      ...new Set(
-        p.approvals
-          .filter((a) =>
-            a.data.scheme === "classic"
-              ? a.signer === g
-              : a.data.approval.kind === "ed25519"
-                ? a.data.approval.publicKey === raw
-                : a.data.approval.kind === "delegated" && a.data.approval.address === g,
-          )
-          .map((a) => a.signer),
-      ),
-    ];
-    const target = mine[0];
+    const target = ownApprovalOf(p, { kind: "g-key", address: g });
     if (!target) throw new UsageError("This key has no approval on the proposal.");
     await showAndConfirm(
       ctx,

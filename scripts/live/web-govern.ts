@@ -28,6 +28,7 @@ import {
   createPasskeyTreasury,
   executeOnPage,
   type PasskeyTreasury,
+  passkeyHex8,
   pickSigner,
   postDrafted,
   rulesOnChain,
@@ -58,8 +59,10 @@ import { buildWebApp } from "./web-app.js";
  * from the faucet; a threshold change that could never be met is refused in core's words before
  * anything is posted; a threshold change is drafted on its page, previewed, confirmed with the typed
  * change id and posted with the proposer's passkey; the proposal page decodes it, runs the independent
- * check, takes the approvals of three passkeys; the command line executes it; and the new threshold
- * is read from the chain. The ceremonies the virtual authenticator answers are counted per flow.
+ * check, takes the approvals of three passkeys; the proposal page executes it; and the new threshold
+ * is read from the chain. A spending limit is then changed through the same pages, the approve
+ * prompt is shown to ask fewer passkeys with each approval, and an approval is withdrawn and a
+ * proposal cancelled from the proposal page. The ceremonies the virtual authenticator answers are counted per flow.
  *
  * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
  * set is a single SKIP with the reason.
@@ -277,6 +280,9 @@ try {
   );
 
   let proposalId = "";
+  let limitId = "";
+  let lifeId = "";
+  let approvalSizes: number[] = [];
   await step(
     "a threshold change is drafted on the page for the payout rule (2 to 3): the preview shows the rules now and after and every call, a reload before posting leaves nothing in the pool, and after the typed change id the proposer's passkey posts it, and the page links to the proposal, which the pool then holds with no approvals",
     async () => {
@@ -472,6 +478,160 @@ try {
       } finally {
         liar.close();
       }
+    },
+  );
+
+  /** The governance page open as signer `n`, switched to the kind of change, with the proposer picked after the switch (it remounts the panel). */
+  const governKind = async (n: number, kind: string, form: string): Promise<Tab> => {
+    const w = need(world, "the treasury");
+    const x = await governAs(n);
+    await choose(x, "govern-kind", kind);
+    if (!(await x.waitForSelector(tid(form), 60_000)))
+      throw new Error(`the ${kind} form did not open: ${await x.text("main")}`);
+    await x.waitForSelector(`${tid("govern-panel")} select[name="govern-signer"]`, 90_000);
+    await pickSigner(x, "govern-signer", w, n);
+    return x;
+  };
+  const payoutLimit = async (): Promise<bigint | undefined> =>
+    (await rulesOnChain(need(world, "the treasury").treasury))
+      .find((r) => /payout/.test(r.name))
+      ?.policies.find((p) => p.kind === "spending-limit")?.limit;
+  const allowed = (lines: readonly string[]): number[] =>
+    lines.map((l) => Number(/(\d+) passkeys allowed/.exec(l)?.[1] ?? Number.NaN));
+
+  await step(
+    "a governance change other than a threshold is made on the pages: the payout rule's spending limit is drafted on the governance page, the same preview, second check and typed change id apply, three passkeys approve it on the proposal page, it is executed there, and the chain holds the new limit",
+    async () => {
+      const w = need(world, "the treasury");
+      const b = need(browser, "the browser");
+      const before = await payoutLimit();
+      if (before === undefined) throw new Error("the payout rule has no spending limit to change");
+      const x = await governKind(0, "spending limit", "govern-limit");
+      const listed = await x.evaluate<string[]>(
+        `[...document.querySelectorAll('select[name="rule"] option')].map((o) => o.textContent)`,
+      );
+      if (!listed.some((l) => /payout/.test(l)))
+        throw new Error(`the payout rule is not offered: ${listed.join(" | ")}`);
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="amount"]', "321");
+      const posted = await postDrafted(x);
+      if (!/Set the spending limit|spending limit/i.test(posted.draft))
+        throw new Error(`the draft does not say what it changes: ${posted.draft.slice(0, 400)}`);
+      limitId = posted.id;
+      const needed =
+        (await rulesOnChain(w.treasury))
+          .find((r) => /governance/i.test(r.name))
+          ?.policies.find((p) => p.kind === "threshold")?.threshold ?? 0;
+      if (needed < 1) throw new Error("the governance threshold is unreadable");
+      let shown = "";
+      const sizes: number[] = [];
+      for (let n = 0; n < needed; n++) {
+        const y = await asOne(b, w, n);
+        const asked: string[] = [];
+        const text = await approveOnPage(y, origin, limitId, asked);
+        sizes.push(...allowed(asked));
+        if (n === 0) shown = `${text}\n${await y.text(tid("independent"))}`;
+      }
+      if (!/comparisons agree/.test(shown))
+        throw new Error(`the second check did not agree: ${shown.slice(0, 500)}`);
+      approvalSizes = sizes;
+      const hashes = await executeOnPage(need(tab, "the browser tab"), origin, limitId, executor);
+      await allOnChain(hashes);
+      const after = await payoutLimit();
+      if (after !== 3_210_000_000n) throw new Error(`the payout limit is ${after}, not 321 XLM`);
+      return `limit drafted as proposal ${limitId.slice(0, 12)}, approved by ${needed} passkeys, executed on its page ${explorer(hashes[0] ?? "")}; the payout rule's spending limit went from ${before} to ${after} stroops on the chain`;
+    },
+  );
+
+  await step(
+    "the approve prompt offers only the passkeys that can still approve: with four signers on the rule, each approval of a proposal is asked for fewer passkeys (4, 3, 2), the page then lists only the one passkey that has not approved, none of the three that did, and no approval is asked for a second time",
+    async () => {
+      const w = need(world, "the treasury");
+      const b = need(browser, "the browser");
+      const x = await governKind(0, "spending limit", "govern-limit");
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="amount"]', "322");
+      const posted = await postDrafted(x);
+      lifeId = posted.id;
+      // The fourth signer's passkey is on another device, so the three held ones approve in turn.
+      const sizes: number[] = [];
+      for (let n = 0; n < 3; n++) {
+        const y = await asOne(b, w, n);
+        const asked: string[] = [];
+        await approveOnPage(y, origin, lifeId, asked);
+        sizes.push(...allowed(asked));
+      }
+      if (sizes.join(",") !== "4,3,2")
+        throw new Error(`the prompts allowed ${sizes.join(", ")} passkeys, not 4, 3, 2`);
+      const again = await asOne(b, w, 0);
+      await again.goto(`${origin}/proposal/${lifeId}`);
+      await again.waitReady("main[data-state]", 120_000);
+      await again.waitFor<boolean>(
+        `/can still approve/.test(document.querySelector(${json(tid("approve-passkeys"))})?.textContent ?? '')`,
+        "the page to list the passkeys that can still approve",
+        90_000,
+      );
+      const note = await again.text(tid("approve-passkeys"));
+      if (!note.includes(passkeyHex8(w, 3)))
+        throw new Error(`the passkey that has not approved is not listed: ${note}`);
+      for (const n of [0, 1, 2]) {
+        if (note.includes(passkeyHex8(w, n)))
+          throw new Error(`the page offers a passkey that already approved: ${note}`);
+      }
+      const first = approvalSizes.join(", ");
+      return `the three approvals were asked ${sizes.join(", ")} passkeys (the earlier proposal's: ${first}); then the page said "${note.replace(/\s+/g, " ").slice(0, 260)}"`;
+    },
+  );
+
+  await step(
+    "from the proposal page a signer withdraws their own approval and another signer cancels the proposal: each is confirmed with what it does, signed with the passkey, the page shows the result, and the pool then holds one approval fewer and then an invalidated (cancelled) proposal",
+    async () => {
+      const w = need(world, "the treasury");
+      const b = need(browser, "the browser");
+      const act = async (n: number, kind: "cancel" | "withdraw", reason?: string) => {
+        const y = await asOne(b, w, n);
+        await y.goto(`${origin}/proposal/${lifeId}`);
+        await y.waitReady("main[data-state]", 120_000);
+        const section = tid("lifecycle");
+        await y.waitFor<boolean>(
+          `['done','idle','error'].includes(document.querySelector(${json(section)})?.dataset.state ?? '')`,
+          "the cancel and withdraw section",
+          90_000,
+        );
+        await pickSigner(y, "lifecycle-signer", w, n);
+        const said = await y.text(section);
+        if (!/does not unsign anything/.test(said) || !/not revocation/.test(said))
+          throw new Error(`the section does not say what the actions do: ${said.slice(0, 500)}`);
+        if (reason) await y.fill('input[name="lifecycle-reason"]', reason);
+        const code = /Type (\S+) to cancel or withdraw/.exec(said)?.[1];
+        if (code) await y.fill('input[name="lifecycle-id"]', code);
+        else await y.click('input[name="lifecycle-yes"]');
+        await y.waitEnabled(`${section} ${tid(`lifecycle-${kind}-passkey`)}`, 10_000);
+        await y.click(`${section} ${tid(`lifecycle-${kind}-passkey`)}`);
+        await y.waitFor<boolean>(
+          `(document.querySelector(${json(tid("lifecycle-result"))})?.textContent ?? '').length > 0`,
+          "the page to say what happened",
+          120_000,
+        );
+        return y.text(tid("lifecycle-result"));
+      };
+      const beforeOwn = (await client().fetch(lifeId)).proposal.approvals.length;
+      const withdrawn = await act(1, "withdraw");
+      const afterOwn = (await client().fetch(lifeId)).proposal.approvals.length;
+      if (!/withdrawn/.test(withdrawn) || afterOwn !== beforeOwn - 1)
+        throw new Error(
+          `the withdrawal did not take: "${withdrawn}", ${beforeOwn} then ${afterOwn}`,
+        );
+      const cancelled = await act(2, "cancel", "the amount was wrong");
+      const proposal = (await client().fetch(lifeId)).proposal;
+      if (proposal.status !== "invalidated" || !/is invalidated \(cancelled\)/.test(cancelled))
+        throw new Error(`the proposal is ${proposal.status}: "${cancelled}"`);
+      const later = await asOne(b, w, 1);
+      await later.goto(`${origin}/proposal/${lifeId}`);
+      await later.waitReady("main[data-state]", 120_000);
+      const status = await later.text(tid("status"));
+      if (!/invalidated/.test(status)) throw new Error(`the proposal page says "${status}"`);
+      return `withdrawal: "${withdrawn}" (${beforeOwn} approvals, then ${afterOwn}); cancel: "${cancelled}"; the pool holds the proposal as ${proposal.status}, and its page says "${status}"`;
     },
   );
 } finally {

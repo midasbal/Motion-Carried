@@ -3,6 +3,7 @@ import {
   parsePasskeySignerText,
   passkeySignerText,
   plain,
+  type SignerNames,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
 import { signingRefusal } from "./signing.js";
@@ -93,5 +94,13 @@ export function passkeyCommands(line: string): { readonly create: string; readon
   return {
     create: `npm run carried -- treasury create smart --signer alice --signer bob --signer ${line} --governance-threshold 2 --limit 1000 --key alice`,
     add: `npm run carried -- govern add-signer TREASURY --signer ${line} --key alice`,
+  };
+}
+
+/** The names this browser holds for passkeys it registered on this host, for the one signer label every screen uses. */
+export function signerNamesHere(store: ListStore | undefined, host: string): SignerNames {
+  if (store === undefined) return {};
+  return {
+    byFingerprint: new Map(rememberedPasskeys(store, host).map((p) => [p.fingerprint, p.name])),
   };
 }

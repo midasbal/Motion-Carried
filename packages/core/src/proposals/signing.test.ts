@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Asset, hash, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { passkeyFingerprint } from "../accounts/passkey-signer.js";
 import type { RuleView } from "../accounts/rules.js";
 import { externalSigner } from "../accounts/signers.js";
 import { toBase64 } from "../bytes.js";
@@ -16,6 +17,8 @@ import {
   delegatedPreimages,
   intakeDelegatedSignatures,
   passkeyCredentialsOf,
+  passkeysToApprove,
+  passkeysToAsk,
   sessionOf,
   signSessionWithKey,
 } from "./signing.js";
@@ -173,4 +176,50 @@ test("a key signs every chunk of either kind of proposal, and a session names it
   const s = await signSessionWithKey(smart("smart-ed25519.json"), Keypair.random(), "ed25519");
   assert.match(s.signer, /^external:/);
   assert.throws(() => sessionOf([]), /no chunks/);
+});
+
+test("the prompt offers only the passkeys of the rule in use that have not approved the chunk, and only the ones this browser holds when it holds any", () => {
+  const p = smart("smart-ed25519.json");
+  const ruleIds =
+    (p.chunks[0]?.signable as { ruleIds: readonly number[] } | undefined)?.ruleIds ?? [];
+  const make = (n: number) => {
+    const key = new Uint8Array(65).fill(n);
+    key[0] = 4;
+    return externalSigner(C.webauthnVerifier, new Uint8Array([...key, n, n, n, n]));
+  };
+  const [a, b, c] = [make(1), make(2), make(3)];
+  const state = rule(ruleIds, [a, b, c]);
+  const idOf = (s: ReturnType<typeof make>) =>
+    `external:${C.webauthnVerifier}:${Buffer.from((s as { keyData: Uint8Array }).keyData).toString("hex")}`;
+  const index = p.chunks[0]?.index ?? 0;
+  assert.equal(passkeysToApprove(state, p, index).length, 3);
+  const afterA: Proposal = {
+    ...p,
+    approvals: [{ chunk: index, signer: idOf(a) } as Proposal["approvals"][number]],
+  };
+  const left = passkeysToApprove(state, afterA, index);
+  assert.equal(left.length, 2);
+  assert.ok(left.every((k) => `external:${k.verifier}:${k.keyDataHex}` !== idOf(a)));
+  // an approval of another chunk does not count for this one
+  assert.equal(
+    passkeysToApprove(
+      state,
+      { ...afterA, approvals: [{ chunk: index + 7, signer: idOf(a) } as never] },
+      index,
+    ).length,
+    3,
+  );
+  // nobody left: nothing to ask, so no prompt at all
+  const all: Proposal = {
+    ...p,
+    approvals: [a, b, c].map((s) => ({ chunk: index, signer: idOf(s) }) as never),
+  };
+  assert.deepEqual(passkeysToApprove(state, all, index), []);
+  assert.deepEqual(passkeysToApprove(undefined, p, index), []);
+  // held here: only those are asked; none held (or none of these held): all are asked
+  const fp = passkeyFingerprint(Buffer.from((b as { keyData: Uint8Array }).keyData));
+  assert.equal(passkeysToAsk(left, new Set([fp])).length, 1);
+  assert.equal(passkeysToAsk(left, new Set(["00000000"])).length, 2);
+  assert.equal(passkeysToAsk(left, new Set()).length, 2);
+  assert.equal(passkeysToAsk(left, undefined).length, 2);
 });

@@ -7,6 +7,7 @@ export * from "./fee-payer.js";
 export * from "./inflight.js";
 export * from "./lifecycle.js";
 export * from "./model.js";
+export * from "./own-approval.js";
 export * from "./paste.js";
 export * from "./payments.js";
 export * from "./purpose.js";

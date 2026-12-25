@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import {
-  approverName,
   carriedFee,
   DEFAULT_LOOKUP,
   describeBalanceCheck,
@@ -18,6 +17,7 @@ import {
   type Proposal,
   parseBaseFee,
   settleEarlier,
+  storedSignerLabel,
   stroopsAsXlm,
   syncSentNotes,
   TESTNET_POLICIES,
@@ -418,7 +418,7 @@ export const importCommand: Command = {
     const approvers = new Set(r.view.proposal.approvals.map((a) => a.signer)).size;
     emit(
       ctx,
-      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${r.view.proposal.status}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${approverName(s.signer, keyNames())} (${s.reason})`).join(", ")}` : ""}.`,
+      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${r.view.proposal.status}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${storedSignerLabel(s.signer, { byAddress: keyNames() })} (${s.reason})`).join(", ")}` : ""}.`,
       {
         id: r.view.proposal.id,
         status: r.view.proposal.status,

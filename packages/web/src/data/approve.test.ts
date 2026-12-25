@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classicSigningText, confirmScreen, TESTNET } from "@motion-carried/core";
+import {
+  classicSigningText,
+  confirmScreen,
+  type PasskeySigner,
+  passkeyFingerprint,
+  TESTNET,
+  TESTNET_CONTRACTS,
+} from "@motion-carried/core";
 import { TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   type ApproveView,
@@ -10,6 +17,7 @@ import {
   confirmed,
   confirmFacts,
   loadApprove,
+  passkeyNoteOf,
   signingExport,
 } from "./approve.js";
 import { goOnWithout, runIndependent } from "./independent.js";
@@ -155,4 +163,32 @@ test("a pasted result is verified: the right signature is taken in, any other te
   );
   const unsigned = await approveWithPaste(app, view, text?.txXdr ?? "").catch((e: Error) => e);
   assert.match(String(unsigned), /No complete approval was found/);
+});
+
+const passkey = (n: number): PasskeySigner => {
+  const keyData = new Uint8Array([4, ...new Uint8Array(64).fill(n), n, n, n, n]);
+  return {
+    verifier: TESTNET_CONTRACTS.webauthnVerifier,
+    keyDataHex: Buffer.from(keyData).toString("hex"),
+    publicKey65: keyData.slice(0, 65),
+    credentialId: keyData.slice(65),
+  } as PasskeySigner;
+};
+
+test("the approve page says which passkeys can still approve, that none is left when all have approved, and nothing when the rules have no passkey", () => {
+  const app = testApp(fakePool({}));
+  assert.equal(passkeyNoteOf(app, 0, []), "");
+  assert.match(passkeyNoteOf(app, 3, []), /no passkey left to ask/);
+  const left = passkeyNoteOf(app, 3, [passkey(2)]);
+  assert.match(left, /^Passkeys that can still approve: passkey [0-9a-f]{8}\./);
+  assert.match(left, /None of them was registered in this browser/);
+  const fingerprint = passkeyFingerprint(
+    new Uint8Array([4, ...new Uint8Array(64).fill(2), 2, 2, 2, 2]),
+  );
+  assert.ok(left.includes(fingerprint));
+  assert.ok(
+    !left.includes(
+      passkeyFingerprint(new Uint8Array([4, ...new Uint8Array(64).fill(1), 1, 1, 1, 1])),
+    ),
+  );
 });

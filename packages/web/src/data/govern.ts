@@ -3,8 +3,13 @@ import {
   type ConfirmationPlan,
   type ConfirmScreen,
   chainOrderReads,
+  composeAddSigner,
+  composeExpiry,
+  composeLimit,
   composeOrderCancel,
   composeOrderCreate,
+  composeRemoveRule,
+  composeRemoveSigner,
   composeThreshold,
   confirmScreen,
   defaultGovernLabel,
@@ -25,7 +30,10 @@ import {
   planGovernanceChange,
   proofSigner,
   proposerMessage,
+  readContractDecimals,
+  type SignerRef,
   TESTNET_CONTRACTS,
+  TESTNET_READ_SOURCE,
   whyText,
 } from "@motion-carried/core";
 import { confirmFacts } from "./approve.js";
@@ -37,6 +45,31 @@ import { creatorOf, type Proposable, type ProposeTarget, placeholderProof } from
 export type GovernChange =
   /** The approvals a rule needs. */
   | { readonly kind: "threshold"; readonly rule: number; readonly to: number }
+  /** Signers added to the rules named, or to every rule that carries the whole team; `thresholds` are `RULE=N`, as the command line takes them. */
+  | {
+      readonly kind: "signers-add";
+      readonly signers: readonly SignerRef[];
+      readonly rules: readonly number[];
+      readonly thresholds: readonly string[];
+    }
+  /** Signers removed from the rules named, or from every rule that has them. */
+  | {
+      readonly kind: "signers-remove";
+      readonly signers: readonly SignerRef[];
+      readonly rules: readonly number[];
+      readonly thresholds: readonly string[];
+    }
+  /** The spending limit per period of a payout rule, in whole units of its token. */
+  | { readonly kind: "limit"; readonly rule: number; readonly amount: string }
+  /** The end of a rule: days from now, a ledger, or none. */
+  | {
+      readonly kind: "expiry";
+      readonly rule: number;
+      readonly end: "days" | "ledger" | "none";
+      readonly value?: number;
+    }
+  /** The removal of a rule. */
+  | { readonly kind: "rule-remove"; readonly rule: number }
   /** A new standing order, as typed. */
   | { readonly kind: "order-create"; readonly order: OrderCreateInput }
   /** The removal of a standing order's rule. */
@@ -57,11 +90,11 @@ export function governEnvOf(app: AppEnv): GovernEnv {
 
 /** The word the command line uses for each kind: it names the proposal's default label. */
 export const verbOf = (c: GovernChange): string =>
-  c.kind === "threshold"
-    ? "threshold"
-    : c.kind === "order-create"
-      ? "order-create"
-      : "order-cancel";
+  ({
+    "signers-add": "add-signer",
+    "signers-remove": "remove-signer",
+    "rule-remove": "remove-rule",
+  })[c.kind as "signers-add" | "signers-remove" | "rule-remove"] ?? c.kind;
 
 /** The operations a change stands for, composed by core from the treasury as it is now. */
 export function governBuild(
@@ -69,6 +102,8 @@ export function governBuild(
   change: GovernChange,
   env: GovernEnv = governEnvOf(app),
   orderReads = chainOrderReads(env.server, env.network),
+  decimalsOf: (token: string) => Promise<number | undefined> = (token) =>
+    readContractDecimals(env.server, env.network, TESTNET_READ_SOURCE, token),
 ): (run: GovernRunBase) => Promise<GovernOp[]> {
   return async (run) => {
     switch (change.kind) {
@@ -78,6 +113,40 @@ export function governBuild(
           ruleTokens: [String(change.rule)],
           to: change.to,
         });
+      case "signers-add":
+        return composeAddSigner({
+          rules: run.rules,
+          treasury: run.treasury,
+          signers: change.signers,
+          ...(change.rules.length > 0 ? { ruleTokens: change.rules.map(String) } : {}),
+          thresholds: change.thresholds,
+        });
+      case "signers-remove":
+        return composeRemoveSigner({
+          rules: run.rules,
+          signers: change.signers,
+          ...(change.rules.length > 0 ? { ruleTokens: change.rules.map(String) } : {}),
+          thresholds: change.thresholds,
+        });
+      case "limit":
+        return composeLimit({
+          rules: run.rules,
+          ruleTokens: [String(change.rule)],
+          amount: change.amount,
+          decimalsOf,
+          parseAmount,
+        });
+      case "expiry":
+        return composeExpiry({
+          rules: run.rules,
+          ledger: run.state.ledger,
+          ruleTokens: [String(change.rule)],
+          ...(change.end === "days" ? { untilDays: change.value as number } : {}),
+          ...(change.end === "ledger" ? { untilLedger: change.value as number } : {}),
+          ...(change.end === "none" ? { none: true } : {}),
+        });
+      case "rule-remove":
+        return composeRemoveRule({ rules: run.rules, ruleTokens: [String(change.rule)] });
       case "order-create":
         return composeOrderCreate(orderReads, run, change.order, parseAmount);
       case "order-cancel":

@@ -16,6 +16,7 @@ import {
   renderStatement,
   renderTreasuryHealth,
   type Statement,
+  signerLabel,
   spendingCsv,
   spendingReport,
 } from "@motion-carried/core";
@@ -90,7 +91,13 @@ export async function loadAttention(app: AppEnv, treasury: string): Promise<stri
 
 export async function loadAuthority(app: AppEnv, treasury: string): Promise<string> {
   const input = await readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury));
-  return renderAuthorityMap(buildAuthorityMap(input), app.network.name);
+  const names = app.signerNames();
+  return renderAuthorityMap(
+    buildAuthorityMap(
+      input.kind === "classic" ? input : { ...input, label: (s) => signerLabel(s, names) },
+    ),
+    app.network.name,
+  );
 }
 
 /** The rent screen in the words of `carried health`. */

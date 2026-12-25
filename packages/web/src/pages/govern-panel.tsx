@@ -1,3 +1,4 @@
+import { messageSignerLabel } from "@motion-carried/core";
 import { useEffect, useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
@@ -17,7 +18,7 @@ import {
   postProposal,
   proveProposer,
 } from "../data/propose.js";
-import { failureLines, short } from "../data/text.js";
+import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import { Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -25,13 +26,6 @@ import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
-
-/** The signer as a person picks it: a G key or a passkey, by the end of its identity. */
-function signerLabel(s: ProposeTarget["signers"][number]): string {
-  return s.kind === "g-key"
-    ? `G key ${s.address}`
-    : `passkey ${short(creatorOf(s).split(":").slice(2).join(":"))}`;
-}
 
 /**
  * Everything that happens to a governance change after a form has stated it: who proposes, the
@@ -62,6 +56,7 @@ export function GovernPanel({
     `govern-target:${address}`,
     async () => loaded ?? loadPropose(app, address),
   );
+  const names = app.signerNames();
   const [signerIndex, setSignerIndex] = useState("0");
   const [drafted, setDrafted] = useState<GovernDrafted | undefined>();
   const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
@@ -171,7 +166,7 @@ export function GovernPanel({
               >
                 {target.signers.map((s, i) => (
                   <option key={creatorOf(s)} value={String(i)}>
-                    {signerLabel(s)}
+                    {messageSignerLabel(s, names)}
                   </option>
                 ))}
               </select>
