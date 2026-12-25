@@ -1,40 +1,42 @@
-import { createHash } from "node:crypto";
 import {
-  createSmartProposal,
+  classicSignerCheck,
+  composeAddSigner,
+  composeExpiry,
+  composeLimit,
+  composeRemoveRule,
+  composeRemoveSigner,
+  composeThreshold,
+  changeIdOf as coreChangeIdOf,
+  ruleByToken as coreRuleByToken,
+  rulesFrom as coreRulesFrom,
+  thresholdOps as coreThresholdOps,
+  wholeTeamRules as coreWholeTeamRules,
+  defaultGovernLabel,
+  draftGovernanceProposal,
   draftOf,
+  type GovernEnv,
   type GovernOp,
   GovernRefused,
-  isGovernanceScope,
-  ledgerAfterDays,
-  lifetimeAdvice,
-  liveLintContext,
-  type PlanTextOptions,
-  type Proposal,
+  type GovernRunBase,
+  governCallsText,
+  governPreviewLines,
+  governReasons,
+  type PlannedGovernance,
   plain,
-  planSmartGovernance,
-  type RuleView,
-  readArchivalSettings,
+  planGovernanceChange,
   readContractDecimals,
-  readOpenProposals,
-  readRuleStructs,
-  readSmartState,
   type SignerRef,
   type SmartGovernPlan,
-  type SmartState,
   signerId,
-  signerName,
+  signerLabeller,
   signProposer,
-  smartGovernCalls,
-  smartPlanText,
-  structRulesOf,
-  TESTNET_CONTRACTS,
-  TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
-import { type Ctx, NATIVE_UNITS } from "../context.js";
+import type { Ctx } from "../context.js";
+import { usage } from "../input.js";
 import { keysDirectory, namesByAddress } from "../keystore.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import { parseSignerSpec } from "../signer-spec.js";
@@ -77,57 +79,12 @@ export function treasuryOf(ctx: Ctx, text: string | undefined): string {
 }
 
 /** A rule by name or number, refused when it is unknown or the name is ambiguous. */
-export function ruleByToken(rules: readonly RuleView[], token: string): RuleView {
-  const text = token.trim();
-  if (/^\d+$/.test(text)) {
-    const r = rules.find((x) => x.id === Number(text));
-    if (!r) throw new UsageError(`The treasury has no rule ${text}.`);
-    return r;
-  }
-  const named = rules.filter((x) => x.name === text);
-  if (named.length === 1) return named[0] as RuleView;
-  if (named.length === 0) {
-    throw new UsageError(
-      `The treasury has no rule named "${text}". Its rules: ${rules.map((r) => `${r.id} "${r.name}"`).join(", ")}.`,
-    );
-  }
-  throw new UsageError(
-    `More than one rule is named "${text}" (${named.map((r) => r.id).join(", ")}): give the number.`,
-  );
-}
+export const ruleByToken = usage(coreRuleByToken);
 
-export function rulesFrom(
-  rules: readonly RuleView[],
-  tokens: readonly string[] | undefined,
-): RuleView[] | undefined {
-  if (!tokens || tokens.length === 0) return undefined;
-  const out: RuleView[] = [];
-  for (const t of tokens) {
-    const r = ruleByToken(rules, t);
-    if (!out.some((x) => x.id === r.id)) out.push(r);
-  }
-  return out;
-}
+export const rulesFrom = usage(coreRulesFrom);
 
 /** `--threshold RULE=N`, repeatable: the approvals a rule needs after the change. */
-export function thresholdOps(
-  rules: readonly RuleView[],
-  items: readonly string[] | undefined,
-): GovernOp[] {
-  return (items ?? []).map((item) => {
-    const m = /^(.+)=(\d+)$/.exec(item.trim());
-    if (!m) {
-      throw new UsageError(
-        `"${item}" is not RULE=N: write the rule (a name or number) and the approvals it needs after the change, for example --threshold governance=3.`,
-      );
-    }
-    return {
-      kind: "set-threshold",
-      ruleId: ruleByToken(rules, m[1] as string).id,
-      threshold: Number(m[2]),
-    };
-  });
-}
+export const thresholdOps = usage(coreThresholdOps);
 
 /** The signers a person named: keystore names, ed25519:G..., delegated:G... and --signer-classic G.... */
 export function signersFrom(
@@ -142,9 +99,7 @@ export function signersFrom(
     if (spec.keyName) names.set(signerId(spec.ref), spec.keyName);
   }
   for (const g of (o["signer-classic"] as string[] | undefined) ?? []) {
-    if (!StrKey.isValidEd25519PublicKey(g)) {
-      throw new UsageError(`"${g}" is not a G address: --signer-classic takes a classic account.`);
-    }
+    usage(classicSignerCheck)(g);
     refs.push(parseSignerSpec(`delegated:${g}`, keysDir).ref);
   }
   if (refs.length === 0) {
@@ -157,54 +112,11 @@ export function signersFrom(
 
 /** How a signer is written on the screen: the whole address, and the keystore name when this machine has the key. */
 export function labeller(keysDir: string, named: ReadonlyMap<string, string>) {
-  const byAddress = namesByAddress(keysDir);
-  return (s: SignerRef): string => {
-    if (s.kind === "delegated") {
-      const name = named.get(signerId(s)) ?? byAddress.get(s.address);
-      return `${name ? `${name} ` : ""}account ${s.address}`;
-    }
-    const address =
-      s.verifier === TESTNET_CONTRACTS.ed25519Verifier && s.keyData.length === 32
-        ? StrKey.encodeEd25519PublicKey(Buffer.from(s.keyData))
-        : undefined;
-    const name = named.get(signerId(s)) ?? (address ? byAddress.get(address) : undefined);
-    return `${name ? `${name} ` : ""}${signerName(s)}`;
-  };
+  return signerLabeller(namesByAddress(keysDir), named);
 }
 
-interface Open {
-  readonly proposals?: Proposal[];
-  readonly unavailable?: string;
-  readonly cut?: boolean;
-}
-
-/** Every open proposal of the treasury, read and verified from the pool; says why when it cannot. */
-async function openProposals(ctx: Ctx, treasury: string): Promise<Open> {
-  try {
-    const open = await readOpenProposals(ctx.client(false), treasury);
-    return { proposals: open.proposals, cut: open.cut };
-  } catch (e) {
-    return { unavailable: (e instanceof Error ? e.message : String(e)).split("\n")[0] as string };
-  }
-}
-
-/**
- * The id of a change before any proposal exists (a proposal's own id covers a nonce nobody can know
- * in advance): a digest of the treasury, the rule that authorizes it and every call with its effect.
- * A person types it to confirm; a script reads it from --dry-run --json and names it with --expect.
- */
-export function changeIdOf(plan: SmartGovernPlan): string {
-  const text = JSON.stringify(
-    { account: plan.account, via: plan.via, steps: plan.steps.map((s) => [s.summary, s.effects]) },
-    (_k, v: unknown) =>
-      typeof v === "bigint"
-        ? v.toString()
-        : v instanceof Uint8Array
-          ? Buffer.from(v).toString("hex")
-          : v,
-  );
-  return createHash("sha256").update(text).digest("hex").slice(0, 12);
-}
+/** The id of a change before any proposal exists: what a person types to confirm (core's). */
+export const changeIdOf = coreChangeIdOf;
 
 /** JSON for a plan: amounts as text, keys as hex. */
 function planJson(plan: SmartGovernPlan): unknown {
@@ -219,13 +131,18 @@ function planJson(plan: SmartGovernPlan): unknown {
   );
 }
 
-export interface GovernRun {
-  readonly treasury: string;
-  readonly state: SmartState;
-  readonly rules: readonly RuleView[];
+export interface GovernRun extends GovernRunBase {
   readonly keysDir: string;
-  readonly named: Map<string, string>;
 }
+
+/** What core's planning and drafting need from this command: the chain, the pool, the clock. */
+export const governEnv = (ctx: Ctx): GovernEnv => ({
+  server: ctx.rpc(),
+  horizon: ctx.horizon(),
+  network: ctx.network,
+  client: () => ctx.client(false),
+  now: () => ctx.now(),
+});
 
 export type BuildOps = (run: GovernRun) => Promise<GovernOp[]> | GovernOp[];
 
@@ -239,52 +156,29 @@ export async function runGovern(
   const o = args.options;
   const treasury = treasuryOf(ctx, args.positionals[0]);
   const keysDir = keysDirectory(o["keys-dir"] as string | undefined);
-  const state = await readSmartState(
-    ctx.rpc(),
-    ctx.network,
-    treasury,
-    TESTNET_READ_SOURCE,
-    TESTNET_POLICIES,
-    { units: NATIVE_UNITS, horizon: ctx.horizon() },
-  );
-  const lintCtx = await liveLintContext(ctx.rpc(), treasury, state.rules);
-  const run: GovernRun = { treasury, state, rules: state.rules, keysDir, named: new Map() };
-  const ops = await build(run);
-  // A new standing order is judged against what the network keeps a stored entry alive for.
-  const maxEntryTtl = ops.some((x) => x.kind === "add-order")
-    ? (await readArchivalSettings(ctx.rpc())).maxEntryTtl
-    : undefined;
-  if (maxEntryTtl !== undefined) ctx.io.err(`${lifetimeAdvice(maxEntryTtl)}\n\n`);
-  const open = await openProposals(ctx, treasury);
-  const label = labeller(keysDir, run.named);
-  let plan: SmartGovernPlan;
+  const env = governEnv(ctx);
+  let planned: PlannedGovernance;
   try {
-    plan = planSmartGovernance(
-      {
-        account: treasury,
-        state,
-        ops,
-        ...(open.proposals ? { proposals: open.proposals } : {}),
-        ...(open.unavailable ? { proposalsUnavailable: open.unavailable } : {}),
-        ...(open.cut ? { proposalsCut: true } : {}),
-        batchContracts: lintCtx.batchContracts ?? [],
-        units: NATIVE_UNITS,
-        ...(maxEntryTtl === undefined ? {} : { maxEntryTtl }),
-        ...(o.via !== undefined ? { via: o.via as number } : {}),
-      },
-      label,
-    );
+    planned = await planGovernanceChange(env, {
+      treasury,
+      build: (base) => build({ ...base, keysDir }),
+      ...(o.via !== undefined ? { via: o.via as number } : {}),
+      labelOf: (named) => labeller(keysDir, named),
+      onLifetimeAdvice: (text) => ctx.io.err(`${text}\n\n`),
+    });
   } catch (e) {
     if (e instanceof GovernRefused) throw new UsageError(e.message);
     throw e;
   }
-  const text: PlanTextOptions = { label, units: NATIVE_UNITS, ledger: state.ledger };
-  const changeId = changeIdOf(plan);
+  const { plan, changeId } = planned;
   const preview = [
-    ...smartPlanText(plan, text),
+    ...governPreviewLines(planned),
     "",
-    `Change id ${changeId}: type it to confirm on a terminal; a script names it with --expect ${changeId}.`,
-  ].map((l) => plain(l, { keep: " " }));
+    plain(
+      `Change id ${changeId}: type it to confirm on a terminal; a script names it with --expect ${changeId}.`,
+      { keep: " " },
+    ),
+  ];
   if (o["dry-run"] === true) {
     emit(ctx, `${preview.join("\n")}\n\nDry run: nothing was created.`, {
       treasury,
@@ -303,38 +197,19 @@ export async function runGovern(
   }
   const signer = await loadSigner(o, ctx.network, ctx.io);
   const kp = signer.keypair;
-  const structs = await readRuleStructs(
-    ctx.rpc(),
-    ctx.network,
-    treasury,
-    TESTNET_READ_SOURCE,
-    structRulesOf(plan),
-  );
-  const { calls, ruleIds } = smartGovernCalls(plan, structs);
-  const p = await createSmartProposal(ctx.rpc(), ctx.network, {
-    account: treasury,
+  const p = await draftGovernanceProposal(env, planned, {
     creator: kp.publicKey(),
-    sourceAccount: TESTNET_READ_SOURCE,
-    calls,
-    ruleIds,
-    now: ctx.now(),
-    directory: TESTNET_POLICIES,
-    units: NATIVE_UNITS,
-    label:
-      (o.label as string | undefined) ??
-      `${verb.replace("-", " ")} (${plan.steps.length} call${plan.steps.length === 1 ? "" : "s"})`,
+    label: (o.label as string | undefined) ?? defaultGovernLabel(verb, plan),
   });
   const view = await showAndConfirm(
     ctx,
     p,
     {
       verb: "propose",
-      question: `Post this governance proposal (${plan.steps.length} call${plan.steps.length === 1 ? "" : "s"}) to the pool as ${kp.publicKey()}?`,
+      question: `Post this governance proposal (${governCallsText(plan)}) to the pool as ${kp.publicKey()}?`,
       alwaysGovernance: true,
       token: changeId,
-      reasons: plan.findings
-        .filter((f) => f.severity === "critical")
-        .map((f) => `critical finding: ${f.code}`),
+      reasons: governReasons(plan),
     },
     o,
   );
@@ -379,6 +254,22 @@ const SIGNER_OPTIONS = {
   },
 } as const;
 
+/** The `--rule` names of a command's options, as core's composers take them. */
+function ruleTokens(o: Record<string, unknown>): { ruleTokens?: string[] } {
+  return o.rule === undefined ? {} : { ruleTokens: o.rule as string[] };
+}
+
+/** `--rule` and `--threshold` together, for the commands that take both. */
+function ruleAndThresholds(o: Record<string, unknown>): {
+  ruleTokens?: string[];
+  thresholds?: string[];
+} {
+  return {
+    ...ruleTokens(o),
+    ...(o.threshold === undefined ? {} : { thresholds: o.threshold as string[] }),
+  };
+}
+
 export const governAddSigner: Command = {
   name: "govern add-signer",
   summary: "Add a signer to a smart treasury's rules, with a preview of what it does",
@@ -395,35 +286,17 @@ export const governAddSigner: Command = {
     runGovern(ctx, args, "add-signer", (run) => {
       const { refs, names } = signersFrom(args.options, run.keysDir);
       for (const [k, v] of names) run.named.set(k, v);
-      const chosen = rulesFrom(run.rules, args.options.rule as string[] | undefined);
-      const targets = chosen ?? wholeTeamRules(run.rules, run.treasury);
-      if (targets.length === 0) {
-        throw new UsageError(
-          "No rule carries the whole team, so there is no default. Name the rules with --rule.",
-        );
-      }
-      const ops: GovernOp[] = targets.map((r) => ({
-        kind: "add-signer",
-        ruleId: r.id,
+      return composeAddSigner({
+        rules: run.rules,
+        treasury: run.treasury,
         signers: refs,
-      }));
-      return [...ops, ...thresholdOps(run.rules, args.options.threshold as string[] | undefined)];
+        ...ruleAndThresholds(args.options),
+      });
     }),
 };
 
 /** The rules that carry every signer of the rules that govern the treasury itself (the team), setup rule 0 left out. */
-export function wholeTeamRules(rules: readonly RuleView[], account: string): RuleView[] {
-  const team = new Map<string, SignerRef>();
-  for (const r of rules) {
-    if (!isGovernanceScope(r.scope, account) || r.id === 0) continue;
-    for (const s of r.signers) team.set(signerId(s), s);
-  }
-  return rules.filter((r) => {
-    if (r.id === 0 && r.scope.kind === "default") return false;
-    const has = new Set(r.signers.map(signerId));
-    return [...team.keys()].every((id) => has.has(id));
-  });
-}
+export const wholeTeamRules = coreWholeTeamRules;
 
 export const governRemoveSigner: Command = {
   name: "govern remove-signer",
@@ -440,20 +313,11 @@ export const governRemoveSigner: Command = {
     runGovern(ctx, args, "remove-signer", (run) => {
       const { refs, names } = signersFrom(args.options, run.keysDir);
       for (const [k, v] of names) run.named.set(k, v);
-      const chosen = rulesFrom(run.rules, args.options.rule as string[] | undefined);
-      const ops: GovernOp[] = [];
-      for (const s of refs) {
-        const where = (chosen ?? run.rules).filter((r) =>
-          r.signers.some((x) => signerId(x) === signerId(s)),
-        );
-        if (where.length === 0) {
-          throw new UsageError(
-            `That signer is not on ${chosen ? "the rules you named" : "any rule of the treasury"}.`,
-          );
-        }
-        for (const r of where) ops.push({ kind: "remove-signer", ruleId: r.id, signer: s });
-      }
-      return [...ops, ...thresholdOps(run.rules, args.options.threshold as string[] | undefined)];
+      return composeRemoveSigner({
+        rules: run.rules,
+        signers: refs,
+        ...ruleAndThresholds(args.options),
+      });
     }),
 };
 
@@ -470,13 +334,13 @@ export const governThreshold: Command = {
   },
   examples: ['carried govern threshold CABC... --rule "payout XLM" --to 3 --key alice'],
   run: (args, ctx) =>
-    runGovern(ctx, args, "threshold", (run) => {
-      const to = args.options.to as number | undefined;
-      if (to === undefined) throw new UsageError("Say the new number of approvals with --to N.");
-      const chosen = rulesFrom(run.rules, args.options.rule as string[] | undefined);
-      if (!chosen) throw new UsageError("Name the rule with --rule NAME_OR_ID.");
-      return chosen.map((r) => ({ kind: "set-threshold", ruleId: r.id, threshold: to }));
-    }),
+    runGovern(ctx, args, "threshold", (run) =>
+      composeThreshold({
+        rules: run.rules,
+        ...ruleTokens(args.options),
+        ...(args.options.to === undefined ? {} : { to: args.options.to as number }),
+      }),
+    ),
 };
 
 export const governLimit: Command = {
@@ -496,30 +360,16 @@ export const governLimit: Command = {
   },
   examples: ['carried govern limit CABC... --rule "payout XLM" --amount 500 --key alice'],
   run: (args, ctx) =>
-    runGovern(ctx, args, "limit", async (run) => {
-      const amount = args.options.amount as string | undefined;
-      if (!amount) throw new UsageError("Say the new limit with --amount AMOUNT (whole units).");
-      const chosen = rulesFrom(run.rules, args.options.rule as string[] | undefined);
-      if (!chosen) throw new UsageError("Name the rule with --rule NAME_OR_ID.");
-      const ops: GovernOp[] = [];
-      for (const r of chosen) {
-        const token = r.scope.kind === "call" ? r.scope.contract : undefined;
-        if (!token) throw new UsageError(`${r.name} is not tied to one token, so it has no limit.`);
-        const decimals = await readContractDecimals(
-          ctx.rpc(),
-          ctx.network,
-          TESTNET_READ_SOURCE,
-          token,
-        );
-        if (decimals === undefined) {
-          throw new UsageError(
-            `The token of rule ${r.id} did not report its decimals, so the amount cannot be written.`,
-          );
-        }
-        ops.push({ kind: "set-limit", ruleId: r.id, limit: parseAmount(amount, decimals) });
-      }
-      return ops;
-    }),
+    runGovern(ctx, args, "limit", (run) =>
+      composeLimit({
+        rules: run.rules,
+        ...ruleTokens(args.options),
+        ...(args.options.amount === undefined ? {} : { amount: args.options.amount as string }),
+        decimalsOf: (token) =>
+          readContractDecimals(ctx.rpc(), ctx.network, TESTNET_READ_SOURCE, token),
+        parseAmount,
+      }),
+    ),
 };
 
 export const governExpiry: Command = {
@@ -543,19 +393,14 @@ export const governExpiry: Command = {
   run: (args, ctx) =>
     runGovern(ctx, args, "expiry", (run) => {
       const o = args.options;
-      const given = [o["until-days"], o["until-ledger"], o.none].filter((x) => x !== undefined);
-      if (given.length !== 1) {
-        throw new UsageError("Give exactly one of --until-days N, --until-ledger N or --none.");
-      }
-      const chosen = rulesFrom(run.rules, o.rule as string[] | undefined);
-      if (!chosen) throw new UsageError("Name the rule with --rule NAME_OR_ID.");
-      const ledger =
-        o.none === true
-          ? null
-          : o["until-ledger"] !== undefined
-            ? (o["until-ledger"] as number)
-            : ledgerAfterDays(run.state.ledger, o["until-days"] as number);
-      return chosen.map((r) => ({ kind: "set-expiry", ruleId: r.id, ledger }));
+      return composeExpiry({
+        rules: run.rules,
+        ledger: run.state.ledger,
+        ...ruleTokens(o),
+        ...(o["until-days"] === undefined ? {} : { untilDays: o["until-days"] as number }),
+        ...(o["until-ledger"] === undefined ? {} : { untilLedger: o["until-ledger"] as number }),
+        ...(o.none === undefined ? {} : { none: o.none as boolean }),
+      });
     }),
 };
 
@@ -571,9 +416,7 @@ export const governRemoveRule: Command = {
   },
   examples: ["carried govern remove-rule CABC... --rule 0 --key alice"],
   run: (args, ctx) =>
-    runGovern(ctx, args, "remove-rule", (run) => {
-      const chosen = rulesFrom(run.rules, args.options.rule as string[] | undefined);
-      if (!chosen) throw new UsageError("Name the rule with --rule NAME_OR_ID.");
-      return chosen.map((r) => ({ kind: "remove-rule", ruleId: r.id }));
-    }),
+    runGovern(ctx, args, "remove-rule", (run) =>
+      composeRemoveRule({ rules: run.rules, ...ruleTokens(args.options) }),
+    ),
 };

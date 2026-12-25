@@ -31,3 +31,23 @@ export async function readOpenProposals(
   }
   return { proposals, cut: list.truncated };
 }
+
+/** The open proposals of a treasury as the impact preview takes them: the list, or why it could not be read. */
+export interface OpenProposalsOrWhy {
+  readonly proposals?: Proposal[];
+  readonly unavailable?: string;
+  readonly cut?: boolean;
+}
+
+/** Every open proposal of the treasury read and verified from the pool; says why when it cannot. */
+export async function openProposalsOrWhy(
+  client: PoolClient,
+  treasury: string,
+): Promise<OpenProposalsOrWhy> {
+  try {
+    const open = await readOpenProposals(client, treasury);
+    return { proposals: open.proposals, cut: open.cut };
+  } catch (e) {
+    return { unavailable: (e instanceof Error ? e.message : String(e)).split("\n")[0] as string };
+  }
+}

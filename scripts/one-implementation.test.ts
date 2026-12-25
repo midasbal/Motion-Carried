@@ -113,6 +113,69 @@ test("the web page and the command line send an order's payment through core's t
   );
 });
 
+/** What a governance change and a standing order take lives in core; a front end only states what a person chose and calls it. */
+const GOVERN_COMPOSITION = [
+  "planSmartGovernance",
+  "smartGovernCalls",
+  "readRuleStructs",
+  "structRulesOf",
+  "createSmartProposal",
+  "createSmartProposalChecked",
+  "orderCreateProblems",
+  "orderRuleOf",
+  "describeOp",
+  "NEW_RULE_ID",
+];
+const OP_LITERAL =
+  /kind:\s*"(set-threshold|set-limit|set-expiry|remove-rule|add-signer|remove-signer|add-order)"/;
+
+test("the web pages and the command line plan, draft and compose a governance change and a standing order through the same core functions, and no page composes one itself", () => {
+  const web = [
+    source("packages", "web", "src", "data", "govern.ts"),
+    source("packages", "web", "src", "data", "govern-rules.ts"),
+    source("packages", "web", "src", "pages", "govern-panel.tsx"),
+    source("packages", "web", "src", "pages", "govern.tsx"),
+    source("packages", "web", "src", "pages", "order-forms.tsx"),
+    source("packages", "web", "src", "pages", "treasury.tsx"),
+  ].join("\n");
+  const govern = source("packages", "cli", "src", "commands", "govern.ts");
+  const order = source("packages", "cli", "src", "commands", "order.ts");
+  for (const name of ["planGovernanceChange", "draftGovernanceProposal"]) {
+    assert.match(web, new RegExp(`\\b${name}\\b`), `the web page does not call ${name}`);
+    assert.match(govern, new RegExp(`\\b${name}\\b`), `the command line does not call ${name}`);
+  }
+  for (const name of ["composeThreshold", "composeOrderCreate", "composeOrderCancel"]) {
+    assert.match(web, new RegExp(`\\b${name}\\b`), `the web page does not call ${name}`);
+  }
+  assert.match(govern, /\bcomposeThreshold\b/);
+  for (const name of [
+    "composeAddSigner",
+    "composeRemoveSigner",
+    "composeLimit",
+    "composeExpiry",
+    "composeRemoveRule",
+  ]) {
+    assert.match(govern, new RegExp(`\\b${name}\\b`), `the govern command does not call ${name}`);
+    assert.doesNotMatch(
+      web,
+      new RegExp(`\\b${name}\\b`),
+      `the web page composes with ${name} on its own`,
+    );
+  }
+  assert.match(order, /\bcomposeOrderCreate\b/);
+  assert.match(order, /\bcomposeOrderCancel\b/);
+  for (const [who, text] of [
+    ["web page", web],
+    ["govern command", govern],
+    ["order command", order],
+  ] as const) {
+    for (const name of GOVERN_COMPOSITION) {
+      assert.doesNotMatch(text, new RegExp(`\\b${name}\\b`), `the ${who} uses ${name}`);
+    }
+    assert.doesNotMatch(text, OP_LITERAL, `the ${who} writes a governance operation itself`);
+  }
+});
+
 /** Every source file of the product and its live checks, without tests, builds and installed code. */
 function productSources(): string[] {
   const out: string[] = [];

@@ -1,3 +1,4 @@
+import { DEFAULT_ALLOWED_ORIGINS } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
@@ -9,13 +10,27 @@ import {
   serveApp,
   type Tab,
 } from "./browser.js";
-import { carried, carriedOk, keystoreAs, text } from "./carried-driver.js";
+import { carried, keystoreAs, text } from "./carried-driver.js";
 import { startPool, stopPools } from "./localpool.js";
-import { ordersKit } from "./orders-kit.js";
+import {
+  approveOnPage,
+  asOne,
+  type Ceremonies,
+  ceremonyText,
+  createPasskeyTreasury,
+  executeOnPage,
+  importExecutor,
+  type PasskeyTreasury,
+  pickSigner,
+  postDrafted,
+  rulesOnChain,
+  watchCeremonies,
+} from "./passkey-web.js";
 import { scratchDir } from "./scratch.js";
 import {
   allOnChain,
   createAccounts,
+  creationXlm,
   explorer,
   finish,
   funded,
@@ -27,17 +42,26 @@ import {
   step,
   XLM,
 } from "./support.js";
+import { addVirtualAuthenticator } from "./virtual-authenticator.js";
 import { buildWebApp } from "./web-app.js";
 
 /**
- * The treasury page's standing orders, in a real headless Chrome, on the test network, against a
- * local pool: a treasury with an order (made through `carried`, as the orders set does) is listed
+ * The treasury page's standing orders, in a real headless Chrome with a virtual passkey
+ * authenticator, on the test network, against a local pool. The treasury is made on the creation
+ * page with four passkeys, and its order is proposed on the treasury page, approved with passkeys on
+ * the proposal page and executed. Then: the order is listed
  * with the right status and no button while it is waiting; once it is due the "Send this payment"
  * button pays it from a key the page made for that one payment and funded from the faucet, and the
  * payee gains exactly the amount; the page then reads the order again, with no button and the next
  * due time; a page opened while the order was due, whose payment was sent meanwhile through
  * `carried order trigger`, answers its button with the not-due sentence, sends nothing and asks the
  * faucet for nothing; and when the last payment has gone the order is finished and shows no button.
+ *
+ * A second order is then proposed on the page, and a proposal to cancel it is drafted from its
+ * listing, approved with passkeys and executed; the order is gone from the chain and from the page,
+ * and a page that still showed it answers its button with the sentence that the rule does not exist,
+ * sending nothing and asking the faucet for nothing. The ceremonies the virtual authenticator
+ * answers are counted for the order's creation and for its cancellation.
  *
  * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
  * set is a single SKIP with the reason.
@@ -57,19 +81,26 @@ const scratch = scratchDir("web-orders");
 const keys = scratch.path("keys");
 const appPort = await freePort();
 const origin = `http://localhost:${appPort}`;
-const pool = await startPool(scratch.dir);
-const where = ["--pool", pool.url];
-const { govern, makeTreasury, orderArgs, rulesOf } = ordersKit(keys, where);
+const pool = await startPool(scratch.dir, {
+  env: { POOL_ALLOWED_ORIGINS: [...DEFAULT_ALLOWED_ORIGINS, origin].join(",") },
+});
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const as = keystoreAs(keys);
-const root = await funded("small");
+const root = await funded("standard");
 const payee = Keypair.random();
+const payeeTwo = Keypair.random();
+const executor = Keypair.random();
 let app: AppServer | undefined;
 let browser: Browser | undefined;
 let tab: Tab | undefined;
+let counter: ReturnType<typeof watchCeremonies> | undefined;
+let world: (PasskeyTreasury & { plan: string }) | undefined;
+let authenticator: string | undefined;
 let treasury = "";
 let rule = 0;
+const counts: Record<string, Ceremonies> = {};
+const json = JSON.stringify;
 
 const tid = (name: string): string => `[data-testid="${name}"]`;
 const need = <T>(value: T | undefined, what: string): T => {
@@ -80,7 +111,7 @@ const need = <T>(value: T | undefined, what: string): T => {
 /** The treasury's page, with the orders section loaded. */
 async function openTreasury(t: Tab): Promise<void> {
   await t.goto(`${origin}/treasury/${treasury}`);
-  await t.waitReady();
+  await t.waitReady("main[data-state]", 120_000);
   if (!(await t.waitForSelector(tid("orders"), 30_000)))
     throw new Error("the page has no orders section");
   await t.waitFor<boolean>(
@@ -110,6 +141,64 @@ async function openWhenDue(t: Tab): Promise<void> {
 const present = (t: Tab, selector: string): Promise<boolean> =>
   t.evaluate<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`);
 
+/** The governance rule's threshold now: how many passkeys must approve a change. */
+async function governanceNeeds(): Promise<number> {
+  const found = (await rulesOnChain(treasury))
+    .find((r) => /governance/i.test(r.name))
+    ?.policies.find((p) => p.kind === "threshold");
+  const n = found?.threshold ?? 0;
+  if (n < 1) throw new Error("the governance threshold is unreadable");
+  return n;
+}
+
+/** Approve a proposal with the first signers' own passkeys, one tab each, and execute it on its page (paste path, a local key standing in for the wallet). */
+async function approveAndExecute(id: string): Promise<string[]> {
+  const w = need(world, "the treasury");
+  const b = need(browser, "the browser");
+  const needed = await governanceNeeds();
+  for (let n = 0; n < needed; n++) await approveOnPage(await asOne(b, w, n), origin, id);
+  const hashes = await executeOnPage(need(tab, "the browser tab"), origin, id, executor);
+  await allOnChain(hashes);
+  return hashes;
+}
+
+/** The treasury page as the first signer sees it: signed in with that passkey only, orders loaded. */
+async function signerPage(): Promise<Tab> {
+  const x = await asOne(need(browser, "the browser"), need(world, "the treasury"), 0);
+  await openTreasury(x);
+  return x;
+}
+
+/** Propose a standing order on the treasury page, approve it with passkeys and execute it. */
+async function orderOnPage(o: {
+  name: string;
+  to: string;
+  payments: number;
+  firstIn: string;
+}): Promise<string[]> {
+  const w = need(world, "the treasury");
+  const x = await signerPage();
+  await x.click(tid("order-new"));
+  const form = tid("order-form");
+  await x.waitForSelector(`${form} input[name="order-payee"]`, 30_000);
+  await x.fill('input[name="order-payee"]', o.to);
+  await x.fill('input[name="order-amount"]', "1");
+  await x.fill('input[name="order-every"]', "60s");
+  await x.fill('input[name="order-payments"]', String(o.payments));
+  await x.evaluate(
+    `(() => { const s = document.querySelector('select[name="order-first-kind"]'); s.value = 'in'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await x.fill('input[name="order-first"]', o.firstIn);
+  await x.fill('input[name="order-name"]', o.name);
+  await x.waitForSelector(`${tid("new-order")} select[name="govern-signer"]`, 90_000);
+  await pickSigner(x, "govern-signer", w, 0);
+  const posted = await postDrafted(x, tid("new-order"));
+  const says = await x.text(tid("new-order"));
+  if (!/pays nothing until the treasury's governance approves and executes/.test(says))
+    throw new Error("the page does not say a new order pays nothing until governance acts");
+  return approveAndExecute(posted.id);
+}
+
 const orderBox = (): string => tid(`order-${rule}`);
 const statusOf = (t: Tab): Promise<string> =>
   t.evaluate<string>(
@@ -130,53 +219,53 @@ try {
       await buildWebApp(dist, env);
       app = await serveApp(dist, contentSecurityPolicy(webOrigins(env)), appPort);
       browser = await launchBrowser(chrome);
+      counter = watchCeremonies(browser);
       tab = await browser.newTab();
       await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       await tab.send("Page.bringToFront");
+      authenticator = await addVirtualAuthenticator(tab);
       const version = await browser.cdp.send<{ product: string }>("Browser.getVersion");
       return `${version.product} at ${origin}`;
     },
   );
 
   await setup(
-    "the payee's account, and a keystore with three signers, one funded from the faucet",
+    "the payees' accounts, and a key that executes, kept in the command line's keystore",
     async () => {
-      noteFaucetCall();
-      await carriedOk(["key", "new", "alice", "--keys-dir", keys, "--passphrase-stdin", "--fund"], {
-        stdin: ["live check passphrase"],
-      });
-      for (const n of ["bob", "carol"]) {
-        await carriedOk(["key", "new", n, "--keys-dir", keys, "--passphrase-stdin"], {
-          stdin: ["live check passphrase"],
-        });
-      }
-      return explorer(await createAccounts(root, [payee]));
+      await importExecutor(keys, executor.secret());
+      return `${explorer(await createAccounts(root, [payee, payeeTwo]))} ${explorer(await createAccounts(root, [executor], await creationXlm(root)))}`;
     },
   );
 
   await setup(
-    "a treasury of three signers with 5 XLM, and an order of three payments of 1 XLM a minute apart",
+    "a treasury of four passkeys is made on the creation page and holds 5 XLM; an order of three payments of 1 XLM a minute apart is proposed on the treasury page, approved with passkeys on the proposal page and executed",
     async () => {
-      const made = await makeTreasury(
-        "orders page treasury",
-        ["alice", "bob", "carol"],
-        "alice",
-        2,
-      );
-      treasury = made.account as string;
-      const sent = await sendNative(root, treasury, 5n * XLM);
-      const res = await govern(orderArgs(treasury, "pay-page", payee.publicKey(), 3), {
-        by: "alice",
-        approvers: ["alice", "bob"],
+      const c = need(counter, "the ceremony counter");
+      const made = await createPasskeyTreasury({
+        origin,
+        browser: need(browser, "the browser"),
+        tab: need(tab, "the browser tab"),
+        authenticator: need(authenticator, "the authenticator"),
       });
-      const found = (await rulesOf(treasury)).find((r) => r.name === "pay-page");
+      world = made;
+      treasury = made.treasury;
+      const sent = await sendNative(root, treasury, 5n * XLM);
+      const before = c.mark();
+      const hashes = await orderOnPage({
+        name: "pay-page",
+        to: payee.publicKey(),
+        payments: 3,
+        firstIn: "5m",
+      });
+      counts.create = c.since(before);
+      const found = (await rulesOnChain(treasury)).find((r) => r.name === "pay-page");
       rule = need(found, "the order's rule").id;
-      return `${treasury}, rule ${rule}; ${explorer(sent)} ${res.txs.map(explorer).join(" ")}`;
+      return `${treasury}, rule ${rule}; ${explorer(sent)} ${hashes.map(explorer).join(" ")}`;
     },
   );
 
   await step(
-    "the page lists the order with its status, the payee, the amount, the payments left, the next due time and the plain sentence, and shows the button only once the order is due",
+    "the page lists the order with its status, the payee, the amount, the payments left, the next due time and the plain sentence, and, when it is read before the order is due, shows no button, then shows the button once it is due",
     async () => {
       const t = need(tab, "the browser tab");
       await openTreasury(t);
@@ -263,11 +352,11 @@ try {
           treasury,
           "--rule",
           String(rule),
-          ...as("alice").args,
+          ...as("executor").args,
           "--yes",
           "--json",
         ],
-        { stdin: as("alice").stdin },
+        { stdin: as("executor").stdin },
       );
       if (sent.code !== 0) throw new Error(`exit ${sent.code}: ${text(sent).slice(-400)}`);
       meanwhile = sent.json.hash as string;
@@ -299,41 +388,135 @@ try {
     },
   );
 
-  await step("after the last payment the order is finished and shows no button", async () => {
-    const t = need(tab, "the browser tab");
-    await openWhenDue(t);
-    const before = await nativeBalance(payee.publicKey());
-    noteFaucetCall();
-    await t.click(`${orderBox()} ${tid("order-send")}`);
-    await t.waitFor<boolean>(
-      `!!document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-sent")}`)}) || !!document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-refused")}`)})`,
-      "the page to send the last payment",
-      180_000,
-    );
-    if (await present(t, `${orderBox()} ${tid("order-refused")}`))
-      throw new Error(`refused: ${await t.text(`${orderBox()} ${tid("order-refused")}`)}`);
-    const after = await nativeBalance(payee.publicKey());
-    if (after - before !== 1n * XLM) throw new Error(`the payee gained ${after - before} stroops`);
-    const last =
-      /\/tx\/([0-9a-f]{64})/.exec(
-        await t.evaluate<string>(
-          `document.querySelector(${JSON.stringify(`${orderBox()} ${tid("order-sent")} a`)}).href`,
-        ),
-      )?.[1] ?? "";
-    if (last === "") throw new Error("no transaction link for the last payment");
-    await allOnChain([last]);
-    // The page reads the order again by itself.
-    await t.waitFor<boolean>(
-      `document.querySelector(${JSON.stringify(orderBox())})?.getAttribute('data-status') === 'finished'`,
-      "the page to read the order again and show it finished",
-      60_000,
-    );
-    const button = await present(t, `${orderBox()} ${tid("order-send")}`);
-    const box = await t.text(orderBox());
-    if (button || !/Payments left: 0 of 3/.test(box))
-      throw new Error(`button shown ${button}: ${box}`);
-    return `the last payment paid exactly 1 XLM, ${explorer(last)}; the page reads finished with no button (the first payment was ${explorer(paid)}, the second was sent by the command line ${explorer(meanwhile)})`;
-  });
+  await step(
+    "after the last payment, sent through the command line, the payee gained exactly 1 XLM and the page, opened again, reads the order as finished with no button",
+    async () => {
+      const t = need(tab, "the browser tab");
+      await openWhenDue(t);
+      const before = await nativeBalance(payee.publicKey());
+      // The last payment is sent through the command line, so this set asks the faucet for one key fewer.
+      const sent = await carried(
+        [
+          "order",
+          "trigger",
+          treasury,
+          "--rule",
+          String(rule),
+          ...as("executor").args,
+          "--yes",
+          "--json",
+        ],
+        { stdin: as("executor").stdin },
+      );
+      if (sent.code !== 0) throw new Error(`exit ${sent.code}: ${text(sent).slice(-400)}`);
+      const last = sent.json.hash as string;
+      await allOnChain([last]);
+      const after = await nativeBalance(payee.publicKey());
+      if (after - before !== 1n * XLM)
+        throw new Error(`the payee gained ${after - before} stroops`);
+      // The page, opened again, reads the order as finished.
+      await openTreasury(t);
+      const status = await statusOf(t);
+      const button = await present(t, `${orderBox()} ${tid("order-send")}`);
+      const box = await t.text(orderBox());
+      if (status !== "finished" || button || !/Payments left: 0 of 3/.test(box))
+        throw new Error(`status ${status}, button shown ${button}: ${box}`);
+      return `the last payment paid exactly 1 XLM, ${explorer(last)}; the page reads finished with no button (the first payment was ${explorer(paid)}, the second was sent by the command line ${explorer(meanwhile)})`;
+    },
+  );
+
+  await step(
+    "the order proposed on the page and executed on its proposal page after passkey approvals is on the chain with exactly the terms that were typed: a rule with no signers and one standing order policy",
+    async () => {
+      const found = (await rulesOnChain(treasury)).find((r) => r.name === "pay-page");
+      const r = need(found, "the order's rule");
+      const policy = r.policies[0];
+      const o = policy?.order;
+      if (
+        r.signers.length !== 0 ||
+        r.policies.length !== 1 ||
+        policy?.kind !== "standing-order" ||
+        !o
+      )
+        throw new Error(
+          `the rule is not a standing order with no signers: ${json(r.policies.map((p) => p.kind))}`,
+        );
+      if (
+        o.payee !== payee.publicKey() ||
+        o.amount !== XLM ||
+        o.periodSeconds !== 60n ||
+        o.payments !== 3
+      )
+        throw new Error(
+          `the terms on the chain are not the ones typed: ${o.payee} ${o.amount} ${o.periodSeconds} ${o.payments}`,
+        );
+      const c = counts.create ?? { registrations: 0, assertions: 0 };
+      return `rule ${r.id} pays ${payee.publicKey().slice(0, 8)}... exactly 1 XLM every 60 seconds, 3 payments; the proposing, the approvals and the page's reads answered ${ceremonyText(c)}`;
+    },
+  );
+
+  await step(
+    "a second order is proposed on the page and its cancellation is drafted from its listing, approved with passkeys and executed on its proposal page: the rule is gone from the chain and the page, and a page that still showed it answers its button with the sentence that the rule does not exist, sending nothing and asking the faucet for nothing",
+    async () => {
+      const w = need(world, "the treasury");
+      const b = need(browser, "the browser");
+      const c = need(counter, "the ceremony counter");
+      const createStart = c.mark();
+      await orderOnPage({
+        name: "cancel-me",
+        to: payeeTwo.publicKey(),
+        payments: 2,
+        firstIn: "1m",
+      });
+      counts.createSecond = c.since(createStart);
+      const ruleB = need(
+        (await rulesOnChain(treasury)).find((r) => r.name === "cancel-me"),
+        "the second order's rule",
+      ).id;
+      const boxB = tid(`order-${ruleB}`);
+      // A page that shows the second order while it is due, with its button.
+      const stale = await asOne(b, w, 1);
+      for (;;) {
+        await openTreasury(stale);
+        if (await present(stale, `${boxB} ${tid("order-send")}`)) break;
+        await sleep(10_000);
+      }
+      const cancelStart = c.mark();
+      const x = await signerPage();
+      await x.click(`${boxB} ${tid("order-cancel")}`);
+      const panel = tid(`order-cancel-${ruleB}`);
+      await x.waitForSelector(`${panel} select[name="govern-signer"]`, 90_000);
+      await pickSigner(x, "govern-signer", w, 0);
+      const posted = await postDrafted(x, panel);
+      if (!/remove/i.test(posted.draft) || !/cancel-me|rule/i.test(posted.draft))
+        throw new Error(
+          `the draft does not describe the removal of the rule: ${posted.draft.slice(0, 400)}`,
+        );
+      const hashes = await approveAndExecute(posted.id);
+      counts.cancel = c.since(cancelStart);
+      if ((await rulesOnChain(treasury)).some((r) => r.name === "cancel-me"))
+        throw new Error("the order's rule is still on the chain");
+      const fresh = await signerPage();
+      if (await present(fresh, boxB)) throw new Error("the page still lists the cancelled order");
+      // The stale page: its button is still shown; pressing it sends nothing.
+      const before = await nativeBalance(payeeTwo.publicKey());
+      const asked = await faucetRequests(stale);
+      await stale.click(`${boxB} ${tid("order-send")}`);
+      await stale.waitFor<boolean>(
+        `!!document.querySelector(${json(`${boxB} ${tid("order-refused")}`)})`,
+        "the sentence that the rule does not exist",
+        60_000,
+      );
+      const said = await stale.text(`${boxB} ${tid("order-refused")}`);
+      if (!/has no rule/.test(said) || /Error|Contract|#\d/.test(said))
+        throw new Error(`not the plain sentence: ${said}`);
+      if ((await nativeBalance(payeeTwo.publicKey())) !== before)
+        throw new Error("the payee's balance moved");
+      if ((await faucetRequests(stale)) !== asked) throw new Error("the page asked the faucet");
+      const made = counts.createSecond;
+      return `created and cancelled on the page (${explorer(hashes[0] ?? "")}); the stale page said: ${said.slice(0, 120)}; nothing was sent, the faucet was not asked; ceremonies: creating the order ${ceremonyText(made)}, cancelling it ${ceremonyText(counts.cancel)}`;
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

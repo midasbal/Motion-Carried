@@ -22,3 +22,15 @@ export class ReadRefused extends Error {
     this.name = "ReadRefused";
   }
 }
+
+/**
+ * What a person typed or chose cannot be turned into a request: an unknown rule, a threshold with
+ * no number, a time that is not a time. `message` is the plain sentence; a program that takes
+ * arguments from a person (the CLI) shows it as a usage error, a page shows it beside the field.
+ */
+export class InputRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InputRefused";
+  }
+}

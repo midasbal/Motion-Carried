@@ -52,6 +52,8 @@ export * from "./concurrency.js";
 export * from "./errors.js";
 export { short } from "./format.js";
 export * from "./govern/classic.js";
+export * from "./govern/compose.js";
+export * from "./govern/draft.js";
 export * from "./govern/impact.js";
 export * from "./govern/smart.js";
 export * from "./govern/smart-text.js";
@@ -80,7 +82,7 @@ export {
   type ReadPacing,
 } from "./read-after-write.js";
 export { type Recognised, recognise } from "./recognise.js";
-export { ReadRefused } from "./refused.js";
+export { InputRefused, ReadRefused } from "./refused.js";
 export {
   heldReasons,
   type IndependentCheck,

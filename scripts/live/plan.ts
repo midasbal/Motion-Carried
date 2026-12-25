@@ -98,7 +98,7 @@ export const PLAN_CEILING = 9_600;
  * plan.test.ts checks both against the needs below, so a set that asks for more cannot leave the
  * text stale. At higher prices the plan is larger and takes more roots (see `sizeXlm`).
  */
-export const FULL_PLAN_XLM = 11_150;
+export const FULL_PLAN_XLM = 11_600;
 export const FULL_ROOTS = 2;
 
 /** What a key made inside a set needs to create one treasury at these prices (a small account's amount and the creation above the first prices). */
@@ -142,9 +142,13 @@ export const NEEDS: Readonly<Record<string, Plan>> = {
   // second (5 XLM); the keys of the signers and the strangers come from the faucet, and each treasury's
   // creation is paid by its own faucet key. The orders pay 1 XLM a payment, from the treasuries.
   orders: need(1),
-  // One small account: it makes the payee (2 XLM) and funds the treasury (5 XLM); the signer's key and
-  // the keys the page makes for each payment come from the faucet.
-  "web-orders": need(1),
+  // One standard account: it creates the key that executes (what a creation costs at the prices measured);
+  // the page makes and funds its own paying key from the faucet, and the faucet funds the new treasury.
+  "web-govern": need(0, 1),
+  // One standard account: it makes the two payees (2 XLM each), the key that executes (what a creation
+  // costs at the prices measured) and funds the treasury (5 XLM); the key the creation page makes and
+  // the key the page makes for a payment come from the faucet.
+  "web-orders": need(0, 1),
   checkfix: need(2),
   // One small account: it becomes the treasury (3 signers, 1.5 XLM of reserve), creates the account
   // that pays the fee-bumps (2 XLM) and keeps the rest for fees.
@@ -294,6 +298,7 @@ export const NEW_SMART_TREASURY_SETS: readonly string[] = [
   "books",
   "govern",
   "orders",
+  "web-govern",
   "web-orders",
   "web-sign",
   "web-propose",

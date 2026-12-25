@@ -38,14 +38,22 @@ test("a passkey line registered in this browser is marked as held here, others a
   assert.match(signers[0]?.label ?? "", /^passkey [0-9a-f]{8}$/);
 });
 
-test("a wallet address, a key and a wrong line are read as the command line reads them", () => {
+test("a wallet address and a wrong line are read as the command line reads them", () => {
   const g = Keypair.random().publicKey();
-  const [a, b] = parseSigners(`delegated:${g}\ned25519:${g}`, []);
+  const [a] = parseSigners(`delegated:${g}`, []);
   assert.equal(a?.ref.kind, "delegated");
-  assert.equal(b?.ref.kind, "external");
   assert.throws(() => parseSigners(g, []), /Signer 1: .*bare address/);
   assert.throws(() => parseSigners("alice", []), /Signer 1: .*keystore/);
   assert.throws(() => parseSigners("passkey:00ff-00000000", []), /Signer 1:/);
+});
+
+test("an ed25519 key line is refused with one sentence that names the command line", () => {
+  const g = Keypair.random().publicKey();
+  assert.throws(
+    () => parseSigners(`delegated:${g}\ned25519:${g}`, []),
+    /Signer 2: a page cannot sign for an ed25519:G\.\.\. key.*npm run carried -- treasury create smart/,
+  );
+  assert.equal(parseSigners(`delegated:${g}`, []).length, 1);
 });
 
 test("the creation input is native XLM with the limit, a disposable payer and the default horizon", () => {

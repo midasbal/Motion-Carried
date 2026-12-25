@@ -1,0 +1,268 @@
+import { useEffect, useState } from "react";
+import { confirmed, type Typed } from "../data/approve.js";
+import type { AppEnv } from "../data/env.js";
+import {
+  draftGovernance,
+  type GovernChange,
+  type GovernDrafted,
+  governFailure,
+} from "../data/govern.js";
+import {
+  creatorOf,
+  loadPropose,
+  type ProposeLoad,
+  type ProposeTarget,
+  type Proving,
+  postProposal,
+  proveProposer,
+} from "../data/propose.js";
+import { failureLines, short } from "../data/text.js";
+import { Link } from "../router.js";
+import { Confirmation, keyed, Screen } from "./parts.js";
+import { PasteArea } from "./paste.js";
+import { useAsync } from "./use-async.js";
+
+type Phase = "idle" | "working" | "done" | "error";
+
+/** The signer as a person picks it: a G key or a passkey, by the end of its identity. */
+function signerLabel(s: ProposeTarget["signers"][number]): string {
+  return s.kind === "g-key"
+    ? `G key ${s.address}`
+    : `passkey ${short(creatorOf(s).split(":").slice(2).join(":"))}`;
+}
+
+/**
+ * Everything that happens to a governance change after a form has stated it: who proposes, the
+ * preview by core's planner, what a signer confirms on, the typed change id, the proposer's proof
+ * and the post. The forms that state a change (the threshold page, the standing order forms) hand
+ * it here; nothing about the change is composed in a page.
+ */
+export function GovernPanel({
+  app,
+  address,
+  change,
+  problem,
+  intro,
+  loaded,
+}: {
+  app: AppEnv;
+  address: string;
+  /** The change the form states now, or undefined while the form is not complete. */
+  change: GovernChange | undefined;
+  /** What is wrong with the form, to be said in place of a draft. */
+  problem?: string | undefined;
+  /** A sentence under the button, about what posting does. */
+  intro?: string;
+  /** The treasury as the page around this panel has already read it, so it is read once. */
+  loaded?: ProposeLoad;
+}) {
+  const load = useAsync(
+    `govern-target:${address}`,
+    async () => loaded ?? loadPropose(app, address),
+  );
+  const [signerIndex, setSignerIndex] = useState("0");
+  const [drafted, setDrafted] = useState<GovernDrafted | undefined>();
+  const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
+  const [pasting, setPasting] = useState(false);
+  const [signature, setSignature] = useState("");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [message, setMessage] = useState("");
+  const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
+  const changeKey = JSON.stringify(change, (_k, v: unknown) =>
+    typeof v === "bigint" ? v.toString() : v,
+  );
+
+  // Any change to the form makes a draft stale: it is forgotten, never signed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `changeKey` names the change; the setters are stable.
+  useEffect(() => {
+    setDrafted(undefined);
+    setPosted(undefined);
+    setPasting(false);
+    setMessage("");
+    setPhase("idle");
+  }, [changeKey, signerIndex]);
+
+  const target: ProposeTarget | undefined =
+    load.phase === "ready" && load.value.kind === "ready" ? load.value.target : undefined;
+  const ready = drafted?.kind === "ready" ? drafted.draft : undefined;
+  const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
+
+  async function check(t: ProposeTarget, c: GovernChange): Promise<void> {
+    const signer = t.signers[Number(signerIndex)];
+    if (!signer) {
+      setMessage("Choose who is proposing: a current signer of this treasury.");
+      setPhase("error");
+      return;
+    }
+    setPhase("working");
+    setMessage("");
+    setDrafted(undefined);
+    setTyped({ id: "", tails: [], yes: false });
+    try {
+      setDrafted(await draftGovernance(app, t, c, signer));
+      setPhase("idle");
+    } catch (e) {
+      setMessage(governFailure(e));
+      setPhase("error");
+    }
+  }
+
+  async function sign(how: () => Promise<Proving>): Promise<void> {
+    if (!ready || !confirmed(ready.plan, typed)) return;
+    setPhase("working");
+    setMessage("");
+    try {
+      const proof = await proveProposer(app, ready, await how());
+      const done = await postProposal(app, ready, proof);
+      setPosted(done);
+      setMessage(done.text);
+      setDrafted(undefined);
+      setPasting(false);
+      setPhase("done");
+    } catch (e) {
+      setMessage(failureLines(e));
+      setPhase("error");
+    }
+  }
+
+  return (
+    <div data-testid="govern-panel" data-state={phase}>
+      {load.phase === "loading" && <p>Loading...</p>}
+      {load.phase === "error" && <p role="alert">{load.error}</p>}
+      {load.phase === "ready" && load.value.kind === "unavailable" && (
+        <p data-testid="govern-unavailable">{load.value.why}</p>
+      )}
+      {target && (
+        <>
+          {intro && <p>{intro}</p>}
+          <p>
+            <label>
+              Proposed by{" "}
+              <select
+                name="govern-signer"
+                value={signerIndex}
+                onChange={(e) => setSignerIndex(e.target.value)}
+              >
+                {target.signers.map((s, i) => (
+                  <option key={creatorOf(s)} value={String(i)}>
+                    {signerLabel(s)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </p>
+          {problem !== undefined && <p data-testid="govern-problem">{problem}</p>}
+          <p>
+            <button
+              type="button"
+              data-testid="govern-check"
+              disabled={phase === "working" || change === undefined}
+              onClick={() => change && void check(target, change)}
+            >
+              Check the change and draft the proposal
+            </button>
+          </p>
+          {drafted?.kind === "refused" && (
+            <p role="alert" data-testid="govern-refused">
+              {drafted.why}
+            </p>
+          )}
+          {ready && (
+            <div data-testid="govern-draft" data-state="ready">
+              {ready.notes.map((n) => (
+                <p key={n}>{n}</p>
+              ))}
+              <Screen testid="govern-preview" text={ready.preview} />
+              <p>What you are about to propose, every call of it:</p>
+              <ul data-testid="confirm-facts">
+                {keyed(ready.facts).map((f) => (
+                  <li key={f.key}>{f.line}</li>
+                ))}
+              </ul>
+              {ready.independent.blocked !== undefined && (
+                <p role="alert" data-testid="independent-blocked">
+                  Posting is blocked here. {ready.independent.blocked}
+                </p>
+              )}
+              <p data-testid="govern-change-id">
+                Change id {ready.changeId}. It is a digest of the treasury and the {ready.callsText}{" "}
+                above: type it to post.
+              </p>
+              <Confirmation
+                plan={ready.plan}
+                typed={typed}
+                setTyped={setTyped}
+                verb="post"
+                yesText="I have read what this proposal does and post it to the pool"
+              />
+              <p>
+                {ready.signer.kind === "passkey" && (
+                  <button
+                    type="button"
+                    data-testid="govern-passkey"
+                    disabled={!ok || ready.independent.blocked !== undefined}
+                    onClick={() =>
+                      void sign(async () => ({
+                        kind: "passkey",
+                        kit: (await import("../signers/kits.js")).passkeyKit(app.network),
+                      }))
+                    }
+                  >
+                    Sign as proposer with the passkey and post
+                  </button>
+                )}
+                {ready.signer.kind === "g-key" && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="govern-wallet"
+                      disabled={!ok || ready.independent.blocked !== undefined}
+                      onClick={() =>
+                        void sign(async () => ({
+                          kind: "wallet",
+                          kit: (await import("../signers/kits.js")).varialKit(app.network),
+                        }))
+                      }
+                    >
+                      Sign as proposer with a wallet and post
+                    </button>{" "}
+                    <button
+                      type="button"
+                      data-testid="govern-paste"
+                      disabled={!ok}
+                      onClick={() => setPasting(true)}
+                    >
+                      Sign elsewhere and paste the signature
+                    </button>
+                  </>
+                )}
+              </p>
+              {pasting && ready.signer.kind === "g-key" && (
+                <PasteArea
+                  exportLabel="Sign exactly this message as a SEP-53 message with the proposer's key"
+                  exportText={ready.message}
+                  signedLabel="Signature (128 hexadecimal characters, or base64)"
+                  signed={signature}
+                  setSigned={setSignature}
+                  onSubmit={() => void sign(async () => ({ kind: "paste", signature }))}
+                  disabled={!ok}
+                />
+              )}
+            </div>
+          )}
+          <pre data-testid="govern-result" role={phase === "error" ? "alert" : undefined}>
+            {message}
+          </pre>
+          {posted && (
+            <p>
+              <Link href={`/proposal/${posted.id}`} data-testid="govern-link">
+                Open the proposal
+              </Link>{" "}
+              The change does nothing until the signers approve it there and it is executed.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

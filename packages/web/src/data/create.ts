@@ -43,7 +43,7 @@ import { linesOf, passkeyHostSentence, signingRefusal } from "./signing.js";
 /** What a person fills in: everything else is the plan's own defaults, as the command line has them. */
 export interface CreateForm {
   readonly name: string;
-  /** One signer per line: passkey:..., ed25519:G... or delegated:G.... */
+  /** One signer per line: passkey:... or delegated:G.... */
   readonly signers: string;
   /** Whole units of XLM a payout rule lets through per period; empty with `noLimit`. */
   readonly limit: string;
@@ -101,7 +101,15 @@ export function parseSigners(text: string, held: readonly RegisteredLine[]): Pla
     }
     if (!parsed) {
       throw new Error(
-        `Signer ${i + 1}: "${plain(line.slice(0, 40))}" is not a passkey line, ed25519:G... or delegated:G.... A key name belongs to the command line's keystore, which a page has none of.`,
+        `Signer ${i + 1}: "${plain(line.slice(0, 40))}" is not a passkey line or delegated:G.... A key name belongs to the command line's keystore, which a page has none of.`,
+      );
+    }
+    if (
+      parsed.ref.kind === "external" &&
+      parsed.ref.verifier === TESTNET_CONTRACTS.ed25519Verifier
+    ) {
+      throw new Error(
+        `Signer ${i + 1}: a page cannot sign for an ed25519:G... key, so this page does not make treasuries with one; make it with the command line (npm run carried -- treasury create smart), or give a passkey line or delegated:G....`,
       );
     }
     const here =

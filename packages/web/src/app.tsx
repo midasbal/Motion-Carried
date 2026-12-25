@@ -2,6 +2,7 @@ import { type ComponentType, lazy, Suspense } from "react";
 import { app } from "./data/app.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
+import { GovernPage } from "./pages/govern.js";
 import { InspectPage } from "./pages/inspect.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
@@ -38,6 +39,7 @@ const routes: Route[] = [
   { path: "/proposal/:id", Page: ProposalPageView },
   { path: "/create", Page: CreatePage },
   { path: "/propose/:address", Page: ProposePage },
+  { path: "/govern/:address", Page: GovernPage },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },

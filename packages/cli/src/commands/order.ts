@@ -1,10 +1,10 @@
 import {
   assertSigningAllowed,
+  chainOrderReads,
+  composeOrderCancel,
+  composeOrderCreate,
   dateText,
-  describeRecipient,
   formatUnits,
-  isStandingOrderWasm,
-  NEW_RULE_ID,
   notDeployedMessage,
   OrderReconciliationFailed,
   OrderRefused,
@@ -14,33 +14,21 @@ import {
   payeeWords,
   plain,
   readAccountRules,
-  readContractDecimals,
   readOrderListing,
-  readWasmHashes,
-  requirePoliciesReadable,
-  STANDING_ORDER_WASM_HASH,
   STATUS_WORDS,
   simulateOrderPayment,
   standingOrderPolicy,
   stateText,
-  TESTNET_CONTRACTS,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
   triggerLine,
   triggerOrder,
   type UnitFormat,
 } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
-import {
-  defaultOrderName,
-  FIRST_IN_EXPECT,
-  firstDateText,
-  parseDuration,
-  parseUtcTime,
-} from "../order-input.js";
+import { FIRST_IN_EXPECT } from "../order-input.js";
 import { asUsage, payoutEnv } from "../payout.js";
 import { KEY_OPTIONS, loadSigner } from "../secrets.js";
 import type { Command } from "./command.js";
@@ -54,35 +42,6 @@ const RULE = {
     help: "the order's rule, by its name or its number (carried order list TREASURY shows them)",
   },
 } as const;
-
-/** The token an order pays: "native" for the network's own asset, or a token contract address. */
-function tokenOf(text: string | undefined): string {
-  if (!text)
-    throw new UsageError("Name the token with --token native or --token C... (a token contract).");
-  const t = text.trim();
-  if (t === "native" || t === "XLM") return TESTNET_CONTRACTS.nativeAsset;
-  if (!StrKey.isValidContract(t)) {
-    throw new UsageError(`"${t}" is not a token: write native, or the token contract's C address.`);
-  }
-  return t;
-}
-
-/** The policy deployment an order is installed on: the shared one when there is one, else the one named, always checked by its code. */
-async function policyOf(ctx: Ctx, named: string | undefined): Promise<string> {
-  const shared = standingOrderPolicy(ctx.network);
-  const policy = named ?? shared;
-  if (policy === undefined) throw new UsageError(notDeployedMessage(ctx.network));
-  if (!StrKey.isValidContract(policy))
-    throw new UsageError(`"${policy}" is not a contract address.`);
-  const hashes = await readWasmHashes(ctx.rpc(), [policy], { fresh: true });
-  const code = hashes[policy];
-  if (code === undefined || !isStandingOrderWasm(code)) {
-    throw new UsageError(
-      `${policy} ${code === undefined ? "could not be read from the network" : `runs code ${code}`}, which is not the standing order policy this product has reviewed (${STANDING_ORDER_WASM_HASH}). Nothing was built.`,
-    );
-  }
-  return policy;
-}
 
 const unitsOf = (ctx: Ctx, tokens: readonly string[]): Promise<Record<string, UnitFormat>> =>
   orderUnits(ctx.rpc(), ctx.network, TESTNET_READ_SOURCE, tokens);
@@ -158,88 +117,29 @@ export const orderCreate: Command = {
     return runGovern(ctx, args, "order-create", async (run) => {
       const o = args.options;
       try {
-        await requirePoliciesReadable(ctx.rpc(), run.rules);
+        return await composeOrderCreate(
+          chainOrderReads(ctx.rpc(), ctx.network),
+          run,
+          {
+            ...(o.token === undefined ? {} : { token: o.token as string }),
+            ...(o.to === undefined ? {} : { to: o.to as string }),
+            ...(o.amount === undefined ? {} : { amount: o.amount as string }),
+            ...(o.every === undefined ? {} : { every: o.every as string }),
+            ...(o.payments === undefined ? {} : { payments: o.payments as number }),
+            ...(o.first === undefined ? {} : { first: o.first as string }),
+            ...(o["first-in"] === undefined ? {} : { firstIn: o["first-in"] as string }),
+            ...(o.name === undefined ? {} : { name: o.name as string }),
+            ...(o["ends-days"] === undefined ? {} : { endsDays: o["ends-days"] as number }),
+            ...(o["ends-ledger"] === undefined ? {} : { endsLedger: o["ends-ledger"] as number }),
+            ...(o.policy === undefined ? {} : { policy: o.policy as string }),
+          },
+          parseAmount,
+          (note) => ctx.io.err(`${plain(note, { keep: " " })}\n\n`),
+        );
       } catch (e) {
         if (e instanceof OrderRefused) throw new UsageError(e.message);
         throw e;
       }
-      const token = tokenOf(o.token as string | undefined);
-      const to = (o.to as string | undefined)?.trim();
-      if (!to) throw new UsageError("Name the payee with --to G... (or a C or M address).");
-      try {
-        describeRecipient(to);
-      } catch (e) {
-        throw new UsageError(e instanceof Error ? e.message : String(e));
-      }
-      if (o.amount === undefined)
-        throw new UsageError("Say each payment's amount with --amount AMOUNT (whole units).");
-      if (o.every === undefined)
-        throw new UsageError(
-          "Say the time between payments with --every, for example --every 30d.",
-        );
-      if (o.payments === undefined)
-        throw new UsageError("Say how many payments with --payments N.");
-      if ((o.first === undefined) === (o["first-in"] === undefined)) {
-        throw new UsageError(
-          "Give exactly one of --first DATE and --first-in TIME: when the first payment is due.",
-        );
-      }
-      if (o["ends-days"] !== undefined && o["ends-ledger"] !== undefined) {
-        throw new UsageError("Give only one of --ends-days and --ends-ledger.");
-      }
-      const decimals = await readContractDecimals(
-        ctx.rpc(),
-        ctx.network,
-        TESTNET_READ_SOURCE,
-        token,
-      );
-      if (decimals === undefined) {
-        throw new UsageError(
-          "The token did not report its decimals, so the amount cannot be written.",
-        );
-      }
-      const closeTime = run.state.closeTime;
-      if (closeTime === undefined) {
-        throw new UsageError(
-          "The network's clock was not read, so the first payment's time cannot be set. Try again.",
-        );
-      }
-      const firstDue =
-        o.first !== undefined
-          ? parseUtcTime(o.first as string, "--first")
-          : BigInt(closeTime) + parseDuration(o["first-in"] as string, "--first-in");
-      if (o["first-in"] !== undefined) {
-        ctx.io.err(
-          `${plain(
-            `--first-in was counted from the network's clock now: the first payment is due ${dateText(firstDue)}. To confirm this plan with --expect, run it again with --first ${firstDateText(firstDue)}.`,
-            { keep: " " },
-          )}\n\n`,
-        );
-      }
-      const policy = await policyOf(ctx, o.policy as string | undefined);
-      const validUntil =
-        o["ends-ledger"] !== undefined
-          ? (o["ends-ledger"] as number)
-          : o["ends-days"] !== undefined
-            ? run.state.ledger + Math.round((o["ends-days"] as number) * 17_280)
-            : null;
-      return [
-        {
-          kind: "add-order",
-          ruleId: NEW_RULE_ID,
-          token,
-          policy,
-          name: (o.name as string | undefined) ?? defaultOrderName(to),
-          terms: {
-            payee: to,
-            amount: parseAmount(o.amount as string, decimals),
-            periodSeconds: parseDuration(o.every as string, "--every"),
-            payments: o.payments as number,
-            firstDue,
-          },
-          validUntil,
-        },
-      ];
     });
   },
 };
@@ -428,14 +328,6 @@ export const orderCancel: Command = {
   run: (args, ctx) => {
     const token = args.options.rule as string | undefined;
     if (!token) throw new UsageError("Name the order's rule with --rule NAME_OR_ID.");
-    return runGovern(ctx, args, "order-cancel", (run) => {
-      const rule = ruleByToken(run.rules, token);
-      if (!ordersOf([rule])[0]) {
-        throw new UsageError(
-          `Rule ${rule.id} ("${rule.name}") is not a standing order of the pinned policy: use carried govern remove-rule for other rules.`,
-        );
-      }
-      return [{ kind: "remove-rule", ruleId: rule.id }];
-    });
+    return runGovern(ctx, args, "order-cancel", (run) => composeOrderCancel(run.rules, token));
   },
 };

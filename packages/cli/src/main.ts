@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { PoolError, PoolTampered } from "@motion-carried/core";
+import { InputRefused, PoolError, PoolTampered } from "@motion-carried/core";
 import { parseArgs, UsageError } from "./args.js";
 import { findCommand } from "./commands/registry.js";
 import { Declined } from "./confirm.js";
@@ -109,7 +109,7 @@ export async function run(
         ? e.code
         : e instanceof PoolTampered
           ? "tampered"
-          : e instanceof UsageError
+          : e instanceof UsageError || e instanceof InputRefused
             ? "usage"
             : e instanceof Declined
               ? "declined"
@@ -120,7 +120,7 @@ export async function run(
     // With --json a failure is also one JSON object, so a script can tell a refusal from a crash.
     if (argv.includes("--json")) io.out(`${JSON.stringify({ error: { code, message } })}\n`);
     else io.err(`${e instanceof PoolError ? `${message} (${e.code})` : message}\n`);
-    return e instanceof UsageError ? 2 : 1;
+    return e instanceof UsageError || e instanceof InputRefused ? 2 : 1;
   }
 }
 

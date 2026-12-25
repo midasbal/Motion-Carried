@@ -1,0 +1,375 @@
+import {
+  address,
+  DEFAULT_ALLOWED_ORIGINS,
+  openProposalsOrWhy,
+  PoolClient,
+  passkeyOriginsWith,
+  readContract,
+  TESTNET_CONTRACTS,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import { Keypair, scValToNative } from "@stellar/stellar-sdk";
+import { contentSecurityPolicy, webOrigins } from "../web-config.js";
+import {
+  type AppServer,
+  type Browser,
+  findChrome,
+  freePort,
+  launchBrowser,
+  serveApp,
+  type Tab,
+} from "./browser.js";
+import { startPool, stopPools } from "./localpool.js";
+import {
+  approveOnPage,
+  asOne,
+  type Ceremonies,
+  ceremonyText,
+  createPasskeyTreasury,
+  executeOnPage,
+  type PasskeyTreasury,
+  pickSigner,
+  postDrafted,
+  rulesOnChain,
+  watchCeremonies,
+} from "./passkey-web.js";
+import { scratchDir } from "./scratch.js";
+import {
+  allOnChain,
+  createAccounts,
+  creationXlm,
+  explorer,
+  finish,
+  funded,
+  network,
+  noteFaucetCall,
+  server,
+  setup,
+  skip,
+  step,
+} from "./support.js";
+import { addVirtualAuthenticator } from "./virtual-authenticator.js";
+import { buildWebApp } from "./web-app.js";
+
+/**
+ * The governance drafting page, in a real headless Chrome with a virtual passkey authenticator, on
+ * the test network, against a local pool. A treasury of four passkeys is made on the creation page;
+ * the creation page refuses a signer line it cannot sign for; the treasury page funds the treasury
+ * from the faucet; a threshold change that could never be met is refused in core's words before
+ * anything is posted; a threshold change is drafted on its page, previewed, confirmed with the typed
+ * change id and posted with the proposer's passkey; the proposal page decodes it, runs the independent
+ * check, takes the approvals of three passkeys; the command line executes it; and the new threshold
+ * is read from the chain. The ceremonies the virtual authenticator answers are counted per flow.
+ *
+ * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
+ * set is a single SKIP with the reason.
+ */
+const TITLE = "the governance drafting page";
+
+const chrome = findChrome();
+if (!chrome) {
+  skip(
+    "the web app drafts a threshold change on its own page, posts it with a passkey, decodes and checks it on the proposal page, takes passkey approvals and the command line executes it, and the chain holds the new threshold",
+    "no Chrome or Chromium binary: set CHROME_PATH to one, or install Chrome for Testing into the puppeteer cache, and run it again",
+  );
+  finish(TITLE);
+}
+
+const need = <T>(value: T | undefined, what: string): T => {
+  if (value === undefined) throw new Error(`${what} is missing: an earlier setup failed`);
+  return value;
+};
+
+const scratch = scratchDir("web-govern");
+const appPort = await freePort();
+const origin = `http://localhost:${appPort}`;
+const pool = await startPool(scratch.dir, {
+  env: { POOL_ALLOWED_ORIGINS: [...DEFAULT_ALLOWED_ORIGINS, origin].join(",") },
+});
+const client = (): PoolClient =>
+  new PoolClient({ baseUrl: pool.url, chain: false, passkey: passkeyOriginsWith([origin]) });
+
+const funder = await funded("standard");
+const executor = Keypair.random();
+let app: AppServer | undefined;
+let browser: Browser | undefined;
+let tab: Tab | undefined;
+let authenticator: string | undefined;
+let world: (PasskeyTreasury & { plan: string }) | undefined;
+let counter: ReturnType<typeof watchCeremonies> | undefined;
+const counts: Record<string, Ceremonies> = {};
+
+const tid = (name: string): string => `[data-testid="${name}"]`;
+const json = JSON.stringify;
+
+const treasuryBalance = async (t: string): Promise<bigint> =>
+  scValToNative(
+    await readContract(
+      server,
+      network,
+      TESTNET_READ_SOURCE,
+      TESTNET_CONTRACTS.nativeAsset,
+      "balance",
+      [address(t)],
+    ),
+  ) as bigint;
+
+/** The select named `name`: choose the option whose text includes `text`. */
+async function choose(t: Tab, name: string, text: string): Promise<void> {
+  const ok = await t.evaluate<boolean>(
+    `(() => {
+      const s = document.querySelector('select[name=${json(name)}]');
+      const o = [...(s?.options ?? [])].find((x) => x.textContent.includes(${json(text)}));
+      if (!s || !o) return false;
+      s.value = o.value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  if (!ok) throw new Error(`no option "${text}" in ${name}`);
+}
+
+try {
+  await setup(
+    "the web app is built for the local pool (lab off), served on localhost with the hosted site's policy, and Chrome starts with a virtual passkey authenticator and an empty profile",
+    async () => {
+      const env = {
+        ...process.env,
+        VITE_POOL_URL: pool.url,
+        VITE_NETWORK: "testnet",
+        VITE_LAB: "off",
+      };
+      const dist = scratch.path("app");
+      await buildWebApp(dist, env);
+      app = await serveApp(dist, contentSecurityPolicy(webOrigins(env)), appPort);
+      browser = await launchBrowser(chrome);
+      counter = watchCeremonies(browser);
+      tab = await browser.newTab();
+      await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await tab.send("Page.bringToFront");
+      authenticator = await addVirtualAuthenticator(tab);
+      const version = await browser.cdp.send<{ product: string }>("Browser.getVersion");
+      return `${version.product} at ${origin}`;
+    },
+  );
+
+  await setup("an account that pays the fees of the executions is created", async () => {
+    return explorer(await createAccounts(funder, [executor], await creationXlm(funder)));
+  });
+
+  await step(
+    "from an empty browser, three passkeys are registered on the creation page, the fourth comes from another device as its signer line, and a four-signer treasury is created in full mode with no Default rule left",
+    async () => {
+      const t = need(tab, "the browser tab");
+      const c = need(counter, "the ceremony counter");
+      const before = c.mark();
+      world = await createPasskeyTreasury({
+        origin,
+        browser: need(browser, "the browser"),
+        tab: t,
+        authenticator: need(authenticator, "the authenticator"),
+      });
+      counts.creation = c.since(before);
+      const rules = await rulesOnChain(world.treasury);
+      if (rules.some((r) => r.scope.kind === "default" || r.id === 0))
+        throw new Error("a Default rule is still on the treasury");
+      const governance = rules.find((r) => /governance/i.test(r.name));
+      if (governance?.signers.length !== 4) throw new Error("the governance rule is not the four");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `${world.treasury}: rules ${rules.map((r) => `${r.id} ${r.name}`).join(", ")}; the virtual authenticator answered ${ceremonyText(counts.creation)} for the creation, the fourth passkey's registration on the other device included`;
+    },
+  );
+
+  await step(
+    "the creation page refuses a pasted ed25519:G... signer line with one sentence that names the command line, and shows no plan for it",
+    async () => {
+      const t = need(tab, "the browser tab");
+      const g = Keypair.random().publicKey();
+      await t.goto(`${origin}/create`);
+      await t.waitReady("main[data-state]", 120_000);
+      await t.waitForSelector(tid("create-signers"));
+      await t.fill(tid("create-signers"), `ed25519:${g}`);
+      await t.fill(tid("create-limit"), "100");
+      await t.waitEnabled(tid("create-check"), 10_000);
+      await t.click(tid("create-check"));
+      await t.waitFor<boolean>(
+        `(document.querySelector(${json(tid("create-message"))})?.textContent ?? '').length > 0`,
+        "the page to refuse the line",
+        30_000,
+      );
+      const said = await t.text(tid("create-message"));
+      if (!/npm run carried -- treasury create smart/.test(said) || !/ed25519/.test(said))
+        throw new Error(`the refusal does not name the command line: ${said}`);
+      if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-plan"))})`))
+        throw new Error("the page made a plan from a line it refused");
+      return `refused: "${said.replace(/\s+/g, " ").slice(0, 220)}"`;
+    },
+  );
+
+  await step(
+    "the treasury page of an existing treasury offers the test network's faucet, and one click funds the treasury with test lumens",
+    async () => {
+      const w = need(world, "the treasury");
+      const t = need(tab, "the browser tab");
+      const before = await treasuryBalance(w.treasury);
+      await t.goto(`${origin}/treasury/${w.treasury}`);
+      await t.waitReady("main[data-state]", 120_000);
+      if (!(await t.waitForSelector(tid("treasury-fund"), 60_000)))
+        throw new Error("the treasury page has no faucet button on the test network");
+      noteFaucetCall();
+      await t.click(tid("treasury-fund"));
+      await t.waitFor<boolean>(
+        `/faucet funded/.test(document.querySelector(${json(tid("treasury-fund-result"))})?.textContent ?? '')`,
+        "the faucet to fund the treasury",
+        90_000,
+      );
+      const after = await treasuryBalance(w.treasury);
+      if (after <= before) throw new Error(`the balance did not rise: ${before} to ${after}`);
+      return `the treasury's balance rose from ${before} to ${after} stroops; the page said: ${await t.text(tid("treasury-fund-result"))}`;
+    },
+  );
+
+  const governAs = async (n: number): Promise<Tab> => {
+    const w = need(world, "the treasury");
+    const x = await asOne(need(browser, "the browser"), w, n);
+    await x.goto(`${origin}/treasury/${w.treasury}`);
+    await x.waitReady("main[data-state]", 120_000);
+    if (!(await x.waitForSelector(tid("govern-open"), 90_000)))
+      throw new Error("the treasury page has no link to the governance page");
+    await x.click(tid("govern-open"));
+    if (!(await x.waitForSelector(tid("govern-threshold"), 90_000)))
+      throw new Error(`the governance page did not load: ${await x.text("main")}`);
+    await x.waitForSelector(`${tid("govern-panel")} select[name="govern-signer"]`, 90_000);
+    await pickSigner(x, "govern-signer", w, n);
+    return x;
+  };
+
+  await step(
+    "from the treasury page's link the governance page lists the rules with what they need now, and a threshold above the number of signers is refused in the planner's own words, with nothing drafted and nothing posted",
+    async () => {
+      const w = need(world, "the treasury");
+      const x = await governAs(0);
+      const listed = await x.evaluate<string[]>(
+        `[...document.querySelectorAll('select[name="rule"] option')].map((o) => o.textContent)`,
+      );
+      if (!listed.some((l) => /payout/.test(l) && /needs 2 of 4/.test(l)))
+        throw new Error(`the rules are not listed with what they need: ${listed.join(" | ")}`);
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="threshold"]', "5");
+      await x.waitEnabled(tid("govern-check"), 10_000);
+      await x.click(tid("govern-check"));
+      if (!(await x.waitForSelector(tid("govern-refused"), 90_000)))
+        throw new Error(`no refusal: ${await x.text(tid("govern-result"))}`);
+      const said = await x.text(tid("govern-refused"));
+      if (
+        !/needs 5 approvals but would have only 4 signers/.test(said) ||
+        !/Nothing was created/.test(said)
+      )
+        throw new Error(`the refusal is not the planner's: ${said}`);
+      if (await x.evaluate<boolean>(`!!document.querySelector(${json(tid("govern-draft"))})`))
+        throw new Error("a draft is shown for a change that was refused");
+      const open = await openProposalsOrWhy(client(), w.treasury);
+      if ((open.proposals ?? []).length > 0) throw new Error("something was posted");
+      return `rules listed: ${listed.join(" | ")}; refused: "${said.replace(/\s+/g, " ").slice(0, 200)}"; the pool holds no proposal`;
+    },
+  );
+
+  let proposalId = "";
+  await step(
+    "a threshold change is drafted on the page for the payout rule (2 to 3): the preview shows the rules now and after and every call, a reload before posting leaves nothing in the pool, and after the typed change id the proposer's passkey posts it, and the page links to the proposal, which the pool then holds with no approvals",
+    async () => {
+      const w = need(world, "the treasury");
+      const c = need(counter, "the ceremony counter");
+      const x = await governAs(0);
+      const before = c.mark();
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="threshold"]', "3");
+      await x.waitEnabled(tid("govern-check"), 10_000);
+      await x.click(tid("govern-check"));
+      if (!(await x.waitForSelector(tid("govern-draft"), 120_000)))
+        throw new Error(`no draft: ${await x.text(tid("govern-result"))}`);
+      const preview = await x.text(tid("govern-preview"));
+      if (
+        !/Rules, now -> after/.test(preview) ||
+        !/needs 2 of 4 approvals\s+->\s+3 of 4 approvals/.test(preview) ||
+        !/Set the approvals "payout XLM" \(rule 2\) needs to 3/.test(preview)
+      )
+        throw new Error(`the preview does not show the change: ${preview.slice(0, 600)}`);
+      if (!/Change id [0-9a-f]{12}/.test(await x.text(tid("govern-change-id"))))
+        throw new Error("no change id is shown");
+      const facts = await x.text(tid("confirm-facts"));
+      if (
+        !/comparisons agree/.test(facts) ||
+        !/Change the approvals needed by .*payout XLM.* to 3/.test(facts)
+      )
+        throw new Error(
+          `the facts do not decode the change and report the independent check: ${facts.slice(0, 600)}`,
+        );
+      // A reload before the post: nothing is posted, and the address is in the URL.
+      await x.goto(`${origin}/govern/${w.treasury}`);
+      await x.waitReady("main[data-state]", 120_000);
+      await x.waitForSelector(tid("govern-threshold"), 90_000);
+      if (await x.evaluate<boolean>(`!!document.querySelector(${json(tid("govern-draft"))})`))
+        throw new Error("a draft survived the reload");
+      const open = await openProposalsOrWhy(client(), w.treasury);
+      if ((open.proposals ?? []).length > 0)
+        throw new Error("a proposal was posted before posting");
+      await x.waitForSelector(`${tid("govern-panel")} select[name="govern-signer"]`, 90_000);
+      await pickSigner(x, "govern-signer", w, 0);
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="threshold"]', "3");
+      const posted = await postDrafted(x);
+      proposalId = posted.id;
+      counts.threshold = c.since(before);
+      const view = (await client().fetch(proposalId)).proposal;
+      if (view.approvals.length !== 0) throw new Error("approvals exist before anyone approved");
+      if (!/does nothing until the signers approve/.test(await x.text(tid("govern-panel"))))
+        throw new Error("the page does not say the change waits for approvals");
+      return `proposal ${proposalId.slice(0, 12)} is in the pool (${view.status}); the preview and the typed change id were shown; the drafting and the post answered ${ceremonyText(counts.threshold)}`;
+    },
+  );
+
+  await step(
+    "the proposal page decodes the governance change in plain words, runs the browser's independent check and agrees, takes the approvals of three passkeys, each held in its own browser context, executes it with its own execute section (the paste path: a local key stands in for the wallet and signs exactly the exported transaction), and the chain holds the new threshold",
+    async () => {
+      const w = need(world, "the treasury");
+      const c = need(counter, "the ceremony counter");
+      const b = need(browser, "the browser");
+      const before = c.mark();
+      const needed =
+        (await rulesOnChain(w.treasury))
+          .find((r) => /governance/i.test(r.name))
+          ?.policies.find((p) => p.kind === "threshold")?.threshold ?? 0;
+      if (needed < 1) throw new Error("the governance threshold is unreadable");
+      let shown = "";
+      const asked: string[] = [];
+      for (let n = 0; n < needed; n++) {
+        const x = await asOne(b, w, n);
+        const text = await approveOnPage(x, origin, proposalId, asked);
+        if (n === 0) {
+          shown = `${text}\n${await x.text(tid("decode"))}\n${await x.text(tid("independent"))}`;
+        }
+      }
+      if (!/Change the approvals needed by .*payout XLM.* to 3/.test(shown))
+        throw new Error(`the page does not decode the change: ${shown.slice(0, 600)}`);
+      if (!/comparisons agree/.test(shown))
+        throw new Error(`the independent check did not agree: ${shown.slice(0, 600)}`);
+      const run = need(tab, "the browser tab");
+      const hashes = await executeOnPage(run, origin, proposalId, executor);
+      await allOnChain(hashes);
+      const after = (await rulesOnChain(w.treasury)).find((r) => /payout/.test(r.name));
+      const now = after?.policies.find((p) => p.kind === "threshold")?.threshold;
+      if (now !== 3) throw new Error(`the payout rule needs ${now}, not 3`);
+      counts.approvals = c.since(before);
+      const chunkCount = (await client().fetch(proposalId)).proposal.chunks.length;
+      return `${needed} passkeys approved on the proposal page, executed on the proposal page ${explorer(hashes[0] ?? "")}; the payout rule now needs ${now} approvals on the chain; the approvals answered ${ceremonyText(counts.approvals)} (the page asked the passkey ${asked.length} times: ${asked.join(" | ")}), with the proposal holding ${chunkCount} chunk${chunkCount === 1 ? "" : "s"}; ceremonies: creation ${ceremonyText(counts.creation ?? { registrations: 0, assertions: 0 })}, drafting and post ${ceremonyText(counts.threshold ?? { registrations: 0, assertions: 0 })}`;
+    },
+  );
+} finally {
+  await browser?.close();
+  await app?.close();
+}
+
+stopPools();
+scratch.remove();
+finish(TITLE);

@@ -139,10 +139,20 @@ export interface DraftInput {
   readonly signer: MessageSigner;
 }
 
-export interface ReadyDraft {
+/** What a proposer proves and posts, whatever the proposal is: a payout or a governance change. */
+export interface Proposable {
   readonly proposal: Proposal;
-  readonly creator: string;
   readonly signer: MessageSigner;
+  /** The text a proposer signs, for the paste path. */
+  readonly message: string;
+  readonly independent: IndependentResult;
+  readonly plan: ConfirmationPlan;
+  /** The proposal's own short id, when the plan's token is something else (a governance change types its change id). */
+  readonly shortId?: string;
+}
+
+export interface ReadyDraft extends Proposable {
+  readonly creator: string;
   /** The preflight report, with the notes that came before it. */
   readonly preflight: string;
   readonly notes: readonly string[];
@@ -152,10 +162,6 @@ export interface ReadyDraft {
   readonly ends: readonly string[];
   /** The decode and the checks, one line each, as a signer confirms on them. */
   readonly facts: readonly string[];
-  readonly plan: ConfirmationPlan;
-  readonly independent: IndependentResult;
-  /** The text a proposer signs, for the paste path. */
-  readonly message: string;
 }
 
 export type Drafted =
@@ -168,7 +174,7 @@ export const creatorOf = (s: MessageSigner): string =>
     ? s.address
     : passkeyProofId({ verifier: s.passkey.verifier, keyData: s.passkey.keyDataHex });
 
-const placeholderProof = (s: MessageSigner): ProposerProof =>
+export const placeholderProof = (s: MessageSigner): ProposerProof =>
   s.kind === "g-key"
     ? { kind: "ed25519", publicKey: s.address, signature: "" }
     : {
@@ -269,7 +275,7 @@ export type Proving =
 /** The proposer proof for the draft, made by the chosen signer and checked here before anything is posted. */
 export async function proveProposer(
   app: AppEnv,
-  draft: ReadyDraft,
+  draft: Proposable,
   how: Proving,
 ): Promise<ProposerProof> {
   if (draft.independent.blocked !== undefined) throw new Error(draft.independent.blocked);
@@ -335,14 +341,14 @@ export interface Posted {
 /** Post the draft with its proof. The pool checks both again, and so does the client on the way back. */
 export async function postProposal(
   app: AppEnv,
-  draft: ReadyDraft,
+  draft: Proposable,
   proof: ProposerProof,
 ): Promise<Posted> {
   const posted: PoolProposal = await app.client().create(draftOf(draft.proposal), proof);
   return {
     id: posted.proposal.id,
     text: plain(
-      `${postedSummary(posted, draft.proposal.chunks.length)} Short id ${draft.plan.token}. Signers approve it on its page.`,
+      `${postedSummary(posted, draft.proposal.chunks.length)} Short id ${draft.shortId ?? draft.plan.token}. Signers approve it on its page.`,
     ),
   };
 }

@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  TESTNET_CONTRACTS as C,
+  changeIdOf,
+  composeOrderCancel,
+  composeOrderCreate,
+  composeThreshold,
+  ed25519Signer,
+  type GovernEnv,
+  governPreviewLines,
+  NATIVE_UNITS,
+  type OrderReads,
+  type PolicyView,
+  planSmartGovernance,
+  type RuleView,
+  type SmartState,
+  signerLabeller,
+} from "@motion-carried/core";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { draftGovernance, governBuild } from "./govern.js";
+import { fakePool, testApp } from "./test-support.js";
+
+const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
+const ACCOUNT = StrKey.encodeContract(raw(1));
+const PAYEE = StrKey.encodeEd25519PublicKey(raw(9));
+const POLICY = StrKey.encodeContract(raw(7));
+const person = (n: number) => ed25519Signer(C.ed25519Verifier, raw(n));
+const thr = (n: number): PolicyView => ({
+  address: C.thresholdPolicy,
+  kind: "threshold",
+  threshold: n,
+  policyId: 0,
+});
+const rule = (
+  id: number,
+  name: string,
+  scope: RuleView["scope"],
+  who: number[],
+  t: number,
+): RuleView => ({
+  id,
+  name,
+  scope,
+  validUntil: null,
+  signers: who.map(person),
+  signerIds: who,
+  policies: [thr(t)],
+});
+const rules: RuleView[] = [
+  rule(1, "governance", { kind: "call", contract: ACCOUNT }, [1, 2, 3, 4], 3),
+  rule(2, "payout XLM", { kind: "call", contract: C.nativeAsset }, [1, 2, 3, 4], 2),
+];
+const state: SmartState = {
+  ledger: 5_000_000,
+  closeTime: 1_800_000_000,
+  wasmHash: C.accountWasmHash,
+  rules,
+};
+const run = { treasury: ACCOUNT, state, rules, named: new Map<string, string>() };
+const app = testApp(fakePool({}));
+const env = {} as GovernEnv;
+const reads: OrderReads = {
+  policiesReadable: async () => undefined,
+  decimalsOf: async () => 7,
+  policyOf: async () => POLICY,
+};
+const orderInput = {
+  token: "native",
+  to: PAYEE,
+  amount: "1500",
+  every: "30d",
+  payments: 12,
+  first: "2027-01-03T09:00",
+};
+const parse = (t: string, d: number): bigint => BigInt(Math.round(Number(t) * 10 ** d));
+const planOf = (ops: Parameters<typeof planSmartGovernance>[0]["ops"]) =>
+  planSmartGovernance(
+    { account: ACCOUNT, state, ops, units: undefined },
+    signerLabeller(new Map(), new Map()),
+  );
+
+const orderRule: RuleView = {
+  ...rule(3, "order-x", { kind: "call", contract: C.nativeAsset }, [], 1),
+  policies: [
+    {
+      address: POLICY,
+      kind: "standing-order",
+      policyId: 0,
+      order: {
+        token: C.nativeAsset,
+        payee: PAYEE,
+        amount: 15_000_000_000n,
+        periodSeconds: 2_592_000n,
+        payments: 12,
+        paymentsLeft: 12,
+        nextDue: 1_798_966_800n,
+      },
+    },
+  ],
+};
+
+// The command line composes each change from its options with these core functions and plans the
+// result with core's planner; the page must reach the same operations, so the same plan and change id.
+
+test("a threshold change on the page reaches the composer with the rule and the number that were typed, and plans like the same composer called directly", async () => {
+  const page = await governBuild(app, { kind: "threshold", rule: 2, to: 3 }, env, undefined)(run);
+  const cli = composeThreshold({ rules, ruleTokens: ["2"], to: 3 });
+  assert.deepEqual(page, cli);
+  assert.equal(changeIdOf(planOf(page)), changeIdOf(planOf(cli)));
+});
+
+test("an order and a cancel on the page reach their composers with the terms and the rule that were typed", async () => {
+  const create = await governBuild(
+    app,
+    { kind: "order-create", order: orderInput },
+    env,
+    reads,
+  )(run);
+  const cliCreate = await composeOrderCreate(reads, run, orderInput, parse);
+  assert.deepEqual(create, cliCreate);
+  assert.equal(create[0]?.kind, "add-order");
+  const orderRules = [...rules, orderRule];
+  const cancel = await governBuild(
+    app,
+    { kind: "order-cancel", rule: 3 },
+    env,
+  )({
+    ...run,
+    rules: orderRules,
+  });
+  assert.deepEqual(cancel, composeOrderCancel(orderRules, "3"));
+  assert.deepEqual(cancel, [{ kind: "remove-rule", ruleId: 3 }]);
+});
+
+test("a classic treasury is sent to the command line, and nothing is read", async () => {
+  const target = { classic: true, treasury: Keypair.random().publicKey() } as never;
+  const out = await draftGovernance(
+    app,
+    target,
+    { kind: "threshold", rule: 1, to: 2 },
+    {} as never,
+  );
+  assert.equal(out.kind, "refused");
+  if (out.kind === "refused") assert.match(out.why, /classic treasury.*command line/);
+});
+
+const labelOf = signerLabeller(new Map(), new Map());
+/** The preview a person reads and the change id they type, for the operations a change stands for. */
+function shown(ops: Parameters<typeof planSmartGovernance>[0]["ops"], on: RuleView[] = rules) {
+  const at: SmartState = { ...state, rules: on };
+  const plan = planSmartGovernance(
+    { account: ACCOUNT, state: at, ops, units: NATIVE_UNITS, maxEntryTtl: 3_110_400 },
+    labelOf,
+  );
+  const id = changeIdOf(plan);
+  return {
+    id,
+    text: governPreviewLines({
+      treasury: ACCOUNT,
+      state: at,
+      plan,
+      changeId: id,
+      label: labelOf,
+    }).join("\n"),
+  };
+}
+
+test("a fixed input gives the plan text and the change id written here, for each kind of change", async () => {
+  const withOrder = [...rules, orderRule];
+  const threshold = shown(await governBuild(app, { kind: "threshold", rule: 2, to: 3 }, env)(run));
+  assert.equal(threshold.id, "4ad92043e783");
+  assert.equal(
+    threshold.text,
+    'Change to the treasury CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526\n\n1 call, one transaction each, in this order:\n  1. Set the approvals "payout XLM" (rule 2) needs to 3\n\nAuthorized by "governance" (rule 1), which needs 3 of 4 approvals (signers: GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)).\n\nRules, now -> after:\n  "payout XLM" (rule 2):\n    needs 2 of 4 approvals  ->  3 of 4 approvals\n\nRules that can change the treasury itself after the change: "governance" (rule 1): 4 signers (GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)); needs 3 of 4 approvals; never ends\n\nFindings:\n  warning: The rule that changes the account "governance" (rule 1) needs the same 3 approvals as the payout rule "payout XLM" (rule 2). The same signers who approve payouts can therefore approve a call to the account\'s execute function, which moves any amount with no spending limit, so the spending limit only advises: it stops mistakes, not the signers. Governance should need more approvals than payouts.\n\nOpen proposals: not checked (the open proposals were not read). A change to the rules can end or hold a proposal that is waiting for approvals; run carried slots or look in the pool first.',
+  );
+  const create = shown(
+    await governBuild(app, { kind: "order-create", order: orderInput }, env, reads)(run),
+  );
+  assert.equal(create.id, "91d75120aa1c");
+  assert.equal(
+    create.text,
+    'Change to the treasury CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526\n\n1 call, one transaction each, in this order:\n  1. Create a standing order "order-GAEQSH7S": 12 payments of 1500 XLM to GAEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSH7S\n\nAuthorized by "governance" (rule 1), which needs 3 of 4 approvals (signers: GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)).\n\nRules, now -> after:\n  NEW standing order "order-GAEQSH7S": anyone may send exactly 1500 XLM to GAEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSH7S (no memo id), no sooner than every 30 days (2,592,000 seconds), 12 of 12 left (18000 XLM), the next from 2027-01-03 09:00 UTC; the rule never ends\n\nRules that can change the treasury itself after the change: "governance" (rule 1): 4 signers (GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)); needs 3 of 4 approvals; never ends\n\nFindings:\n  warning: Anyone can send each of these payments, and no approval is asked for them. The rule can pay only this payee this amount, never sooner than 30 days after the last one, and it does not count against any payout limit of the treasury. Together the treasury can now pay out 1500 XLM every 30 days to GAEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSH7S by this standing order.\n\nOpen proposals: not checked (the open proposals were not read). A change to the rules can end or hold a proposal that is waiting for approvals; run carried slots or look in the pool first.',
+  );
+  const cancel = shown(
+    await governBuild(app, { kind: "order-cancel", rule: 3 }, env)({ ...run, rules: withOrder }),
+    withOrder,
+  );
+  assert.equal(cancel.id, "60a484c28a6a");
+  assert.equal(
+    cancel.text,
+    'Change to the treasury CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526\n\n1 call, one transaction each, in this order:\n  1. Remove "order-x" (rule 3)\n\nAuthorized by "governance" (rule 1), which needs 3 of 4 approvals (signers: GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)).\n\nRules, now -> after:\n  "order-x" (rule 3): REMOVED (it had 0 signers, needed 1 of 0 approvals)\n\nRules that can change the treasury itself after the change: "governance" (rule 1): 4 signers (GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H (Ed25519 key), GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA (Ed25519 key), GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC (Ed25519 key), GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP (Ed25519 key)); needs 3 of 4 approvals; never ends\n\nFindings: none.\n\nOpen proposals: not checked (the open proposals were not read). A change to the rules can end or hold a proposal that is waiting for approvals; run carried slots or look in the pool first.',
+  );
+});

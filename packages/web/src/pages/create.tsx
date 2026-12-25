@@ -219,9 +219,11 @@ export function CreatePage({ app }: PageProps) {
           </p>
           <h2>Signers</h2>
           <p>
-            One per line: a passkey line from the passkey page, <code>ed25519:G...</code> or{" "}
-            <code>delegated:G...</code>. Four signers with one kept as a backup is the default; with
-            three, the plan warns you. A passkey registered here can approve here.
+            One per line: a passkey line from the passkey page, or <code>delegated:G...</code> for a
+            wallet. A treasury with <code>ed25519:G...</code> keys is made with the command line (
+            <code>npm run carried -- treasury create smart</code>). Four signers with one kept as a
+            backup is the default; with three, the plan warns you. A passkey registered here can
+            approve here.
           </p>
           <p>
             <textarea

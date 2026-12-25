@@ -1,11 +1,13 @@
 import { recognise } from "@motion-carried/core";
 import { useState } from "react";
+import { createRefusal, fundTreasury } from "../data/create.js";
 import {
   loadOrders,
   type OrderPageRow,
   type SendResult,
   sendOrderPayment,
 } from "../data/orders.js";
+import { failureLines } from "../data/text.js";
 import {
   isClassic,
   loadAttention,
@@ -17,6 +19,7 @@ import {
   type SpendingFiles,
 } from "../data/treasury.js";
 import { Link } from "../router.js";
+import { CancelOrder, NewOrderForm } from "./order-forms.js";
 import { Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
@@ -142,6 +145,7 @@ function OrderItem({
           a signer.
         </p>
       )}
+      <CancelOrder app={app} address={treasury} rule={row.rule} />
       {busy && notes.length > 0 && <p data-testid="order-progress">{notes[notes.length - 1]}</p>}
       {result?.kind === "refused" && (
         <p role="alert" data-testid="order-refused">
@@ -163,6 +167,50 @@ function OrderItem({
         </div>
       )}
     </li>
+  );
+}
+
+/** The standing order form, shown when a person asks for it: it reads the treasury's signers again to say who can propose. */
+function NewOrder({ app, address }: { app: PageProps["app"]; address: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="new-order">
+      {!open ? (
+        <p>
+          <button type="button" data-testid="order-new" onClick={() => setOpen(true)}>
+            Propose a standing order
+          </button>
+        </p>
+      ) : (
+        <NewOrderForm app={app} address={address} />
+      )}
+    </div>
+  );
+}
+
+/** On the test network, a button that asks the faucet for test lumens for this treasury. It signs nothing. */
+function FundTreasury({ app, address }: { app: PageProps["app"]; address: string }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (createRefusal(app) !== undefined || isClassic(address)) return null;
+  async function fund(): Promise<void> {
+    setBusy(true);
+    setText("");
+    try {
+      await fundTreasury(app, address);
+      setText(`The test network's faucet funded ${address}.`);
+    } catch (e) {
+      setText(failureLines(e));
+    }
+    setBusy(false);
+  }
+  return (
+    <p>
+      <button type="button" data-testid="treasury-fund" disabled={busy} onClick={() => void fund()}>
+        Fund it from the test network's faucet
+      </button>{" "}
+      <span data-testid="treasury-fund-result">{text}</span>
+    </p>
   );
 }
 
@@ -189,6 +237,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           Propose a payout
         </Link>
       </p>
+      <FundTreasury app={app} address={address} />
       <Section title="Needs attention" testid="attention" load={attention}>
         {(text) => <Screen text={text} />}
       </Section>
@@ -215,30 +264,46 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
       {!isClassic(address) && (
         <Section title="Standing orders" testid="orders" load={orders}>
           {(v) =>
-            v === undefined ? null : v.rows.length === 0 ? (
-              <p>{v.empty}</p>
-            ) : (
+            v === undefined ? null : (
               <>
-                {v.sendRefusal && <p data-testid="orders-send-refusal">{v.sendRefusal}</p>}
-                <ul>
-                  {v.rows.map((r) => (
-                    <OrderItem
-                      key={r.rule}
-                      app={app}
-                      treasury={address}
-                      row={r}
-                      canSend={v.sendRefusal === undefined}
-                      onDone={orders.reload}
-                    />
-                  ))}
-                </ul>
+                {v.rows.length === 0 ? (
+                  <p>{v.empty}</p>
+                ) : (
+                  <>
+                    {v.sendRefusal && <p data-testid="orders-send-refusal">{v.sendRefusal}</p>}
+                    <ul>
+                      {v.rows.map((r) => (
+                        <OrderItem
+                          key={r.rule}
+                          app={app}
+                          treasury={address}
+                          row={r}
+                          canSend={v.sendRefusal === undefined}
+                          onDone={orders.reload}
+                        />
+                      ))}
+                    </ul>
+                  </>
+                )}
+                <NewOrder app={app} address={address} />
               </>
             )
           }
         </Section>
       )}
       <Section title="Who can do what" testid="authority" load={authority}>
-        {(text) => <Screen text={text} />}
+        {(text) => (
+          <>
+            <Screen text={text} />
+            {!isClassic(address) && (
+              <p>
+                <Link href={`/govern/${address}`} data-testid="govern-open">
+                  Change how many approvals a rule needs
+                </Link>
+              </p>
+            )}
+          </>
+        )}
       </Section>
       <Section title="Rent" testid="health" load={health}>
         {(text) => <Screen text={text} />}
