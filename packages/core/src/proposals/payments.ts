@@ -1,6 +1,6 @@
-import { type DecodedPayment, describeProposal } from "../accounts/decode.js";
-import { describeClassic } from "../classic/decode.js";
-import { type ChunkRecord, isClassicChunk, isSmartChunk } from "./model.js";
+import type { DecodedLine, DecodedPayment } from "../accounts/decode.js";
+import { decodedLinesOf } from "./decoded.js";
+import type { ChunkRecord } from "./model.js";
 
 /**
  * What one chunk pays, in the order the decode a person reads states it: the token, the payee and
@@ -8,12 +8,12 @@ import { type ChunkRecord, isClassicChunk, isSmartChunk } from "./model.js";
  * reads the same from the signed bytes, and the two are compared.
  */
 export function decodedPayments(signable: ChunkRecord["signable"]): DecodedPayment[] {
-  if (isSmartChunk(signable)) {
-    return describeProposal(signable).lines.flatMap((l) => (l.pays ? [l.pays] : []));
-  }
-  if (!isClassicChunk(signable)) throw new Error("Unknown chunk");
-  return describeClassic(signable).lines.flatMap((l) => (l.pays ? [l.pays] : []));
+  return paymentsOfLines(decodedLinesOf(signable));
 }
+
+/** The payments of the lines of a decode, in order: the same values the sentences of those lines are written from. */
+export const paymentsOfLines = (lines: readonly DecodedLine[]): DecodedPayment[] =>
+  lines.flatMap((l) => (l.pays ? [l.pays] : []));
 
 /** The form the second implementation answers in: `token|payee|amount` joined with `;`, or `-`. */
 export const paymentsText = (paid: readonly DecodedPayment[]): string =>

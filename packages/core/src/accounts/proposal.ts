@@ -54,6 +54,9 @@ export interface SmartProposal {
   readonly preimage: string;
 }
 
+/** What a summary names as the contract of an authorization to create a contract. */
+export const CONTRACT_CREATION = "(contract creation)";
+
 export interface ContextSummary {
   readonly depth: number;
   readonly contract: string;
@@ -107,7 +110,7 @@ function walkContexts(
       args: fn.args,
     });
   } else {
-    out.push({ depth, contract: "(contract creation)", function: "create", args: [] });
+    out.push({ depth, contract: CONTRACT_CREATION, function: "create", args: [] });
   }
   for (const s of inv.subInvocations) walkContexts(s, depth + 1, out);
 }

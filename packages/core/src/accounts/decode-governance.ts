@@ -7,15 +7,30 @@ import { isStandingOrderWasm } from "../orders/pin.js";
 import { type OrderTerms, readOrderParams } from "../orders/terms.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
+  addressOf,
+  i128Of,
+  listOf,
+  nameHexOf,
+  optionalLedgerOf,
+  paramsOf,
+  policyKindOf,
+  ruleArgumentOf,
+  scopeOf,
+  signerOf,
+  u32Of,
+} from "./decode-read.js";
+import {
   addr,
   amountOf,
   type CallEnv,
   codeHashOf,
   type DecodeContext,
+  type DecodedOrderChange,
   type Effect,
   liveRule,
   mapEntries,
   type Pieces,
+  type PolicyParams,
   readSigner,
   readSignerRef,
   readSignerScVal,
@@ -69,10 +84,12 @@ interface PolicyReading {
   readonly threshold?: number;
   /** For a standing order policy: the order the parameters ask for. */
   readonly order?: OrderTerms;
+  /** The parameters as data, for a policy this product pins by address and parameters of the shape it declares. */
+  readonly strict?: PolicyParams;
 }
 
 /** Read the install parameters of a policy the way the account stores them. */
-function readPolicy(
+function readPolicyText(
   policy: string,
   params: xdr.ScVal | undefined,
   token: string | undefined,
@@ -80,6 +97,8 @@ function readPolicy(
   orderShape = false,
 ): PolicyReading {
   const name = KNOWN_POLICIES[policy];
+  const kind = policyKindOf(policy);
+  const strict = kind === undefined ? undefined : paramsOf(kind, params);
   const code = codeHashOf(policy, env.dctx.wasmHashes);
   if (!name && code !== undefined && isStandingOrderWasm(code)) {
     const terms = readOrderParams(params);
@@ -88,6 +107,7 @@ function readPolicy(
         name: "standing order",
         known: true,
         order: terms,
+        ...(strict ? { strict } : {}),
         params: `${termsText(terms, (n) => tokenAmount(token, n, env.units))}.`,
       };
     }
@@ -113,40 +133,60 @@ function readPolicy(
   try {
     const f = structFields(params);
     const threshold = f.get("threshold");
-    const thresholdValue = wholeNumber(threshold);
+    const thresholdValue = strict?.kind === "threshold" ? strict.threshold : wholeNumber(threshold);
     if (policy === TESTNET_CONTRACTS.thresholdPolicy) {
       return {
         name,
         known: true,
-        params: `${threshold ? show(threshold) : "?"} approvals needed`,
+        params: `${strict?.kind === "threshold" ? String(strict.threshold) : threshold ? show(threshold) : "?"} approvals needed`,
+        ...(strict ? { strict } : {}),
         ...(thresholdValue === undefined ? {} : { threshold: thresholdValue }),
       };
     }
     if (policy === TESTNET_CONTRACTS.spendingLimitPolicy) {
-      const limit = amountOf(f.get("spending_limit"));
-      const period = wholeNumber(f.get("period_ledgers"));
+      const limit = strict?.kind === "limit" ? strict.limit : amountOf(f.get("spending_limit"));
+      const period =
+        strict?.kind === "limit" ? strict.periodLedgers : wholeNumber(f.get("period_ledgers"));
       const amount =
         limit === undefined ? "an unreadable amount" : tokenAmount(token, limit, env.units);
       return {
         name,
         known: true,
+        ...(strict ? { strict } : {}),
         params:
           period === undefined
             ? `at most ${amount} per an unreadable period`
             : `at most ${amount} per period of ${period} ledgers (${approxTime(period * (env.dctx.ledgerSeconds ?? 5))})`,
       };
     }
-    const weights = mapEntries(f.get("signer_weights")).map(
-      (e) => `${readSignerScVal(e.key).text} weight ${show(e.val)}`,
-    );
+    const weights =
+      strict?.kind === "weighted"
+        ? strict.weights.map((w) => `${readSignerRef(w.signer).text} weight ${w.weight}`)
+        : mapEntries(f.get("signer_weights")).map(
+            (e) => `${readSignerScVal(e.key).text} weight ${show(e.val)}`,
+          );
     return {
       name,
       known: true,
-      params: `total weight ${threshold ? show(threshold) : "?"} needed; ${weights.join("; ") || "no signers listed"}`,
+      ...(strict ? { strict } : {}),
+      params: `total weight ${strict?.kind === "weighted" ? String(strict.threshold) : threshold ? show(threshold) : "?"} needed; ${weights.join("; ") || "no signers listed"}`,
     };
   } catch {
     return { name, known: true, params: `parameters ${params ? show(params) : "(none)"}` };
   }
+}
+
+function readPolicy(
+  policy: string,
+  params: xdr.ScVal | undefined,
+  token: string | undefined,
+  env: CallEnv,
+  orderShape = false,
+): PolicyReading {
+  const reading = readPolicyText(policy, params, token, env, orderShape);
+  const kind = policyKindOf(policy);
+  const strict = kind === undefined ? undefined : paramsOf(kind, params);
+  return strict ? { ...reading, strict } : reading;
 }
 
 /** Remember that a policy contract is named, for the pinned-code check, and warn when it is not a known one. */
@@ -333,7 +373,7 @@ function wrappedPolicySetter(env: CallEnv): boolean {
     "policy-call-via-execute",
     `This change is made through the treasury's execute call, which runs ${fn} on the policy ${target} as the treasury itself: a rule scoped to the treasury cannot call a policy directly. Only this setter on a policy this product knows is run.`,
   );
-  describePolicyCall({ ...env, contract: target, fn, args: inner });
+  describePolicyCall({ ...env, contract: target, fn, args: inner, viaExecute: true });
   return true;
 }
 
@@ -362,7 +402,12 @@ const describeUpgrade: Describer = (env) => {
 
 const describeAddSigner: Describer = (env) => {
   const a = env.args;
-  const s = readSignerScVal(a[1]);
+  const ref = signerOf(a[1]);
+  const s = ref ? readSignerRef(ref) : readSignerScVal(a[1]);
+  const rule = u32Of(a[0]);
+  if (ref && rule !== undefined && a.length === 2) {
+    env.changes({ kind: "add-signer", rule, signer: ref });
+  }
   env.push("governance", `Add signer ${s.text} to ${ruleLabelOf(a[0], env.dctx)}.${env.under}`, [
     s.value,
   ]);
@@ -376,11 +421,20 @@ const describeAddSigner: Describer = (env) => {
 const describeBatchAddSigner: Describer = (env) => {
   const a = env.args;
   let readings: SignerReading[] = [];
-  try {
-    const items = a[1] ? (scValToNative(a[1]) as unknown[]) : [];
-    readings = items.map((x) => readSigner(x));
-  } catch {
-    // keep the generic wording
+  const refs = listOf(a[1], signerOf);
+  const rule = u32Of(a[0]);
+  if (refs && rule !== undefined && a.length === 2) {
+    env.changes({ kind: "add-signers", rule, signers: refs });
+  }
+  if (refs) {
+    readings = refs.map(readSignerRef);
+  } else {
+    try {
+      const items = a[1] ? (scValToNative(a[1]) as unknown[]) : [];
+      readings = items.map((x) => readSigner(x));
+    } catch {
+      // keep the generic wording
+    }
   }
   const list = readings.length > 0 ? readings.map((r) => r.text).join(", ") : "several signers";
   env.push(
@@ -400,6 +454,11 @@ const describeBatchAddSigner: Describer = (env) => {
 const describeRemoveSigner: Describer = (env) => {
   const a = env.args;
   const r = describeRemovedSigner(env, a[0], a[1]);
+  const rule = u32Of(a[0]);
+  const signerNumber = u32Of(a[1]);
+  if (rule !== undefined && signerNumber !== undefined && a.length === 2) {
+    env.changes({ kind: "remove-signer", rule, signerId: signerNumber });
+  }
   env.push(
     "governance",
     `Remove ${r.text} from ${ruleLabelOf(a[0], env.dctx)}.${env.under}`,
@@ -419,6 +478,16 @@ const describeAddPolicy: Describer = (env) => {
   const rule = liveRule(wholeNumber(a[0]), env.dctx);
   const token = rule?.scope.kind === "call" ? rule.scope.contract : undefined;
   const p = readPolicy(policy, a[2], token, env);
+  const ruleNumber = u32Of(a[0]);
+  const policyAddress = addressOf(a[1]);
+  if (ruleNumber !== undefined && policyAddress !== undefined && p.strict && a.length === 3) {
+    env.changes({
+      kind: "add-policy",
+      rule: ruleNumber,
+      policy: policyAddress,
+      params: p.strict,
+    });
+  }
   env.push(
     "governance",
     `Add ${p.name}${p.known ? ` ${policy}` : ""} to ${ruleLabelOf(a[0], env.dctx)}: ${p.params}.${env.under}`,
@@ -440,6 +509,11 @@ const describeAddPolicy: Describer = (env) => {
 const describeRemovePolicy: Describer = (env) => {
   const a = env.args;
   const policyId = wholeNumber(a[1]);
+  const strictRule = u32Of(a[0]);
+  const strictPolicyId = u32Of(a[1]);
+  if (strictRule !== undefined && strictPolicyId !== undefined && a.length === 2) {
+    env.changes({ kind: "remove-policy", rule: strictRule, policyId: strictPolicyId });
+  }
   const rule = liveRule(wholeNumber(a[0]), env.dctx);
   const found = rule?.policies.find((p) => p.policyId === policyId);
   const label = ruleLabelOf(a[0], env.dctx);
@@ -559,15 +633,86 @@ export function ordersAddedBy(call: SetterCall, account: string): AddedOrder[] {
   return terms ? [{ token, terms }] : [];
 }
 
+/**
+ * What `add_context_rule` changes, as data, once the call has been read: the change itself when the
+ * scope, name, expiry, signers and every policy's parameters are of the shapes the contracts
+ * declare, and what it does to standing orders by the shape of each policy's parameters alone.
+ */
+function recordNewRule(
+  env: CallEnv,
+  a: readonly xdr.ScVal[],
+  signers: readonly SignerRef[] | undefined,
+  readings: readonly { readonly policy: string; readonly strict?: PolicyParams }[],
+): void {
+  const scope = scopeOf(a[0]);
+  const nameHex = nameHexOf(a[1]);
+  const until = optionalLedgerOf(a[2]);
+  const policyList = a[4];
+  if (
+    a.length === 5 &&
+    scope !== undefined &&
+    nameHex !== undefined &&
+    until !== undefined &&
+    signers !== undefined &&
+    policyList?.type === "scvMap" &&
+    readings.length === (policyList.map ?? []).length &&
+    readings.every((r) => r.strict !== undefined)
+  ) {
+    env.changes({
+      kind: "add-rule",
+      scope,
+      nameHex,
+      until,
+      signers,
+      policies: readings.map((r) => ({
+        policy: r.policy,
+        params: r.strict as PolicyParams,
+      })),
+    });
+  }
+  if (a.length !== 5 || policyList?.type !== "scvMap") return;
+  const ends = a[2]?.type === "scvVoid" ? "-" : until === undefined ? "?" : String(until);
+  const items: DecodedOrderChange[] = [];
+  for (const e of policyList.map ?? []) {
+    const policy = addressOf(e.key) ?? "?";
+    const terms = readOrderParams(e.val);
+    if (terms) {
+      items.push({
+        kind: "add",
+        nameHex: nameHex ?? "?",
+        policy,
+        payee: terms.payee,
+        amount: String(terms.amount),
+        periodSeconds: String(terms.periodSeconds),
+        payments: String(terms.payments),
+        firstDue: String(terms.firstDue),
+        ends,
+      });
+    } else if (e.val.type === "scvMap" && (e.val.map ?? []).some(namesPayee)) {
+      items.push({ kind: "unreadable", policy });
+    }
+  }
+  if (items.length > 0) env.orders(items);
+}
+
+/** True for a struct entry keyed by the symbol `payee`. */
+const namesPayee = (e: xdr.ScMapEntry): boolean =>
+  e.key.type === "scvSymbol" && e.key.value.toString() === "payee";
+
 const describeAddContextRule: Describer = (env) => {
   const a = env.args;
   const scope = readScope(a[0], env.account, env.units);
   const name = a[1] ? show(a[1]) : "(unnamed)";
   const signers: SignerReading[] = [];
-  try {
-    for (const s of a[3] ? (scValToNative(a[3]) as unknown[]) : []) signers.push(readSigner(s));
-  } catch {
-    // an unreadable list is shown as no signers and flagged below
+  const signerRefs = listOf(a[3], signerOf);
+  if (signerRefs) {
+    for (const ref of signerRefs) signers.push(readSignerRef(ref));
+  } else {
+    try {
+      for (const s of a[3] ? (scValToNative(a[3]) as unknown[]) : []) signers.push(readSigner(s));
+    } catch {
+      // an unreadable list is shown as no signers and flagged below
+    }
   }
   env.push(
     "governance",
@@ -584,6 +729,7 @@ const describeAddContextRule: Describer = (env) => {
     const policy = addr(e.key);
     return { policy, ...readPolicy(policy, e.val, scope.callToken, env, orderShape) };
   });
+  recordNewRule(env, a, signerRefs, readings);
   for (const r of readings) {
     env.push(
       "governance",
@@ -667,6 +813,11 @@ const describeRemoveContextRule: Describer = (env) => {
   const live = liveRule(wholeNumber(a[0]), env.dctx);
   const held = live ? ordersOf([live])[0] : undefined;
   env.push("governance", `Remove ${ruleLabelOf(a[0], env.dctx)}.${env.under}`);
+  const removed = u32Of(a[0]);
+  if (a.length === 1) {
+    env.orders([{ kind: "remove", rule: removed === undefined ? "?" : String(removed) }]);
+    if (removed !== undefined) env.changes({ kind: "remove-rule", rule: removed });
+  }
   if (held) {
     const amount = (n: bigint): string => tokenAmount(held.order.token, n, env.units);
     env.push(
@@ -685,6 +836,11 @@ const describeRemoveContextRule: Describer = (env) => {
 
 const describeRename: Describer = (env) => {
   const a = env.args;
+  const renamed = u32Of(a[0]);
+  const nameHex = nameHexOf(a[1]);
+  if (renamed !== undefined && nameHex !== undefined && a.length === 2) {
+    env.changes({ kind: "rename-rule", rule: renamed, nameHex });
+  }
   env.push(
     "governance",
     `Rename ${ruleLabelOf(a[0], env.dctx)} to ${a[1] ? show(a[1]) : "?"}.${env.under}`,
@@ -693,6 +849,11 @@ const describeRename: Describer = (env) => {
 
 const describeValidUntil: Describer = (env) => {
   const a = env.args;
+  const expiring = u32Of(a[0]);
+  const until = optionalLedgerOf(a[1]);
+  if (expiring !== undefined && until !== undefined && a.length === 2) {
+    env.changes({ kind: "set-expiry", rule: expiring, until });
+  }
   env.push(
     "governance",
     `Change the expiry of ${ruleLabelOf(a[0], env.dctx)}: ${validUntilText(a[1], env.dctx)}.${env.under}`,
@@ -861,15 +1022,67 @@ export function describePolicyCall(env: CallEnv): void {
   }
   const account = addr(a.smart_account);
   const values: DecodedValue[] = [fullValue("policy", env.contract, policyName)];
+  // What the call changes, as data, when it is made through the treasury's `execute` on the kind
+  // of policy that has the setter and its arguments are of the declared shapes. The sentences
+  // below are written from these same values.
+  const kind = policyKindOf(env.contract);
+  const ruleArg = env.viaExecute ? ruleArgumentOf(a.context_rule) : undefined;
+  const accountArg = addressOf(a.smart_account);
+  const strictThreshold = u32Of(a.threshold);
+  const strictLimit = i128Of(a.spending_limit);
+  const strictSigner = signerOf(a.signer);
+  const strictWeight = u32Of(a.weight);
+  if (ruleArg && accountArg !== undefined) {
+    if (
+      env.fn === "set_threshold" &&
+      (kind === "threshold" || kind === "weighted") &&
+      strictThreshold !== undefined
+    ) {
+      env.changes({
+        kind: "set-threshold",
+        policy: env.contract,
+        threshold: strictThreshold,
+        account: accountArg,
+        rule: ruleArg,
+      });
+    } else if (env.fn === "set_spending_limit" && kind === "limit" && strictLimit !== undefined) {
+      env.changes({
+        kind: "set-limit",
+        policy: env.contract,
+        limit: strictLimit,
+        account: accountArg,
+        rule: ruleArg,
+      });
+    } else if (
+      env.fn === "set_signer_weight" &&
+      kind === "weighted" &&
+      strictSigner !== undefined &&
+      strictWeight !== undefined
+    ) {
+      env.changes({
+        kind: "set-weight",
+        policy: env.contract,
+        signer: strictSigner,
+        weight: strictWeight,
+        account: accountArg,
+        rule: ruleArg,
+      });
+    }
+  }
 
   if (env.fn === "set_threshold") {
-    const value = a.threshold ? show(a.threshold) : "?";
+    const value =
+      strictThreshold !== undefined
+        ? String(strictThreshold)
+        : a.threshold
+          ? show(a.threshold)
+          : "?";
     env.push(
       "governance",
       `Change the approvals needed by ${target} to ${value}.${env.under}`,
       values,
     );
-    const threshold = wholeNumber(a.threshold);
+    const threshold = strictThreshold ?? wholeNumber(a.threshold);
     if (live && threshold !== undefined) {
       const weighted = env.contract === TESTNET_CONTRACTS.weightedThresholdPolicy;
       const w = weightedRequirement(live);
@@ -892,7 +1105,7 @@ export function describePolicyCall(env: CallEnv): void {
       });
     }
   } else if (env.fn === "set_spending_limit") {
-    const limit = amountOf(a.spending_limit);
+    const limit = strictLimit ?? amountOf(a.spending_limit);
     const token = live?.scope.kind === "call" ? live.scope.contract : undefined;
     env.push(
       "governance",
@@ -912,10 +1125,10 @@ export function describePolicyCall(env: CallEnv): void {
       env.into.effects.push({ kind: "set-limit", ruleId: live.id, policy: env.contract, limit });
     }
   } else {
-    const signer = readSignerScVal(a.signer);
+    const signer = strictSigner ? readSignerRef(strictSigner) : readSignerScVal(a.signer);
     env.push(
       "governance",
-      `Change the weight of ${signer.text} in ${target} to ${a.weight ? show(a.weight) : "?"}.${env.under}`,
+      `Change the weight of ${signer.text} in ${target} to ${strictWeight !== undefined ? String(strictWeight) : a.weight ? show(a.weight) : "?"}.${env.under}`,
       [...values, signer.value],
     );
   }

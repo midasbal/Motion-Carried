@@ -75,6 +75,7 @@ export * from "./payout/proposal-preflight.js";
 export * from "./plan-token.js";
 export * from "./pool/index.js";
 export * from "./pool/read-token-store.js";
+export * from "./proposals/decoded.js";
 export * from "./proposals/index.js";
 export {
   BEHIND_PAUSES_MS,

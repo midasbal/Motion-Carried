@@ -1,9 +1,11 @@
+import type { DecodedLine } from "./accounts/decode.js";
 import { toHex, utf8 } from "./bytes.js";
-import { governanceOfEntry, governanceOfTransaction } from "./govern/lines.js";
+import { governanceOfLines } from "./govern/lines.js";
 import { networkByName } from "./network.js";
-import { orderChangesOfEntry } from "./orders/changes.js";
+import { ordersOfLines } from "./orders/changes.js";
+import { decodedLinesOf } from "./proposals/decoded.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "./proposals/model.js";
-import { decodedPayments, paymentsText, unreadablePayment } from "./proposals/payments.js";
+import { paymentsOfLines, paymentsText, unreadablePayment } from "./proposals/payments.js";
 import type { IndependentCheck, IndependentReport } from "./render/proposal.js";
 
 /**
@@ -86,10 +88,19 @@ export function independentRequests(p: Proposal): string[] {
 export const requestsPerChunk = (s: Proposal["chunks"][number]["signable"]): number =>
   isSmartChunk(s) ? 4 : 3;
 
-/** What the TypeScript decode reads as standing order rule changes in a chunk, or why it could not say. */
-function typescriptOrders(accountEntry: string): string {
+/** The decode of a chunk that the TypeScript side of every comparison is taken from. */
+export type ChunkDecoder = (
+  signable: Proposal["chunks"][number]["signable"],
+) => readonly DecodedLine[];
+
+/** What the TypeScript decode says, from the lines a person reads, or why it could not say. */
+function fromDecode(
+  lines: readonly DecodedLine[] | Error,
+  read: (l: readonly DecodedLine[]) => string,
+): string {
+  if (lines instanceof Error) return `error: ${lines.message}`;
   try {
-    return orderChangesOfEntry(accountEntry);
+    return read(lines);
   } catch (e) {
     return `error: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -108,24 +119,6 @@ export function paidDetail(typescript: string, rust: string): string {
   const said = (x: string | undefined): string =>
     x === undefined || x === "-" ? "no payment" : x.split("|").join(" ");
   return `payment ${i + 1}: the TypeScript decode reads ${said(a[i])}, the Rust checker reads ${said(b[i])}`;
-}
-
-/** What the TypeScript decode says a chunk pays, or why it could not say. */
-function typescriptPaid(signable: Proposal["chunks"][number]["signable"]): string {
-  try {
-    return paymentsText(decodedPayments(signable));
-  } catch (e) {
-    return `error: ${e instanceof Error ? e.message : String(e)}`;
-  }
-}
-
-/** What the TypeScript decode reads as changes to the treasury in a chunk, or why it could not say. */
-function typescriptGovernance(s: Proposal["chunks"][number]["signable"]): string {
-  try {
-    return isSmartChunk(s) ? governanceOfEntry(s.accountEntry) : governanceOfTransaction(s.txXdr);
-  } catch (e) {
-    return `error: ${e instanceof Error ? e.message : String(e)}`;
-  }
 }
 
 const NOT_READ = "notread";
@@ -221,6 +214,9 @@ export function compareGovernance(typescript: string, rust: string): GovernanceV
   };
 }
 
+/** The row a chunk gets when the decode a person reads of it could not be made. */
+export const DECODE_ROW = "the decode a person reads";
+
 /** The row every chunk gets for what its bytes do to the treasury itself. */
 export const GOVERNANCE_ROW =
   "changes to the treasury (signers, rules, thresholds, limits, orders)";
@@ -238,8 +234,17 @@ export const independentNotRun = (reason: string): IndependentReport => ({
 /**
  * Compare the checker's answers with what the proposal records, row by row. `answers` are the
  * answers to `independentRequests(p)`, without the version line.
+ *
+ * What is paid, what standing orders change and what changes about the treasury are compared with
+ * the decode a person reads of the chunk (`decode`, by default the function the page and the
+ * command line render their sentences from): the structured data of its lines, never a second
+ * reading of the bytes. The hashes are compared with what the proposal records.
  */
-export function compareIndependent(p: Proposal, answers: readonly string[]): IndependentReport {
+export function compareIndependent(
+  p: Proposal,
+  answers: readonly string[],
+  decode: ChunkDecoder = decodedLinesOf,
+): IndependentReport {
   const checks: IndependentCheck[] = [];
   const row = (
     chunk: number,
@@ -267,6 +272,12 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
     const rustOrders = isSmartChunk(s) ? answers[at + 2] : undefined;
     const rustGovernance = answers[at + (isSmartChunk(s) ? 3 : 2)];
     at += requestsPerChunk(s);
+    let decoded: readonly DecodedLine[] | Error;
+    try {
+      decoded = decode(s);
+    } catch (e) {
+      decoded = e instanceof Error ? e : new Error(String(e));
+    }
     if (answer.startsWith("error")) {
       checks.push({
         chunk: i,
@@ -291,8 +302,18 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
     } else if (isClassicChunk(s)) {
       row(i, "transaction hash", s.txHash, answer);
     }
+    if (decoded instanceof Error) {
+      // Nothing can be compared with a decode that did not come out: one row, and the check stops.
+      checks.push({
+        chunk: i,
+        what: DECODE_ROW,
+        ok: false,
+        detail: `the TypeScript decode failed: ${decoded.message}`,
+      });
+      return;
+    }
     if (isSmartChunk(s)) {
-      const ours = typescriptOrders(s.accountEntry);
+      const ours = fromDecode(decoded, ordersOfLines);
       // Nothing is claimed about a chunk that holds no order change by either reading.
       if (ours !== "-" || (rustOrders ?? "-") !== "-") {
         const ok = ours === rustOrders && !ours.startsWith("error");
@@ -316,7 +337,7 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
           detail: "the checker returned no reading of the changes in this chunk",
         });
       } else {
-        const v = compareGovernance(typescriptGovernance(s), rustGovernance);
+        const v = compareGovernance(fromDecode(decoded, governanceOfLines), rustGovernance);
         checks.push({
           chunk: i,
           what: GOVERNANCE_ROW,
@@ -326,7 +347,7 @@ export function compareIndependent(p: Proposal, answers: readonly string[]): Ind
         });
       }
     }
-    const typescript = typescriptPaid(s);
+    const typescript = fromDecode(decoded, (l) => paymentsText(paymentsOfLines(l)));
     // Nothing is claimed about a chunk that pays nothing by either reading.
     if (typescript !== "-" || rust !== "-") {
       const unreadable = typescript === rust ? unreadablePayment(rust) : undefined;

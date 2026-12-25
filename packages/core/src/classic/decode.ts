@@ -2,9 +2,11 @@ import {
   Address,
   type Asset,
   type LiquidityPoolAsset,
+  StrKey,
   type Transaction,
 } from "@stellar/stellar-sdk";
 import type {
+  DecodedChange,
   DecodedLine,
   DecodedPayment,
   DecodedWarning,
@@ -144,6 +146,52 @@ function signerKey(s: object): { key: string; type: string } {
   }
   const raw = (x.sha256Hash ?? x.preAuthTx) as Uint8Array | undefined;
   return { key: raw ? toHex(raw) : "", type: x.sha256Hash ? "sha256_hash" : "preauth_tx" };
+}
+
+/** The name the second implementation gives an operation it does not read: the kind of operation, in lower case. */
+function operationName(type: string): string {
+  return (type.startsWith("revoke") ? "revokesponsorship" : type).toLowerCase();
+}
+
+/** The signer key of a setOptions operation as the strkey every reading writes it. */
+function signerKeyText(s: object): string {
+  const x = s as Record<string, unknown>;
+  if (typeof x.ed25519PublicKey === "string") return x.ed25519PublicKey;
+  if (typeof x.ed25519SignedPayload === "string") return x.ed25519SignedPayload;
+  if (x.preAuthTx)
+    return StrKey.encodePreAuthTx(x.preAuthTx as Parameters<typeof StrKey.encodePreAuthTx>[0]);
+  return StrKey.encodeSha256Hash(x.sha256Hash as Parameters<typeof StrKey.encodeSha256Hash>[0]);
+}
+
+/**
+ * What an operation changes, as data: nothing for a payment or an account creation (the payments
+ * of a transaction are compared on their own), every field of a set-options and of a bump of the
+ * sequence number, and for any other operation that it is one this product does not read.
+ */
+export function classicChangeOf(op: Op): DecodedChange | undefined {
+  if (op.type === "payment" || op.type === "createAccount") return undefined;
+  const source = op.source === undefined ? {} : { source: op.source };
+  if (op.type === "setOptions") {
+    return {
+      kind: "set-options",
+      ...source,
+      ...(op.inflationDest === undefined ? {} : { inflation: op.inflationDest }),
+      ...(op.clearFlags === undefined ? {} : { clear: op.clearFlags }),
+      ...(op.setFlags === undefined ? {} : { set: op.setFlags }),
+      ...(op.masterWeight === undefined ? {} : { master: op.masterWeight }),
+      ...(op.lowThreshold === undefined ? {} : { low: op.lowThreshold }),
+      ...(op.medThreshold === undefined ? {} : { med: op.medThreshold }),
+      ...(op.highThreshold === undefined ? {} : { high: op.highThreshold }),
+      ...(op.homeDomain === undefined
+        ? {}
+        : { homeHex: toHex(new TextEncoder().encode(op.homeDomain)) }),
+      ...(op.signer === undefined
+        ? {}
+        : { signer: { key: signerKeyText(op.signer), weight: op.signer.weight as number } }),
+    };
+  }
+  if (op.type === "bumpSequence") return { kind: "bump-sequence", ...source, to: op.bumpTo };
+  return { kind: "not-read-operation", name: operationName(op.type) };
 }
 
 interface MutableSigner {
@@ -550,7 +598,11 @@ export function describeClassic(
     }
   } else {
     for (const op of ops) {
+      const first = into.lines.length;
       if (describeOperation(op, proposal.account, into, ctx.account)) hasPower = true;
+      const change = classicChangeOf(op);
+      const line = into.lines[first];
+      if (change !== undefined && line !== undefined) into.lines[first] = { ...line, change };
     }
   }
 

@@ -8,6 +8,7 @@ import {
   isPolicySetter,
   warnRuleSigners,
 } from "./decode-governance.js";
+import { declaredCallOf } from "./decode-read.js";
 import {
   addr,
   amountOf,
@@ -15,7 +16,9 @@ import {
   batchPayees,
   type CallEnv,
   type DecodeContext,
+  type DecodedChange,
   type DecodedLine,
+  type DecodedOrderChange,
   type DecodedWarning,
   type DecodeKind,
   type Effect,
@@ -39,6 +42,7 @@ import {
 import { checkRecipients, type PayoutLine } from "./payout.js";
 import { pinProblem, type WasmHashes } from "./pins.js";
 import {
+  CONTRACT_CREATION,
   type ContextSummary,
   digestFingerprint,
   type SmartProposal,
@@ -59,11 +63,15 @@ import { approvalsRequired, hasLimit, type RuleView, requirementText, ruleLabel 
 export type { DecodedValue } from "../format.js";
 export type {
   DecodeContext,
+  DecodedChange,
   DecodedLine,
+  DecodedOrderChange,
   DecodedPayment,
   DecodedWarning,
   DecodeKind,
   Effect,
+  PolicyParams,
+  RuleArgument,
   TokenUnits,
 } from "./decode-support.js";
 export { show } from "./decode-support.js";
@@ -356,6 +364,22 @@ function tokenDescriber(env: CallEnv): Describer {
   return describeUnrecognized;
 }
 
+/** True for the calls the independent check reads as payments: a transfer or batch transfer of three arguments on a contract other than the treasury. */
+const isPaymentCall = (ctx: ContextSummary, account: string): boolean =>
+  ctx.contract !== account &&
+  ctx.args.length === 3 &&
+  (ctx.function === "transfer" || ctx.function === "batch_transfer");
+
+/**
+ * What a call changes when no describer read it as something more specific: nothing for a payment,
+ * and for everything else a call this product does not read.
+ */
+function unreadChange(ctx: ContextSummary, account: string): DecodedChange | undefined {
+  if (ctx.contract === CONTRACT_CREATION) return { kind: "not-read-create" };
+  if (isPaymentCall(ctx, account)) return undefined;
+  return { kind: "not-read", contract: ctx.contract, function: ctx.function };
+}
+
 function describeCall(
   ctx: ContextSummary,
   account: string,
@@ -363,7 +387,12 @@ function describeCall(
   into: Pieces,
   dctx: DecodeContext,
   ruleId: number | undefined,
+  /** The call an `execute` declares, which the tree also lists under it: read once, on the `execute`. */
+  covered = false,
 ): void {
+  let read: DecodedChange | undefined;
+  let orders: readonly DecodedOrderChange[] | undefined;
+  const first = into.lines.length;
   const env: CallEnv = {
     contract: ctx.contract,
     fn: ctx.function,
@@ -385,9 +414,32 @@ function describeCall(
     warn: (severity, code, message) => {
       into.warnings.push({ severity, code, message });
     },
+    changes: (change) => {
+      read = change;
+    },
+    orders: (items) => {
+      orders = items;
+    },
   };
   if (ctx.contract === account) describeSelfCall(env);
   else tokenDescriber(env)(env);
+  const change = covered ? undefined : (read ?? unreadChange(ctx, account));
+  if (change === undefined && orders === undefined) return;
+  const carried = {
+    ...(change === undefined ? {} : { change }),
+    ...(orders === undefined ? {} : { orders }),
+  };
+  const line = into.lines[first];
+  if (line === undefined) {
+    into.lines.push({
+      depth: ctx.depth,
+      kind: "other",
+      text: `Call ${ctx.function} on ${ctx.contract}.`,
+      ...carried,
+    });
+  } else {
+    into.lines[first] = { ...line, ...carried };
+  }
 }
 
 // ---------------------------------------------------------------- batch payouts
@@ -656,6 +708,41 @@ export function describeExpiry(
   };
 }
 
+const sameArguments = (a: readonly xdr.ScVal[], b: readonly xdr.ScVal[]): boolean =>
+  a.length === b.length &&
+  a.every((x, i) => x.toXDR("base64") === (b[i] as xdr.ScVal).toXDR("base64"));
+
+/**
+ * The places in the flat list of calls where the call an `execute` of the treasury declares is
+ * made again as the next call under it. The `execute` line says it; that second one is the same
+ * call and changes nothing more, so it is read once.
+ */
+function declaredCallsCovered(
+  contexts: readonly ContextSummary[],
+  account: string,
+): ReadonlySet<number> {
+  const covered = new Set<number>();
+  contexts.forEach((ctx, i) => {
+    if (ctx.contract !== account || ctx.function !== "execute") return;
+    const declared = declaredCallOf(ctx.args);
+    if (!declared) return;
+    for (let j = i + 1; j < contexts.length; j++) {
+      const child = contexts[j] as ContextSummary;
+      if (child.depth <= ctx.depth) break;
+      if (
+        child.depth === ctx.depth + 1 &&
+        child.contract === declared.target &&
+        child.function === declared.fn &&
+        sameArguments(child.args, declared.args)
+      ) {
+        covered.add(j);
+        break;
+      }
+    }
+  });
+  return covered;
+}
+
 /**
  * Describe a proposal. Calls the treasury makes on itself are labelled: ordinary
  * governance (signers, rules, policies) is named plainly, while `execute` and
@@ -671,11 +758,12 @@ export function describeProposal(
 ): DecodedProposal {
   const { contexts } = verifySmartProposal(proposal);
   const into = newPieces();
+  const covered = declaredCallsCovered(contexts, proposal.account);
   let skipBelow: number | undefined;
   contexts.forEach((ctx, i) => {
     if (skipBelow !== undefined && ctx.depth > skipBelow) return;
     skipBelow = undefined;
-    describeCall(ctx, proposal.account, units, into, dctx, proposal.ruleIds[i]);
+    describeCall(ctx, proposal.account, units, into, dctx, proposal.ruleIds[i], covered.has(i));
     if (ctx.function === "batch_transfer" && ctx.contract !== proposal.account) {
       // The batch line lists every payee; the transfers inside it are checked against that list.
       skipBelow = ctx.depth;
@@ -701,6 +789,7 @@ export function describeProposal(
             into,
             dctx,
             proposal.ruleIds[childAt[k] as number],
+            covered.has(childAt[k] as number),
           );
         });
       }

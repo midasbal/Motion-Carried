@@ -1,16 +1,18 @@
-import { Address, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
-import { addressCredentials } from "../accounts/proposal.js";
-import { pinnedContract } from "../accounts/registry.js";
+import type { DecodedChange, DecodedLine, PolicyParams, RuleArgument } from "../accounts/decode.js";
+import type { Scope } from "../accounts/rules.js";
+import type { SignerRef } from "../accounts/signers.js";
 import { toHex } from "../bytes.js";
-import { TESTNET } from "../network.js";
-import { standingOrderPolicy } from "../orders/pin.js";
+import { decodedLinesOf } from "../proposals/decoded.js";
+import type { ChunkRecord } from "../proposals/model.js";
 
 /**
  * What a signature changes about the treasury itself, as the lines the independent Rust checker
- * reads the same way (`governance-entry` for a smart account entry, `governance-classic` for a
- * classic transaction). The decode that people read says what these changes mean; these lines are
- * what the two programs compare, one item for each call or operation that is not a payment, so a
- * change one of them reads differently from the other is a stop.
+ * reads from the same bytes (`governance-entry` for a smart account entry, `governance-classic`
+ * for a classic transaction). This module reads no bytes: it writes the structured changes of the
+ * decode a person reads (`DecodedLine.change`, the data the decode's sentences are written from)
+ * as these lines, so what the two programs compare is the decode's own reading on one side and the
+ * checker's reading of the bytes on the other. One item for each call or operation that is not a
+ * payment; a change they read differently is a stop.
  *
  * Items are joined with `;` in tree order (depth first), or `-` when there are none. Fields of an
  * item are joined with `|`, lists with `,`. An item that starts with `notread` is a call or
@@ -45,411 +47,112 @@ import { standingOrderPolicy } from "../orders/pin.js";
  *   notread|op|<operation name in lower case>
  */
 
-type Kind = "threshold" | "weighted" | "limit" | "order";
+const joined = <T>(list: readonly T[], one: (x: T) => string): string =>
+  list.length === 0 ? "-" : list.map(one).join(",");
 
-function kindOf(policy: string): Kind | undefined {
-  if (policy === standingOrderPolicy(TESTNET)) return "order";
-  switch (pinnedContract(policy)?.name) {
-    case "threshold policy":
-      return "threshold";
-    case "weighted threshold policy":
-      return "weighted";
-    case "spending limit policy":
-      return "limit";
-    default:
-      return undefined;
+const untilText = (until: number | null): string => (until === null ? "-" : String(until));
+
+const signerText = (s: SignerRef): string =>
+  s.kind === "delegated" ? `del:${s.address}` : `ext:${s.verifier}:${toHex(s.keyData)}`;
+
+function scopeText(s: Scope): string {
+  switch (s.kind) {
+    case "default":
+      return "default";
+    case "call":
+      return `call:${s.contract}`;
+    case "create":
+      return `create:${s.wasmHash}`;
+    case "create-ref":
+      return `ref:${s.owner}:${s.tag}`;
   }
 }
 
-const textOf = (v: { readonly bytes: Uint8Array }): string => new TextDecoder().decode(v.bytes);
-
-const STRICT = new TextDecoder("utf-8", { fatal: true });
-
-/** A symbol's text; a symbol that is not valid UTF-8 is not one this reading knows. */
-function symbol(v: xdr.ScVal | undefined): string | undefined {
-  if (v?.type !== "scvSymbol") return undefined;
-  try {
-    return STRICT.decode(v.sym.bytes);
-  } catch {
-    return undefined;
+function paramsText(p: PolicyParams): string {
+  switch (p.kind) {
+    case "threshold":
+      return `threshold:${p.threshold}`;
+    case "weighted":
+      return `weighted:${p.threshold}:${p.weights.length === 0 ? "-" : p.weights.map((w) => `${signerText(w.signer)}=${w.weight}`).join("+")}`;
+    case "limit":
+      return `limit:${p.limit}:${p.periodLedgers}`;
+    case "order":
+      return `order:${p.payee}:${p.amount}:${p.periodSeconds}:${p.payments}:${p.firstDue}`;
   }
 }
 
-const items = (v: xdr.ScVal | undefined): readonly xdr.ScVal[] | undefined =>
-  v?.type === "scvVec" ? (v.vec ?? undefined) : undefined;
+const ruleText = (r: RuleArgument): string =>
+  `rule:${[
+    r.id,
+    scopeText(r.scope),
+    r.nameHex,
+    untilText(r.until),
+    joined(r.signers, signerText),
+    joined(r.signerIds, String),
+    joined(r.policies, String),
+    joined(r.policyIds, String),
+  ].join(":")}`;
 
-const u32 = (v: xdr.ScVal | undefined): string | undefined =>
-  v?.type === "scvU32" ? String(v.value) : undefined;
+const optional = (n: number | undefined): string => (n === undefined ? "-" : String(n));
 
-const u64 = (v: xdr.ScVal | undefined): string | undefined =>
-  v?.type === "scvU64" ? String(scValToNative(v)) : undefined;
-
-const i128 = (v: xdr.ScVal | undefined): string | undefined =>
-  v?.type === "scvI128" ? String(scValToNative(v)) : undefined;
-
-function address(v: xdr.ScVal | undefined): string | undefined {
-  if (v?.type !== "scvAddress") return undefined;
-  try {
-    return Address.fromScVal(v).toString();
-  } catch {
-    return undefined;
+/** One change as the canonical item both programs write. */
+export function changeLine(c: DecodedChange): string {
+  switch (c.kind) {
+    case "add-signer":
+      return `add-signer|${c.rule}|${signerText(c.signer)}`;
+    case "add-signers":
+      return `add-signers|${c.rule}|${joined(c.signers, signerText)}`;
+    case "remove-signer":
+      return `remove-signer|${c.rule}|${c.signerId}`;
+    case "set-expiry":
+      return `set-expiry|${c.rule}|${untilText(c.until)}`;
+    case "rename-rule":
+      return `rename-rule|${c.rule}|${c.nameHex}`;
+    case "remove-rule":
+      return `remove-rule|${c.rule}`;
+    case "add-rule":
+      return `add-rule|${scopeText(c.scope)}|${c.nameHex}|${untilText(c.until)}|${joined(c.signers, signerText)}|${joined(c.policies, (p) => `${p.policy}=${paramsText(p.params)}`)}`;
+    case "add-policy":
+      return `add-policy|${c.rule}|${c.policy}|${paramsText(c.params)}`;
+    case "remove-policy":
+      return `remove-policy|${c.rule}|${c.policyId}`;
+    case "set-threshold":
+      return `set-threshold|${c.policy}|${c.threshold}|${c.account}|${ruleText(c.rule)}`;
+    case "set-limit":
+      return `set-limit|${c.policy}|${c.limit}|${c.account}|${ruleText(c.rule)}`;
+    case "set-weight":
+      return `set-weight|${c.policy}|${signerText(c.signer)}|${c.weight}|${c.account}|${ruleText(c.rule)}`;
+    case "not-read":
+      return `notread|${c.contract}|${c.function}`;
+    case "not-read-create":
+      return "notread|host|create";
+    case "set-options":
+      return [
+        "set-options",
+        c.source ?? "-",
+        `inflation:${c.inflation ?? "-"}`,
+        `clear:${optional(c.clear)}`,
+        `set:${optional(c.set)}`,
+        `master:${optional(c.master)}`,
+        `low:${optional(c.low)}`,
+        `med:${optional(c.med)}`,
+        `high:${optional(c.high)}`,
+        `home:${c.homeHex ?? "-"}`,
+        c.signer ? `signer:${c.signer.key}:${c.signer.weight}` : "signer:-",
+      ].join("|");
+    case "bump-sequence":
+      return `bump-sequence|${c.source ?? "-"}|${c.to}`;
+    case "not-read-operation":
+      return `notread|op|${c.name}`;
   }
 }
 
-const nameHex = (v: xdr.ScVal | undefined): string | undefined =>
-  v?.type === "scvString" ? toHex(v.str.bytes) : undefined;
-
-const until = (v: xdr.ScVal | undefined): string | undefined =>
-  v?.type === "scvVoid" ? "-" : u32(v);
-
-/** A contract enum value: the variant's name, then its payload. */
-function variant(v: xdr.ScVal | undefined): [string, readonly xdr.ScVal[]] | undefined {
-  const l = items(v);
-  const name = symbol(l?.[0]);
-  return l && name !== undefined ? [name, l.slice(1)] : undefined;
+/** The line for the changes of a decode's lines, in the order the decode lists them; `-` for none. */
+export function governanceOfLines(lines: readonly DecodedLine[]): string {
+  const items = lines.flatMap((l) => (l.change ? [changeLine(l.change)] : []));
+  return items.length === 0 ? "-" : items.join(";");
 }
 
-/** A contract struct: exactly these symbol keys, each once; the values in the order asked. */
-function fields(v: xdr.ScVal | undefined, names: readonly string[]): xdr.ScVal[] | undefined {
-  if (v?.type !== "scvMap" || !v.map || v.map.length !== names.length) return undefined;
-  const out: (xdr.ScVal | undefined)[] = names.map(() => undefined);
-  for (const e of v.map) {
-    const key = symbol(e.key);
-    const at = key === undefined ? -1 : names.indexOf(key);
-    if (at === -1 || out[at] !== undefined) return undefined;
-    out[at] = e.val;
-  }
-  return out.every((x) => x !== undefined) ? (out as xdr.ScVal[]) : undefined;
-}
-
-function signer(v: xdr.ScVal | undefined): string | undefined {
-  const parts = variant(v);
-  if (!parts) return undefined;
-  const [name, rest] = parts;
-  if (name === "Delegated" && rest.length === 1) {
-    const a = address(rest[0]);
-    return a === undefined ? undefined : `del:${a}`;
-  }
-  const key = rest[1];
-  if (name === "External" && rest.length === 2 && key?.type === "scvBytes") {
-    const a = address(rest[0]);
-    return a === undefined ? undefined : `ext:${a}:${toHex(key.bytes.value)}`;
-  }
-  return undefined;
-}
-
-/** Each item read one by one and joined with `,`; `-` for an empty list; undefined if any is unreadable. */
-function joined(
-  v: xdr.ScVal | undefined,
-  one: (x: xdr.ScVal) => string | undefined,
-): string | undefined {
-  const l = items(v);
-  if (!l) return undefined;
-  if (l.length === 0) return "-";
-  const parts = l.map(one);
-  return parts.every((p) => p !== undefined) ? parts.join(",") : undefined;
-}
-
-function scope(v: xdr.ScVal | undefined): string | undefined {
-  const parts = variant(v);
-  if (!parts) return undefined;
-  const [name, rest] = parts;
-  if (name === "Default" && rest.length === 0) return "default";
-  if (name === "CallContract" && rest.length === 1) {
-    const a = address(rest[0]);
-    return a === undefined ? undefined : `call:${a}`;
-  }
-  const hash = rest[0];
-  if (name === "CreateContract" && rest.length === 1 && hash?.type === "scvBytes") {
-    return hash.bytes.value.length === 32 ? `create:${toHex(hash.bytes.value)}` : undefined;
-  }
-  if (name === "CreateContractExternalRef" && rest.length === 2) {
-    const a = address(rest[0]);
-    const tag = nameHex(rest[1]);
-    return a === undefined || tag === undefined ? undefined : `ref:${a}:${tag}`;
-  }
-  return undefined;
-}
-
-/** The install parameters of one of the four policies, by that policy's own declared fields. */
-function params(kind: Kind, v: xdr.ScVal | undefined): string | undefined {
-  if (kind === "threshold") {
-    const f = fields(v, ["threshold"]);
-    const n = u32(f?.[0]);
-    return n === undefined ? undefined : `threshold:${n}`;
-  }
-  if (kind === "weighted") {
-    const f = fields(v, ["signer_weights", "threshold"]);
-    const weights = f?.[0];
-    const n = u32(f?.[1]);
-    if (weights?.type !== "scvMap" || n === undefined) return undefined;
-    const parts = (weights.map ?? []).map((e) => {
-      const s = signer(e.key);
-      const w = u32(e.val);
-      return s === undefined || w === undefined ? undefined : `${s}=${w}`;
-    });
-    if (!parts.every((p) => p !== undefined)) return undefined;
-    return `weighted:${n}:${parts.length === 0 ? "-" : parts.join("+")}`;
-  }
-  if (kind === "limit") {
-    const f = fields(v, ["period_ledgers", "spending_limit"]);
-    const limit = i128(f?.[1]);
-    const period = u32(f?.[0]);
-    return limit === undefined || period === undefined ? undefined : `limit:${limit}:${period}`;
-  }
-  const f = fields(v, ["amount", "first_due", "payee", "payments", "period_seconds"]);
-  if (!f) return undefined;
-  const [amount, firstDue, payee, payments, period] = [
-    i128(f[0]),
-    u64(f[1]),
-    address(f[2]),
-    u32(f[3]),
-    u64(f[4]),
-  ];
-  return [amount, firstDue, payee, payments, period].some((x) => x === undefined)
-    ? undefined
-    : `order:${payee}:${amount}:${period}:${payments}:${firstDue}`;
-}
-
-/** `<policy>=<params>` for each entry of the map `add_context_rule` takes; `-` when empty. */
-function policies(v: xdr.ScVal | undefined): string | undefined {
-  if (v?.type !== "scvMap") return undefined;
-  const map = v.map ?? [];
-  if (map.length === 0) return "-";
-  const parts = map.map((e) => {
-    const policy = address(e.key);
-    const kind = policy === undefined ? undefined : kindOf(policy);
-    const p = kind === undefined ? undefined : params(kind, e.val);
-    return p === undefined ? undefined : `${policy}=${p}`;
-  });
-  return parts.every((p) => p !== undefined) ? parts.join(",") : undefined;
-}
-
-/** The account's own context rule struct, which a policy setter is handed and trusts. */
-function rule(v: xdr.ScVal | undefined): string | undefined {
-  const f = fields(v, [
-    "context_type",
-    "id",
-    "name",
-    "policies",
-    "policy_ids",
-    "signer_ids",
-    "signers",
-    "valid_until",
-  ]);
-  if (!f) return undefined;
-  const [contextType, id, name, pols, policyIds, signerIds, signers, validUntil] = f as [
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-    xdr.ScVal,
-  ];
-  const parts = [
-    u32(id),
-    scope(contextType),
-    nameHex(name),
-    until(validUntil),
-    joined(signers, signer),
-    joined(signerIds, u32),
-    joined(pols, address),
-    joined(policyIds, u32),
-  ];
-  return parts.every((p) => p !== undefined) ? `rule:${parts.join(":")}` : undefined;
-}
-
-interface Declared {
-  readonly target: string;
-  readonly fn: string;
-  readonly args: readonly xdr.ScVal[];
-}
-
-/** The call an `execute` declares: its target, function and arguments. */
-function declared(args: readonly xdr.ScVal[]): Declared | undefined {
-  if (args.length !== 3) return undefined;
-  const target = address(args[0]);
-  const fn = symbol(args[1]);
-  const inner = items(args[2]);
-  return target === undefined || fn === undefined || !inner
-    ? undefined
-    : { target, fn, args: inner };
-}
-
-function accountItem(fn: string, a: readonly xdr.ScVal[]): string | undefined {
-  const all = (...x: (string | undefined)[]): string[] | undefined =>
-    x.every((p) => p !== undefined) ? (x as string[]) : undefined;
-  let p: string[] | undefined;
-  switch (fn) {
-    case "add_signer":
-      p = a.length === 2 ? all(u32(a[0]), signer(a[1])) : undefined;
-      return p && `add-signer|${p[0]}|${p[1]}`;
-    case "batch_add_signer":
-      p = a.length === 2 ? all(u32(a[0]), joined(a[1], signer)) : undefined;
-      return p && `add-signers|${p[0]}|${p[1]}`;
-    case "remove_signer":
-      p = a.length === 2 ? all(u32(a[0]), u32(a[1])) : undefined;
-      return p && `remove-signer|${p[0]}|${p[1]}`;
-    case "update_context_rule_valid_until":
-      p = a.length === 2 ? all(u32(a[0]), until(a[1])) : undefined;
-      return p && `set-expiry|${p[0]}|${p[1]}`;
-    case "update_context_rule_name":
-      p = a.length === 2 ? all(u32(a[0]), nameHex(a[1])) : undefined;
-      return p && `rename-rule|${p[0]}|${p[1]}`;
-    case "remove_context_rule":
-      p = a.length === 1 ? all(u32(a[0])) : undefined;
-      return p && `remove-rule|${p[0]}`;
-    case "add_context_rule":
-      p =
-        a.length === 5
-          ? all(scope(a[0]), nameHex(a[1]), until(a[2]), joined(a[3], signer), policies(a[4]))
-          : undefined;
-      return p && `add-rule|${p.join("|")}`;
-    case "add_policy": {
-      const policy = a.length === 3 ? address(a[1]) : undefined;
-      const kind = policy === undefined ? undefined : kindOf(policy);
-      p = kind === undefined ? undefined : all(u32(a[0]), params(kind, a[2]));
-      return p && `add-policy|${p[0]}|${policy}|${p[1]}`;
-    }
-    case "remove_policy":
-      p = a.length === 2 ? all(u32(a[0]), u32(a[1])) : undefined;
-      return p && `remove-policy|${p[0]}|${p[1]}`;
-    case "execute": {
-      const d = declared(a);
-      const kind = d === undefined ? undefined : kindOf(d.target);
-      if (!d || kind === undefined || d.args.length !== 3) return undefined;
-      if ((kind === "threshold" || kind === "weighted") && d.fn === "set_threshold") {
-        p = all(u32(d.args[0]), address(d.args[2]), rule(d.args[1]));
-        return p && `set-threshold|${d.target}|${p.join("|")}`;
-      }
-      if (kind === "limit" && d.fn === "set_spending_limit") {
-        p = all(i128(d.args[0]), address(d.args[2]), rule(d.args[1]));
-        return p && `set-limit|${d.target}|${p.join("|")}`;
-      }
-      return undefined;
-    }
-    default:
-      return undefined;
-  }
-}
-
-const sameArgs = (a: readonly xdr.ScVal[], b: readonly xdr.ScVal[]): boolean =>
-  a.length === b.length &&
-  a.every((x, i) => x.toXDR("base64") === (b[i] as xdr.ScVal).toXDR("base64"));
-
-/** The call an invocation makes, or undefined for a contract creation. */
-function callOf(
-  inv: xdr.SorobanAuthorizedInvocation,
-): { contract: string; fn: string; args: readonly xdr.ScVal[] } | undefined {
-  const f = inv.function;
-  if (f.type !== "sorobanAuthorizedFunctionTypeContractFn") return undefined;
-  const c = f.contractFn;
-  return {
-    contract: Address.fromScAddress(c.contractAddress).toString(),
-    fn: textOf(c.functionName),
-    args: c.args,
-  };
-}
-
-function visit(
-  inv: xdr.SorobanAuthorizedInvocation,
-  account: string,
-  covered: boolean,
-  out: string[],
-): void {
-  let inner: Declared | undefined;
-  const c = callOf(inv);
-  if (c) {
-    const payment =
-      c.contract !== account &&
-      c.args.length === 3 &&
-      (c.fn === "transfer" || c.fn === "batch_transfer");
-    if (!covered && !payment) {
-      const item = c.contract === account ? accountItem(c.fn, c.args) : undefined;
-      out.push(item ?? `notread|${c.contract}|${c.fn}`);
-    }
-    if (c.contract === account && c.fn === "execute") inner = declared(c.args);
-  } else if (!covered) {
-    out.push("notread|host|create");
-  }
-  let spent = false;
-  for (const child of inv.subInvocations) {
-    const k = callOf(child);
-    const same: boolean =
-      !spent &&
-      inner !== undefined &&
-      k !== undefined &&
-      k.contract === inner.target &&
-      k.fn === inner.fn &&
-      sameArgs(k.args, inner.args);
-    spent ||= same;
-    visit(child, account, same, out);
-  }
-}
-
-/** The line for a smart account entry; throws when the entry names no account (the checker answers an error then). */
-export function governanceOfEntry(entryBase64: string): string {
-  const entry = xdr.SorobanAuthorizationEntry.fromXDR(entryBase64, "base64");
-  const cred = addressCredentials(entry);
-  if (!cred) throw new Error("these credentials name no account");
-  const account = Address.fromScAddress(cred.address).toString();
-  const out: string[] = [];
-  visit(entry.rootInvocation, account, false, out);
-  return out.length === 0 ? "-" : out.join(";");
-}
-
-const optional = (n: number | undefined | null): string =>
-  n === undefined || n === null ? "-" : String(n);
-
-function muxedText(m: xdr.MuxedAccount): string {
-  if (m.type === "keyTypeEd25519") return StrKey.encodeEd25519PublicKey(m.ed25519.value);
-  return StrKey.encodeMed25519PublicKey(m.med25519.toXDR());
-}
-
-function signerKeyText(k: xdr.SignerKey): string {
-  switch (k.type) {
-    case "signerKeyTypeEd25519":
-      return StrKey.encodeEd25519PublicKey(k.ed25519.value);
-    case "signerKeyTypePreAuthTx":
-      return StrKey.encodePreAuthTx(k.preAuthTx.value);
-    case "signerKeyTypeHashX":
-      return StrKey.encodeSha256Hash(k.hashX.value);
-    case "signerKeyTypeEd25519SignedPayload":
-      return StrKey.encodeSignedPayload(k.ed25519SignedPayload.toXDR());
-  }
-}
-
-function operationItem(op: xdr.Operation): string | undefined {
-  const body = op.body;
-  if (body.type === "payment" || body.type === "createAccount") return undefined;
-  const from = op.sourceAccount ? muxedText(op.sourceAccount) : "-";
-  if (body.type === "setOptions") {
-    const s = body.setOptionsOp;
-    const g = s.signer;
-    return [
-      "set-options",
-      from,
-      `inflation:${s.inflationDest ? StrKey.encodeEd25519PublicKey(s.inflationDest.ed25519.value) : "-"}`,
-      `clear:${optional(s.clearFlags)}`,
-      `set:${optional(s.setFlags)}`,
-      `master:${optional(s.masterWeight)}`,
-      `low:${optional(s.lowThreshold)}`,
-      `med:${optional(s.medThreshold)}`,
-      `high:${optional(s.highThreshold)}`,
-      `home:${s.homeDomain ? toHex(s.homeDomain.bytes) : "-"}`,
-      g ? `signer:${signerKeyText(g.key)}:${g.weight}` : "signer:-",
-    ].join("|");
-  }
-  if (body.type === "bumpSequence") return `bump-sequence|${from}|${body.bumpSequenceOp.bumpTo}`;
-  return `notread|op|${body.type.toLowerCase()}`;
-}
-
-/** The line for a classic transaction envelope; throws on an envelope that is not a version 1 transaction. */
-export function governanceOfTransaction(envelopeBase64: string): string {
-  const env = xdr.TransactionEnvelope.fromXDR(envelopeBase64, "base64");
-  if (env.type !== "envelopeTypeTx") throw new Error("only a version 1 transaction is read");
-  const out = env.v1.tx.operations.map(operationItem).filter((x): x is string => x !== undefined);
-  return out.length === 0 ? "-" : out.join(";");
-}
+/** What a chunk changes about the treasury, from its decode, as the line the checker answers. */
+export const governanceOfChunk = (signable: ChunkRecord["signable"]): string =>
+  governanceOfLines(decodedLinesOf(signable));

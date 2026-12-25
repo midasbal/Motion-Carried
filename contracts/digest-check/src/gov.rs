@@ -29,6 +29,8 @@
 //!           rule, account]) on a threshold policy
 //!   execute(target, set_spending_limit, [limit,      set-limit|<policy>|<limit>|<account>|<rule struct>
 //!           rule, account]) on a spending limit policy
+//!   execute(target, set_signer_weight, [signer,      set-weight|<policy>|<signer>|<weight>|<account>|<rule struct>
+//!           weight, rule, account]) on a weighted policy
 //! Everything else, on the account or on another contract: `notread|<contract>|<function>`; a call
 //! that creates a contract: `notread|host|create`. The call that an `execute` declares is also made
 //! under it as a sub-invocation; that one sub-invocation is not reported twice. A `transfer` or
@@ -379,6 +381,15 @@ fn account_item(function: &str, args: &[ScVal]) -> Option<String> {
                     Some(format!(
                         "set-threshold|{target}|{}|{}|{}",
                         u32_text(threshold)?,
+                        address_text(account)?,
+                        rule_text(rule)?
+                    ))
+                }
+                (Kind::Weighted, "set_signer_weight", [signer, weight, rule, account]) => {
+                    Some(format!(
+                        "set-weight|{target}|{}|{}|{}|{}",
+                        signer_text(signer)?,
+                        u32_text(weight)?,
                         address_text(account)?,
                         rule_text(rule)?
                     ))

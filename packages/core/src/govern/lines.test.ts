@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Address, xdr } from "@stellar/stellar-sdk";
+import { assembleProposal, summarizeContexts } from "../accounts/proposal.js";
 import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import { TESTNET } from "../network.js";
 import { standingOrderPolicy } from "../orders/pin.js";
-import { governanceOfEntry } from "./lines.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { governanceOfChunk } from "./lines.js";
 
 /**
- * The reading of changes to the treasury, from the bytes of an entry, against the table of policies
- * the Rust checker carries and against a call tree of the shape a real proposal has.
+ * The lines for changes to the treasury, written from the decode of an entry, against the table of
+ * policies the Rust checker carries and against a call tree of the shape a real proposal has.
  */
 
 const rustSource = readFileSync(
@@ -73,6 +75,23 @@ function entryOf(
 }
 
 const ACCOUNT = "CCS5LSP2KBTJX2AFYTASIQKYWSLYF4BNHGLU6LWZK4RTWVQ5VADIFF43";
+
+/** The line for an entry, from the decode of the proposal the entry makes. */
+function governanceOfEntry(entryBase64: string): string {
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(entryBase64, "base64");
+  const contexts = summarizeContexts(entry);
+  const root = contexts[0] as (typeof contexts)[number];
+  return governanceOfChunk(
+    assembleProposal({
+      network: TESTNET,
+      account: ACCOUNT,
+      wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+      call: { contract: root.contract, function: root.function, args: root.args },
+      entry,
+      ruleIds: contexts.map(() => 0),
+    }),
+  );
+}
 const OTHER = "CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S";
 
 test("a payment among changes is not an item, and a call under a call is read in tree order", () => {

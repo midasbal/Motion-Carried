@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Asset, Keypair, Operation, xdr } from "@stellar/stellar-sdk";
+import type { DecodedLine } from "./accounts/decode.js";
 import { assembleProposal, summarizeContexts } from "./accounts/proposal.js";
 import { buildClassicProposal } from "./classic/proposal.js";
 import { proposalFromFixture } from "./fixtures.js";
 import {
   type AskChecker,
+  type ChunkDecoder,
   compareGovernance,
   compareIndependent,
+  DECODE_ROW,
   GOVERNANCE_ROW,
   independentCoverage,
   independentDisagreement,
@@ -19,6 +22,7 @@ import {
   VERSION_REQUEST,
 } from "./independent.js";
 import { TESTNET } from "./network.js";
+import { decodedLinesOf } from "./proposals/decoded.js";
 import type { Proposal } from "./proposals/model.js";
 import { TESTNET_CONTRACTS } from "./testnet-contracts.js";
 
@@ -74,9 +78,6 @@ const failedRows = (p: Proposal, answers: readonly string[]): string[] =>
   compareIndependent(p, answers)
     .checks.filter((c) => !c.ok && !c.unread)
     .map((c) => c.what);
-
-/** The TypeScript decode refuses a chunk whose recorded hashes are not its own, which is a second failed row, the payments. */
-const PAID = "what is paid (token, payee, amount)";
 
 test("the checker asked for its version answers a source stamp", async () => {
   const [stamp] = await ask([VERSION_REQUEST]);
@@ -135,7 +136,7 @@ test("a recorded payload, digest, account, expiry or rule id count that was chan
     const rows = failedRows(asProposal({ ...base, ...change }), answers);
     assert.equal(rows[0], row, name);
     assert.ok(
-      rows.every((r) => r === row || r === PAID),
+      rows.every((r) => r === row || r === DECODE_ROW),
       name,
     );
   }
@@ -147,7 +148,7 @@ test("a classic transaction hash that was changed fails on its row", async () =>
   const hash = `${base.txHash.startsWith("0") ? "1" : "0"}${base.txHash.slice(1)}`;
   const rows = failedRows(asProposal({ ...base, txHash: hash }), answers);
   assert.equal(rows[0], "transaction hash");
-  assert.ok(rows.every((r) => r === "transaction hash" || r === PAID));
+  assert.ok(rows.every((r) => r === "transaction hash" || r === DECODE_ROW));
 });
 
 test("a payee or an amount read differently by the two implementations fails on the payment row, and says where", async () => {
@@ -402,4 +403,140 @@ test("two readings of a chunk's changes are compared item by item", () => {
     false,
     "a disagreement is not hidden by a part not read",
   );
+});
+
+/** A smart chunk of a published vector whose governance line starts with `prefix`. */
+function chunkReading(prefix: string): Proposal {
+  const file = JSON.parse(
+    readFileSync(new URL("../../../contracts/digest-check/vectors.json", import.meta.url), "utf8"),
+  ) as {
+    vectors: {
+      kind: string;
+      tags: string[];
+      input: { accountEntry: string; ruleIds: number[] };
+      expected: { account?: string; governance?: string };
+    }[];
+  };
+  const v = file.vectors.find(
+    (x) =>
+      x.kind === "smart" &&
+      x.expected.account !== undefined &&
+      x.expected.governance?.startsWith(prefix) &&
+      !x.expected.governance.includes(";"),
+  );
+  assert.ok(v, prefix);
+  const entry = xdr.SorobanAuthorizationEntry.fromXDR(v.input.accountEntry, "base64");
+  const root = summarizeContexts(entry)[0];
+  assert.ok(root && v.expected.account, prefix);
+  return asProposal(
+    assembleProposal({
+      network: TESTNET,
+      account: v.expected.account,
+      wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+      call: { contract: root.contract, function: root.function, args: root.args },
+      entry,
+      ruleIds: v.input.ruleIds,
+    }),
+  );
+}
+
+/** The decode of every chunk, with one line changed the way a wrong decode would write it. */
+const decodedWith =
+  (change: (l: DecodedLine) => DecodedLine): ChunkDecoder =>
+  (signable) =>
+    decodedLinesOf(signable).map(change);
+
+test("a decode that shows another threshold or another signer than the bytes carry disagrees, and nothing may go past it", async () => {
+  const threshold = chunkReading("set-threshold|");
+  const answers = await answersFor(threshold);
+  const honest = compareIndependent(threshold, answers);
+  assert.equal(honest.failed, 0, "the decode as it is agrees with the checker");
+  assert.equal(honest.unread ?? 0, 0);
+  const wrong = compareIndependent(
+    threshold,
+    answers,
+    decodedWith((l) =>
+      l.change?.kind === "set-threshold"
+        ? { ...l, change: { ...l.change, threshold: l.change.threshold + 1 } }
+        : l,
+    ),
+  );
+  assert.deepEqual(
+    wrong.checks.filter((c) => !c.ok).map((c) => c.what),
+    [GOVERNANCE_ROW],
+  );
+  assert.match(
+    wrong.checks.find((c) => !c.ok)?.detail ?? "",
+    /the TypeScript decode reads set-threshold .*the Rust checker reads set-threshold/,
+  );
+  assert.ok(independentDisagreement(wrong), "the check stops a signature");
+  assert.equal(
+    independentNotRead(wrong),
+    undefined,
+    "and it is not a part that was merely not read",
+  );
+
+  const added = chunkReading("add-signer|");
+  const addedAnswers = await answersFor(added);
+  assert.equal(compareIndependent(added, addedAnswers).failed, 0);
+  const otherKey = compareIndependent(
+    added,
+    addedAnswers,
+    decodedWith((l) =>
+      l.change?.kind === "add-signer"
+        ? {
+            ...l,
+            change: {
+              ...l.change,
+              signer: { kind: "delegated", address: Keypair.random().publicKey() },
+            },
+          }
+        : l,
+    ),
+  );
+  assert.deepEqual(
+    otherKey.checks.filter((c) => !c.ok).map((c) => c.what),
+    [GOVERNANCE_ROW],
+  );
+  assert.ok(independentDisagreement(otherKey));
+});
+
+test("a decode that shows another payee or amount than the bytes carry disagrees on the payment row", async () => {
+  const p = asProposal(smart("smart-ed25519.json"));
+  const answers = await answersFor(p);
+  assert.equal(compareIndependent(p, answers).failed, 0);
+  const amount = compareIndependent(
+    p,
+    answers,
+    decodedWith((l) => (l.pays ? { ...l, pays: { ...l.pays, amount: "1" } } : l)),
+  );
+  assert.deepEqual(
+    amount.checks.filter((c) => !c.ok).map((c) => c.what),
+    ["what is paid (token, payee, amount)"],
+  );
+  assert.ok(independentDisagreement(amount));
+  const payee = compareIndependent(
+    p,
+    answers,
+    decodedWith((l) =>
+      l.pays ? { ...l, pays: { ...l.pays, payee: Keypair.random().publicKey() } } : l,
+    ),
+  );
+  assert.deepEqual(
+    payee.checks.filter((c) => !c.ok).map((c) => c.what),
+    ["what is paid (token, payee, amount)"],
+  );
+});
+
+test("a decode that cannot be made is one failed row, not a quiet pass", async () => {
+  const p = asProposal(smart("smart-ed25519.json"));
+  const answers = await answersFor(p);
+  const report = compareIndependent(p, answers, () => {
+    throw new Error("no decode");
+  });
+  assert.deepEqual(
+    report.checks.filter((c) => !c.ok).map((c) => c.what),
+    [DECODE_ROW],
+  );
+  assert.ok(independentDisagreement(report));
 });

@@ -1524,6 +1524,36 @@ export function governanceCases(seed: string): GeneratedVector[] {
       `set-limit|${limitPolicy}|${amount}|${account}|${rule.text}`,
     );
   }
+  // The weight of one signer of a weighted policy goes through execute as well.
+  {
+    const rule = liveRule(ruleId(), [edSigner(), edSigner()]);
+    const who = edSigner();
+    const weight = r.range(1, 9);
+    const weightCall = (policy: string, args: xdr.ScVal[]): Call =>
+      accountCall(
+        account,
+        "execute",
+        [sc.address(policy), sc.symbol("set_signer_weight"), vec(...args)],
+        [{ contract: policy, function: "set_signer_weight", args }],
+      );
+    const args = [who.sc, u32(weight), rule.sc, sc.address(account)];
+    add(
+      weightCall(weightedPolicy, args),
+      "set-signer-weight",
+      `set-weight|${weightedPolicy}|${who.text}|${weight}|${account}|${rule.text}`,
+    );
+    // The plain threshold policy has no such setter, and a weight that is not a u32 is not read.
+    add(
+      weightCall(thresholdPolicy, args),
+      "set-signer-weight-wrong-policy",
+      `notread|${account}|execute`,
+    );
+    add(
+      weightCall(weightedPolicy, [who.sc, sc.i128(BigInt(weight)), rule.sc, sc.address(account)]),
+      "set-signer-weight-wrong-shape",
+      `notread|${account}|execute`,
+    );
+  }
   // What a stored summary can lie about: the same call with another key or another threshold in
   // the bytes. The reading names what the bytes say.
   {

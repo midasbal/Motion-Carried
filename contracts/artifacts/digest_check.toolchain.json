@@ -1,7 +1,7 @@
 {
   "file": "digest_check.wasm",
-  "sha256": "210a1702fce898780b4b85acacf66487a397a4d0dea9d44278576bdf59463ddb",
-  "sourceStamp": "d0491b3cdfbe45e65f37ac62e6beb9de64fbc843dd6eaa641977751f1e4e0a94",
+  "sha256": "3de541dcefb62b3f431d7d5efba57fed4ad784db3774c0fa0a50f59ded311560",
+  "sourceStamp": "2a421899ac51fbfb252c145fd70334e8312b42ddc42664407b07eb6e3f85f331",
   "builtWith": {
     "rustc": "1.100.1",
     "target": "wasm32-unknown-unknown",

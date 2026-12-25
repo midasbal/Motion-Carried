@@ -9,8 +9,7 @@ import {
   authDigest,
   buildClassicProposal,
   decodedPayments,
-  governanceOfEntry,
-  governanceOfTransaction,
+  governanceOfChunk,
   type IndependentReport,
   type Proposal,
   paymentsText,
@@ -386,7 +385,7 @@ test("a decode that reads another payee or amount than the checker stops a signa
   const proposal = { chunks: [{ signable: smart }] } as unknown as Proposal;
   const hashes = [smart.payload, smart.digest, smart.account, smart.expiryLedger, 1].join(" ");
   const paid = paymentsText(decodedPayments(smart));
-  const changes = governanceOfEntry(smart.accountEntry);
+  const changes = governanceOfChunk(smart);
   const same = fakeChecker(stamp, [hashes, paid, "-", changes]);
   const other = fakeChecker(stamp, [
     hashes,
@@ -464,7 +463,7 @@ const classicProposal = (): { proposal: Proposal; hash: string; changes: string 
   return {
     proposal: { chunks: [{ signable: built }] } as unknown as Proposal,
     hash: built.txHash,
-    changes: governanceOfTransaction(built.txXdr),
+    changes: governanceOfChunk(built),
   };
 };
 

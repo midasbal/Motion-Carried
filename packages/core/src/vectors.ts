@@ -9,9 +9,10 @@ import {
 } from "./accounts/proposal.js";
 import { fromHex, toHex } from "./bytes.js";
 import { parseClassicProposal } from "./classic/proposal.js";
-import { governanceOfEntry, governanceOfTransaction } from "./govern/lines.js";
+import { governanceOfChunk } from "./govern/lines.js";
 import { TESTNET } from "./network.js";
-import { orderChangesOfEntry } from "./orders/changes.js";
+import { ordersOfLines } from "./orders/changes.js";
+import { decodedLinesOf } from "./proposals/decoded.js";
 import { decodedPayments } from "./proposals/payments.js";
 import { TESTNET_CONTRACTS } from "./testnet-contracts.js";
 
@@ -165,8 +166,8 @@ function smartAnswer(input: SmartInput): VectorExpected {
   }));
   const shared = {
     paid,
-    orders: orderChangesOfEntry(input.accountEntry),
-    governance: governanceOfEntry(input.accountEntry),
+    orders: ordersOfLines(decodedLinesOf(proposal)),
+    governance: governanceOfChunk(proposal),
     ...withDisplay(paid, input.tokenDecimals),
     ...withMuxed(paid),
   };
@@ -226,7 +227,7 @@ function classicAnswer(input: ClassicInput): VectorExpected {
   return {
     txHash,
     paid,
-    governance: governanceOfTransaction(input.envelope),
+    governance: governanceOfChunk(proposal),
     memo: memoOf(tx.memo),
     ...withMuxed(paid),
   };

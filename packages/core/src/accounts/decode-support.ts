@@ -7,7 +7,7 @@ import { formatUnits, type Headroom, type UnitFormat } from "./headroom.js";
 import { describeRecipient } from "./payout.js";
 import type { WasmHashes } from "./pins.js";
 import { knownVerifierWasm } from "./registry.js";
-import type { RuleView } from "./rules.js";
+import type { RuleView, Scope } from "./rules.js";
 import type { SignerRef } from "./signers.js";
 
 /**
@@ -34,6 +34,135 @@ export interface DecodedPayment {
   readonly amount: string;
 }
 
+/** The kinds of install parameters of the four policies this product pins by address. */
+export type PolicyKind4 = "threshold" | "weighted" | "limit" | "order";
+
+/** One signer of a weighted policy and the weight it carries. */
+export interface SignerWeightEntry {
+  readonly signer: SignerRef;
+  readonly weight: number;
+}
+
+/** The install parameters of a pinned policy, read by the fields that policy declares. */
+export type PolicyParams =
+  | { readonly kind: "threshold"; readonly threshold: number }
+  | {
+      readonly kind: "weighted";
+      readonly threshold: number;
+      readonly weights: readonly SignerWeightEntry[];
+    }
+  | { readonly kind: "limit"; readonly limit: bigint; readonly periodLedgers: number }
+  | {
+      readonly kind: "order";
+      readonly payee: string;
+      readonly amount: bigint;
+      readonly periodSeconds: bigint;
+      readonly payments: number;
+      readonly firstDue: bigint;
+    };
+
+/** The context rule struct a policy setter is handed (and trusts), read in full. */
+export interface RuleArgument {
+  readonly id: number;
+  readonly scope: Scope;
+  readonly nameHex: string;
+  readonly until: number | null;
+  readonly signers: readonly SignerRef[];
+  readonly signerIds: readonly number[];
+  readonly policies: readonly string[];
+  readonly policyIds: readonly number[];
+}
+
+/**
+ * What one call or operation of a proposal changes about the treasury, as data: the reading the
+ * sentences of the decode are written from, and the one the independent check compares with what
+ * the second implementation reads from the same bytes. A call this product does not read is a
+ * `not-read` change; that is never an agreement.
+ */
+export type DecodedChange =
+  | { readonly kind: "add-signer"; readonly rule: number; readonly signer: SignerRef }
+  | { readonly kind: "add-signers"; readonly rule: number; readonly signers: readonly SignerRef[] }
+  | { readonly kind: "remove-signer"; readonly rule: number; readonly signerId: number }
+  | { readonly kind: "set-expiry"; readonly rule: number; readonly until: number | null }
+  | { readonly kind: "rename-rule"; readonly rule: number; readonly nameHex: string }
+  | { readonly kind: "remove-rule"; readonly rule: number }
+  | {
+      readonly kind: "add-rule";
+      readonly scope: Scope;
+      readonly nameHex: string;
+      readonly until: number | null;
+      readonly signers: readonly SignerRef[];
+      readonly policies: readonly { readonly policy: string; readonly params: PolicyParams }[];
+    }
+  | {
+      readonly kind: "add-policy";
+      readonly rule: number;
+      readonly policy: string;
+      readonly params: PolicyParams;
+    }
+  | { readonly kind: "remove-policy"; readonly rule: number; readonly policyId: number }
+  | {
+      readonly kind: "set-threshold";
+      readonly policy: string;
+      readonly threshold: number;
+      readonly account: string;
+      readonly rule: RuleArgument;
+    }
+  | {
+      readonly kind: "set-limit";
+      readonly policy: string;
+      readonly limit: bigint;
+      readonly account: string;
+      readonly rule: RuleArgument;
+    }
+  | {
+      readonly kind: "set-weight";
+      readonly policy: string;
+      readonly signer: SignerRef;
+      readonly weight: number;
+      readonly account: string;
+      readonly rule: RuleArgument;
+    }
+  | { readonly kind: "not-read"; readonly contract: string; readonly function: string }
+  | { readonly kind: "not-read-create" }
+  | {
+      readonly kind: "set-options";
+      readonly source?: string;
+      readonly inflation?: string;
+      readonly clear?: number;
+      readonly set?: number;
+      readonly master?: number;
+      readonly low?: number;
+      readonly med?: number;
+      readonly high?: number;
+      /** The home domain's bytes as hex. */
+      readonly homeHex?: string;
+      readonly signer?: { readonly key: string; readonly weight: number };
+    }
+  | { readonly kind: "bump-sequence"; readonly source?: string; readonly to: string }
+  | { readonly kind: "not-read-operation"; readonly name: string };
+
+/**
+ * What a call does to the standing orders of the treasury, read by the shape of the rule alone
+ * (whichever contract its policy is), so an order cannot hide its payee behind code this product
+ * does not know. Every field is the value as text, or `?` where it could not be read.
+ */
+export type DecodedOrderChange =
+  | {
+      readonly kind: "add";
+      readonly nameHex: string;
+      readonly policy: string;
+      readonly payee: string;
+      readonly amount: string;
+      readonly periodSeconds: string;
+      readonly payments: string;
+      readonly firstDue: string;
+      /** The last ledger the rule is valid for, `-` for none. */
+      readonly ends: string;
+    }
+  | { readonly kind: "unreadable"; readonly policy: string }
+  | { readonly kind: "remove"; readonly rule: string };
+
 export interface DecodedLine {
   readonly depth: number;
   readonly kind: DecodeKind;
@@ -43,6 +172,14 @@ export interface DecodedLine {
   readonly values?: readonly DecodedValue[];
   /** Set on a transfer or payment line, from the same values its text is written from. */
   readonly pays?: DecodedPayment;
+  /**
+   * Set on the first line of a call or operation that is not a payment: what it changes about the
+   * treasury, from the same values its text is written from. A call the decode makes a second
+   * line for, the one an `execute` declares, carries none.
+   */
+  readonly change?: DecodedChange;
+  /** Set on the first line of a call that adds or removes a rule: what it does to standing orders. */
+  readonly orders?: readonly DecodedOrderChange[];
 }
 
 /** Live facts the decode can use when the caller has them; everything is optional. */
@@ -126,6 +263,8 @@ export interface CallEnv {
   readonly dctx: DecodeContext;
   /** " Approved under rule N." or empty. */
   readonly under: string;
+  /** Set when a policy setter is read as the call an `execute` of the treasury declares. */
+  readonly viaExecute?: boolean;
   push(
     kind: DecodeKind,
     text: string,
@@ -133,6 +272,10 @@ export interface CallEnv {
     extraDepth?: number,
     pays?: DecodedPayment,
   ): void;
+  /** Record what this call changes, as data; it goes onto the first line the call pushes. */
+  changes(change: DecodedChange): void;
+  /** Record what this call does to standing orders, as data; it goes onto the same line. */
+  orders(orders: readonly DecodedOrderChange[]): void;
   warn(severity: DecodedWarning["severity"], code: string, message: string): void;
 }
 
