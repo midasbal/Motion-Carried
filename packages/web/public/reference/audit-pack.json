@@ -1,0 +1,551 @@
+{
+  "format": "motion-carried-audit",
+  "version": 1,
+  "createdAt": 1798322474,
+  "statement": {
+    "network": "testnet",
+    "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+    "kind": "smart",
+    "opening": {
+      "ledger": 6459625,
+      "balances": {},
+      "kind": "creation",
+      "creationTx": "ab8fb92f100ae7e2fe4e0845cd11a36ffdb4db88b25fcecfb38aadd65b099774"
+    },
+    "coverage": {
+      "fromLedger": 6459626,
+      "throughLedger": 6459762,
+      "gaps": []
+    },
+    "builtAt": 1798322472,
+    "assets": [
+      {
+        "asset": "native",
+        "meta": {
+          "code": "XLM",
+          "decimals": 7
+        },
+        "opening": "0",
+        "lines": [
+          {
+            "movement": {
+              "asset": "native",
+              "closedAt": 1798321835,
+              "counterparty": "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR",
+              "delta": "100000000000",
+              "id": "0027743921069264896-0000000000",
+              "kind": "transfer",
+              "ledger": 6459635,
+              "source": "events",
+              "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "txHash": "cf9d4633d6dd8431beae5360eae06b992afaa65f45a3e193e2cf1e182e58b8be"
+            },
+            "balanceAfter": "100000000000",
+            "dust": false
+          },
+          {
+            "movement": {
+              "asset": "native",
+              "closedAt": 1798321930,
+              "counterparty": "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4",
+              "delta": "-12345678",
+              "id": "0027744002673557504-0000000002",
+              "kind": "transfer",
+              "ledger": 6459654,
+              "source": "events",
+              "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "txHash": "157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8"
+            },
+            "balanceAfter": "99987654322",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "passkey:b579f796225ccf50",
+                "kind": "passkey",
+                "label": "passkey a5560c6c"
+              },
+              {
+                "signer": "passkey:c835a616e2b9dbd5",
+                "kind": "passkey",
+                "label": "passkey 90db11d3"
+              }
+            ],
+            "proposal": {
+              "id": "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2",
+              "number": 1
+            }
+          },
+          {
+            "movement": {
+              "asset": "native",
+              "closedAt": 1798322250,
+              "counterparty": "GCTG53X4F3SRPKWZAVOPJ4VBQ5AYZ3IDDCKRHCRJI6D4OI7WLOQLFBDO",
+              "delta": "-10000000",
+              "id": "0027744277551423488-0000000001",
+              "kind": "transfer",
+              "ledger": 6459718,
+              "source": "events",
+              "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "txHash": "607d733c64dc5aac8b3907faec472f5014c5e68cdeb8345c40e042572ce4b84c"
+            },
+            "balanceAfter": "99977654322",
+            "dust": false,
+            "approversNote": "no proposal found in the pool"
+          },
+          {
+            "movement": {
+              "asset": "native",
+              "closedAt": 1798322350,
+              "counterparty": "GCTG53X4F3SRPKWZAVOPJ4VBQ5AYZ3IDDCKRHCRJI6D4OI7WLOQLFBDO",
+              "delta": "-10000000",
+              "id": "0027744363450757120-0000000001",
+              "kind": "transfer",
+              "ledger": 6459738,
+              "source": "events",
+              "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "txHash": "bf22b6201a4ee1ca5b34e18fa8e1da920f2b7a62ea762bc85615d112cd9c931b"
+            },
+            "balanceAfter": "99967654322",
+            "dust": false,
+            "approversNote": "no proposal found in the pool"
+          }
+        ],
+        "totals": {
+          "received": "100000000000",
+          "sent": "32345678",
+          "fees": "0",
+          "beforeOpening": 0
+        },
+        "dust": {
+          "threshold": "10000",
+          "count": 0,
+          "total": "0",
+          "senders": []
+        },
+        "closing": "99967654322",
+        "proof": {
+          "status": "holds",
+          "text": "The opening balance plus every movement through ledger 6459762 equals the balance the chain reported at ledger 6459762 (https://soroban-testnet.stellar.org).",
+          "computed": "99967654322",
+          "chain": {
+            "asset": "native",
+            "balance": "99967654322",
+            "ledger": 6459762,
+            "source": "https://soroban-testnet.stellar.org"
+          },
+          "difference": "0"
+        }
+      },
+      {
+        "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+        "meta": {
+          "code": "WALK",
+          "issuer": "GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+          "decimals": 7
+        },
+        "opening": "0",
+        "lines": [
+          {
+            "movement": {
+              "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+              "closedAt": 1798321940,
+              "delta": "1000000000",
+              "id": "0027744011263483904-0000000000",
+              "kind": "mint",
+              "ledger": 6459656,
+              "source": "events",
+              "token": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+              "txHash": "2234e5029f21e9a09eab6c43831d2b9b0aa4bcfb8eb7550818c6f5d508c5a2ab"
+            },
+            "balanceAfter": "1000000000",
+            "dust": false
+          },
+          {
+            "movement": {
+              "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+              "closedAt": 1798322030,
+              "counterparty": "GCGWGEOPFZAGK2XWQJYW32V46OPDWE2MEXH5GLYJP6PMDXCPEOH7RA74",
+              "delta": "-15000000",
+              "id": "0027744088572911616-0000000002",
+              "kind": "transfer",
+              "ledger": 6459674,
+              "source": "events",
+              "token": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+              "txHash": "78c0b529c53e355e889a6880b32136fbe3853b65af7efa21947c1714cb8c083c"
+            },
+            "balanceAfter": "985000000",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "passkey:b579f796225ccf50",
+                "kind": "passkey",
+                "label": "passkey a5560c6c"
+              },
+              {
+                "signer": "passkey:c835a616e2b9dbd5",
+                "kind": "passkey",
+                "label": "passkey 90db11d3"
+              }
+            ],
+            "proposal": {
+              "id": "e435071df9f9a38c7aba67d82b3a8a4ae224fb6894ae6b526fbea2d75a7bb9e2",
+              "number": 2
+            }
+          }
+        ],
+        "totals": {
+          "received": "1000000000",
+          "sent": "15000000",
+          "fees": "0",
+          "beforeOpening": 0
+        },
+        "dust": {
+          "threshold": "10000",
+          "count": 0,
+          "total": "0",
+          "senders": []
+        },
+        "closing": "985000000",
+        "proof": {
+          "status": "holds",
+          "text": "The opening balance plus every movement through ledger 6459762 equals the balance the chain reported at ledger 6459762 (https://soroban-testnet.stellar.org).",
+          "computed": "985000000",
+          "chain": {
+            "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+            "balance": "985000000",
+            "ledger": 6459762,
+            "source": "https://soroban-testnet.stellar.org"
+          },
+          "difference": "0"
+        }
+      }
+    ],
+    "proven": true,
+    "notes": [
+      "A second RPC (https://soroban-rpc.testnet.stellar.gateway.fm) returned exactly the same 6 movements, with the same amounts, for ledgers 6459626 to 6459738, and the same closing balance of 1 asset at ledger 6459738. 1 asset was not compared because the two RPCs answered at different ledgers or one could not be read.",
+      "Only assets that have moved, or that a stated opening names, are listed: a token the treasury holds that has never moved is not shown and is not part of this proof.",
+      "The pool supplied the movements as it stored them (their counterparties and transaction hashes), the ledgers it has read through, the gaps in them and the signer history approvers are recovered with. The sums are proved against the chain here; those details are the pool's record.",
+      "Movements were read from the pool at https://motion-carried-production.up.railway.app, which has read the chain through ledger 6459756 (its own cross-checks are in the notes)."
+    ]
+  },
+  "provenance": [
+    {
+      "txHash": "157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8",
+      "kind": "smart",
+      "approvers": [
+        {
+          "signer": "passkey:b579f796225ccf50",
+          "kind": "passkey",
+          "note": "credential b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303",
+          "label": "passkey a5560c6c"
+        },
+        {
+          "signer": "passkey:c835a616e2b9dbd5",
+          "kind": "passkey",
+          "note": "credential c835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51",
+          "label": "passkey 90db11d3"
+        }
+      ],
+      "ruleIds": [2],
+      "notes": []
+    },
+    {
+      "txHash": "607d733c64dc5aac8b3907faec472f5014c5e68cdeb8345c40e042572ce4b84c",
+      "kind": "smart",
+      "approvers": [],
+      "ruleIds": [4],
+      "notes": []
+    },
+    {
+      "txHash": "bf22b6201a4ee1ca5b34e18fa8e1da920f2b7a62ea762bc85615d112cd9c931b",
+      "kind": "smart",
+      "approvers": [],
+      "ruleIds": [4],
+      "notes": []
+    },
+    {
+      "txHash": "78c0b529c53e355e889a6880b32136fbe3853b65af7efa21947c1714cb8c083c",
+      "kind": "smart",
+      "approvers": [
+        {
+          "signer": "passkey:b579f796225ccf50",
+          "kind": "passkey",
+          "note": "credential b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303",
+          "label": "passkey a5560c6c"
+        },
+        {
+          "signer": "passkey:c835a616e2b9dbd5",
+          "kind": "passkey",
+          "note": "credential c835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51",
+          "label": "passkey 90db11d3"
+        }
+      ],
+      "ruleIds": [3],
+      "notes": []
+    }
+  ],
+  "proposals": [
+    {
+      "exportedAt": 1798322473,
+      "format": "motion-carried-proposal",
+      "proof": {
+        "keyData": "043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+        "kind": "webauthn",
+        "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000070000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a226b3976565365454f783664422d4f587464674a4233544e47677069524a4733524e2d7848307a625a71316f222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d00000040c4beeca260e536f4ad2dea82d4fe171f9bc8ef95e5b0d11bd891076bb90e711f763f5da14b142e37531a9b17a775d638ccef31ee911bb03cc8486276932c4594",
+        "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+      },
+      "proposal": {
+        "approvals": [
+          {
+            "chunk": 0,
+            "createdAt": 1798321875,
+            "data": {
+              "approval": {
+                "keyData": "043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303",
+                "kind": "webauthn",
+                "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000080000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2250563566716f7144446d6954474175746f744452377a4a3738366565476b5a56534c69705a363441424b45222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d00000040e3761a931ea6a63c1220e59a7bb85785ef5b0619367034efcacafd1c091fb1b54f9dd918b0129c1bc873b6d7f4dd5674991b19b9c2fe5ece478ac933cd3bb5f4",
+                "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+              },
+              "scheme": "smart"
+            },
+            "seenLedger": 6459642,
+            "seenSignerIds": {
+              "2": 1
+            },
+            "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303"
+          },
+          {
+            "chunk": 0,
+            "createdAt": 1798321895,
+            "data": {
+              "approval": {
+                "keyData": "049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51",
+                "kind": "webauthn",
+                "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000030000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2250563566716f7144446d6954474175746f744452377a4a3738366565476b5a56534c69705a363441424b45222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d000000407211150d30ba76d0d460cc0db4c3bd4e8f05f75e1c4e3c1bd4ee36154f2e142514f99f750fc7e542000436eee83d2047c21715637b16e19f3f4604abda718c93",
+                "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+              },
+              "scheme": "smart"
+            },
+            "seenLedger": 6459646,
+            "seenSignerIds": {
+              "2": 2
+            },
+            "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51"
+          }
+        ],
+        "chunks": [
+          {
+            "index": 0,
+            "ledger": 6459654,
+            "signable": {
+              "account": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+              "accountEntry": "AAAAAgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhzyRYxRqdF6kAGLUdgAAAAEAAAAAAAAAAdeSi3LCcDzP6vfrn/TvTVBKVai5efybRQ6iyEK00c5hAAAACHRyYW5zZmVyAAAAAwAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAASAAAAAAAAAAD2O0DnWJYyDVtibgiREfHyjb/pa6nHyr0B7wLBHqK7YgAAAAoAAAAAAAAAAAAAAAAAvGFOAAAAAA==",
+              "call": {
+                "args": [
+                  "AAAAEgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhw==",
+                  "AAAAEgAAAAAAAAAA9jtA51iWMg1bYm4IkRHx8o2/6Wupx8q9Ae8CwR6iu2I=",
+                  "AAAACgAAAAAAAAAAAAAAAAC8YU4="
+                ],
+                "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+                "function": "transfer"
+              },
+              "digest": "3d5e5faa8a830e6893180bada2d0d1ef327bf3a79e1a465548b8a967ae0004a1",
+              "expiryLedger": 6476918,
+              "network": "testnet",
+              "payload": "ca2f9933a3388bea7851c16e1577509d99a09484e8e4a7efd7dca0511b6045e6",
+              "preimage": "AAAAEQAAAAEAAAADAAAADwAAAAdhY2NvdW50AAAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAAPAAAAEGNvbnRleHRfcnVsZV9pZHMAAAAQAAAAAQAAAAEAAAADAAAAAgAAAA8AAAARc2lnbmF0dXJlX3BheWxvYWQAAAAAAAANAAAAIMovmTOjOIvqeFHBbhV3UJ2ZoJSE6OSn79fcoFEbYEXm",
+              "ruleIds": [2],
+              "version": 1,
+              "wasmHash": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+            },
+            "state": "executed",
+            "txHash": "157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8"
+          }
+        ],
+        "createdAt": 1798321853,
+        "creator": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+        "expiry": {
+          "unit": "ledger",
+          "value": 6476918
+        },
+        "headroom": [
+          {
+            "ledger": 6459638,
+            "limit": "2501234567",
+            "remaining": "2501234567",
+            "ruleId": 2,
+            "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+            "total": "12345678"
+          }
+        ],
+        "history": [
+          {
+            "at": 1798321857,
+            "event": "open",
+            "from": "draft",
+            "note": "Opened for approvals",
+            "to": "collecting"
+          },
+          {
+            "at": 1798321895,
+            "event": "revalidate",
+            "from": "collecting",
+            "note": "Every chunk has the approvals it needs",
+            "to": "ready"
+          },
+          {
+            "at": 1798321932,
+            "event": "settle-chunk",
+            "from": "ready",
+            "note": "Chunk 1 of 1 executed in ledger 6459654",
+            "to": "executed"
+          }
+        ],
+        "id": "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2",
+        "kind": "smart",
+        "label": "Q4 contractor payout",
+        "network": "testnet",
+        "status": "executed",
+        "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+        "version": 1
+      },
+      "version": 1
+    },
+    {
+      "exportedAt": 1798322473,
+      "format": "motion-carried-proposal",
+      "proof": {
+        "keyData": "043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+        "kind": "webauthn",
+        "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000070000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a222d31494973757069566f2d70794f486b6c6571427a7656486e4631584a4d33663235743676554458685338222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d0000004063c912e5476355a3f99f1a2d4037811282303cf1958dda880cb5436e95d9f36439e55689079a1e5aa92e29e7c22bfc29e22f8f60c680c6bf63cd5de13c58f8a8",
+        "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+      },
+      "proposal": {
+        "approvals": [
+          {
+            "chunk": 0,
+            "createdAt": 1798321982,
+            "data": {
+              "approval": {
+                "keyData": "043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303",
+                "kind": "webauthn",
+                "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000080000000000000f0000000b636c69656e745f64617461000000000d000000ff7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2265745938464e6d696f622d7732374f51504f502d5771556276327179746b7869446641613245434f364d34222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73652c226f746865725f6b6579735f63616e5f62655f61646465645f68657265223a22646f206e6f7420636f6d7061726520636c69656e74446174614a534f4e20616761696e737420612074656d706c6174652e205365652068747470733a2f2f676f6f2e676c2f796162506578227d000000000f000000097369676e61747572650000000000000d0000004083e854bac40ca3d1ff03ea41da36a420e3b3a00443ae04bbeacc681004a0b27c235f9b572b6de7be1a500dee18eba25dbf5c1895e11017a269e47a216cbf466a",
+                "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+              },
+              "scheme": "smart"
+            },
+            "seenLedger": 6459664,
+            "seenSignerIds": {
+              "3": 1
+            },
+            "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303"
+          },
+          {
+            "chunk": 0,
+            "createdAt": 1798322002,
+            "data": {
+              "approval": {
+                "keyData": "049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51",
+                "kind": "webauthn",
+                "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000030000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2265745938464e6d696f622d7732374f51504f502d5771556276327179746b7869446641613245434f364d34222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d000000403fcfcec87a5499f0f27a9e361ebce35bc3de52ecd2046cc939c882ebdb576a092c0a68b4461708500c62282cb4142f6ae623e395b4347edd2d8f265b28a684c7",
+                "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+              },
+              "scheme": "smart"
+            },
+            "seenLedger": 6459668,
+            "seenSignerIds": {
+              "3": 2
+            },
+            "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51"
+          }
+        ],
+        "chunks": [
+          {
+            "index": 0,
+            "ledger": 6459674,
+            "signable": {
+              "account": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+              "accountEntry": "AAAAAgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdh0D3jBNr3MITAGLUiwAAAAEAAAAAAAAAAcJdA28vV0Us+aHrC61HX7U3XDEXwLqkeWoIzxyon+NjAAAACHRyYW5zZmVyAAAAAwAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAASAAAAAAAAAACNYxHPLkBlavaCcW3qvPOeOxNMJc/TLwl/nsHcTyOP+AAAAAoAAAAAAAAAAAAAAAAA5OHAAAAAAA==",
+              "call": {
+                "args": [
+                  "AAAAEgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhw==",
+                  "AAAAEgAAAAAAAAAAjWMRzy5AZWr2gnFt6rzznjsTTCXP0y8Jf57B3E8jj/g=",
+                  "AAAACgAAAAAAAAAAAAAAAADk4cA="
+                ],
+                "contract": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+                "function": "transfer"
+              },
+              "digest": "7ad63c14d9a2a1bfb0dbb3903ce3fe5aa51bbf6ab2b64c620df01ad8408ee8ce",
+              "expiryLedger": 6476939,
+              "network": "testnet",
+              "payload": "7fcdab3b6d214182e9cbed705209a9575ee9bdd08ddf91b7018ed6f1bec1bc8f",
+              "preimage": "AAAAEQAAAAEAAAADAAAADwAAAAdhY2NvdW50AAAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAAPAAAAEGNvbnRleHRfcnVsZV9pZHMAAAAQAAAAAQAAAAEAAAADAAAAAwAAAA8AAAARc2lnbmF0dXJlX3BheWxvYWQAAAAAAAANAAAAIH/NqzttIUGC6cvtcFIJqVde6b3Qjd+RtwGO1vG+wbyP",
+              "ruleIds": [3],
+              "version": 1,
+              "wasmHash": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+            },
+            "state": "executed",
+            "txHash": "78c0b529c53e355e889a6880b32136fbe3853b65af7efa21947c1714cb8c083c"
+          }
+        ],
+        "createdAt": 1798321957,
+        "creator": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+        "expiry": {
+          "unit": "ledger",
+          "value": 6476939
+        },
+        "headroom": [
+          {
+            "ledger": 6459659,
+            "limit": "55000000",
+            "remaining": "55000000",
+            "ruleId": 3,
+            "token": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+            "total": "15000000"
+          }
+        ],
+        "history": [
+          {
+            "at": 1798321962,
+            "event": "open",
+            "from": "draft",
+            "note": "Opened for approvals",
+            "to": "collecting"
+          },
+          {
+            "at": 1798322002,
+            "event": "revalidate",
+            "from": "collecting",
+            "note": "Every chunk has the approvals it needs",
+            "to": "ready"
+          },
+          {
+            "at": 1798322031,
+            "event": "settle-chunk",
+            "from": "ready",
+            "note": "Chunk 1 of 1 executed in ledger 6459674",
+            "to": "executed"
+          }
+        ],
+        "id": "e435071df9f9a38c7aba67d82b3a8a4ae224fb6894ae6b526fbea2d75a7bb9e2",
+        "kind": "smart",
+        "label": "WALK payout",
+        "network": "testnet",
+        "status": "executed",
+        "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+        "version": 1
+      },
+      "version": 1
+    }
+  ],
+  "limits": [
+    "A pack is a record made at one moment. It shows the chain's balances at the ledger named in it, not at any later or earlier one.",
+    "Approvers are read from the transactions: who signed, not who the person is, and not why.",
+    "A proposal's number comes from the pool that held it and is not on the chain; its content and approvals are signed and are checked.",
+    "An opening that was stated, not shown from the treasury's creation, is not checked: only what happened after it is.",
+    "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements, and the creation transaction of an older smart treasury, are checked against the arithmetic and the signed proposals only.",
+    "A token that reports false balances or false events is not caught by a balance proof; only the Stellar Asset Contract assets are identified by their own contract.",
+    "Incoming transfers the books folded (many tiny ones from one sender in one day) are checked as a count and a total per asset, sender and day, not one by one: the folding depends on how full the book was when it was read, so the check compares what the folding keeps."
+  ],
+  "digest": "5398b11ec19c34985191e727912d330925ef6add5a366c6007a472540605315c"
+}

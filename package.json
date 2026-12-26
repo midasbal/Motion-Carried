@@ -26,6 +26,7 @@
     "test": "tsc -b && node scripts/dist/run-tests.js",
     "build:pool": "tsc -b packages/pool",
     "dev:web": "tsc -b && npm run dev -w @motion-carried/web",
+    "app": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/app.js",
     "pool": "tsc -b && node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "pool:start": "node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "build:web": "tsc -b && npm run build -w @motion-carried/web && npm run check:web",

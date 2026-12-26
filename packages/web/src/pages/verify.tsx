@@ -1,5 +1,5 @@
 import { recognise } from "@motion-carried/core";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { withDeadline } from "../data/deadline.js";
 import { failureText } from "../data/text.js";
 import {
@@ -55,7 +55,17 @@ function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }
   }
 }
 
-export function VerifyPage({ app }: PageProps) {
+/** A text for the page to check as if it had been typed or chosen: a new `id` makes the page check it again. */
+export interface VerifyRequest {
+  readonly id: number;
+  readonly text: string;
+}
+
+export function VerifyPage({
+  app,
+  above,
+  request,
+}: PageProps & { readonly above?: ReactNode; readonly request?: VerifyRequest }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [recognised, setRecognised] = useState("");
   const [result, setResult] = useState<VerifyResult>();
@@ -83,6 +93,13 @@ export function VerifyPage({ app }: PageProps) {
     }
   }
 
+  const asked = useRef(0);
+  useEffect(() => {
+    if (request === undefined || request.id === asked.current) return;
+    asked.current = request.id;
+    void run(request.text);
+  });
+
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const { elements } = event.currentTarget;
@@ -106,7 +123,8 @@ export function VerifyPage({ app }: PageProps) {
 
   return (
     <main data-state={phase}>
-      <h1>Verify anything</h1>
+      {above}
+      {above === undefined ? <h1>Verify anything</h1> : <h2>Verify anything</h2>}
       <p>
         Give a proposal id, a transaction hash, a treasury address, a transaction, a proposal file
         or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file

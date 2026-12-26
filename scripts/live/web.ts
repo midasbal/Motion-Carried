@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHorizon } from "@motion-carried/core";
@@ -16,6 +17,7 @@ import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried
 import { decodeBlock, firstDifference, keyLines, missingKeyLines } from "./decode-compare.js";
 import { startPool, stopPools } from "./localpool.js";
 import { LOCKED_ISSUER } from "./mainnet-accounts.js";
+import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
 import {
   allOnChain,
@@ -533,6 +535,217 @@ try {
       const fresh = t.problems.slice(problemsBefore);
       if (fresh.length > 0) throw new Error(fresh.slice(0, 3).join(" | "));
       return `${LOCKED_ISSUER.slice(0, 6)}...${LOCKED_ISSUER.slice(-4)}: read only notice, no signer counts, check opens with "${first.slice(0, 14)}...", books ${proven === "yes" ? "proved" : "not proved, said so"}; requests went to ${origins.map((o) => new URL(o).host).join(" and ")}; nothing stored, no policy violation`;
+    },
+  );
+
+  // ---------------------------------------------------------------- the front door
+
+  await step(
+    "the first page says what the product is in the tagline and the sponsor's sentence, offers the reference treasury (on the hosted site, said so, when the app is a local copy), making your own and finishing a creation, and still holds the verify box",
+    async () => {
+      const t = await open("/");
+      await t.waitForSelector(section("landing"), 60_000);
+      const tagline = (await t.text(section("tagline"))).trim();
+      const what = (await t.text(section("what-it-is"))).trim();
+      if (tagline !== "Approve what you can read.") throw new Error(`the tagline is "${tagline}"`);
+      if (
+        what !==
+        "Teams run OpenZeppelin smart accounts with passkeys, spending limits and policies, and every signer approves exactly what the chain will do, recomputed on their own device instead of taken from our server's word."
+      )
+        throw new Error(`the sentence is "${what}"`);
+      const reference = await t.evaluate<{ href: string; text: string }>(
+        `(() => { const a = document.querySelector('${section("open-reference")}'); return { href: a?.getAttribute('href') ?? '', text: a?.textContent ?? '' }; })()`,
+      );
+      if (!/^https:\/\/motion-carried\.vercel\.app\/treasury\/C[A-Z2-7]{55}$/.test(reference.href))
+        throw new Error(`the reference action goes to "${reference.href}"`);
+      if (!/hosted site/.test(reference.text))
+        throw new Error(
+          `the local copy does not say the page is on the hosted site: "${reference.text}"`,
+        );
+      const makeOwn = await t.evaluate<string>(
+        `document.querySelector('${section("make-your-own")}')?.getAttribute('href') ?? ''`,
+      );
+      const finishing = await t.evaluate<string>(
+        `document.querySelector('${section("finish-creation")}')?.getAttribute('href') ?? ''`,
+      );
+      if (makeOwn !== "/create" || finishing !== "/create/resume")
+        throw new Error(`the actions go to "${makeOwn}" and "${finishing}"`);
+      if (
+        !(await t.waitForSelector(section("verify-input"), 5000)) ||
+        !(await t.waitForSelector('input[type="file"]', 1000))
+      )
+        throw new Error("the first page lost the verify box");
+      await t.click(section("make-your-own"));
+      await t.waitFor<boolean>(
+        "location.pathname === '/create'",
+        "the create page to open",
+        10_000,
+      );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `tagline and sentence as given; the reference action goes to ${reference.href.slice(0, 60)}... ("${reference.text}"); making your own opens /create; finishing a creation is /create/resume; the verify box is on the page`;
+    },
+  );
+
+  await step(
+    "the address box in the header opens the treasury page of a valid smart or classic address, and refuses anything else in one sentence without leaving the page",
+    async () => {
+      const t = await open("/");
+      await t.waitForSelector(section("landing"), 60_000);
+      const reference = (
+        await t.evaluate<string>(
+          `document.querySelector('${section("open-reference")}')?.getAttribute('href') ?? ''`,
+        )
+      )
+        .split("/")
+        .pop() as string;
+      const type = async (value: string): Promise<void> => {
+        await t.fill(section("header-address"), value);
+        await t.click(section("header-address-open"));
+      };
+      const said: string[] = [];
+      for (const bad of [
+        "hello",
+        `${reference.slice(0, 55)}${reference.endsWith("A") ? "B" : "A"}`,
+        "",
+        "ab".repeat(32),
+      ]) {
+        await type(bad);
+        await t.waitForSelector(section("header-address-problem"), 5000);
+        const problem = (await t.text(section("header-address-problem"))).trim();
+        const path = await t.evaluate<string>("location.pathname");
+        if (path !== "/") throw new Error(`"${bad.slice(0, 12)}" left the page for ${path}`);
+        if (problem.split(/(?<=[.!?])\s/).length !== 1 || problem.length > 200)
+          throw new Error(`the refusal is not one sentence: "${problem}"`);
+        said.push(problem);
+      }
+      await type(reference);
+      await t.waitFor<boolean>(
+        `location.pathname === '/treasury/${reference}'`,
+        "the smart treasury page",
+        15_000,
+      );
+      await t.waitReady("main[data-state]", 120_000);
+      if (
+        await t.evaluate<boolean>(
+          `!!document.querySelector('${section("header-address-problem")}')`,
+        )
+      )
+        throw new Error("the refusal stayed on screen after a valid address");
+      await type(payees[0].publicKey());
+      await t.waitFor<boolean>(
+        `location.pathname === '/treasury/${payees[0].publicKey()}'`,
+        "the classic account page",
+        15_000,
+      );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `a smart address and a classic address open their treasury pages; refused: "${said[0]}"`;
+    },
+  );
+
+  await step(
+    "the reference treasury's two audit packs are linked from the first page: the honest one is checked there and Verify says it holds, the same pack with one payee changed fails and Verify says where",
+    async () => {
+      const t = await open("/");
+      await t.waitForSelector(section("landing"), 60_000);
+      const hrefs = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('${section("reference-packs")} a[download]')].map((a) => a.getAttribute('href'))`,
+      );
+      if (
+        hrefs.join(",") !==
+        "/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
+      )
+        throw new Error(`the pack links are ${hrefs.join(", ")}`);
+      const lines = await t.text(section("reference-packs"));
+      if (
+        !lines.includes("an honest pack: Verify says it holds") ||
+        !lines.includes("the same pack with one payee changed: Verify says where")
+      )
+        throw new Error(`the lines are "${lines}"`);
+      const answer = async (which: string, done: RegExp): Promise<string> => {
+        await t.click(section(`check-pack-${which}`));
+        await t.waitFor<boolean>(
+          `/${done.source}/.test(document.querySelector('${section("result")}')?.textContent ?? '')`,
+          `the verify answer for the ${which} pack`,
+          240_000,
+        );
+        return (await t.text(section("result"))).replace(/\s+/g, " ");
+      };
+      const honest = await answer("honest", /(HOLDS|FAILED|cannot be checked|could not)/);
+      if (/FAILED/.test(honest) || !/HOLDS/.test(honest))
+        throw new Error(`the honest pack: ${honest.slice(0, 600)}`);
+      const first = await t.text(section("result"));
+      void first;
+      // The answer on screen is replaced by the next one: wait for the failed word to appear.
+      const changed = await answer("changed", /FAILED/);
+      if (!/GAF3BRNYMDQK6KGARSLGDSQ2V6LSJV7YDOHU3YBVXJ34Q5TMJZN7YX47/.test(changed))
+        throw new Error(
+          `the changed pack's answer does not name the payee: ${changed.slice(0, 700)}`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `honest: "${honest.slice(0, 160)}"; changed: "${changed.slice(0, 260)}"`;
+    },
+  );
+
+  await step(
+    "`npm run app` starts a pool and the web app on this machine, prints the address to open, serves the first page and the pool's health, and stops both on the interrupt that Ctrl+C sends",
+    async () => {
+      const child = spawn("npm", ["run", "app"], {
+        cwd: repoPath(),
+        env: process.env,
+        // Its own process group, so the interrupt reaches every process of the command the way Ctrl+C does in a terminal.
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      child.stderr.on("data", (d: Buffer) => (out += d.toString()));
+      const exited = new Promise<number | null>((r) => child.once("exit", (c) => r(c)));
+      try {
+        let open: string | undefined;
+        let health: string | undefined;
+        for (let i = 0; i < 300 && !open; i++) {
+          await sleep(1000);
+          open = /Open\s+(http:\/\/localhost:\d+)/.exec(out)?.[1];
+          health = /Pool\s+(http:\/\/127\.0\.0\.1:\d+\/v1\/health)/.exec(out)?.[1];
+          if (child.exitCode !== null) throw new Error(`it exited early: ${out.slice(-400)}`);
+        }
+        if (!open || !health) throw new Error(`it printed no address: ${out.slice(-400)}`);
+        const page = await fetch(open, { signal: AbortSignal.timeout(10_000) });
+        const html = await page.text();
+        if (!page.ok || !/<title>Motion Carried<\/title>/.test(html))
+          throw new Error(`the first page: ${page.status} ${html.slice(0, 120)}`);
+        const answer = (await (
+          await fetch(health, { signal: AbortSignal.timeout(10_000) })
+        ).json()) as {
+          ok?: boolean;
+          network?: string;
+          store?: string;
+        };
+        if (answer.ok !== true || answer.network !== "testnet" || answer.store !== "sqlite")
+          throw new Error(`the pool's health: ${JSON.stringify(answer)}`);
+        process.kill(-(child.pid as number), "SIGINT");
+        const code = await Promise.race([exited, sleep(15_000).then(() => "timeout" as const)]);
+        if (code === "timeout")
+          throw new Error("it did not stop within 15 seconds of the interrupt");
+        const stillUp = await fetch(health, { signal: AbortSignal.timeout(3000) }).then(
+          () => true,
+          () => false,
+        );
+        const pageUp = await fetch(open, { signal: AbortSignal.timeout(3000) }).then(
+          () => true,
+          () => false,
+        );
+        if (stillUp || pageUp) throw new Error("something still answers after the interrupt");
+        return `printed ${open} and ${health}; the page and the health answer (${JSON.stringify(answer).slice(0, 80)}); after the interrupt it exited (${code}) and nothing answers`;
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            process.kill(-(child.pid as number), "SIGINT");
+          } catch {
+            // The group is already gone.
+          }
+        }
+      }
     },
   );
 } finally {

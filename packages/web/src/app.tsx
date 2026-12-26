@@ -1,10 +1,12 @@
-import { type ComponentType, lazy, Suspense } from "react";
+import { type ComponentType, type FormEvent, lazy, Suspense, useState } from "react";
 import { app } from "./data/app.js";
+import { treasuryEntry } from "./data/enter.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
 import { GovernPage } from "./pages/govern.js";
 import { InspectPage } from "./pages/inspect.js";
+import { LandingPage } from "./pages/landing.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import { ProposePage } from "./pages/propose.js";
@@ -12,9 +14,8 @@ import type { PageProps } from "./pages/props.js";
 import { RentPage } from "./pages/rent.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
-import { VerifyPage } from "./pages/verify.js";
 import { findRoute } from "./route-match.js";
-import { Link, usePath } from "./router.js";
+import { Link, navigate, usePath } from "./router.js";
 
 /** A page that is given the app's configured environment. */
 interface AppRoute {
@@ -36,7 +37,7 @@ interface StandaloneRoute {
 type Route = AppRoute | StandaloneRoute;
 
 const routes: Route[] = [
-  { path: "/", Page: VerifyPage },
+  { path: "/", Page: LandingPage },
   { path: "/treasury/:address", Page: TreasuryPage },
   { path: "/proposal/:id", Page: ProposalPageView },
   { path: "/create", Page: CreatePage },
@@ -67,13 +68,58 @@ function NotFound() {
   );
 }
 
+/** An address box: a valid smart or classic address opens its treasury page, anything else is refused in a sentence. */
+function TreasuryBox() {
+  const [problem, setProblem] = useState("");
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const field = event.currentTarget.elements.namedItem("treasury-address") as HTMLInputElement;
+    const entry = treasuryEntry(field.value);
+    if ("problem" in entry) {
+      setProblem(entry.problem);
+      return;
+    }
+    setProblem("");
+    field.value = "";
+    navigate(entry.path);
+  };
+  return (
+    <form onSubmit={submit} data-testid="header-address-form">
+      <label>
+        Open a treasury{" "}
+        <input
+          name="treasury-address"
+          type="text"
+          data-testid="header-address"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="C... or G..."
+        />
+      </label>{" "}
+      <button
+        type="button"
+        data-testid="header-address-open"
+        onClick={(e) => e.currentTarget.form?.requestSubmit()}
+      >
+        Open
+      </button>
+      {problem && (
+        <p role="alert" data-testid="header-address-problem">
+          {problem}
+        </p>
+      )}
+    </form>
+  );
+}
+
 function Header() {
   return (
     <header>
       <nav>
-        <strong>Motion Carried</strong> <Link href="/">Verify</Link>{" "}
+        <strong>Motion Carried</strong> <Link href="/">Home</Link>{" "}
         <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
         <Link href="/create">Create a treasury</Link>{" "}
+        <Link href="/create/resume">Finish a creation</Link>{" "}
         <Link href="/inspect">Inspect a mainnet account</Link>
         {LAB_ENABLED && (
           <>
@@ -83,6 +129,7 @@ function Header() {
           </>
         )}
       </nav>
+      {"env" in app && <TreasuryBox />}
     </header>
   );
 }

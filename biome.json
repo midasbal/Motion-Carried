@@ -4,6 +4,7 @@
     "includes": [
       "**",
       "!**/dist",
+      "!.motion-carried",
       "!**/node_modules",
       "!contracts/**/target",
       "!contracts/**/test_snapshots",

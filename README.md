@@ -2,6 +2,41 @@
 
 Treasury operations for Stellar teams: several people approve a payout from their own devices, each sees what they are signing in plain words, read from the entry they sign (a transfer, a batch payout and the treasury's own governance calls; any other call is shown raw, with a warning), and the books are checked against the chain.
 
+## How to run
+
+On the web: https://motion-carried.vercel.app. The first page says what the product is and offers the reference treasury, a way to make your own, and the verify box. The header has a box that opens any treasury by its address (a smart account starting with C or a classic account starting with G).
+
+On your own machine, from a fresh clone after `npm ci --ignore-scripts`:
+
+```
+npm run app
+```
+
+This starts a pool on 127.0.0.1 with its own SQLite file (kept in `.motion-carried/app`), builds the web app for it, serves it with the hosted site's Content-Security-Policy and prints the address to open (`http://localhost:4173`, or a free port if that one is taken; a passkey needs a host name, so it is `localhost`, not numbers). It needs no key, no secret and no setting, uses the test network, and Ctrl+C stops both. In that local copy the reference treasury action goes to the hosted site's page for it, and says so, because its history lives in the hosted pool.
+
+For the whole story from the command line, `npm run story`.
+
+## Verify on chain
+
+The reference treasury is a real treasury on the test network, built through the hosted site's own pages in one session with passkeys in a throwaway virtual authenticator that was discarded at the end (the session script is `scripts/live/reference.ts`; it does nothing unless told it may write to the hosted pool). Three passkey signers, governance 2 of 3, payouts 2 of 3, a weekly limit in XLM and in a second token (WALK, an asset a throwaway issuer made).
+
+Address: `CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H` (open it at https://motion-carried.vercel.app/treasury/CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H). Every transaction below is on the test network; open one in any explorer, for example https://stellar.expert/explorer/testnet/tx/HASH.
+
+| What | Transaction |
+| --- | --- |
+| Creation of the treasury | `ab8fb92f100ae7e2fe4e0845cd11a36ffdb4db88b25fcecfb38aadd65b099774` |
+| Payout of 1.2345678 XLM to a payee never paid, approved by two signers in separate browsers | `157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8` |
+| Asset contract of the second token WALK (deployed by its issuer) | `cfefad400bde7baa30b36fff29c040c51916b6c45989a21b9b38f26eeba2abfb` |
+| 100 WALK sent to the treasury by the issuer | `2234e5029f21e9a09eab6c43831d2b9b0aa4bcfb8eb7550818c6f5d508c5a2ab` |
+| Payout of 1.5 WALK | `78c0b529c53e355e889a6880b32136fbe3853b65af7efa21947c1714cb8c083c` |
+| Standing order of two payments of 1 XLM, created by an approved proposal | `0906eb472b1a83bf22afa15ee796e9419e0ef27e351aa80c603264ecc01d90f5` |
+| Its first payment, sent by the Send button on the treasury page | `607d733c64dc5aac8b3907faec472f5014c5e68cdeb8345c40e042572ce4b84c` |
+| Its second payment | `bf22b6201a4ee1ca5b34e18fa8e1da920f2b7a62ea762bc85615d112cd9c931b` |
+| Change of the XLM payout limit from 250.1234567 to 300, by an approved proposal | `ce6aebe44a77bc694201218f2364034570de2cd6286f5309276516a76b620e3e` |
+| Every rent entry extended to the network's maximum (179 days) from the rent page | `da4947ae4f69fd0bd9a78313460e52a90ada249b9069fefb05304fde23e5d956` |
+
+Its audit pack is kept with the web app, with a copy in which one payee was changed and the digest recomputed: `packages/web/public/reference/audit-pack.json` holds, and `packages/web/public/reference/audit-pack-one-payee-changed.json` fails and says where. Check both on the first page, or with `npm run carried -- audit verify FILE`. The test network is reset from time to time; after a reset these transactions no longer exist and the pack's chain checks say so.
+
 ## Verify it yourself
 
 From a fresh clone, in its folder, with Node 22.13 or newer (below 25) and no global installs:

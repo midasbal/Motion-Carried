@@ -360,7 +360,7 @@ async function awaitState(
       if (!s) return false;
       if (${json(wanted)}.includes(s)) return s;
       if (s === 'error' || s === 'unavailable')
-        return 'STOP:' + s + ': ' + (e.textContent ?? '').trim().slice(0, 300);
+        { const text = (e.textContent ?? '').trim(); return 'STOP:' + s + ': ' + text.slice(0, 200) + (text.length > 200 ? ' ... ' + text.slice(-400) : ''); }
       return false;
     })()`,
     `${selector} to be ${wanted.join(" or ")}`,
