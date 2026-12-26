@@ -28,6 +28,7 @@ import {
   type RunOptions,
   type SmartContext,
   settleEarlier,
+  statusWords,
   syncSentNotes,
   TESTNET_POLICIES,
   type TxSigner,
@@ -81,7 +82,7 @@ export async function loadExecute(app: AppEnv, id: string): Promise<ExecuteLoad>
     return why(
       p.status === "executed"
         ? "Every chunk of this proposal has run."
-        : `This proposal is ${p.status}: it is not ready to execute.`,
+        : `This proposal is ${statusWords(p)}: it is not ready to execute.`,
     );
   }
   return { kind: "ready", proposal: p, plan: await executePlan(app, p) };
@@ -239,7 +240,7 @@ async function conclude(
 ): Promise<ExecuteOutcome> {
   const told = await run.reporter.finish();
   const final = (await run.client.fetch(id)).proposal;
-  const parts = [`The pool shows the proposal ${final.status} (this run: ${run.p.status}).`];
+  const parts = [`The pool shows the proposal ${statusWords(final)} (this run: ${run.p.status}).`];
   if (stopped) {
     parts.unshift(
       `Stopped: ${stopped} A transaction sent from this browser is noted and may still land: open this page again later, it is settled from the chain before anything is sent.`,

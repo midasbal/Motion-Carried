@@ -634,6 +634,143 @@ try {
       return `withdrawal: "${withdrawn}" (${beforeOwn} approvals, then ${afterOwn}); cancel: "${cancelled}"; the pool holds the proposal as ${proposal.status}, and its page says "${status}"`;
     },
   );
+  /** Approve a posted governance proposal with the passkeys it needs, one per browser context, and execute it on its page. */
+  const approveAndRun = async (id: string): Promise<string> => {
+    const w = need(world, "the treasury");
+    const b = need(browser, "the browser");
+    const needed =
+      (await rulesOnChain(w.treasury))
+        .find((r) => /governance/i.test(r.name))
+        ?.policies.find((p) => p.kind === "threshold")?.threshold ?? 0;
+    if (needed < 1) throw new Error("the governance threshold is unreadable");
+    let shown = "";
+    for (let n = 0; n < needed; n++) {
+      const y = await asOne(b, w, n);
+      const text = await approveOnPage(y, origin, id);
+      if (n === 0) shown = `${text}\n${await y.text(tid("independent"))}`;
+    }
+    if (!/comparisons agree/.test(shown))
+      throw new Error(`the second check did not agree: ${shown.slice(0, 500)}`);
+    const hashes = await executeOnPage(need(tab, "the browser tab"), origin, id, executor);
+    await allOnChain(hashes);
+    return explorer(hashes[0] ?? "");
+  };
+  const ruleNamed = async (pattern: RegExp) =>
+    (await rulesOnChain(need(world, "the treasury").treasury)).find((r) => pattern.test(r.name));
+  const signerIds = (rule: { signers: readonly unknown[] } | undefined): string =>
+    JSON.stringify(rule?.signers ?? [], (_k, v) =>
+      typeof v === "bigint"
+        ? v.toString()
+        : v instanceof Uint8Array
+          ? Buffer.from(v).toString("hex")
+          : v,
+    );
+
+  await step(
+    "a signer is added on the governance page: a G account is typed into the add-a-signer form with no rule ticked, the change is drafted, approved by passkeys and executed on its proposal page, and the chain shows the account on the governance rule and on the payout rule",
+    async () => {
+      const g = executor.publicKey();
+      const x = await governKind(0, "Add a signer", "govern-add-signer");
+      await x.fill(`${tid("govern-add-signer")} textarea[name="signers"]`, `delegated:${g}`);
+      const posted = await postDrafted(x);
+      if (!/signer/i.test(posted.draft))
+        throw new Error(`the draft does not say it adds a signer: ${posted.draft.slice(0, 400)}`);
+      const link = await approveAndRun(posted.id);
+      const gov = await ruleNamed(/governance/i);
+      const payout = await ruleNamed(/payout/);
+      if (!signerIds(gov).includes(g) || !signerIds(payout).includes(g))
+        throw new Error(
+          `the account is not on both rules: governance ${gov?.signers.length}, payout ${payout?.signers.length}`,
+        );
+      return `proposal ${posted.id.slice(0, 12)} executed ${link}; the governance rule has ${gov?.signers.length} signers and the payout rule ${payout?.signers.length}, ${g.slice(0, 8)} among them`;
+    },
+  );
+
+  await step(
+    "a signer is removed on the governance page: the account added before is ticked in the remove-a-signer form, the change is drafted, approved by passkeys and executed on its proposal page, and the chain no longer shows it on any rule",
+    async () => {
+      const g = executor.publicKey();
+      const x = await governKind(0, "Remove a signer", "govern-remove-signer");
+      const ticked = await x.evaluate<boolean>(
+        `(() => {
+          const boxes = [...document.querySelectorAll(${json(`${tid("govern-remove-signer")} input[type=checkbox][name^="signer-"]`)})];
+          const box = boxes.find((b) => (b.closest('label')?.textContent ?? '').includes(${json(g)}));
+          if (!box) return false;
+          box.click();
+          return true;
+        })()`,
+      );
+      if (!ticked) throw new Error("the form does not list the account that was added");
+      const posted = await postDrafted(x);
+      const link = await approveAndRun(posted.id);
+      const gov = await ruleNamed(/governance/i);
+      const payout = await ruleNamed(/payout/);
+      if (signerIds(gov).includes(g) || signerIds(payout).includes(g))
+        throw new Error("the account is still on a rule");
+      return `proposal ${posted.id.slice(0, 12)} executed ${link}; the governance rule has ${gov?.signers.length} signers and the payout rule ${payout?.signers.length} again`;
+    },
+  );
+
+  await step(
+    "the end of a rule is set on the governance page: the payout rule is given an end 30 days from now in the expiry form, the change is drafted, approved by passkeys and executed on its proposal page, and the chain shows the rule with an end",
+    async () => {
+      const before = await ruleNamed(/payout/);
+      if (before?.validUntil !== null) throw new Error("the payout rule already has an end");
+      const x = await governKind(0, "When a rule ends", "govern-expiry");
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="expiry-value"]', "30");
+      const posted = await postDrafted(x);
+      const link = await approveAndRun(posted.id);
+      const after = await ruleNamed(/payout/);
+      if (after?.validUntil === null || after?.validUntil === undefined)
+        throw new Error("the payout rule has no end on the chain");
+      return `proposal ${posted.id.slice(0, 12)} executed ${link}; the payout rule now ends at ledger ${after.validUntil}`;
+    },
+  );
+
+  await step(
+    "an approver whose browser remembers its own passkey is asked with exactly one credential and the authenticator records exactly one assertion for the approval",
+    async () => {
+      const w = need(world, "the treasury");
+      const c = need(counter, "the ceremony counter");
+      const x = await governKind(0, "spending limit", "govern-limit");
+      await choose(x, "rule", "payout");
+      await x.fill('input[name="amount"]', "323");
+      const posted = await postDrafted(x);
+      const y = await asOne(need(browser, "the browser"), w, 1);
+      await y.goto(origin);
+      await y.waitSettled("main[data-state]", 120_000);
+      // This browser registered passkey 2 itself, so it remembers it (the page's own storage).
+      await y.evaluate(
+        `localStorage.setItem('motion-carried.passkeys', JSON.stringify([{ name: 'mine', line: ${json(w.signerLines[1])}, host: location.hostname }]))`,
+      );
+      const asked: string[] = [];
+      const before = c.mark();
+      await approveOnPage(y, origin, posted.id, asked);
+      const got = c.since(before);
+      if (asked.length !== 1 || !/ 1 passkeys allowed/.test(asked[0] ?? ""))
+        throw new Error(`the page asked ${asked.length} times: ${asked.join(" | ")}`);
+      if (got.assertions !== 1)
+        throw new Error(`the authenticator recorded ${got.assertions} assertions, not 1`);
+      return `the approval was asked once ("${asked[0]}") and the authenticator answered ${ceremonyText(got)}`;
+    },
+  );
+
+  await step(
+    "a rule is removed on the governance page: the payout rule is chosen in the remove-a-rule form, the change is drafted, approved by passkeys and executed on its proposal page, and the chain no longer holds the rule while the governance rule stays",
+    async () => {
+      const x = await governKind(0, "Remove a rule", "govern-remove-rule");
+      await choose(x, "rule", "payout");
+      const posted = await postDrafted(x);
+      const link = await approveAndRun(posted.id);
+      const rules = await rulesOnChain(need(world, "the treasury").treasury);
+      if (rules.some((r) => /payout/.test(r.name)))
+        throw new Error("the payout rule is still there");
+      if (!rules.some((r) => /governance/i.test(r.name)))
+        throw new Error("the governance rule is gone");
+      return `proposal ${posted.id.slice(0, 12)} executed ${link}; the chain holds ${rules.map((r) => `${r.id} ${r.name}`).join(", ")}`;
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

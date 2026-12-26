@@ -17,6 +17,7 @@ import {
   type Proposal,
   parseBaseFee,
   settleEarlier,
+  statusWords,
   storedSignerLabel,
   stroopsAsXlm,
   syncSentNotes,
@@ -369,7 +370,7 @@ export async function executeProposal(
   }
   emit(
     ctx,
-    `The pool shows the proposal ${final.status} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+    `The pool shows the proposal ${statusWords(final)} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
     { local: p.status, status: final.status, recorded, recordErrors, chunks },
   );
   return final.status === "executed" ? 0 : 1;

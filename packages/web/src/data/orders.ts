@@ -9,6 +9,7 @@ import {
   orderPreflight,
   orderUnits,
   plain,
+  type RuleView,
   readHeldOrder,
   readOrderListing,
   STATUS_WORDS,
@@ -22,6 +23,7 @@ import { explorerTx } from "./links.js";
 import { payoutEnvOf } from "./propose.js";
 import { signingRefusal } from "./signing.js";
 import { failureLines } from "./text.js";
+import type { TreasuryReads } from "./treasury-read.js";
 
 export interface OrderPageRow {
   readonly rule: number;
@@ -37,12 +39,16 @@ export interface OrderPageRow {
   readonly payments: number;
   /** UTC, empty once finished. */
   readonly nextDue: string;
+  /** Seconds after the chain's clock reading that this order becomes due; undefined when finished or already due. */
+  readonly dueIn?: number;
   /** The plain sentence of the decode: who may send what, to whom, how often, and from when. */
   readonly sentence: string;
 }
 
 export interface OrdersSection {
   readonly rows: readonly OrderPageRow[];
+  /** When the chain's clock was read, on this page's own steady clock (milliseconds), so the time since can be told. */
+  readonly readAt: number;
   /** Said when the treasury has none. */
   readonly empty?: string;
   /** Why no payment can be sent from this page (the main network), or undefined on the test network. */
@@ -50,10 +56,25 @@ export interface OrdersSection {
 }
 
 /** The orders of a smart treasury, read by the same core function as `carried order list`. */
-export async function loadOrders(app: AppEnv, treasury: string): Promise<OrdersSection> {
+export async function loadOrders(
+  app: AppEnv,
+  treasury: string,
+  reads?: TreasuryReads,
+): Promise<OrdersSection> {
   const server = app.readers.rpc;
   if (server === undefined) throw new Error("This app has no Soroban RPC configured.");
-  const listing = await readOrderListing(server, app.network, treasury, TESTNET_READ_SOURCE);
+  // The rules and the clock of the page's own read, when a section has started it and it holds them.
+  let known: { rules: readonly RuleView[]; closeTime: number } | undefined;
+  try {
+    const input = await reads?.started();
+    if (input?.kind === "smart" && input.state.closeTime !== undefined) {
+      known = { rules: input.state.rules, closeTime: input.state.closeTime };
+    }
+  } catch {
+    known = undefined;
+  }
+  const listing = await readOrderListing(server, app.network, treasury, TESTNET_READ_SOURCE, known);
+  const readAt = performance.now();
   const rows = listing.rows.map(
     (r: OrderRow): OrderPageRow => ({
       rule: r.rule,
@@ -66,12 +87,14 @@ export async function loadOrders(app: AppEnv, treasury: string): Promise<OrdersS
       paymentsLeft: r.order.paymentsLeft,
       payments: r.order.payments,
       nextDue: r.nextDueText,
+      ...(r.dueIn === undefined ? {} : { dueIn: r.dueIn }),
       sentence: plain(r.text),
     }),
   );
   const refused = signingRefusal(app);
   return {
     rows,
+    readAt,
     ...(rows.length === 0 ? { empty: "This treasury has no standing orders." } : {}),
     ...(refused ? { sendRefusal: refused } : {}),
   };

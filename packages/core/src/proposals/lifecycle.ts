@@ -416,3 +416,17 @@ export function nextChunk(p: Proposal): ChunkRecord | undefined {
   if (!next) return undefined;
   return next.state === "submitted" || next.state === "consumed" ? undefined : next;
 }
+
+/**
+ * A proposal's status in the words every page and command uses. A cancelled proposal is
+ * `invalidated` in the pool's record; it is said as "invalidated (cancelled)" so nobody has to look
+ * in the history to learn that a person ended it.
+ */
+export function statusWords(p: {
+  readonly status: string;
+  readonly history?: readonly { readonly to: string; readonly code?: string }[];
+}): string {
+  if (p.status !== "invalidated") return p.status;
+  const ending = [...(p.history ?? [])].reverse().find((h) => h.to === "invalidated");
+  return ending?.code === "cancelled" ? "invalidated (cancelled)" : p.status;
+}

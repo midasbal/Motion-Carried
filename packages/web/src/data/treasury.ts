@@ -23,6 +23,7 @@ import {
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import type { AppEnv } from "./env.js";
 import { short, utcMinute } from "./text.js";
+import type { TreasuryReads } from "./treasury-read.js";
 
 /** A treasury address is a G account or a C contract; the page has already checked which. */
 export const isClassic = (address: string): boolean => address.startsWith("G");
@@ -83,14 +84,30 @@ export async function loadOpenProposals(
 }
 
 /** The authority map in the words of `carried authority`. */
-export async function loadAttention(app: AppEnv, treasury: string): Promise<string> {
+export async function loadAttention(
+  app: AppEnv,
+  treasury: string,
+  reads?: TreasuryReads,
+): Promise<string> {
   return renderAttention(
-    await readAttention(app.readers, app.network, () => app.client(), treasury),
+    await readAttention(
+      app.readers,
+      app.network,
+      () => app.client(),
+      treasury,
+      reads ? { shared: { authority: reads.authority, health: reads.health } } : {},
+    ),
   );
 }
 
-export async function loadAuthority(app: AppEnv, treasury: string): Promise<string> {
-  const input = await readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury));
+export async function loadAuthority(
+  app: AppEnv,
+  treasury: string,
+  reads?: TreasuryReads,
+): Promise<string> {
+  const input = await (reads
+    ? reads.authority()
+    : readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury)));
   const names = app.signerNames();
   return renderAuthorityMap(
     buildAuthorityMap(
@@ -101,8 +118,14 @@ export async function loadAuthority(app: AppEnv, treasury: string): Promise<stri
 }
 
 /** The rent screen in the words of `carried health`. */
-export async function loadHealth(app: AppEnv, treasury: string): Promise<string> {
-  return renderTreasuryHealth(await readTreasuryHealth(app.readers, app.network, treasury));
+export async function loadHealth(
+  app: AppEnv,
+  treasury: string,
+  reads?: TreasuryReads,
+): Promise<string> {
+  return renderTreasuryHealth(
+    await (reads ? reads.health() : readTreasuryHealth(app.readers, app.network, treasury)),
+  );
 }
 
 /** How long the chain is read directly (mainnet, or a treasury the pool has not read) before the read stops and says how far it got. */

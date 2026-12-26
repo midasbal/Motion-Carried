@@ -200,6 +200,8 @@ export interface HealthOptions {
   /** For tests: the clock. */
   readonly now?: () => number;
   readonly list?: DependencyList;
+  /** The treasury's rules, when the caller has just read them: they are not read again. */
+  readonly rules?: readonly RuleView[];
 }
 
 /**
@@ -220,6 +222,7 @@ export async function contractHealth(
     options.list ??
     (await listDependencies(server, network, subject, {
       ...(options.tokens ? { tokens: options.tokens } : {}),
+      ...(options.rules ? { rules: options.rules } : {}),
     }));
   const reading = await readEntries(server, network, list.dependencies);
   const readAt = (options.now ?? Date.now)();

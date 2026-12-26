@@ -109,3 +109,14 @@ export async function requirePoliciesReadable(
       )}. A standing order is only safe beside rules that are known, so nothing was built. Try again in a moment.`,
   );
 }
+
+/**
+ * How many seconds after a reading of the network's clock an order becomes due, or undefined when
+ * it is finished or already due. It is measured on the chain's own clock (the close time of the
+ * ledger that was read), so a visitor whose own clock is wrong still learns the right moment.
+ */
+export function dueInSeconds(order: OrderState, closeTime: number): number | undefined {
+  if (order.paymentsLeft === 0) return undefined;
+  const left = order.nextDue - BigInt(closeTime);
+  return left > 0n ? Number(left) : undefined;
+}

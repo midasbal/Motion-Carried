@@ -72,11 +72,39 @@ export function forgetPrivate(ctx: PoolContext, treasury: string): void {
 export type IssuerCheck = "ok" | "revoked" | "unreadable";
 
 /**
+ * Whether a reading that does not show the issuer is good enough to end a token for good. Ending a
+ * token cannot be undone, and a lagging node or a read taken while a change is half applied shows
+ * an issuer as absent who is not. A smart treasury's reading carries the close time of the ledger it
+ * was taken at: it ends the token only when that ledger closed at or after the time the grant was
+ * made, so it is at least as recent as the state the grant was checked against; an older reading,
+ * or one that does not say when its ledger closed, is treated as a failed read. A classic
+ * treasury's reading carries no ledger time, so it ends the token only when an earlier reading, at
+ * least `readTokenRecheckSeconds` before, also found the issuer absent.
+ */
+function absenceIsCertain(
+  ctx: PoolContext,
+  token: ReadTokenRow,
+  state: TreasuryState,
+  at: number,
+): boolean {
+  if ("ledger" in state) {
+    return state.closeTime !== undefined && state.closeTime >= token.issuedAt;
+  }
+  const first = ctx.issuerAbsent.get(token.id);
+  if (first === undefined) {
+    ctx.issuerAbsent.set(token.id, at);
+    return false;
+  }
+  return at - first >= FIXED.readTokenRecheckSeconds;
+}
+
+/**
  * Whether the signer who issued a token is still a signer of its treasury. A good answer is reused
- * for `readTokenRecheckSeconds`. When the chain cannot be read, the last good answer is trusted for
- * `readTokenGraceSeconds` since it was made, then the token is refused. An issuer that is gone revokes
- * the token at once. `fresh` skips the reuse (the sweep); `readState` lets the sweep share one chain
- * read among a treasury's tokens.
+ * for `readTokenRecheckSeconds`. When the chain cannot be read, or the reading is not certain to be
+ * as recent as the grant (see `absenceIsCertain`), the last good answer is trusted for
+ * `readTokenGraceSeconds` since it was made, then the token is refused for that request; it is kept
+ * and looked at again later. Only a certain absence of the issuer revokes the token. `fresh` skips
+ * the reuse (the sweep); `readState` lets the sweep share one chain read among a treasury's tokens.
  */
 export async function checkIssuer(
   ctx: PoolContext,
@@ -98,10 +126,13 @@ export async function checkIssuer(
   }
   if (isTreasurySignerId(state, token.issuer)) {
     ctx.issuerChecks.set(token.id, at);
+    ctx.issuerAbsent.delete(token.id);
     return "ok";
   }
+  if (!absenceIsCertain(ctx, token, state, at)) return lastGood === undefined ? "unreadable" : "ok";
   await ctx.store.revokeReadToken(token.id, at);
   ctx.issuerChecks.delete(token.id);
+  ctx.issuerAbsent.delete(token.id);
   return "revoked";
 }
 

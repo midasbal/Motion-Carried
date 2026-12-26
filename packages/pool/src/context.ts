@@ -147,6 +147,8 @@ export interface PoolContext {
   readonly privacy: TtlMap<boolean>;
   /** When each read token's issuer was last found to be a signer, by token id. Entries last as long as the grace period. */
   readonly issuerChecks: TtlMap;
+  /** When a classic treasury's reading first did not show a read token's issuer, by token id; a second one later ends the token. */
+  readonly issuerAbsent: TtlMap;
   /** Hashes already given as hints, by proposal, chunk and hash, so asking again does not spend the proposal's budget. */
   readonly hinted: TtlMap;
 }
@@ -200,6 +202,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
     hinted: new TtlMap(3600, 20_000, now),
     privacy: new TtlMap<boolean>(FIXED.privateCacheSeconds, 5000, now),
     issuerChecks: new TtlMap(FIXED.readTokenGraceSeconds, 20_000, now),
+    issuerAbsent: new TtlMap(FIXED.readTokenGraceSeconds, 20_000, now),
   };
 }
 

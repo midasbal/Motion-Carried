@@ -1,12 +1,12 @@
 import type { rpc } from "@stellar/stellar-sdk";
 import { formatUnits, type UnitFormat } from "../accounts/headroom.js";
-import { readAccountRules } from "../accounts/rules.js";
+import { type RuleView, readAccountRules } from "../accounts/rules.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import type { NetworkConfig } from "../network.js";
 import { readTokenUnits } from "../payout/facts.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { dateText, ordersOf, stateText } from "./describe.js";
-import { type OrderStatus, statusOf } from "./read.js";
+import { dueInSeconds, type OrderStatus, statusOf } from "./read.js";
 import type { OrderState } from "./terms.js";
 
 /** How each status is said where a person reads it. */
@@ -31,6 +31,8 @@ export interface OrderRow {
   readonly nextDueText: string;
   /** The ledger the order's rule ends at, when it has an end. */
   readonly ends: number | null;
+  /** Seconds after `closeTime` that the order becomes due; undefined when finished or already due. */
+  readonly dueIn?: number;
 }
 
 export interface OrderListing {
@@ -70,9 +72,12 @@ export async function readOrderListing(
   network: NetworkConfig,
   treasury: string,
   source: string,
+  /** The rules and the network's clock, when the caller has just read them: they are not read again. */
+  known?: { readonly rules: readonly RuleView[]; readonly closeTime: number },
 ): Promise<OrderListing> {
-  const rules = await readAccountRules(server, network, TESTNET_POLICIES, treasury, source);
-  const closeTime = Number((await server.getLatestLedger()).closeTime);
+  const rules =
+    known?.rules ?? (await readAccountRules(server, network, TESTNET_POLICIES, treasury, source));
+  const closeTime = known?.closeTime ?? Number((await server.getLatestLedger()).closeTime);
   const orders = ordersOf(rules);
   const units = await orderUnits(
     server,
@@ -92,6 +97,9 @@ export async function readOrderListing(
       amountText: amount(order.amount),
       nextDueText: order.paymentsLeft === 0 ? "" : dateText(order.nextDue),
       ends: rule.validUntil,
+      ...(dueInSeconds(order, closeTime) === undefined
+        ? {}
+        : { dueIn: dueInSeconds(order, closeTime) as number }),
     };
   });
   return { treasury, closeTime, rows };

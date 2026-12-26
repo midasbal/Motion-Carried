@@ -30,6 +30,7 @@ import {
   readTreasuryState,
   type SmartProposal,
   sessionOf,
+  statusWords,
   storedSignerLabel,
   whyText,
 } from "@motion-carried/core";
@@ -118,7 +119,7 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
     );
   }
   if (!OPEN.has(p.status)) {
-    return unavailable(`This proposal is ${p.status}; it takes no more approvals.`);
+    return unavailable(`This proposal is ${statusWords(p)}; it takes no more approvals.`);
   }
   const state = (await readTreasuryState(app.readers, app.network, p, policiesInstalledBy(p)))
     .state;

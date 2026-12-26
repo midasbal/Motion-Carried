@@ -8,6 +8,7 @@ import { PINNED_TESTNET_CONTRACTS } from "./registry.js";
 import type { RuleView } from "./rules.js";
 import { EarlierAccountFound, SetupFailed, setupSafeTreasury } from "./setup.js";
 import { ed25519Signer } from "./signers.js";
+import { templateRules } from "./template.js";
 
 const pinned = Object.fromEntries(PINNED_TESTNET_CONTRACTS.map((c) => [c.address, c.wasmHash]));
 const alice = ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 5));
@@ -191,4 +192,74 @@ test("a node that does not hold the new account yet is asked again before the se
   } finally {
     mock.timers.reset();
   }
+});
+
+test("a run told to continue on an account keeps the rules already there and sends no deployment", async () => {
+  const deployer = Keypair.random();
+  const account = contractIdFromSalt(TESTNET.passphrase, Keypair.random().publicKey(), salt);
+  const [governance] = templateRules(template, account);
+  const added: RuleView = {
+    id: 1,
+    name: governance?.name ?? "",
+    scope: governance?.scope as RuleView["scope"],
+    validUntil: null,
+    signers: [alice, bob],
+    policies: [{ address: C.thresholdPolicy, kind: "threshold", threshold: 2, policyId: 0 }],
+  };
+  const node = slowNode(deployer);
+  const steps: { id: string; step: string }[] = [];
+  const again = await setupSafeTreasury(
+    node.server,
+    TESTNET,
+    params(deployer, {
+      continueOn: account,
+      readAccount: async (a: string) =>
+        a === account ? { wasmHash: C.accountWasmHash, rules: [freshRule(), added] } : undefined,
+      onStep: (s: { id: string; step: string }) => steps.push(s),
+    }),
+  ).catch((e: unknown) => e);
+  assert.ok(
+    again instanceof SetupFailed,
+    "it went on to the next rule step, which this node cannot do",
+  );
+  assert.equal(again.account, account);
+  assert.equal(node.sent.length, 0, "nothing was deployed");
+  assert.equal(steps[0]?.id, "resume");
+  assert.match(steps[0]?.step ?? "", /1 rule already on chain/);
+});
+
+test("a run told to continue refuses an account that is not an unfinished run of its plan", async () => {
+  const deployer = Keypair.random();
+  const account = contractIdFromSalt(TESTNET.passphrase, Keypair.random().publicKey(), salt);
+  const refuse = async (
+    found: { wasmHash: string; rules: RuleView[] } | undefined,
+    why: RegExp,
+  ) => {
+    const node = slowNode(deployer);
+    await assert.rejects(
+      setupSafeTreasury(
+        node.server,
+        TESTNET,
+        params(deployer, { continueOn: account, readAccount: async () => found }),
+      ),
+      (e: unknown) => e instanceof EarlierAccountFound && why.test(e.message),
+    );
+    assert.equal(node.sent.length, 0);
+  };
+  const stranger: RuleView = {
+    ...freshRule(),
+    id: 1,
+    name: "somebody else's",
+    scope: { kind: "call", contract: account },
+  };
+  await refuse(undefined, /no such account/);
+  await refuse({ wasmHash: C.accountWasmHash, rules: [freshRule(), stranger] }, /does not intend/);
+  await refuse(
+    { wasmHash: C.accountWasmHash, rules: [{ ...stranger, id: 1 }] },
+    /no setup rule 0 any more/,
+  );
+  await refuse(
+    { wasmHash: "ab".repeat(32), rules: [freshRule()] },
+    /does not run the account code/,
+  );
 });

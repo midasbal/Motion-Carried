@@ -3,6 +3,7 @@ export * from "./accounts/approver.js";
 export * from "./accounts/balances.js";
 export * from "./accounts/create-finish.js";
 export * from "./accounts/create-plan.js";
+export * from "./accounts/create-resume.js";
 export * from "./accounts/create-run.js";
 export * from "./accounts/decode.js";
 export * from "./accounts/deploy.js";

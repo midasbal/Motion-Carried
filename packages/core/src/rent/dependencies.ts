@@ -285,6 +285,8 @@ export interface ListOptions {
    * names the ones it knows.
    */
   readonly tokens?: readonly string[];
+  /** The treasury's rules, when the caller has just read them: they are not read again. */
+  readonly rules?: readonly RuleView[];
 }
 
 /** How many simulations are in flight at once. The public RPC refuses a burst. */
@@ -357,7 +359,9 @@ export async function listDependencies(
     );
   } else {
     try {
-      rules = await readAccountRules(server, network, directory, subject, source);
+      rules = options.rules
+        ? [...options.rules]
+        : await readAccountRules(server, network, directory, subject, source);
       smart = true;
     } catch (e) {
       if (e instanceof ArchivedEntryError) {

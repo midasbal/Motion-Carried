@@ -6,6 +6,7 @@ import {
   renderView,
   sep7Refusal,
   sep7SignUri,
+  statusWords,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import type { Command } from "./command.js";
@@ -40,7 +41,7 @@ export const sep7: Command = {
       );
     }
     if (ENDED.includes(p.status)) {
-      throw new UsageError(`This proposal is ${p.status}: there is nothing left to sign.`);
+      throw new UsageError(`This proposal is ${statusWords(p)}: there is nothing left to sign.`);
     }
     const wanted = args.options.chunk as number | undefined;
     if (wanted !== undefined && (!Number.isInteger(wanted) || !p.chunks[wanted - 1])) {

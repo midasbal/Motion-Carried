@@ -1,5 +1,12 @@
-import { DEFAULT_ALLOWED_ORIGINS } from "@motion-carried/core";
-import { Keypair } from "@stellar/stellar-sdk";
+import {
+  DEFAULT_ALLOWED_ORIGINS,
+  readAttention,
+  readAuthorityInput,
+  readOrderListing,
+  readTreasuryHealth,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import { Horizon, Keypair } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
   type AppServer,
@@ -36,8 +43,11 @@ import {
   finish,
   funded,
   nativeBalance,
+  network,
   noteFaucetCall,
+  observed,
   sendNative,
+  server,
   setup,
   skip,
   step,
@@ -528,6 +538,89 @@ try {
       if ((await faucetRequests(stale)) !== asked) throw new Error("the page asked the faucet");
       const made = counts.createSecond;
       return `created and cancelled on the page (${explorer(hashes[0] ?? "")}); the stale page said: ${said.slice(0, 120)}; nothing was sent, the faucet was not asked; ceremonies: creating the order ${ceremonyText(made)}, cancelling it ${ceremonyText(counts.cancel)}`;
+    },
+  );
+  /** From the address typed to the page saying it is ready (every section answered), in milliseconds. */
+  const readyMs = async (t: Tab): Promise<number> => {
+    const from = Date.now();
+    await t.goto(`${origin}/treasury/${treasury}`);
+    await t.waitReady("main[data-state]", 120_000);
+    return Date.now() - from;
+  };
+
+  await observed(
+    "the treasury page's ready time, with every section drawing on one read of the treasury: the page loaded three times in a fresh browser context (the first with a cold cache), against the same sections read the way the page read them before, each on its own and all at once",
+    async () => {
+      const w = need(world, "the treasury");
+      const x = await asOne(need(browser, "the browser"), w, 0);
+      const page: number[] = [];
+      for (let i = 0; i < 3; i++) page.push(await readyMs(x));
+      const readers = { rpc: server, horizon: new Horizon.Server(network.horizonUrl) };
+      const independent: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const from = Date.now();
+        await Promise.allSettled([
+          readAttention(readers, network, undefined, treasury),
+          readAuthorityInput(readers, network, treasury, false),
+          readTreasuryHealth(readers, network, treasury),
+          readOrderListing(server, network, treasury, TESTNET_READ_SOURCE),
+        ]);
+        independent.push(Date.now() - from);
+      }
+      const rpcCalls = await x.evaluate<number>(
+        "performance.getEntriesByType('resource').filter((e) => e.name.includes('soroban')).length",
+      );
+      return `the page was ready in ${page.map((m) => `${(m / 1000).toFixed(1)} s`).join(", ")} (budget 3 s) with ${rpcCalls} requests to the Soroban RPC on the last load; the four reads the page used to make, each on its own and all at once, took ${independent.map((m) => `${(m / 1000).toFixed(1)} s`).join(", ")} in this process (the page's own figures before the change, measured in the audit, were 5.0 to 6.1 s)`;
+    },
+  );
+
+  await step(
+    "an order shown as waiting on an open treasury page becomes due on that page without a reload, at the time the chain's own clock gives, and the page then offers the button and the payment sent from that state reaches the payee",
+    async () => {
+      const w = need(world, "the treasury");
+      const b = need(browser, "the browser");
+      await orderOnPage({ name: "due-live", to: payeeTwo.publicKey(), payments: 1, firstIn: "4m" });
+      const ruleC = need(
+        (await rulesOnChain(treasury)).find((r) => r.name === "due-live"),
+        "the third order's rule",
+      ).id;
+      const box = tid(`order-${ruleC}`);
+      const x = await asOne(b, w, 1);
+      await openTreasury(x);
+      const first = await x.evaluate<string>(
+        `document.querySelector(${json(box)})?.getAttribute('data-status') ?? ''`,
+      );
+      if (first !== "waiting")
+        throw new Error(`the order was already ${first || "missing"} when the page opened`);
+      if (await present(x, `${box} ${tid("order-send")}`))
+        throw new Error("the button is shown for an order that is waiting");
+      // No reload from here on: a marker on the window proves it is the same page at the end.
+      await x.evaluate("window.__sameDocument = true");
+      const waitedFrom = Date.now();
+      await x.waitFor<boolean>(
+        `['due','overdue'].includes(document.querySelector(${json(box)})?.getAttribute('data-status') ?? '')`,
+        "the open page to show the order as due",
+        900_000,
+      );
+      const waited = Date.now() - waitedFrom;
+      if (!(await x.evaluate<boolean>("window.__sameDocument === true")))
+        throw new Error("the page was reloaded");
+      if (!(await present(x, `${box} ${tid("order-send")}`)))
+        throw new Error("the page shows the order as due without the button");
+      const before = await nativeBalance(payeeTwo.publicKey());
+      noteFaucetCall();
+      await x.click(`${box} ${tid("order-send")}`);
+      await x.waitFor<boolean>(
+        `!!document.querySelector(${json(`${box} ${tid("order-sent")}`)}) || !!document.querySelector(${json(`${box} ${tid("order-refused")}`)})`,
+        "the page to send the payment or refuse it",
+        180_000,
+      );
+      if (await present(x, `${box} ${tid("order-refused")}`))
+        throw new Error(`refused: ${await x.text(`${box} ${tid("order-refused")}`)}`);
+      const after = await nativeBalance(payeeTwo.publicKey());
+      if (after - before !== 1n * XLM)
+        throw new Error(`the payee gained ${after - before} stroops`);
+      return `the page opened with the order waiting, became due ${(waited / 1000).toFixed(0)} s later in the same document (no reload), showed the button, and the payment sent from that state paid the payee exactly 1 XLM`;
     },
   );
 } finally {

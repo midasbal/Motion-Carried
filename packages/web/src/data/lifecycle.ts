@@ -14,6 +14,7 @@ import {
   type Proposal,
   plain,
   recognise,
+  statusWords,
   toHex,
   whyText,
   withdrawMessage,
@@ -77,7 +78,7 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
   }
   if (!OPEN_STATUSES.includes(p.status)) {
     return unavailable(
-      `This proposal is ${p.status}: there is nothing left to cancel or withdraw.`,
+      `This proposal is ${statusWords(p)}: there is nothing left to cancel or withdraw.`,
     );
   }
   const named = recognise(p.treasury);
@@ -117,7 +118,7 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
       actors,
       plan: screen.plan,
       facts: [
-        `Proposal ${screen.view.shortId}${p.label ? `: ${plain(p.label)}` : ""} on ${p.treasury}, ${p.status}, ${p.approvals.length} approval${p.approvals.length === 1 ? "" : "s"} in the pool.`,
+        `Proposal ${screen.view.shortId}${p.label ? `: ${plain(p.label)}` : ""} on ${p.treasury}, ${statusWords(p)}, ${p.approvals.length} approval${p.approvals.length === 1 ? "" : "s"} in the pool.`,
       ],
     },
   };
@@ -254,8 +255,8 @@ export async function sendAction(
     approvals: now.approvals.length,
     text: plain(
       action.kind === "cancel"
-        ? `The proposal is ${now.status} (cancelled). Approvals already shared stay valid until they expire.`
-        : `The approval of ${action.actor.label} is withdrawn. The proposal is ${now.status} with ${now.approvals.length} approval${now.approvals.length === 1 ? "" : "s"} in the pool.`,
+        ? `The proposal is ${statusWords(now)}. Approvals already shared stay valid until they expire.`
+        : `The approval of ${action.actor.label} is withdrawn. The proposal is ${statusWords(now)} with ${now.approvals.length} approval${now.approvals.length === 1 ? "" : "s"} in the pool.`,
     ),
   };
 }

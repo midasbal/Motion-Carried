@@ -1,5 +1,5 @@
 import { recognise } from "@motion-carried/core";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRefusal, fundTreasury } from "../data/create.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
 import {
@@ -19,6 +19,7 @@ import {
   loadOpenProposals,
   type SpendingFiles,
 } from "../data/treasury.js";
+import { newTreasuryReads } from "../data/treasury-read.js";
 import { Link } from "../router.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
 import { CommandNote, Screen, Section } from "./parts.js";
@@ -217,16 +218,43 @@ function FundTreasury({ app, address }: { app: PageProps["app"]; address: string
 }
 
 function Treasury({ app, address }: { app: PageProps["app"]; address: string }) {
-  const attention = useAsync(`attention:${address}`, () => loadAttention(app, address));
+  // One read of the treasury per page load: the sections below draw on it instead of reading again.
+  const reads = useMemo(() => newTreasuryReads(app, address), [app, address]);
+  const attention = useAsync(`attention:${address}`, () => loadAttention(app, address, reads));
   const open = useAsync(`open:${address}`, () => loadOpenProposals(app, address));
-  const authority = useAsync(`authority:${address}`, () => loadAuthority(app, address));
-  const health = useAsync(`health:${address}`, () => loadHealth(app, address));
+  const authority = useAsync(`authority:${address}`, () => loadAuthority(app, address, reads));
+  const health = useAsync(`health:${address}`, () => loadHealth(app, address, reads));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
   // Standing orders are a smart account's: a classic multisig has none.
   const orders = useAsync(`orders:${address}`, () =>
-    isClassic(address) ? Promise.resolve(undefined) : loadOrders(app, address),
+    isClassic(address) ? Promise.resolve(undefined) : loadOrders(app, address, reads),
   );
+  // Reading the orders again reads the chain again, never the page's first read.
+  const reloadOrders = (): void => {
+    reads.renew();
+    orders.reload();
+  };
+  const ordersNow = orders.phase === "ready" ? orders.value : undefined;
+  // One timer for the page: when the soonest waiting order is due on the chain's own clock, read
+  // the orders again, so the order shows as due and can be sent without a reload. Cleared on leave.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the timer is named by what the orders read said; reload only starts a new read.
+  useEffect(() => {
+    if (ordersNow === undefined) return;
+    const soonest = Math.min(
+      ...ordersNow.rows.flatMap((r) => (r.dueIn === undefined ? [] : [r.dueIn])),
+    );
+    if (!Number.isFinite(soonest)) return;
+    const gone = performance.now() - ordersNow.readAt;
+    // A moment after the due time, so the chain's latest ledger has passed it; never sooner than
+    // two seconds, so a node that is behind is not asked in a loop; never later than a day.
+    const wait = Math.min(Math.max(soonest * 1000 - gone + 1500, 2000), 86_400_000);
+    const timer = setTimeout(() => {
+      reads.renew();
+      orders.reload();
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [ordersNow, reads]);
   const keptStore = browserListStore();
   const made = keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined;
   // The page is done when every section has answered; a section that could not be read says so itself.
@@ -288,7 +316,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
                           treasury={address}
                           row={r}
                           canSend={v.sendRefusal === undefined}
-                          onDone={orders.reload}
+                          onDone={reloadOrders}
                         />
                       ))}
                     </ul>

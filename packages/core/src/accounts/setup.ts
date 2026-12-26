@@ -281,6 +281,14 @@ export interface SetupParams {
    * holds only the setup rule 0 is continued on, so a repeat never makes a second treasury.
    */
   readonly salt?: Uint8Array;
+  /**
+   * Continue on this account, which an earlier run (of this plan, by any paying key) deployed and
+   * left part way: no deployment is made and the rules already on chain are not added again. The
+   * account is read first and refused unless it runs the account code this setup deploys, holds the
+   * setup rule 0 as this plan intends, and holds no rule this plan does not intend. Rule 0 is
+   * authorized by the approvals `approve` gives, as in a fresh run, so the paying key may be new.
+   */
+  readonly continueOn?: string;
   /** Reads the account at an address, or says there is none; the default asks the network. */
   readonly readAccount?: (
     address: string,
@@ -344,6 +352,66 @@ async function earlierAccount(
     );
   }
   return address;
+}
+
+/**
+ * What a run told to continue on an account finds there: the account as the plan intends it
+ * part way through (the setup rule 0 as intended, and only rules the plan intends), with the ids of
+ * the template rules already added. Anything else is refused, naming what differs.
+ */
+async function continuedAccount(
+  server: rpc.Server,
+  network: NetworkConfig,
+  params: SetupParams,
+  address: string,
+  bootstrap: ReturnType<typeof bootstrapRule>,
+  intended: readonly RuleSpec[],
+  directory: PolicyDirectory,
+): Promise<Map<string, number>> {
+  const found = await (
+    params.readAccount ??
+    ((a) => readAccountAt(server, network, directory, a, params.deployer.publicKey()))
+  )(address);
+  if (!found) throw new EarlierAccountFound(address, "the network has no such account.");
+  const wasmHash = params.wasmHash ?? TESTNET_CONTRACTS.accountWasmHash;
+  if (found.wasmHash !== wasmHash) {
+    throw new EarlierAccountFound(address, "it does not run the account code this setup deploys.");
+  }
+  const zero = found.rules.find((r) => r.id === 0);
+  const problems =
+    zero && zero.scope.kind === "default"
+      ? ruleProblems(
+          zero,
+          {
+            role: "governance",
+            name: zero.name,
+            scope: zero.scope,
+            signers: bootstrap.signers,
+            policies: [{ kind: "threshold", threshold: bootstrap.threshold }],
+          },
+          directory,
+        )
+      : ["it has no setup rule 0 any more"];
+  const present = new Map<string, number>();
+  for (const rule of found.rules) {
+    if (rule.id === 0) continue;
+    const spec = intended.find((s) => s.name === rule.name && sameScope(rule.scope, s.scope));
+    if (!spec) {
+      problems.push(`it holds the rule "${rule.name}", which this plan does not intend`);
+    } else if (present.has(spec.name)) {
+      problems.push(`it holds the rule "${spec.name}" twice`);
+    } else {
+      problems.push(...ruleProblems(rule, spec, directory));
+      present.set(spec.name, rule.id);
+    }
+  }
+  if (problems.length > 0) {
+    throw new EarlierAccountFound(
+      address,
+      `it is not as an unfinished run of this plan leaves it (${problems.join("; ")}).`,
+    );
+  }
+  return present;
 }
 
 async function readAccountAt(
@@ -418,14 +486,29 @@ export async function setupSafeTreasury(
       : []),
   ];
   await assertPinned(read, trusted);
-  const resumed = await earlierAccount(server, network, params, bootstrap, directory);
+  const continuing = params.continueOn
+    ? await continuedAccount(
+        server,
+        network,
+        params,
+        params.continueOn,
+        bootstrap,
+        templateRules(params.template, params.continueOn),
+        directory,
+      )
+    : undefined;
+  const resumed = params.continueOn
+    ? params.continueOn
+    : await earlierAccount(server, network, params, bootstrap, directory);
   let account: string;
   const startLedger = (await server.getLatestLedger()).sequence;
   if (resumed) {
     account = resumed;
     note({
       id: "resume",
-      step: "continued on the account an earlier run deployed (its deployment was not seen)",
+      step: continuing
+        ? `continued on the unfinished account ${account}: ${continuing.size} rule${continuing.size === 1 ? "" : "s"} already on chain`
+        : "continued on the account an earlier run deployed (its deployment was not seen)",
       detail: account,
     });
   } else {
@@ -494,6 +577,11 @@ export async function setupSafeTreasury(
     const intended = templateRules(params.template, account);
     const ruleIds = new Map<string, number>();
     for (const spec of intended) {
+      const already = continuing?.get(spec.name);
+      if (already !== undefined) {
+        ruleIds.set(spec.name, already);
+        continue;
+      }
       const out = await call(
         "add_context_rule",
         [

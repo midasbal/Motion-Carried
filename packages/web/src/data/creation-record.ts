@@ -15,6 +15,12 @@ export interface CreationRecord {
   readonly mode: "full" | "handover";
   /** Passkey lines and delegated addresses, as typed: all public. */
   readonly signers: readonly string[];
+  /**
+   * The rest of what the person filled in, all public: with the name and the signer lines it is the
+   * whole plan, so an unfinished creation can be finished later from what the chain shows. Absent
+   * in a record kept by an older version, which can then only be looked at.
+   */
+  readonly form?: CreationForm;
   /** Set once the account exists. */
   readonly account?: string;
   /** The last step that landed, in words; empty before the first one. */
@@ -23,6 +29,15 @@ export interface CreationRecord {
   readonly stage: "started" | "created" | "finished" | "stopped";
   readonly startedAt: number;
   readonly updatedAt: number;
+}
+
+/** The payout and approval choices of a creation form, as typed. */
+export interface CreationForm {
+  readonly limit: string;
+  readonly noLimit: boolean;
+  readonly period: "day" | "week";
+  readonly governance: string;
+  readonly payout: string;
 }
 
 export const CREATIONS_KEY = "motion-carried.creations";
@@ -86,6 +101,7 @@ export function startCreation(
   plan: CreatePlan,
   signerLines: readonly string[],
   now: number,
+  form?: CreationForm,
 ): boolean {
   const rest = all(store).filter(
     (r) => !(r.network === plan.input.network && r.token === plan.token),
@@ -96,6 +112,7 @@ export function startCreation(
     name: plain(plan.input.name ?? ""),
     mode: plan.mode === "full" ? "full" : "handover",
     signers: signerLines.map((l) => plain(l)),
+    ...(form ? { form } : {}),
     step: "",
     stage: "started",
     startedAt: now,
@@ -111,8 +128,19 @@ export function noteCreation(
   change: Partial<Pick<CreationRecord, "account" | "step" | "stage">>,
   now: number,
 ): boolean {
+  return noteCreationOf(store, plan.input.network, plan.token, change, now);
+}
+
+/** The same, for a record named by its network and code (a creation being finished has a new plan code). */
+export function noteCreationOf(
+  store: ListStore,
+  network: string,
+  token: string,
+  change: Partial<Pick<CreationRecord, "account" | "step" | "stage">>,
+  now: number,
+): boolean {
   const rows = all(store);
-  const i = rows.findIndex((r) => r.network === plan.input.network && r.token === plan.token);
+  const i = rows.findIndex((r) => r.network === network && r.token === token);
   const current = rows[i];
   if (!current) return false;
   rows[i] = { ...current, ...change, updatedAt: now };

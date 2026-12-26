@@ -36,7 +36,7 @@ import {
   whyText,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
-import { noteCreation, startCreation } from "./creation-record.js";
+import { type CreationForm, noteCreation, startCreation } from "./creation-record.js";
 import type { AppEnv } from "./env.js";
 import type { ListStore, RegisteredLine } from "./passkey.js";
 import type { PasskeyKit } from "./signers.js";
@@ -168,7 +168,7 @@ export function inputOf(
   };
 }
 
-/** A key for this one creation: in memory only, never a signer, never written anywhere. */
+/** A key for this one creation: in memory only, never one of the team's signers, never written anywhere. */
 export const newCreator = (): Keypair => Keypair.random();
 
 /** Fund the creator from the test network's faucet (once: an existing account is left alone). */
@@ -246,8 +246,10 @@ export function passkeyApprover(
   plan: CreatePlan,
   kit: PasskeyKit,
   onPrompt?: (p: PromptInfo) => void,
+  /** The steps and prompts of a creation that is being finished (fewer than a whole one's). */
+  counts?: { readonly steps: number; readonly total: number },
 ): Approver {
-  const { steps, total } = setupApprovals(plan);
+  const { steps, total } = counts ?? setupApprovals(plan);
   let step = 0;
   let prompt = 0;
   return async (proposal, purpose) => {
@@ -299,6 +301,8 @@ export interface RunHooks {
   readonly store?: ListStore;
   /** The signer lines as typed, kept in the record. */
   readonly signerLines?: readonly string[];
+  /** The rest of the form, kept in the record so the creation can be finished later. */
+  readonly form?: CreationForm;
   /** Called when the record could not be written. */
   readonly onRecordLost?: () => void;
 }
@@ -321,7 +325,7 @@ export async function runPlan(
   const keep = (change: Parameters<typeof noteCreation>[2], start = false): void => {
     if (!store) return;
     const ok = start
-      ? startCreation(store, prepared.plan, hooks.signerLines ?? [], now())
+      ? startCreation(store, prepared.plan, hooks.signerLines ?? [], now(), hooks.form)
       : noteCreation(store, prepared.plan, change, now());
     if (!ok) onRecordLost?.();
   };

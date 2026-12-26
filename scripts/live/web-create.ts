@@ -100,6 +100,8 @@ let tab: Tab | undefined;
 let authenticator: string | undefined;
 let treasury: string | undefined;
 let signerLines: string[] = [];
+/** The account a page left part way when it was reloaded in the middle of its setup. */
+let interrupted = "";
 
 /** Say which part of a long claim failed. */
 async function at<T>(what: string, work: () => Promise<T>): Promise<T> {
@@ -528,6 +530,7 @@ try {
         "the deployment step to name the account",
         240_000,
       );
+      interrupted = account;
       const sentBefore = t.requests.length;
       await t.evaluate("window.__stale = true");
       await t.send("Page.reload");
@@ -652,6 +655,111 @@ try {
       const t = need(tab, "the browser tab");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 5).join(" | "));
       return "the creation page, the proposing page and the proposal page opened with no problem";
+    },
+  );
+  await step(
+    "a creation left part way (the page reloaded in the middle of its setup) is found again from the app: the page for finishing a creation lists it, reads the chain and says what is done and what is left without naming a paying key, asks for a typed code, makes a new paying key only after that, finishes the treasury with passkey approvals, and the finished treasury has no Default rule, no rule twice and `carried check` reports no error",
+    async () => {
+      if (interrupted === "")
+        throw new Error("no creation was left part way: an earlier claim failed");
+      const b = need(browser, "the browser");
+      // Whatever the dead page had already sent must have landed before the chain is read for what is left.
+      let seen = "";
+      for (let i = 0; i < 6; i++) {
+        const now = (await at("reading the rules", () => rulesOf(interrupted)))
+          .map((r) => r.id)
+          .join(",");
+        if (now === seen) break;
+        seen = now;
+        await new Promise((r) => setTimeout(r, 8000));
+      }
+      const t = await b.newTab();
+      await t.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      // A tab has its own virtual authenticator: this one holds the same three passkeys as the first
+      // tab's (the passkey lines the page remembers are shared by the browser), so the approvals can be given.
+      const held = await need(tab, "the browser tab").send<{
+        credentials: Record<string, unknown>[];
+      }>("WebAuthn.getCredentials", { authenticatorId: need(authenticator, "the authenticator") });
+      const own = await addVirtualAuthenticator(t);
+      for (const credential of held.credentials)
+        await t.send("WebAuthn.addCredential", { authenticatorId: own, credential });
+      await t.goto(`${origin}/create`);
+      await t.waitReady();
+      await t.click(tid("create-resume-link"));
+      await t.waitReady("main[data-state]", 60_000);
+      const listed = await t.text(tid("resume-records"));
+      if (!listed.includes(interrupted))
+        throw new Error(
+          `the page does not list the creation left part way: ${listed.slice(0, 300)}`,
+        );
+      await t.evaluate(
+        `(() => {
+          const row = [...document.querySelectorAll(${json(tid("resume-record"))})].find((r) => r.textContent.includes(${json(interrupted)}));
+          row?.querySelector('button')?.click();
+        })()`,
+      );
+      await t.waitFor<boolean>(
+        `!!document.querySelector(${json(tid("resume-plan"))}) || !!document.querySelector(${json(tid("resume-cannot"))}) || !!document.querySelector(${json(tid("resume-finished"))})`,
+        "the page to read the chain",
+        120_000,
+      );
+      if (!(await t.waitForSelector(tid("resume-plan"), 1000)))
+        throw new Error(`the page cannot finish it: ${await t.text(tid("resume"))}`.slice(0, 500));
+      const lines = await t.text(tid("resume-lines"));
+      const plan = await t.text(tid("resume-text"));
+      if (!/deployed with the setup rule 0/.test(lines))
+        throw new Error(`the page does not say the account exists with rule 0: ${lines}`);
+      if (!/still has to be added|is added/.test(lines))
+        throw new Error(`the page says nothing of the rules: ${lines}`);
+      if (!/Passkey prompts: \d+ in a row/.test(plan) || !/nothing is deployed again/.test(plan))
+        throw new Error(`the plan is not about the rest of a creation: ${plan.slice(0, 400)}`);
+      if (/Paid for by G[A-Z2-7]{55}/.test(plan))
+        throw new Error("the page names a paying key before the person confirmed");
+      const code = /Type the code, ([0-9a-f]{8}), to finish/.exec(
+        await t.text(tid("resume-plan")),
+      )?.[1];
+      if (!code) throw new Error("the page asks for no code");
+      await t.fill(tid("resume-typed"), code);
+      await t.click(tid("resume-yes"));
+      await t.waitEnabled(tid("resume-go"), 10_000);
+      await t.click(tid("resume-go"));
+      noteFaucetCall();
+      await t.waitFor<boolean>(
+        `!!document.querySelector(${json(tid("resume-result"))}) || !!document.querySelector(${json(tid("resume-stopped"))}) || (document.querySelector(${json(tid("resume-message"))})?.textContent ?? '').length > 0`,
+        "the page to finish the creation",
+        540_000,
+      );
+      const state = await t.evaluate<string>(
+        `document.querySelector(${json(tid("resume-result"))})?.dataset.state ?? 'stopped'`,
+      );
+      if (state !== "finished")
+        throw new Error(
+          `state ${state}: ${await t.text(tid("resume-message"))} ${await t.text(tid("resume-steps"))}`.slice(
+            0,
+            700,
+          ),
+        );
+      const rules = await at("reading the rules", () => rulesOf(interrupted));
+      const names = rules.map((r) => r.name);
+      if (new Set(names).size !== names.length)
+        throw new Error(`a rule twice: ${names.join(", ")}`);
+      if (rules.some((r) => r.id === 0 || r.scope.kind === "default"))
+        throw new Error("a Default rule is still on the treasury");
+      if (
+        !rules.some((r) => /governance/i.test(r.name)) ||
+        !rules.some((r) => /payout/i.test(r.name))
+      )
+        throw new Error(`the rules are not the planned ones: ${names.join(", ")}`);
+      const checked = await carried(["check", interrupted, ...where, "--json"], { env: cliEnv });
+      const findings = (checked.json?.findings ?? []) as { severity: string; message: string }[];
+      const errors = findings.filter((f) => f.severity === "error");
+      if (errors.length > 0 || /default/i.test(json(findings)))
+        throw new Error(
+          `the check reports: ${json(errors.length > 0 ? errors : findings).slice(0, 400)} (exit ${checked.code})`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      const steps = (await t.text(tid("resume-steps"))).replace(/\s+/g, " ").slice(0, 260);
+      return `${interrupted}: rules ${rules.map((r) => `${r.id} ${r.name}`).join(", ")}, no Default rule; \`carried check\` reports no error; the page said "${lines.replace(/\s+/g, " ").slice(0, 200)}" and then ran: ${steps}`;
     },
   );
 } finally {

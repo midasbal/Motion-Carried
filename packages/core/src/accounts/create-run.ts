@@ -295,8 +295,15 @@ export interface CreateRun {
   readonly keys: ReadonlyMap<string, Keypair>;
   /** Collects the approvals a full setup needs, when the signers are not keystore keys (a browser's passkeys). */
   readonly approve?: Approver;
-  /** Register the books with the pool as soon as the account exists (default true). */
+  /** Register the books with the pool as soon as the account exists (default true). Never done when continuing. */
   readonly register?: boolean;
+  /**
+   * Finish the creation of this account, which an earlier run left part way: nothing is deployed,
+   * the rules already on chain are kept, and the remaining steps run with this run's paying key.
+   * The plan must be the same plan (same signers, rules and limits) with this run's key as its
+   * paying account. Used by `resumeCreate`.
+   */
+  readonly continueOn?: string;
   /** Every step as it lands, with its transaction. */
   readonly onStep?: (step: SetupStep) => void;
   /**
@@ -333,7 +340,7 @@ export async function runCreate(
     run.onStep?.(s);
   };
   let batchTx: string | undefined;
-  if (plan.input.batch?.kind === "deploy") {
+  if (plan.input.batch?.kind === "deploy" && run.continueOn === undefined) {
     let dep: Awaited<ReturnType<typeof deployContract>>;
     try {
       dep = await deployContract(env.rpc, env.network, run.deployer, batchWasmHash());
@@ -350,7 +357,7 @@ export async function runCreate(
       detail: dep.contract,
     });
   }
-  const register = run.register !== false;
+  const register = run.register !== false && run.continueOn === undefined;
   let result: SetupResult;
   try {
     result = await setupSafeTreasury(
@@ -361,6 +368,7 @@ export async function runCreate(
         keys: run.keys,
         ...(progress.batchContract ? { batchContract: progress.batchContract } : {}),
         ...(run.approve ? { approve: run.approve } : {}),
+        ...(run.continueOn ? { continueOn: run.continueOn } : {}),
         onStep: note,
         ...(register ? { onDeployed: registerOnCreation(env.client()) } : {}),
       }),

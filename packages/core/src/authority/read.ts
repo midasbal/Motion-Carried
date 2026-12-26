@@ -38,6 +38,17 @@ async function unitsOf(
   }
 }
 
+/** An input read without labels, with the given labels put on it. */
+export function withAuthorityLabels(
+  input: AuthorityInput,
+  labels: AuthorityLabels,
+): AuthorityInput {
+  if (input.kind === "classic") {
+    return labels.classic ? { ...input, labelOf: labels.classic } : input;
+  }
+  return labels.smart ? { ...input, label: labels.smart } : input;
+}
+
 /**
  * A treasury as the chain has it, ready for `buildAuthorityMap` and the drills: a classic account
  * (G address) from Horizon, a smart treasury (C address) from the RPC, which is read on the test

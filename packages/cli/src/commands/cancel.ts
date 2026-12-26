@@ -1,4 +1,4 @@
-import { ownApprovalOf, PROPOSAL_ID_PATTERN, signAction } from "@motion-carried/core";
+import { ownApprovalOf, PROPOSAL_ID_PATTERN, signAction, statusWords } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
 import { fetchProposal } from "../private-hint.js";
@@ -45,7 +45,7 @@ export const cancel: Command = {
     );
     emit(
       ctx,
-      `The proposal is ${after.proposal.status}. Approvals already shared stay valid until they expire.`,
+      `The proposal is ${statusWords(after.proposal)}. Approvals already shared stay valid until they expire.`,
       { id: p.id, status: after.proposal.status },
     );
     return 0;
@@ -87,7 +87,7 @@ export const withdraw: Command = {
       ),
       at,
     );
-    emit(ctx, `Your approval is withdrawn. The proposal is ${after.proposal.status}.`, {
+    emit(ctx, `Your approval is withdrawn. The proposal is ${statusWords(after.proposal)}.`, {
       id: p.id,
       status: after.proposal.status,
     });

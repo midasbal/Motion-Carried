@@ -7,6 +7,7 @@ import {
   recomputedSummary,
   renderView,
   screenOfProposal,
+  statusWords,
   storedSignerLabel,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
@@ -100,7 +101,7 @@ export async function pageOfProposal(
     treasury: plain(p.treasury),
     source: plain(`${source}${number}`),
     decode: renderView(screen.view, { full: true }),
-    status: plain(screen.view.status),
+    status: plain(statusWords(p)),
     chunks: screen.view.chunks.map((c): ChunkRow => {
       const base = STATE_TEXT[c.state];
       const state = plain(c.state === "failed" && c.failure ? `${base} (${c.failure})` : base);

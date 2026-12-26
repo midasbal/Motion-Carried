@@ -340,8 +340,16 @@ test("a signer who is removed takes the tokens they issued with them: at the nex
     },
   });
 
-  // Signer 1 is removed. The sweep finds their tokens without anyone reading.
+  // Signer 1 is removed. The sweep finds their tokens without anyone reading, once a second reading
+  // some minutes later agrees: a classic reading carries no ledger time, so one is not certain enough.
   h.world.chain.classic = without(h.world.keys[1] as Keypair);
+  assert.equal(
+    (await h.pool.sweep()).revokedTokens,
+    0,
+    "one reading that misses the issuer keeps the token",
+  );
+  assert.equal((await h.store.getReadToken(b.info.id))?.revokedAt, undefined);
+  h.clock.t += 301;
   const swept = await h.pool.sweep();
   assert.equal(swept.revokedTokens, 2);
   assert.equal((await h.store.getReadToken(b.info.id))?.revokedAt !== undefined, true);
@@ -352,6 +360,8 @@ test("a signer who is removed takes the tokens they issued with them: at the nex
   // Signer 0 is removed. A reader notices when the last check is old enough, not before.
   h.world.chain.classic = without(h.world.keys[0] as Keypair);
   assert.equal(await list(a.token), 3, "the last check is still fresh");
+  h.clock.t += 301;
+  assert.equal(await list(a.token), 3, "the first reading that misses the issuer keeps the token");
   h.clock.t += 301;
   assert.equal(await list(a.token), 0);
   assert.equal((await h.store.getReadToken(a.info.id))?.revokedAt !== undefined, true);

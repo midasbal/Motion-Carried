@@ -120,7 +120,25 @@ test("the pool is asked as the command line asks it: cancel with the reason, wit
   const seen: unknown[][] = [];
   const reply = (status: string, approvals: number) =>
     ({
-      proposal: { ...proposal, status, approvals: proposal.approvals.slice(0, approvals) },
+      proposal: {
+        ...proposal,
+        status,
+        approvals: proposal.approvals.slice(0, approvals),
+        // The pool's record of a cancellation: the ending carries the code the wording reads.
+        history:
+          status === "invalidated"
+            ? [
+                {
+                  at: 1,
+                  from: "collecting",
+                  to: "invalidated",
+                  event: "cancel",
+                  note: "x",
+                  code: "cancelled",
+                },
+              ]
+            : proposal.history,
+      },
     }) as never;
   const base = testApp(fakePool({}));
   const app = {

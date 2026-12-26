@@ -93,7 +93,7 @@ export interface CreateInput {
   readonly deployer: {
     readonly address: string;
     readonly keyName?: string;
-    /** A key made in a page for this one creation and thrown away: never a signer, never saved. */
+    /** A key made in a page for this one creation and thrown away: never one of the team's signers, never saved. In handover mode it alone holds the setup rule 0 until the team removes it. */
     readonly disposable?: true;
   };
   /**
@@ -440,14 +440,14 @@ const signerKind = (s: PlanSigner): string => {
   return s.keyName ? `Ed25519 key, in the keystore as ${s.keyName}` : "Ed25519 key";
 };
 
-function signerLine(s: PlanSigner): string {
+export function signerLine(s: PlanSigner): string {
   const where = s.address && s.address !== s.label ? `${s.label}  ${s.address}` : s.label;
   const lines = [`  ${where}  (${signerKind(s)})`];
   if (s.classic) for (const l of s.classic.lines) lines.push(`      ${l}`);
   return lines.join("\n");
 }
 
-function ruleLines(plan: Omit<CreatePlan, "token">): string[] {
+export function ruleLines(plan: Omit<CreatePlan, "token">): string[] {
   const out: string[] = [];
   const labels = plan.input.signers.map((s) => s.label).join(", ");
   const tokens = new Map(plan.input.tokens.map((t) => [t.contract, t]));
@@ -483,7 +483,9 @@ export function planBody(plan: Omit<CreatePlan, "token">): string {
     `New smart treasury${i.name ? ` "${i.name}"` : ""} on ${i.network}. Nothing has been created yet.`,
     "",
     i.deployer.disposable
-      ? `Created and paid for by ${i.deployer.address}, a key made in this page for this creation only: it pays every fee and rent, is never a signer, is kept in memory and not saved, and is gone when the page closes.`
+      ? plan.mode === "full"
+        ? `Created and paid for by ${i.deployer.address}, a key made in this page for this creation only: it pays every fee and rent, is never a signer, is kept in memory and not saved, and is gone when the page closes.`
+        : `Created and paid for by ${i.deployer.address}, a key made in this page for this creation only: it pays every fee and rent and is not one of your team's signers, but until your governance signers remove the setup rule 0 it alone holds that rule; it is kept in memory and not saved, and is gone when the page closes.`
       : `Created and paid for by ${i.deployer.keyName ? `${i.deployer.keyName}  ` : ""}${i.deployer.address} (it pays every fee and rent and need not be a signer).`,
     "",
     `Signers (${i.signers.length}):`,
@@ -966,6 +968,8 @@ export function createSetupParams(
     readonly batchContract?: string;
     readonly onStep?: SetupParams["onStep"];
     readonly onDeployed?: SetupParams["onDeployed"];
+    /** Continue on this account an earlier run left part way (see `SetupParams.continueOn`). */
+    readonly continueOn?: string;
     /**
      * Collects the governance approvals of a full setup where they are not keystore keys (a browser
      * asking its passkeys). Without it the keystore approver is used.
@@ -988,6 +992,7 @@ export function createSetupParams(
     salt: deploySalt(plan),
     ...(run.onStep ? { onStep: run.onStep } : {}),
     ...(run.onDeployed ? { onDeployed: run.onDeployed } : {}),
+    ...(run.continueOn ? { continueOn: run.continueOn } : {}),
   };
   if (plan.mode === "full") {
     return { ...shared, approve: run.approve ?? createApprover(plan, run.keys) };

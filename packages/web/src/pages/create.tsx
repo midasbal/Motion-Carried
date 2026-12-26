@@ -45,7 +45,7 @@ const noStore = { getItem: () => null, setItem: () => undefined };
 const explorer = (tx: string): string => `https://stellar.expert/explorer/testnet/tx/${tx}`;
 
 const CLOSED_FULL =
-  "If this page closes before it says the treasury is finished: the account already exists from the first step and holds no funds. Until the last step it still has the setup rule 0, held by your governance signers at the governance threshold, so it is no weaker than the finished treasury, but it is not finished: do not fund it. The key that pays for this creation is lost with the page, so this page cannot finish it. The governance signers finish it with a proposal that removes rule 0 (carried govern remove-rule ADDRESS --rule 0), or the account is left unused.";
+  "If this page closes before it says the treasury is finished: the account already exists from the first step and holds no funds. Until the last step it still has the setup rule 0, held by your governance signers at the governance threshold, so it is no weaker than the finished treasury, but it is not finished: do not fund it. The key that pays for this creation is lost with the page, but the creation can be finished later: open Finish a creation in the browser that began it, and the chain shows what is done and what is left. That page makes a new paying key for the rest.";
 const CLOSED_HANDOVER =
   "If this page closes before the team removes rule 0: the key that pays for this creation holds rule 0 alone and is lost with the page, so nobody can use rule 0 after that, but the treasury is NOT SAFE TO FUND until the team's governance signers remove it with a proposal. This page can post that proposal while it is open if a signer's passkey is held in this browser.";
 
@@ -177,6 +177,13 @@ export function CreatePage({ app }: PageProps) {
       onPrompt: (info) => setPromptText(promptLine(info)),
       store,
       signerLines: linesOf(form.signers),
+      form: {
+        limit: form.limit,
+        noLimit: form.noLimit,
+        period: form.period,
+        governance: form.governance,
+        payout: form.payout,
+      },
       onRecordLost: () => setRecordLost(true),
     });
     setPromptText("");
@@ -244,8 +251,16 @@ export function CreatePage({ app }: PageProps) {
             This page makes a smart treasury from the safe template, with the code the command line
             runs: the same plan, the same findings, the same typed code, the same steps. The account
             that pays for it is a key made in this page for this creation only: it lives in memory,
-            is never a signer, is never saved, and is funded from the test network's faucet only
-            after you have typed the plan's code and confirmed. Test network only.
+            is never one of your team's signers, is never saved, and is funded from the test
+            network's faucet only after you have typed the plan's code and confirmed. When the plan
+            says HANDOVER, that key alone holds the setup rule 0 until your governance signers
+            remove it, and the plan says so. Test network only.
+          </p>
+          <p>
+            <Link href="/create/resume" data-testid="create-resume-link">
+              Finish a creation that was left part way
+            </Link>{" "}
+            (a reload, a closed tab, another day: the chain shows what is done and what is left).
           </p>
           <CommandNote>
             a classic multisig treasury (<code>carried treasury create classic</code>) and a smart
@@ -598,6 +613,7 @@ export function CreatePage({ app }: PageProps) {
           {kept.length > 0 && (
             <div data-testid="create-kept">
               <h2>Creations started in this browser</h2>
+
               <p>
                 Kept here as public data only (the account, the plan's code, the last step); no key
                 is ever kept.

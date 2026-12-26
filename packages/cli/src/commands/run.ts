@@ -6,6 +6,7 @@ import {
   type Proposal,
   type ProposalView,
   parseBaseFee,
+  statusWords,
   TERMINAL,
   whyText,
 } from "@motion-carried/core";
@@ -147,7 +148,7 @@ export const run: Command = {
     const nextOnly = args.options.next === true;
     const p = (await fetchProposal(ctx, ctx.client(true), id)).proposal;
     if (TERMINAL.includes(p.status)) {
-      emit(ctx, `The proposal is already ${p.status}. Nothing was sent.`, {
+      emit(ctx, `The proposal is already ${statusWords(p)}. Nothing was sent.`, {
         outcome: "done",
         status: p.status,
       });
@@ -205,7 +206,7 @@ export const run: Command = {
       report: (why) => ctx.io.err(`Not ready: ${why}\n`),
     });
     if (waited.outcome === "done") {
-      emit(ctx, `The proposal is ${waited.status}. This command sent nothing.`, {
+      emit(ctx, `The proposal is ${statusWords(waited)}. This command sent nothing.`, {
         outcome: "done",
         status: waited.status,
       });
