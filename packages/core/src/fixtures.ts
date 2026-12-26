@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { authDigestPreimage } from "./accounts/digest.js";
 import type { SmartProposal } from "./accounts/proposal.js";
 
+export * from "./books/pack-fixture.js";
+
 /** Recorded testnet data (public) used by the unit tests. */
 export function loadFixture<T>(name: string): T {
   return JSON.parse(readFileSync(new URL(`../test-data/${name}`, import.meta.url), "utf8")) as T;

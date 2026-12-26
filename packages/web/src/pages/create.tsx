@@ -64,6 +64,9 @@ export function CreatePage({ app }: PageProps) {
     period: "day",
     governance: "",
     payout: "",
+    token: "",
+    tokenLimit: "",
+    tokenNoLimit: false,
   });
   const [passkeyName, setPasskeyName] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -190,6 +193,9 @@ export function CreatePage({ app }: PageProps) {
         period: form.period,
         governance: form.governance,
         payout: form.payout,
+        token: form.token ?? "",
+        tokenLimit: form.tokenLimit ?? "",
+        tokenNoLimit: form.tokenNoLimit ?? false,
       },
       onRecordLost: () => setRecordLost(true),
     });
@@ -338,6 +344,11 @@ export function CreatePage({ app }: PageProps) {
             </ul>
           )}
           <h2>Payouts</h2>
+          <p data-testid="create-tokens-say">
+            {(form.token ?? "").trim() === ""
+              ? "This treasury will pay XLM only: a payout of any other token is refused by the rules until a governance proposal adds a rule for it. You can add one more token below now."
+              : "This treasury will pay XLM and the token named below, each with its own limit. A payout of any other token is refused by the rules until a governance proposal adds a rule for it."}
+          </p>
           <p>
             <label>
               Name (optional, your own label){" "}
@@ -384,6 +395,47 @@ export function CreatePage({ app }: PageProps) {
               no limit
             </label>
           </p>
+          <p>
+            <label>
+              Second token to pay, optional (a token contract address, or CODE:ISSUER){" "}
+              <input
+                name="token"
+                data-testid="create-token"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                size={58}
+                value={form.token ?? ""}
+                onChange={(e) => edit("token", e.target.value)}
+              />
+            </label>
+          </p>
+          {(form.token ?? "").trim() !== "" && (
+            <p>
+              <label>
+                Most of the second token a payout rule lets through, in its own units (the period is
+                the one above){" "}
+                <input
+                  name="token-limit"
+                  data-testid="create-token-limit"
+                  type="text"
+                  autoComplete="off"
+                  value={form.tokenLimit ?? ""}
+                  disabled={form.tokenNoLimit ?? false}
+                  onChange={(e) => edit("tokenLimit", e.target.value)}
+                />
+              </label>{" "}
+              <label>
+                <input
+                  name="token-no-limit"
+                  type="checkbox"
+                  checked={form.tokenNoLimit ?? false}
+                  onChange={(e) => edit("tokenNoLimit", e.target.checked)}
+                />{" "}
+                no limit
+              </label>
+            </p>
+          )}
           <p>
             <label>
               Approvals governance needs (empty: the default for the signers){" "}

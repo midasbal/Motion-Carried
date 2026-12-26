@@ -46,6 +46,8 @@ const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 
 /** How long a sent smart transaction can still land: its own time bound (120 seconds) plus slack. */
 const SMART_LANDING_SECONDS = 130;
+/** The slack after a smart transaction's own time bound (130 less its 120 seconds). */
+export const SMART_SLACK_SECONDS = 10;
 /** A sent classic transaction can land until its time bound, plus slack. */
 const CLASSIC_SLACK_SECONDS = 60;
 
@@ -61,6 +63,12 @@ export interface RunOptions {
   readonly now?: () => number;
   /** How long a built smart transaction stays valid, in seconds (default 120): one that is signed elsewhere and pasted back needs longer. */
   readonly timeoutSeconds?: number;
+  /**
+   * When a smart chunk sent now can no longer land, in seconds. Left out, it is the time of the send
+   * plus the 130 seconds of a transaction built here; a transaction signed elsewhere (a wallet) lives
+   * as long as the exported one does, so its own time bound plus slack is given.
+   */
+  readonly landsUntil?: number;
   /** Called once per smart chunk with the balance layer's result, before the chunk is sent. */
   readonly onBalances?: (chunk: number, balances: BalanceCheckSummary) => void;
   /** How a classic transaction that got no answer is looked up. Defaults to `DEFAULT_LOOKUP`. */
@@ -236,7 +244,11 @@ export async function sendSmartChunk(
   try {
     const out = await send(async (hash) => {
       const at = clock();
-      const sent = { txHash: hash, at, validUntil: at + SMART_LANDING_SECONDS };
+      const sent = {
+        txHash: hash,
+        at,
+        validUntil: Math.max(opts.landsUntil ?? 0, at + SMART_LANDING_SECONDS),
+      };
       const current = p.chunks[index];
       await publish(
         current?.state === "submitted" ? rehashChunk(p, index, sent) : beginChunk(p, index, sent),

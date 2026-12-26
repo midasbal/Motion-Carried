@@ -186,7 +186,7 @@ async function drive<T>(promise: Promise<T>, intervalMs: number, rounds: number)
 }
 
 test("a result is waited for as long as the transaction can still land, then reported as unknown with its hash", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     let checks = 0;
     const server = {
@@ -207,6 +207,28 @@ test("a result is waited for as long as the transaction can still land, then rep
   } finally {
     mock.timers.reset();
   }
+});
+
+test("a node that keeps answering 503 slowly ends the wait by the clock, with the seconds actually waited", async () => {
+  let asked = 0;
+  const slow = {
+    getTransaction: async () => {
+      asked++;
+      await new Promise((r) => setTimeout(r, 40));
+      throw Object.assign(new Error("Request failed with status code 503"), {
+        response: { status: 503 },
+      });
+    },
+  } as unknown as rpc.Server;
+  const began = Date.now();
+  // Fifty asks two milliseconds apart are a window of 100 milliseconds: the asks are 40 apart.
+  await assert.rejects(waitForTransaction(slow, "slow", 50, 2), (e: unknown) => {
+    assert.ok(e instanceof TransactionUnknown);
+    assert.equal(e.attempts, asked);
+    return true;
+  });
+  assert.ok(asked < 10, `the wait ended after ${asked} asks, not after all fifty`);
+  assert.ok(Date.now() - began < 1000);
 });
 
 test("a lookup that fails for a moment counts as no result yet, and a real error stops the wait", async () => {

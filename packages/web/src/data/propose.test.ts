@@ -15,7 +15,14 @@ import {
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { IndependentResult } from "./independent.js";
-import { creatorOf, defaultAssetOf, proveProposer, type ReadyDraft, readList } from "./propose.js";
+import {
+  creatorOf,
+  defaultAssetOf,
+  payoutTokensOf,
+  proveProposer,
+  type ReadyDraft,
+  readList,
+} from "./propose.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { classicTreasury, fakePool, testApp } from "./test-support.js";
 import { failureLines } from "./text.js";
@@ -206,4 +213,19 @@ test("a list with a bad line shows the line, not only the count of problems", ()
   assert.match(said, /Line 3: "=SUM\(A1\)" is not an amount\./);
   assert.match(said, /Line 4: nope/);
   assert.equal(failureLines(new Error("a\u202eb")), "a\\u{202e}b");
+});
+
+test("the tokens a treasury can be paid in are those of its payout rules, each with the rule that approves it", () => {
+  const T = "CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K";
+  const rules = [
+    { id: 0, name: "governance", scope: { kind: "call", contract: "CTREASURY" } },
+    { id: 1, name: "payout XLM", scope: { kind: "call", contract: TESTNET_CONTRACTS.nativeAsset } },
+    { id: 2, name: "payout USD", scope: { kind: "call", contract: T } },
+    { id: 3, name: "batch", scope: { kind: "call", contract: "CBATCH" } },
+    { id: 4, name: "payout any", scope: { kind: "default" } },
+  ];
+  assert.deepEqual(payoutTokensOf(rules, "CTREASURY"), [
+    { contract: TESTNET_CONTRACTS.nativeAsset, label: "XLM", rule: 1 },
+    { contract: T, label: "USD", rule: 2 },
+  ]);
 });

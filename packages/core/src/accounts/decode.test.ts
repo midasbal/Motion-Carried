@@ -1314,3 +1314,45 @@ test("a new rule scoped on a policy contract with fewer approvals than governanc
   const unsigned = add({ kind: "default" }, [], policiesMap([{ policy: unknown, params: u32(1) }]));
   assert.equal(unsigned.warnings.find((w) => w.code === "unsigned-default")?.severity, "critical");
 });
+
+test("a rule added by another client that lets one signer pay past the limit is critical on the approver's screen", () => {
+  const add = (policies: xdr.ScVal, signers: SignerRef[], name = "quick pay") =>
+    describeProposal(
+      proposalFor(
+        accountCall("add_context_rule", [
+          scopeScVal({ kind: "call", contract: C.nativeAsset }),
+          xdrString(name),
+          voidVal(),
+          vec(signers.map(signerScVal)),
+          policies,
+        ]),
+      ),
+      undefined,
+      { rules: [govRule, payRule], ledger: 4_990_000 },
+    );
+  // One signer, no policy, on the limited token: whoever holds that key can pay without the limit.
+  const bypass = add(policiesMap([]), [ed25519Signer(C.ed25519Verifier, raw(0x41))]);
+  const codes = bypass.warnings.filter((w) => w.severity === "critical").map((w) => w.code);
+  assert.ok(codes.includes("limit-bypass-sibling"), JSON.stringify(bypass.warnings));
+  assert.match(
+    bypass.warnings.find((w) => w.code === "limit-bypass-sibling")?.message ?? "",
+    /limit/i,
+  );
+  // The same rule with the limit and a threshold of its own says nothing of the kind, and a rule the
+  // treasury already has (and is not changed) is not repeated.
+  const sound = add(
+    policiesMap([
+      { policy: C.thresholdPolicy, params: thresholdParams(2) },
+      { policy: C.spendingLimitPolicy, params: spendingLimitParams(50_0000000n, 17_280) },
+    ]),
+    [ed25519Signer(C.ed25519Verifier, raw(0x41)), ed25519Signer(C.ed25519Verifier, raw(0x42))],
+  );
+  assert.equal(
+    sound.warnings.find((w) => w.code === "limit-bypass-sibling"),
+    undefined,
+  );
+  assert.equal(
+    sound.warnings.find((w) => w.code === "payout-without-limit"),
+    undefined,
+  );
+});

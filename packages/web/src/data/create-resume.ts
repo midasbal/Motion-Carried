@@ -25,6 +25,7 @@ import {
   parseSigners,
   passkeyApprover,
   type ShownStep,
+  secondTokenOf,
 } from "./create.js";
 import { type CreationRecord, creationsOf, noteCreationOf } from "./creation-record.js";
 import type { AppEnv } from "./env.js";
@@ -102,7 +103,8 @@ export async function lookForCreation(
     let plan: CreatePlan;
     try {
       const signers = parseSigners(form.signers, held);
-      plan = planOrStop(inputOf(app, form, signers, creator.publicKey()));
+      const second = await secondTokenOf(app, form);
+      plan = planOrStop(inputOf(app, form, signers, creator.publicKey(), second));
     } catch (e) {
       reason = plain(e instanceof CreateStopped || e instanceof Error ? e.message : String(e), {
         keep: "\n",
@@ -154,7 +156,13 @@ export async function runResume(
   const form = formOfRecord(record) as CreateForm;
   // The plan again with the key made now as its payer: the plan read before had only a stand-in.
   const plan = planOrStop(
-    inputOf(app, form, parseSigners(form.signers, held), creator.publicKey()),
+    inputOf(
+      app,
+      form,
+      parseSigners(form.signers, held),
+      creator.publicKey(),
+      await secondTokenOf(app, form),
+    ),
   );
   const keep = (change: Parameters<typeof noteCreationOf>[3]): void => {
     if (hooks.store) noteCreationOf(hooks.store, record.network, record.token, change, app.now());

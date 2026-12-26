@@ -15,6 +15,7 @@ import {
   finishSmartExecution,
   fundFromFriendbot,
   keypairSigner,
+  loadAccountOnceCreated,
   NATIVE_UNITS,
   nextChunk,
   type PoolClient,
@@ -25,6 +26,7 @@ import {
   preflightProposal,
   prepareClassicExecution,
   prepareSmartExecution,
+  type ReadPacing,
   type RunOptions,
   type SmartContext,
   settleEarlier,
@@ -342,23 +344,65 @@ export async function executeWithPageKey(
   if (refused) throw new Error(refused);
   const run = await begin(app, id, typed);
   if (!nextChunk(run.p)) return conclude(app, run, id);
-  const key = await pageKeyFor(app.network, note);
+  const key = await pageKeyFor(
+    app.network,
+    note,
+    undefined,
+    app.readers.horizon ? pageKeyReads(app.readers.horizon) : undefined,
+  );
   run.notes.push(`Fees paid by ${key.publicKey()}, a key made in this page for this load.`);
   return sendChunks(app, id, run, keypairSigner(key));
 }
 
 /** The one paying key this page load has made, with whether the faucet has funded it. Never written anywhere: a reload forgets it. */
-let loadKey: { readonly network: string; readonly key: Keypair; funded: boolean } | undefined;
+let loadKey:
+  | {
+      readonly network: string;
+      readonly key: Keypair;
+      funded: boolean;
+      /** The funding in progress: a second call joins it instead of asking the faucet again. */
+      funding?: Promise<void>;
+    }
+  | undefined;
+
+/** What the paying key needs to read of the network: whether its account exists, and to see it once the faucet made it. */
+export interface PageKeyReads {
+  readonly exists: (address: string) => Promise<boolean>;
+  readonly seen: (address: string) => Promise<void>;
+}
+
+/** The reads of the paying key from a Horizon: an account that exists is not funded again, and a funded one is waited for. */
+export function pageKeyReads(
+  horizon: Parameters<typeof loadAccountOnceCreated>[0],
+  pacing?: ReadPacing,
+): PageKeyReads {
+  return {
+    exists: async (address) => {
+      try {
+        await horizon.loadAccount(address);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    seen: async (address) => {
+      await loadAccountOnceCreated(horizon, address, pacing);
+    },
+  };
+}
 
 /**
  * The key that pays fees for executions on this page load: made the first time it is needed, funded
  * from the faucet once, and used again by every retry on the same load, so a failed attempt does not
- * cost another faucet request. A key whose funding failed is funded again, never replaced.
+ * cost another faucet request. A key whose funding failed is funded again, never replaced, unless
+ * its account already exists (the faucet did make it, and only the answer was lost). Two calls at
+ * once fund once. With `reads`, the funded account is waited for before the key is handed out.
  */
 export async function pageKeyFor(
   network: AppEnv["network"],
   note: (line: string) => void = () => undefined,
   fund: (address: string) => Promise<void> = (address) => fundFromFriendbot(network, address),
+  reads?: PageKeyReads,
 ): Promise<Keypair> {
   if (loadKey?.network !== network.name)
     loadKey = { network: network.name, key: Keypair.random(), funded: false };
@@ -367,9 +411,24 @@ export async function pageKeyFor(
     note("Using the key this page already made and funded for this load.");
     return mine.key;
   }
-  note("Asking the test network's faucet to fund a key made for this load.");
-  await fund(mine.key.publicKey());
-  mine.funded = true;
+  const address = mine.key.publicKey();
+  mine.funding ??= (async () => {
+    try {
+      if (reads && (await reads.exists(address))) {
+        note(
+          "The key this page made for this load already has its account: the faucet is not asked again.",
+        );
+      } else {
+        note("Asking the test network's faucet to fund a key made for this load.");
+        await fund(address);
+        await reads?.seen(address);
+      }
+      mine.funded = true;
+    } finally {
+      mine.funding = undefined;
+    }
+  })();
+  await mine.funding;
   return mine.key;
 }
 

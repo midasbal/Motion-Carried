@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAINNET, TESTNET } from "@motion-carried/core";
+import { MAINNET, RentStopped, TESTNET, TransactionUnknown } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { parseReplacements } from "./drill.js";
 import type { AppEnv } from "./env.js";
-import { type RentPlan, rentConfirmation, rentSubject, sendRent } from "./rent.js";
+import { type RentPlan, rentConfirmation, rentStopText, rentSubject, sendRent } from "./rent.js";
 
 const CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 7));
 const ACCOUNT = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 9));
@@ -49,4 +49,24 @@ test("replacement signers are G addresses with a whole weight from 1 to 255", ()
   ]);
   assert.throws(() => parseReplacements("alice"), /not a replacement signer/);
   assert.throws(() => parseReplacements(`${ACCOUNT}:0`), /from 1 to 255/);
+});
+
+test("a send that stopped part way says what landed, that nothing more was sent, and that the plan is dropped, in words for a page", () => {
+  const hash = "ab".repeat(32);
+  const stopped = new RentStopped(
+    "extension",
+    [hash],
+    3,
+    new TransactionUnknown("cd".repeat(32), 80, 120),
+  );
+  const text = rentStopText(stopped);
+  assert.match(text, /1 of 3 transactions landed/);
+  assert.ok(text.includes(`https://stellar.expert/explorer/testnet/tx/${hash}`));
+  assert.ok(text.includes("cd".repeat(32)), "the transaction whose result is not known is named");
+  assert.match(text, /Nothing more was sent/);
+  assert.match(text, /ask for the plan again/);
+  assert.doesNotMatch(text, /Run the same command again/, "a page has no command to run");
+  const none = rentStopText(new RentStopped("restore", [], 2, new Error("the node was busy")));
+  assert.match(none, /none of its transactions landed/);
+  assert.match(none, /the node was busy/);
 });

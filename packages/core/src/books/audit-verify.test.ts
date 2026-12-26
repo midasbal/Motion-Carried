@@ -3,10 +3,8 @@ import { test } from "node:test";
 import {
   Account,
   Address,
-  Asset,
   hash,
   Keypair,
-  Networks,
   Operation,
   StrKey,
   TransactionBuilder,
@@ -16,150 +14,17 @@ import {
   type AuditPack,
   annotateStatement,
   buildAuditPack,
+  checkFolded,
   verificationSummary,
   verifyAuditPack,
 } from "./audit.js";
-import type { HorizonEffect, HorizonTransaction } from "./effects.js";
-import { collectProvenance } from "./enrich.js";
+import { FOLD_LEDGERS } from "./fold.js";
+import { by, chain, honest, PASS, packOf, rebuilt, tamperedPackPair } from "./pack-fixture.js";
 import type { JsonRpc } from "./read.js";
-import { readClassicBalances, scanClassicAccount } from "./read.js";
-import { type ChainRecording, replayHorizon, replayRpc } from "./replay.js";
-import { buildStatement, type Statement } from "./statement.js";
-
-const PASS = Networks.TESTNET;
-const NOBODY = { ed25519: [], webauthn: [] };
-
-/**
- * A classic account made at ledger 1000 with 100 XLM, which received 50 from someone at 1010, paid
- * 50 away at 1020 and 7 at 1030. Its payments carry real envelopes signed by its own key, so the
- * approvers can be recovered the way they are on the real chain.
- */
-function chain() {
-  const key = Keypair.random();
-  const account = key.publicKey();
-  const other = Keypair.random().publicKey();
-  const funder = Keypair.random().publicKey();
-  const effects: HorizonEffect[] = [];
-  const transactions: HorizonTransaction[] = [];
-  const toid = (ledger: number): bigint => (BigInt(ledger) << 32n) | (1n << 12n);
-  const when = "2026-01-01T00:00:00Z";
-  const add = (
-    ledger: number,
-    feeAccount: string,
-    effect: Partial<HorizonEffect>,
-    envelope?: string,
-    hashHex?: string,
-  ) => {
-    const t = toid(ledger);
-    transactions.push({
-      hash: hashHex ?? String(ledger).padStart(64, "0"),
-      paging_token: t.toString(),
-      successful: true,
-      ledger,
-      created_at: when,
-      fee_account: feeAccount,
-      fee_charged: "100",
-      source_account: feeAccount,
-      ...(envelope ? { envelope_xdr: envelope } : {}),
-    });
-    effects.push({
-      id: "x",
-      paging_token: `${t + 1n}-1`,
-      account,
-      created_at: when,
-      ...effect,
-    } as HorizonEffect);
-  };
-  const pay = (ledger: number, amount: string, seq: string) => {
-    const tx = new TransactionBuilder(new Account(account, seq), {
-      fee: "100",
-      networkPassphrase: PASS,
-    })
-      .addOperation(Operation.payment({ destination: other, asset: Asset.native(), amount }))
-      .setTimeout(0)
-      .build();
-    tx.sign(key);
-    add(
-      ledger,
-      account,
-      { type: "account_debited", amount, asset_type: "native" },
-      tx.toXDR(),
-      Buffer.from(tx.hash()).toString("hex"),
-    );
-  };
-  add(1000, funder, { type: "account_created", starting_balance: "100.0000000" });
-  add(1010, other, { type: "account_credited", amount: "50.0000000", asset_type: "native" });
-  pay(1020, "50.0000000", "1");
-  pay(1030, "7.0000000", "2");
-  // 100 + 50 - 50 - 7 - two fees of 100 stroops
-  const rec: ChainRecording = {
-    tip: { latest: 2000, elder: 1 },
-    accounts: {
-      [account]: {
-        effects,
-        transactions,
-        balances: [{ asset_type: "native", balance: "92.9999800" }],
-        last_modified_ledger: 1030,
-        events: [],
-      },
-    },
-    operations: {},
-  };
-  return {
-    account,
-    other,
-    rec,
-    deps: { horizon: replayHorizon(rec), passphrase: PASS, verifiers: NOBODY },
-  };
-}
-
-type World = ReturnType<typeof chain>;
-
-async function honest(w: World) {
-  const h = w.deps.horizon;
-  const scan = await scanClassicAccount(h, w.account);
-  const bal = await readClassicBalances(h, w.account);
-  const st = buildStatement({
-    network: "testnet",
-    treasury: w.account,
-    kind: "classic",
-    movements: scan.movements,
-    opening: { ledger: 0, balances: {}, kind: "creation" },
-    coverage: { fromLedger: 1, throughLedger: scan.throughLedger, gaps: scan.gaps },
-    chain: bal.balances,
-    builtAt: 0,
-  });
-  const got = await collectProvenance(
-    { horizon: h, passphrase: PASS, verifiers: NOBODY },
-    st,
-    scan.authority,
-  );
-  return { scan, st, provenance: got.provenance };
-}
-
-const packOf = (
-  st: Statement,
-  provenance: AuditPack["provenance"],
-  proposals: AuditPack["proposals"] = [],
-) =>
-  buildAuditPack({
-    statement: annotateStatement(st, provenance, new Map()),
-    provenance,
-    proposals,
-    createdAt: 1_800_000_000,
-  });
-const by = (v: { checks: readonly { id: string; status: string }[] }, id: string) =>
-  v.checks.find((c) => c.id === id)?.status;
-const rebuilt = (pack: AuditPack, edit: (p: AuditPack) => void): AuditPack => {
-  const copy = JSON.parse(JSON.stringify(pack)) as AuditPack;
-  edit(copy);
-  return buildAuditPack({
-    statement: copy.statement,
-    provenance: copy.provenance,
-    proposals: copy.proposals,
-    createdAt: copy.createdAt,
-  });
-};
+import { readClassicBalances } from "./read.js";
+import { replayRpc } from "./replay.js";
+import { buildStatement } from "./statement.js";
+import type { Movement } from "./types.js";
 
 test("an honest pack of a classic account passes every check against the chain", async () => {
   const w = chain();
@@ -172,6 +37,71 @@ test("an honest pack of a classic account passes every check against the chain",
   assert.equal(by(v, "balance-now"), "holds");
   assert.equal(by(v, "approvers"), "holds");
   assert.match(verificationSummary(v), /every check could be made|could not be made/);
+});
+
+test("a pack whose payee was changed, with the digest recomputed, is refused and names the movement", async () => {
+  const { world, honest: pack, tampered } = await tamperedPackPair();
+  const v = await verifyAuditPack(tampered, world.deps);
+  assert.equal(by(v, "movements"), "failed", JSON.stringify(v.checks));
+  assert.equal(v.ok, false);
+  const text = v.checks.find((c) => c.id === "movements")?.text ?? "";
+  assert.match(text, /counterparty is G[A-Z0-9]+ in the pack and G[A-Z0-9]+ on the chain/);
+  assert.equal(by(await verifyAuditPack(pack, world.deps), "movements"), "holds");
+});
+
+test("a changed kind, transaction or token on one movement also fails, each named", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  const fields: [string, string, RegExp][] = [
+    ["txHash", "e".repeat(64), /transaction is /],
+    ["kind", "swap", /kind is /],
+    ["token", "CABC", /token is /],
+  ];
+  for (const [field, value, said] of fields) {
+    const forged = rebuilt(pack, (p) => {
+      const line = p.statement.assets[0]?.lines.find((l) => BigInt(l.movement.delta) < 0n);
+      assert.ok(line);
+      (line.movement as unknown as Record<string, string>)[field] = value;
+    });
+    const v = await verifyAuditPack(forged, w.deps);
+    assert.equal(by(v, "movements"), "failed", field);
+    assert.match(v.checks.find((c) => c.id === "movements")?.text ?? "", said, field);
+  }
+});
+
+test("an honest pack of a treasury that received several dust transfers from one sender verifies, and a changed folded total does not", async () => {
+  const w = chain(3);
+  const { st, provenance } = await honest(w, true);
+  const folded = st.assets.flatMap((a) => a.lines).filter((l) => l.movement.folded !== undefined);
+  assert.equal(folded.length, 1, "the three one stroop transfers are one folded row");
+  const pack = packOf(st, provenance);
+  const v = await verifyAuditPack(pack, w.deps);
+  assert.equal(by(v, "movements"), "holds", JSON.stringify(v.checks));
+  assert.equal(v.ok, true, JSON.stringify(v.checks));
+  assert.match(
+    v.checks.find((c) => c.id === "movements")?.text ?? "",
+    /folded row matches its transfers/,
+  );
+  // One stroop more in the folded row, with the digest recomputed: the total no longer matches.
+  const forged = rebuilt(pack, (p) => {
+    const line = p.statement.assets[0]?.lines.find((l) => l.movement.folded !== undefined);
+    assert.ok(line);
+    (line.movement as { delta: string }).delta = "4";
+  });
+  const bad = await verifyAuditPack(forged, w.deps);
+  assert.equal(by(bad, "movements"), "failed");
+  assert.match(
+    bad.checks.find((c) => c.id === "movements")?.text ?? "",
+    /folded transfers of native from G[A-Z0-9]+ on day 0: the pack has 3 adding up to 4/,
+  );
+  // A folded row for a sender that never sent is refused as well.
+  const stranger = rebuilt(pack, (p) => {
+    const line = p.statement.assets[0]?.lines.find((l) => l.movement.folded !== undefined);
+    assert.ok(line);
+    (line.movement as { counterparty: string }).counterparty = Keypair.random().publicKey();
+  });
+  assert.equal(by(await verifyAuditPack(stranger, w.deps), "movements"), "failed");
 });
 
 test("a pack that moves its opening forward to hide earlier movements is refused, even when it adds up", async () => {
@@ -382,5 +312,38 @@ test("a smart pack older than the RPC's window is reported as unchecked, not fai
   assert.equal(
     v.checks.some((c) => c.status === "failed" && c.id !== "chain"),
     false,
+  );
+});
+
+test("a folded row of a day that began before the chain read's first ledger is a cannot-check, never a failure of an honest pack", () => {
+  const sender = Keypair.random().publicKey();
+  const day = 373;
+  const at = day * FOLD_LEDGERS + 10_000;
+  const row = (id: string, ledger: number, delta: bigint, folded?: number): Movement => ({
+    id,
+    source: "events",
+    ledger,
+    closedAt: 0,
+    txHash: id,
+    asset: "native",
+    delta,
+    kind: "transfer",
+    counterparty: sender,
+    ...(folded ? { folded } : {}),
+  });
+  const packRow = row("fold:a", at + 3, 6003n, 3);
+  const chainRows = [1, 2, 3].map((i) => row(`c${i}`, at + i, 2001n));
+  // The read starts mid day: the day's first transfers may be before it.
+  const partial = checkFolded([packRow], chainRows, at - 100);
+  assert.deepEqual(partial.problems, []);
+  assert.equal(partial.older, 1);
+  assert.equal(partial.leftover.length, 0);
+  // A read that covers the whole day compares them, and a total that is wrong is named.
+  const whole = checkFolded([packRow], chainRows, day * FOLD_LEDGERS);
+  assert.deepEqual(whole.problems, []);
+  assert.equal(whole.older, 0);
+  assert.equal(
+    checkFolded([row("fold:a", at + 3, 6004n, 3)], chainRows, day * FOLD_LEDGERS).problems.length,
+    1,
   );
 });

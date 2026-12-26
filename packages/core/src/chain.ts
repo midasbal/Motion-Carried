@@ -104,9 +104,15 @@ export async function waitForTransaction(
 ): Promise<TxOutcome> {
   // A lookup the node never answers is also "no result yet", a few times: the transaction is already
   // sent, so ending the wait early would only hide it. After that the wait ends as unknown, which says so.
+  // The wait is bounded by the clock, not by the number of asks: each ask may itself retry for about
+  // twenty seconds when the node answers 503, and the transaction cannot land after its own time bound.
   let silent = 0;
   const started = Date.now();
-  for (let i = 0; i < attempts; i++) {
+  const windowMs = attempts * intervalMs;
+  const waited = (): number => Math.round((Date.now() - started) / 1000);
+  let asked = 0;
+  while (asked < attempts && Date.now() - started <= windowMs) {
+    asked++;
     try {
       const r = await server.getTransaction(hash);
       if (r.status === "SUCCESS") {
@@ -116,13 +122,12 @@ export async function waitForTransaction(
     } catch (e) {
       if (e instanceof RpcDidNotAnswer) {
         silent++;
-        if (silent >= SILENT_LOOKUPS)
-          throw new TransactionUnknown(hash, i + 1, Math.round((Date.now() - started) / 1000));
+        if (silent >= SILENT_LOOKUPS) throw new TransactionUnknown(hash, asked, waited());
       } else if (!isTransient(e)) throw e;
     }
     await sleep(intervalMs);
   }
-  throw new TransactionUnknown(hash, attempts, Math.round((attempts * intervalMs) / 1000));
+  throw new TransactionUnknown(hash, asked, waited());
 }
 
 export interface InvokeParams {

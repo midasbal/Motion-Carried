@@ -816,7 +816,7 @@ export function describeProposal(
     (dctx.rules ?? []).filter((r) => used.includes(r.id)),
     into,
   );
-  finishGovernance(dctx, into, proposal.account, units);
+  finishGovernance(dctx, into, proposal.account, units, knownBatchContracts(dctx));
   into.warnings.push(...pinWarnings(into.named, dctx));
 
   const spends = spendUnderRules(contexts, proposal.ruleIds, proposal.account);

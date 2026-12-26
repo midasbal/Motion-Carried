@@ -21,6 +21,11 @@ const HOLD_MS = 5 * 60_000;
 export interface ReadPacing {
   readonly pausesMs?: readonly number[];
   readonly pause?: (ms: number) => Promise<void>;
+  /**
+   * Limits one raw ask of the node: it fails with its own sentence when the node does not answer
+   * in time. The time limit is on each ask, not on the whole hold, which waits on purpose.
+   */
+  readonly limit?: <T>(method: string, ask: () => Promise<T>) => Promise<T>;
 }
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -57,13 +62,14 @@ async function caughtUp<T>(
   read: () => Promise<T>,
   ledgerOf: (answer: T) => number,
   pacing: ReadPacing,
+  method = "read",
 ): Promise<T> {
   const pauses = pacing.pausesMs ?? BEHIND_PAUSES_MS;
   const pause = pacing.pause ?? wait;
   let waited = 0;
   for (let asks = 1; ; asks++) {
     const floor = floorOf(key);
-    const answer = await read();
+    const answer = await (pacing.limit ? pacing.limit(method, read) : read());
     if (floor === 0 || ledgerOf(answer) >= floor) return answer;
     const next = pauses[asks - 1];
     if (next === undefined) {
@@ -87,12 +93,25 @@ const DATED_READS: readonly [method: string, ledger: string][] = [
   ["_getEvents", "latestLedger"],
 ];
 
-/** Make a Soroban RPC handle read only from ledgers at or after the last transaction it saw land. */
-export function holdRpcReads(server: rpc.Server, pacing: ReadPacing = {}): void {
+/** The public reads of the SDK's server that go through each raw read above. */
+const PUBLIC_OF: Readonly<Record<string, readonly string[]>> = {
+  _getLedgerEntries: ["getLedgerEntries", "getAccount"],
+  _simulateTransaction: ["simulateTransaction", "_simulateTransaction", "prepareTransaction"],
+  _getLatestLedger: ["getLatestLedger"],
+  _getEvents: ["getEvents"],
+};
+
+/**
+ * Make a Soroban RPC handle read only from ledgers at or after the last transaction it saw land.
+ * Returns the public reads whose every ask is now limited one by one (see `ReadPacing.limit`): the
+ * caller does not also put one clock around the whole hold.
+ */
+export function holdRpcReads(server: rpc.Server, pacing: ReadPacing = {}): ReadonlySet<string> {
   const methods = server as unknown as Record<string, Raw | undefined>;
   const key = `rpc ${String((server as { serverURL?: unknown }).serverURL)}`;
   const lookup = methods._getTransaction?.bind(server);
-  if (!lookup) return;
+  const limited = new Set<string>();
+  if (!lookup) return limited;
   methods._getTransaction = async (...args) => {
     const found = await lookup(...args);
     if ((found.status === "SUCCESS" || found.status === "FAILED") && found.ledger !== undefined) {
@@ -109,7 +128,9 @@ export function holdRpcReads(server: rpc.Server, pacing: ReadPacing = {}): void 
         () => read(...args),
         (a) => Number(a[field]),
         pacing,
+        method.replace(/^_/, ""),
       );
+    if (pacing.limit) for (const name of PUBLIC_OF[method] ?? []) limited.add(name);
   }
   // The SDK turns every failure of an account read into "Account not found", which would hide why
   // a node that is behind gave up. Read the entry here so that the reason reaches the caller.
@@ -122,6 +143,7 @@ export function holdRpcReads(server: rpc.Server, pacing: ReadPacing = {}): void 
     return entry.value;
   };
   (methods as Record<string, unknown>).getAccountEntry = account;
+  return limited;
 }
 
 const horizonKey = (horizon: unknown, account: string): string =>
@@ -157,4 +179,39 @@ export function holdHorizonReads(horizon: Horizon.Server, pacing: ReadPacing = {
       pacing,
     );
   return horizon;
+}
+
+/** Horizon says there is no such account (a node that has not yet seen the ledger that made it says so too). */
+function accountNotFound(e: unknown): boolean {
+  const status = (e as { response?: { status?: unknown } } | undefined)?.response?.status;
+  return status === 404 || (e instanceof Error && /not found/i.test(e.message));
+}
+
+/**
+ * Read an account that was created a moment ago (funded from the faucet) as soon as the node shows
+ * it. A node that has not yet seen the ledger that made the account answers "not found" for an
+ * account that exists; that is a node that is behind, and it is asked again with the same pauses
+ * as any read after a transaction. An account that never shows up is reported in one sentence.
+ */
+export async function loadAccountOnceCreated(
+  horizon: Pick<Horizon.Server, "loadAccount">,
+  address: string,
+  pacing: ReadPacing = {},
+): Promise<Awaited<ReturnType<Horizon.Server["loadAccount"]>>> {
+  const pauses = pacing.pausesMs ?? BEHIND_PAUSES_MS;
+  const pause = pacing.pause ?? wait;
+  for (let asks = 1; ; asks++) {
+    try {
+      return await horizon.loadAccount(address);
+    } catch (e) {
+      const next = pauses[asks - 1];
+      if (!accountNotFound(e)) throw e;
+      if (next === undefined) {
+        throw new Error(
+          `The network node does not show the account ${address} yet, though the faucet said it funded it. It was asked ${asks} times over about ${Math.round(pauses.reduce((a, b) => a + b, 0) / 1000)} seconds. Nothing was sent: try again in a moment.`,
+        );
+      }
+      await pause(next);
+    }
+  }
 }

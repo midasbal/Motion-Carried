@@ -49,6 +49,35 @@ export interface ProposeTarget {
   readonly signers: readonly MessageSigner[];
   /** Smart: the rules of the treasury, to choose the one that approves payouts. Empty for classic. */
   readonly rules: readonly { readonly id: number; readonly name: string }[];
+  /** Smart: the tokens the treasury has a payout rule for, each with the rule that approves its payouts. Empty for classic. */
+  readonly tokens: readonly PayoutToken[];
+}
+
+/** A token a smart treasury has a payout rule for. */
+export interface PayoutToken {
+  readonly contract: string;
+  /** The label in the rule's name ("XLM" for payout XLM). */
+  readonly label: string;
+  readonly rule: number;
+}
+
+/** The tokens of the payout rules a treasury holds: a rule named "payout LABEL" and scoped on one contract. */
+export function payoutTokensOf(
+  rules: readonly {
+    readonly id: number;
+    readonly name: string;
+    readonly scope: { readonly kind: string; readonly contract?: string };
+  }[],
+  treasury: string,
+): PayoutToken[] {
+  const out: PayoutToken[] = [];
+  for (const r of rules) {
+    if (r.scope.kind !== "call" || r.scope.contract === undefined) continue;
+    if (r.scope.contract === treasury || !r.name.startsWith("payout ")) continue;
+    if (out.some((t) => t.contract === r.scope.contract)) continue;
+    out.push({ contract: r.scope.contract, label: r.name.slice("payout ".length), rule: r.id });
+  }
+  return out;
 }
 
 export type ProposeLoad =
@@ -78,6 +107,7 @@ export async function loadPropose(app: AppEnv, address: string): Promise<Propose
       state,
       signers: messageSignersOf(state),
       rules: "rules" in state ? state.rules.map((r) => ({ id: r.id, name: r.name })) : [],
+      tokens: "rules" in state ? payoutTokensOf(state.rules, named.address) : [],
     },
   };
 }

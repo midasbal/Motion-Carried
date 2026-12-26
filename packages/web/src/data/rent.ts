@@ -11,6 +11,7 @@ import {
   planRestore,
   priceText,
   RentRefused,
+  RentStopped,
   type RestorePlan,
   readRentSubject,
   readTreasuryHealth,
@@ -23,7 +24,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
-import { pageKeyFor, pageKeyRefusal } from "./execute.js";
+import { pageKeyFor, pageKeyReads, pageKeyRefusal } from "./execute.js";
 
 /** What the rent page shows of a contract before anything is asked: where each entry stands, and what can be done. */
 export interface RentView {
@@ -201,6 +202,23 @@ export interface RentDone {
 const explorer = (hash: string): string => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 
 /**
+ * What a page says when a run of several transactions stopped part of the way. The command line tells
+ * its reader to run the command again; a page has no command, so it says what landed (with the links)
+ * and that the plan is gone: the next plan is read from the chain again and holds only what is left.
+ */
+export function rentStopText(e: RentStopped): string {
+  const landed =
+    e.hashes.length === 0
+      ? "none of its transactions landed"
+      : `${e.hashes.length} of ${e.total} transactions landed (${e.hashes.map(explorer).join(", ")})`;
+  const unknown =
+    e.unknown === undefined
+      ? ""
+      : ` The result of ${explorer(e.unknown)} is not known: it may still land, so look at it before asking for a new plan.`;
+  return `The ${e.what} stopped: ${landed}. ${e.why}${unknown} Nothing more was sent. The plan was dropped so it cannot be sent again as it was: ask for the plan again, which reads the entries from the chain and prices only what is still needed.`;
+}
+
+/**
  * Send a confirmed plan. The code is typed back first; the paying key is made only now, funded from the
  * faucet once and never a signer or stored. After the last transaction the entries are read again
  * and the new time left is said from the chain.
@@ -217,7 +235,12 @@ export async function sendRent(
     throw new Error(`The code does not match. Type ${plan.code} to confirm. Nothing was sent.`);
   }
   const rpc = readerOf(app);
-  const key = await pageKeyFor(app.network, note);
+  const key = await pageKeyFor(
+    app.network,
+    note,
+    undefined,
+    app.readers.horizon ? pageKeyReads(app.readers.horizon) : undefined,
+  );
   const horizon = app.readers.horizon;
   if (horizon) {
     const account = await horizon.loadAccount(key.publicKey());
@@ -233,6 +256,20 @@ export async function sendRent(
     sent.push(s.outcome.hash);
     note(`Sent transaction ${i + 1}: ${explorer(s.outcome.hash)}`);
   };
+  try {
+    return await sendPlanned(app, plan, rpc, key, onSent);
+  } catch (e) {
+    throw e instanceof RentStopped ? new Error(rentStopText(e), { cause: e }) : e;
+  }
+}
+
+async function sendPlanned(
+  app: AppEnv,
+  plan: RentPlan,
+  rpc: ReturnType<typeof readerOf>,
+  key: Awaited<ReturnType<typeof pageKeyFor>>,
+  onSent: (s: { outcome: { hash: string } }, i: number) => void,
+): Promise<RentDone> {
   if (plan.kind === "extend" && plan.extendPlan) {
     const result = await runExtend(rpc, app.network, plan.extendPlan, key, onSent);
     const days = result.after.map((e) => e.daysLeft ?? 0);

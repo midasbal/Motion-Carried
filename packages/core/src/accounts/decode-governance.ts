@@ -43,6 +43,7 @@ import {
   validUntilText,
   wholeNumber,
 } from "./decode-support.js";
+import { lintRules } from "./linter.js";
 import {
   productContracts,
   ruleScopeReachesPolicy,
@@ -1316,6 +1317,19 @@ const nameOf = (r: RuleView): string =>
   r.id >= 0 ? `rule ${r.id} "${r.name}"` : `the new rule "${r.name}"`;
 
 /**
+ * Findings of the rule linter that the decode does not repeat: the lockouts it already says in its
+ * own words, and a payout threshold above governance's, which the planner states as its own
+ * finding when someone chooses it and which lets no one past a limit.
+ */
+const LOCKOUT_CODES = new Set([
+  "governance-weaker-than-payout",
+  "no-governance",
+  "governance-ended",
+  "governance-expires",
+  "governance-expiry-soon",
+]);
+
+/**
  * After every call of the proposal is read: say what the changes do together to the rules. A rule
  * that could no longer authorize anything, and above all the loss of the last rule that can change
  * the treasury itself, are critical. Without the live rules this cannot be judged and says so.
@@ -1325,6 +1339,7 @@ export function finishGovernance(
   into: Pieces,
   account: string,
   units: TokenUnits,
+  batchContracts: readonly string[] = [],
 ): void {
   const warn = (severity: "critical" | "warning", code: string, message: string): void => {
     into.warnings.push({ severity, code, message });
@@ -1388,8 +1403,31 @@ export function finishGovernance(
       ...(dctx.closeTime === undefined ? {} : { closeTime: dctx.closeTime }),
     }).filter((f) => f.severity === "error");
   const defended = new Set(defense(before).map((f) => `${f.code}:${f.ruleIds.join(",")}`));
+  const said = new Set<string>();
   for (const f of defense(after)) {
-    if (!defended.has(`${f.code}:${f.ruleIds.join(",")}`)) warn("critical", f.code, f.message);
+    const key = `${f.code}:${f.ruleIds.join(",")}`;
+    if (defended.has(key)) continue;
+    said.add(key);
+    warn("critical", f.code, f.message);
+  }
+  // The rule linter the proposer's own planner refuses with: a proposal made by another client
+  // meets it here, so a rule that lets one signer pay past the spending limit is read as critical
+  // even though the proposer's tool never refused it. Only what this change introduces is said, and
+  // the lockout findings above are not said twice.
+  const lint = (rules: readonly RuleView[]) =>
+    lintRules(rules, {
+      account,
+      batchContracts,
+      ...(dctx.ledger === undefined ? {} : { ledger: dctx.ledger }),
+      ...(dctx.closeTime === undefined ? {} : { closeTime: dctx.closeTime }),
+    }).filter((f) => f.severity === "error" && !LOCKOUT_CODES.has(f.code));
+  const linted = new Set(lint(before).map((f) => `${f.code}:${f.ruleIds.join(",")}`));
+  for (const f of lint(after)) {
+    const key = `${f.code}:${f.ruleIds.join(",")}`;
+    const alreadyCritical = into.warnings.some(
+      (w) => w.severity === "critical" && w.code === f.code,
+    );
+    if (!linted.has(key) && !said.has(key) && !alreadyCritical) warn("critical", f.code, f.message);
   }
   for (const b of before) {
     const now = afterById.get(b.id);

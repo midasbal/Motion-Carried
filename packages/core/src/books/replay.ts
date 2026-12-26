@@ -22,7 +22,16 @@ export interface ChainRecording {
    * Operations that Horizon only names when asked for by id: an offer of an account filled by someone
    * else's payment. Every other operation of an account is derived from its effects and transactions.
    */
-  readonly operations: Readonly<Record<string, { readonly transaction_hash: string }>>;
+  readonly operations: Readonly<
+    Record<
+      string,
+      {
+        readonly transaction_hash: string;
+        readonly from?: string;
+        readonly to?: string;
+      }
+    >
+  >;
 }
 
 const order = (token: string): [bigint, bigint] => {
@@ -42,17 +51,30 @@ const after = (token: string, cursor: string): boolean => {
 function operationsListed(
   rec: ChainRecording,
   acct: ChainRecording["accounts"][string],
-): { paging_token: string; transaction_hash: string }[] {
+): { paging_token: string; transaction_hash: string; from?: string; to?: string }[] {
   const hashOfTx = new Map(
     acct.transactions.map((t) => [(BigInt(t.paging_token) & ~0xfffn).toString(), t.hash]),
   );
-  const out = new Map<string, { paging_token: string; transaction_hash: string }>();
+  const out = new Map<
+    string,
+    { paging_token: string; transaction_hash: string; from?: string; to?: string }
+  >();
   for (const e of acct.effects) {
     const op = BigInt(e.paging_token.split("-")[0] ?? "0");
     const token = op.toString();
     const hash = hashOfTx.get((op & ~0xfffn).toString());
-    if (hash && !(token in rec.operations))
-      out.set(token, { paging_token: token, transaction_hash: hash });
+    const named = rec.operations[token];
+    // An operation that names the other side of its transfer is listed with it; one that carries
+    // only a transaction hash is an operation Horizon would name only by id.
+    const sides = named && (named.from !== undefined || named.to !== undefined) ? named : undefined;
+    if (hash && (!named || sides)) {
+      out.set(token, {
+        paging_token: token,
+        transaction_hash: hash,
+        ...(sides?.from !== undefined ? { from: sides.from } : {}),
+        ...(sides?.to !== undefined ? { to: sides.to } : {}),
+      });
+    }
   }
   return [...out.values()].sort((a, b) =>
     BigInt(a.paging_token) < BigInt(b.paging_token) ? -1 : 1,

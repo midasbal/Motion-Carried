@@ -332,12 +332,15 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   }, [ordersNow, reads]);
   const keptStore = browserListStore();
   const made = keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined;
-  // The page is done when every section has answered; a section that could not be read says so itself.
-  const settled = [attention, open, authority, health, books, events, orders].every(
+  // The page is usable when every section but the books has answered; a section that could not be
+  // read says so itself. The books read the whole history of the treasury and prove it against the
+  // chain, which takes much longer on a treasury the pool has only just started to keep, so they
+  // settle on their own (`data-books`) and show their own syncing line until they do.
+  const settled = [attention, open, authority, health, events, orders].every(
     (s) => s.phase !== "loading",
   );
   return (
-    <main data-state={settled ? "ready" : "loading"}>
+    <main data-state={settled ? "ready" : "loading"} data-books={books.phase}>
       <h1>Treasury {address}</h1>
       {made && (
         <p data-testid="treasury-creation-record">
@@ -435,8 +438,10 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
       <section data-testid="books" data-state={books.phase}>
         <h2>Books</h2>
         {books.phase === "loading" && (
-          <p>
-            Loading... {books.progress ?? ""}{" "}
+          <p data-testid="books-syncing">
+            Syncing the books: the pool and the chain are being read for every movement and balance,
+            then checked against each other. The rest of this page is ready to use while this goes
+            on. {books.progress ?? ""}{" "}
             <button type="button" onClick={books.stop}>
               Stop
             </button>

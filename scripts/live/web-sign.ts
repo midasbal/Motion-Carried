@@ -1,6 +1,7 @@
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  buildAuditPack,
   DEFAULT_ALLOWED_ORIGINS,
   PoolClient,
   parsePasskeySignerText,
@@ -1461,6 +1462,81 @@ try {
         );
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
       return `losing ${lost.label}: recovery ${pageRecovery}, the page and the command line print the same ${pageText.split("\n").length} lines; every key in turn: the same ${eachText.split("\n").length} lines`;
+    },
+  );
+
+  /** The verify page's answer to a pack file, once it has finished. */
+  const verifyOnPage = async (file: string): Promise<{ text: string; attest: boolean }> => {
+    const t = await open("/");
+    await t.waitForSelector('input[type="file"]');
+    const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
+    const input = await t.send<{ nodeId: number }>("DOM.querySelector", {
+      nodeId: page.root.nodeId,
+      selector: 'input[type="file"]',
+    });
+    await t.send("DOM.setFileInputFiles", { files: [file], nodeId: input.nodeId });
+    await t.waitFor<boolean>(
+      `/(HOLDS|FAILED|cannot be checked|could not)/.test(document.querySelector(${json(tid("result"))})?.textContent ?? '')`,
+      "the verify page to answer about the pack",
+      180_000,
+    );
+    return {
+      text: await t.text(tid("result")),
+      attest: await t.evaluate<boolean>(`!!document.querySelector(${json(tid("attest"))})`),
+    };
+  };
+
+  await step(
+    "a pack with one payee changed and its digest recomputed is refused by the verify page and by `carried audit verify`, each naming the differing counterparty, while the unchanged pack holds on both",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const honest = scratch.path("honest-audit.json");
+      await run(["audit", "pack", treasury, ...where, "--out", honest]);
+      const pack = JSON.parse(readFileSync(honest, "utf8")) as {
+        statement: { assets: { lines: { movement: Record<string, unknown> }[] }[] };
+        provenance: never;
+        proposals: never;
+        createdAt: string;
+      };
+      const stranger = Keypair.random().publicKey();
+      let changed = 0;
+      for (const a of pack.statement.assets)
+        for (const l of a.lines)
+          if (l.movement.kind === "transfer" && BigInt(String(l.movement.delta)) < 0n) {
+            l.movement.counterparty = stranger;
+            changed++;
+          }
+      if (changed === 0) throw new Error("the treasury has no payment to change the payee of");
+      const forged = buildAuditPack({
+        statement: pack.statement as never,
+        provenance: pack.provenance,
+        proposals: pack.proposals,
+        createdAt: pack.createdAt as never,
+      });
+      const tampered = scratch.path("tampered-audit.json");
+      writeFileSync(tampered, JSON.stringify(forged));
+      const cli = await carried(["audit", "verify", tampered, "--json", ...where], {
+        env: cliEnv,
+      });
+      const cliChecks = (
+        JSON.parse(cli.stdout) as { checks: { id: string; status: string; text: string }[] }
+      ).checks;
+      const cliFailed = cliChecks.find((c) => c.id === "movements" && c.status === "failed");
+      if (cli.code !== 1 || !cliFailed || !cliFailed.text.includes(stranger))
+        throw new Error(`exit ${cli.code}: ${cli.stdout.slice(0, 700)}`);
+      const page = await verifyOnPage(tampered);
+      if (!/FAILED/.test(page.text) || !page.text.includes(stranger) || page.attest)
+        throw new Error(
+          `the verify page said: ${page.text.slice(0, 700)} (attest offered: ${page.attest})`,
+        );
+      const unchanged = await verifyOnPage(honest);
+      if (/FAILED/.test(unchanged.text) || !/HOLDS/.test(unchanged.text))
+        throw new Error(`the verify page refused the honest pack: ${unchanged.text.slice(0, 700)}`);
+      const unchangedCli = await carried(["audit", "verify", honest, "--json", ...where], {
+        env: cliEnv,
+      });
+      if (unchangedCli.code !== 0) throw new Error(unchangedCli.stdout.slice(0, 500));
+      return `changed ${changed} payee line(s); the command line exited ${cli.code}: ${cliFailed.text.slice(0, 160)}; the page: ${page.text.replace(/\s+/g, " ").slice(0, 200)}`;
     },
   );
 } finally {

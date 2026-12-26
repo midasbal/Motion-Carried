@@ -40,6 +40,8 @@ const approvals = loadFixture<{ signatures: { publicKey: string; signature: stri
 
 interface Stub {
   sent: string[];
+  /** The hashes the program asked the node about. */
+  asked: string[];
   server: rpc.Server;
 }
 
@@ -50,8 +52,11 @@ function stub(opts: {
   simulate: () => unknown;
   send?: () => unknown[];
   transaction?: () => unknown;
+  /** A hash the node names in its answer to a send, instead of the one it was handed. */
+  nodeNames?: string;
 }): Stub {
   const sent: string[] = [];
+  const asked: string[] = [];
   let sequence = 100;
   const replies = opts.send?.() ?? [];
   const server = {
@@ -62,12 +67,15 @@ function stub(opts: {
       const hash = Buffer.from(tx.hash()).toString("hex");
       sent.push(hash);
       const reply = replies.shift() as { hash?: string } | undefined;
-      // The node names the transaction it was handed: a different hash is refused (see soroban-send).
-      return reply && "hash" in reply ? { ...reply, hash } : reply;
+      // The node names the transaction it was handed, unless a test makes it name another.
+      return reply && "hash" in reply ? { ...reply, hash: opts.nodeNames ?? hash } : reply;
     },
-    getTransaction: async () => opts.transaction?.() ?? { status: "NOT_FOUND" },
+    getTransaction: async (h: string) => {
+      asked.push(h);
+      return opts.transaction?.() ?? { status: "NOT_FOUND" };
+    },
   } as unknown as rpc.Server;
-  return { sent, server };
+  return { sent, asked, server };
 }
 
 /** The transfer events an honest token emits for the fixture's payout, shaped like a simulation's events. */
@@ -387,5 +395,37 @@ test("a signer callback pays like a key does: it signs the prepared transaction,
   await assert.rejects(
     submitExecution(s.server, r, keypairSigner(Keypair.random())),
     /not the account/,
+  );
+});
+
+test("a node that answers under another hash is not followed: the hash this program computed is looked up and the send is not refused", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [{ status: "PENDING", hash: "aa" }],
+    nodeNames: "ab".repeat(32),
+    transaction: () => ({ status: "SUCCESS", ledger: 9, resultMetaXdr: undefined }),
+  });
+  const recorded: string[] = [];
+  const out = await submitExecution(s.server, await ready(s), payer, (h) => void recorded.push(h), {
+    pollIntervalMs: 1,
+  });
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(s.sent.length, 1, "sent once");
+  assert.deepEqual(s.asked, [s.sent[0]], "only the hash this program computed was looked up");
+  assert.deepEqual(recorded, [s.sent[0]]);
+});
+
+test("a node that answers under another hash and never shows the transaction leaves it unknown, not refused", async () => {
+  const s = stub({
+    simulate: okSim,
+    send: () => [{ status: "PENDING", hash: "aa" }],
+    nodeNames: "ab".repeat(32),
+  });
+  await assert.rejects(
+    submitExecution(s.server, await ready(s), payer, undefined, {
+      pollAttempts: 2,
+      pollIntervalMs: 1,
+    }),
+    (e: unknown) => e instanceof TransactionUnknown && !(e instanceof SubmissionRefused),
   );
 });

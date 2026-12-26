@@ -17,6 +17,7 @@ import {
   verifyProposal,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
+import { readAccess } from "../auth.js";
 import { chainCall, limited, type PoolContext, viewOf } from "../context.js";
 import { FIXED } from "../limits.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
@@ -125,8 +126,15 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       );
     }
   }
+  // A proposal that exists is answered with its view only to a reader the treasury lets in. A
+  // proof and the proposal's contents travel in every exported file, so holding them proves nothing
+  // about who may read a private treasury: without read access the request goes down the normal
+  // path, which ends at the signer check like any new draft.
+  const access = readAccess(ctx, req);
   const known = await ctx.store.get(built.id);
-  if (known) return reply(200, viewOf(ctx, known), { etag: etagOf(known.version) });
+  if (known && (await access.may(built.treasury))) {
+    return reply(200, viewOf(ctx, known), { etag: etagOf(known.version) });
+  }
 
   if ((await ctx.store.countOpen(built.network, built.treasury)) >= ctx.lim.openPerTreasury) {
     return fail(
@@ -271,6 +279,12 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     if (!(e instanceof StoreConflict)) throw e;
     const again = await ctx.store.get(built.id);
     if (!again) throw e;
+    if (!(await access.may(built.treasury))) {
+      return fail(
+        "wrong_state",
+        "This proposal already exists. This treasury's reads are private, so it is shown only with a read token.",
+      );
+    }
     return reply(200, viewOf(ctx, again), { etag: etagOf(again.version) });
   }
 }

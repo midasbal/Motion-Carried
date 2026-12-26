@@ -210,6 +210,11 @@ export class RentStopped extends Error {
   readonly hashes: readonly string[];
   /** The transaction whose result is not known, when that is why it stopped. */
   readonly unknown?: string;
+  /** How many transactions the run had. */
+  readonly total: number;
+  /** Why it stopped, in the words of the failure. */
+  readonly why: string;
+  readonly what: "extension" | "restore";
   constructor(
     what: "extension" | "restore",
     hashes: readonly string[],
@@ -223,6 +228,9 @@ export class RentStopped extends Error {
     );
     this.name = "RentStopped";
     this.hashes = hashes;
+    this.total = total;
+    this.why = why;
+    this.what = what;
     if (reason instanceof TransactionUnknown) this.unknown = reason.hash;
   }
 }

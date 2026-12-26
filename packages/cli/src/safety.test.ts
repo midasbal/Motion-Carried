@@ -270,3 +270,14 @@ test("a rule name read from the chain reaches the screen through the real decode
   assert.ok(!raw(text));
   assert.match(text, /\\u\{1b\}\[2Jpayout\\u\{202e\}/);
 });
+
+test("carried sep7 refuses on the main network before it reads anything, as every other signing command does", async (t) => {
+  t.mock.method(globalThis, "fetch", () => {
+    throw new Error("the network was used");
+  });
+  const a = fakeIo();
+  const code = await run(["sep7", "ab".repeat(32), "--network", "mainnet"], a.io, {});
+  assert.notEqual(code, 0);
+  assert.match(a.err.join("") + a.out.join(""), /Signing and submitting are disabled on mainnet/);
+  assert.equal(code, 1, "the refusal every signing command gives on the main network");
+});

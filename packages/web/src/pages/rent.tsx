@@ -91,6 +91,10 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
       setPhase("done");
       load.reload();
     } catch (e) {
+      // Whatever stopped it, the plan is gone: pressing the same button again would send the same
+      // priced transactions again, those that landed included. Only a fresh plan is offered.
+      setPlan(undefined);
+      setTyped("");
       setMessage(failureText(e));
       setPhase("error");
     }

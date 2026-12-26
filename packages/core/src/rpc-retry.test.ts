@@ -10,6 +10,7 @@ import {
   retryingReads,
   TESTNET,
 } from "./network.js";
+import { NodeBehind } from "./read-after-write.js";
 
 function fake(failures: unknown[]): {
   server: rpc.Server;
@@ -233,4 +234,45 @@ test("a read the node never answers fails with one sentence naming the method, a
   assert.equal(asked, 1, "a silent node is not asked again");
   assert.equal(await server.sendTransaction(), "sent", "a send has no time limit");
   assert.equal(RPC_CALL_TIMEOUT_MS, 30_000);
+});
+
+test("the time limit is on each raw ask inside the hold for a node that is behind, not on the whole hold", async () => {
+  const slowAsk = (ms: number) => new Promise((r) => setTimeout(r, ms).unref());
+  const make = (url: string, askMs: number) => {
+    const node = {
+      serverURL: url,
+      async _getTransaction() {
+        return { status: "SUCCESS", ledger: 100 };
+      },
+      async _getLedgerEntries() {
+        await slowAsk(askMs);
+        return { latestLedger: 50, entries: [] };
+      },
+      async getLedgerEntries() {
+        return (this as unknown as { _getLedgerEntries(): Promise<unknown> })._getLedgerEntries();
+      },
+    };
+    const server = retryingReads(
+      node as unknown as rpc.Server,
+      1,
+      { pausesMs: [1, 1, 1], pause: async () => undefined },
+      40,
+    ) as unknown as { getLedgerEntries(): Promise<unknown> };
+    return { node, server };
+  };
+  // A transaction landed in ledger 100, the node answers from ledger 50: every ask takes 15 ms, the
+  // four asks of the hold take 60 ms in all, longer than the 40 ms limit of one ask.
+  const behind = make("http://held-behind.test", 15);
+  await (behind.node as unknown as { _getTransaction(): Promise<unknown> })._getTransaction();
+  await assert.rejects(behind.server.getLedgerEntries(), (e) => {
+    assert.ok(e instanceof NodeBehind, `the hold ended as ${String(e)}`);
+    return true;
+  });
+  // One ask that never comes back is still limited, with the sentence naming the method.
+  const silent = make("http://held-silent.test", 10_000);
+  await (silent.node as unknown as { _getTransaction(): Promise<unknown> })._getTransaction();
+  await assert.rejects(
+    silent.server.getLedgerEntries(),
+    (e) => e instanceof RpcDidNotAnswer && e.method === "getLedgerEntries",
+  );
 });

@@ -10,7 +10,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { toHex } from "./bytes.js";
 import { assertSigningPassphrase } from "./network.js";
-import { type SendPacing, SubmissionRefused, sendRetrying } from "./send.js";
+import { type SendPacing, sendRetrying } from "./send.js";
 import { signWith, type TxSigner } from "./signer.js";
 
 /**
@@ -169,6 +169,8 @@ export interface SorobanSent {
   readonly sent: rpc.Api.SendTransactionResponse;
   readonly hash: string;
   readonly wrapped: boolean;
+  /** Set when the node answered under a hash other than the one this program computed. It is not followed. */
+  readonly answeredWith?: string;
 }
 
 /**
@@ -228,11 +230,11 @@ async function sendSigned(
   const hash = toHex(signed.hash());
   await opts.beforeSend?.(hash);
   const sent = await sendRetrying(server, signed, opts.pacing);
-  // What is waited for is the transaction this program signed, never one the node names.
-  if (typeof sent.hash === "string" && sent.hash.toLowerCase() !== hash) {
-    throw new SubmissionRefused(
-      `the node answered with the transaction hash ${sent.hash}, not the hash this program computed for what it sent (${hash}); nothing in that answer is trusted, so look ${hash} up on an explorer before sending anything again`,
-    );
-  }
+  // What is waited for is the transaction this program signed, never one the node names. An answer
+  // under another hash is not trusted and not an error: the transaction was sent, so the caller looks
+  // up the hash it computed, and `answeredWith` says what the node named.
+  const answeredWith =
+    typeof sent.hash === "string" && sent.hash.toLowerCase() !== hash ? sent.hash : undefined;
+  if (answeredWith !== undefined) return { sent, hash, wrapped, answeredWith };
   return { sent, hash, wrapped };
 }

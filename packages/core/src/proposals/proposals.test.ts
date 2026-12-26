@@ -16,6 +16,7 @@ import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { ed25519Signer, type SignerRef } from "../accounts/signers.js";
 import { attentionOf, needsAttention, renderAttention } from "../attention/attention.js";
+import { TransactionUnknown } from "../chain.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
 import { TESTNET } from "../network.js";
@@ -48,6 +49,7 @@ import {
   verifyProposal,
 } from "./model.js";
 import { type ClassicState, revalidateProposal, type SmartState } from "./revalidate.js";
+import { sendSmartChunk } from "./run.js";
 import { checkSpending, spendingRefusals } from "./spending.js";
 import { inspectProposal } from "./view.js";
 
@@ -1061,4 +1063,45 @@ test("the screen shows only the ways of signing that a signer of the treasury ha
   assert.deepEqual(wallets(state([delegated])), ["varial", "key-tool"]);
   // With the rules unread nothing says which signers exist, so every way is shown.
   assert.deepEqual(wallets(), ["varial", "passkey", "key-tool"]);
+});
+
+test("a chunk signed in a wallet stays pending until the exported transaction's own time bound, not for the 130 seconds of one built here", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let q = await smartProposal(1);
+  q = await addApprovalSession(q, session(q, a), { now: NOW });
+  q = await addApprovalSession(q, session(q, b), { now: NOW });
+  q = applyRevalidation(q, revalidateProposal(q, state([rule(keys)])), NOW);
+  const planned = {
+    proposal: q,
+    chunk: 0,
+    ready: { balances: undefined },
+  } as unknown as Parameters<typeof sendSmartChunk>[0];
+  const pendingUntil = async (landsUntil?: number): Promise<number | undefined> => {
+    let seen: number | undefined;
+    await assert.rejects(
+      sendSmartChunk(
+        planned,
+        async (beforeSend) => {
+          await beforeSend("aa".repeat(32));
+          throw new TransactionUnknown("aa".repeat(32), 1, 1);
+        },
+        {
+          now: () => NOW,
+          ...(landsUntil === undefined ? {} : { landsUntil }),
+          onUpdate: (p) => {
+            const c = p.chunks[0];
+            if (c?.state === "submitted") seen = c.validUntil;
+          },
+        },
+      ),
+      TransactionUnknown,
+    );
+    return seen;
+  };
+  assert.equal(await pendingUntil(), NOW + 130, "built and sent here: 130 seconds");
+  assert.equal(
+    await pendingUntil(NOW + 900 + 10),
+    NOW + 910,
+    "a pasted chunk lasts as long as the exported transaction can land",
+  );
 });

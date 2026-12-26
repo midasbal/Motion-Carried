@@ -1,4 +1,5 @@
 import {
+  assertSigningAllowed,
   type ClassicState,
   describeClassic,
   isClassicChunk,
@@ -33,6 +34,8 @@ export const sep7: Command = {
   },
   examples: ["carried sep7 3f9a...e1c0 --signer GDQ..."],
   async run(args, ctx) {
+    // The link is handed to a wallet to sign: on the main network this product only reads.
+    assertSigningAllowed(ctx.network);
     const { view } = await loadProposal(ctx, args.positionals[0]);
     const p = view.proposal;
     if (p.kind !== "classic") {

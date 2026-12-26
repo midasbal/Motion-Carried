@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { recognise } from "@motion-carried/core";
+import { horizonFetch, tamperedPackPair } from "@motion-carried/core/fixtures";
 import { ACCOUNT, emptyHorizon, fakePool, ID, POOL_ERROR, testApp } from "./test-support.js";
 import { loadVerify, recognisedSentence, verifySource } from "./verify.js";
 
@@ -78,4 +79,24 @@ test("Verify is about the typed text, else the chosen file, never an empty field
   assert.equal(verifySource("  ", file), file);
   assert.equal(verifySource("GABC", file), "GABC");
   assert.equal(verifySource("", undefined), "");
+});
+
+test("the Verify page passes an honest audit pack and refuses one with a changed payee, with the line that differs", async (t) => {
+  const pair = await tamperedPackPair();
+  t.mock.method(globalThis, "fetch", horizonFetch(pair.world));
+  const app = testApp(fakePool({}));
+  const good = await loadVerify(app, { kind: "audit-pack", pack: pair.honest });
+  assert.equal(good.kind, "audit");
+  assert.doesNotMatch(good.kind === "audit" ? good.text : "", /^FAILED/m);
+  assert.match(good.kind === "audit" ? good.text : "", /^HOLDS +\d+ movements? were read again/m);
+  const bad = await loadVerify(app, { kind: "audit-pack", pack: pair.tampered });
+  assert.equal(bad.kind, "audit");
+  const text = bad.kind === "audit" ? bad.text : "";
+  assert.match(text, /counterparty is G[A-Z0-9]+ in the pack and G[A-Z0-9]+ on the chain/);
+  assert.ok(text.includes(pair.stranger));
+  assert.equal(
+    bad.kind === "audit" ? bad.attest : undefined,
+    undefined,
+    "a failed pack cannot be vouched for",
+  );
 });

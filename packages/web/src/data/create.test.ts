@@ -102,3 +102,23 @@ test("when the fees cannot be read the page says so and stays usable, and a read
   } as unknown as AppEnv;
   assert.deepEqual(await readPriceWarning(broken), { kind: "unreadable" });
 });
+
+test("a second token goes into the plan after XLM with its own limit, and a form that names none is XLM only", () => {
+  const g = Keypair.random().publicKey();
+  const creator = Keypair.random().publicKey();
+  const signers = parseSigners(`delegated:${g}`, []);
+  const second = {
+    contract: "CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K",
+    label: "USD",
+    decimals: 6,
+    limit: 5_000_000n,
+    periodLedgers: 17_280,
+  };
+  const two = inputOf(app, form, signers, creator, second);
+  assert.deepEqual(
+    two.tokens.map((t) => t.label),
+    ["XLM", "USD"],
+  );
+  assert.equal(two.tokens[1]?.limit, 5_000_000n);
+  assert.equal(inputOf(app, form, signers, creator).tokens.length, 1);
+});

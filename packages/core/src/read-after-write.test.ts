@@ -13,7 +13,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { retryingReads } from "./network.js";
-import { holdHorizonReads, NodeBehind } from "./read-after-write.js";
+import { holdHorizonReads, loadAccountOnceCreated, NodeBehind } from "./read-after-write.js";
 
 /** A node on this machine that answers each method with the answers given, one per ask. */
 interface Node {
@@ -171,4 +171,34 @@ test("a classic account is read again until it shows the transaction just submit
   await horizon.submitTransaction(tx);
   assert.equal((await horizon.loadAccount(source.publicKey())).last_modified_ledger, 200);
   assert.equal(node.asked.filter((a) => a.startsWith("POST")).length, 1);
+});
+
+test("an account the faucet just made is waited for until the node shows it, and one that never shows is a sentence", async () => {
+  let asks = 0;
+  const notFound = () => Object.assign(new Error("Not Found"), { response: { status: 404 } });
+  const lagging = {
+    loadAccount: async () => {
+      asks++;
+      if (asks < 4) throw notFound();
+      return { id: "ok" } as never;
+    },
+  };
+  const instant = { pausesMs: [1, 1, 1, 1], pause: async () => undefined };
+  assert.deepEqual(await loadAccountOnceCreated(lagging, "GABC", instant), { id: "ok" });
+  assert.equal(asks, 4);
+  const never = {
+    loadAccount: async () => {
+      throw notFound();
+    },
+  };
+  await assert.rejects(
+    loadAccountOnceCreated(never, "GABC", instant),
+    /does not show the account GABC yet.*Nothing was sent/,
+  );
+  const broken = {
+    loadAccount: async () => {
+      throw Object.assign(new Error("Bad Request"), { response: { status: 400 } });
+    },
+  };
+  await assert.rejects(loadAccountOnceCreated(broken, "GABC", instant), /Bad Request/);
 });

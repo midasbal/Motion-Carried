@@ -193,20 +193,15 @@ test("the preparation keeps the SDK's transaction when it fits and builds the wr
   );
 });
 
-test("a node that answers with another transaction's hash is not followed: one sentence, and the local hash is the one to look up", async () => {
+test("a node that answers with another transaction's hash is not followed: the local hash is the one waited for, and the answer is not an error", async () => {
   const signer = keypairSigner(payer);
   const lying = {
     sendTransaction: async () => ({ status: "PENDING", hash: "ab".repeat(32) }) as never,
   };
-  await assert.rejects(
-    sendSoroban(lying, signer, build(5_000_000n), passphrase, { pacing: instant }),
-    (e: unknown) =>
-      e instanceof Error &&
-      /answered with the transaction hash abab.* not the hash this program computed/.test(
-        e.message,
-      ) &&
-      /[0-9a-f]{64}/.test(e.message),
-  );
+  const sent = await sendSoroban(lying, signer, build(5_000_000n), passphrase, { pacing: instant });
+  assert.match(sent.hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(sent.hash, "ab".repeat(32), "the hash waited for is the one computed here");
+  assert.equal(sent.answeredWith, "ab".repeat(32));
   const honest = {
     sendTransaction: async (tx: Transaction | FeeBumpTransaction) =>
       ({ status: "PENDING", hash: toHex(tx.hash()) }) as never,

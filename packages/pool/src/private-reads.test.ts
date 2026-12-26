@@ -571,3 +571,40 @@ test("every read route that names a treasury, a proposal or a transaction is one
     "a path the test walks that is no longer a route",
   );
 });
+
+test("posting a stored proposal of a private treasury again shows its view only to a reader the treasury lets in", async () => {
+  const h = open();
+  const { proposal, draft } = h.world.smartDraft();
+  const [a] = h.world.keys as [Keypair];
+  const post = (headers: Record<string, string> = {}) =>
+    call(h.pool, "POST", "/v1/proposals", { draft, proof: h.world.proof(proposal, a) }, headers);
+  assert.equal((await post()).status, 201);
+  // Public treasury: the stored view comes back, as before.
+  assert.equal((await post()).status, 200);
+  assert.equal((await turnOn(h, proposal.treasury)).status, 200);
+  const token = (await issue(h, proposal.treasury)).json.token as string;
+  // The creator is still a signer but shows no token: the view is not given.
+  const signerOnly = await post();
+  assert.notEqual(signerOnly.status, 200, JSON.stringify(signerOnly.json));
+  assert.equal(signerOnly.json.proposal, undefined);
+  // With the treasury's token the view comes back.
+  assert.equal((await post(bearer(token))).status, 200);
+  // The creator is removed from every rule: with no token the same request is the refusal a new
+  // draft by a stranger gets, and says nothing of a stored proposal.
+  const rule = h.world.chain.smart.rules[0];
+  assert.ok(rule);
+  const kept = rule.signers.filter((_, i) => i !== 0);
+  h.world.chain.smart = {
+    ...h.world.chain.smart,
+    rules: [{ ...rule, signers: kept, signerIds: kept.map((_, i) => i) }],
+  };
+  const former = await post();
+  assert.equal(former.status, 403, JSON.stringify(former.json));
+  assert.equal(former.json.error?.code ?? former.json.code, "not_a_signer");
+  const fresh = h.world.smartDraft(draft.createdAt + 1);
+  const stranger = await call(h.pool, "POST", "/v1/proposals", {
+    draft: fresh.draft,
+    proof: h.world.proof(fresh.proposal, a),
+  });
+  assert.deepEqual(former.json, stranger.json);
+});

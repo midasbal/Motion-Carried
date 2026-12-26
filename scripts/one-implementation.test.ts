@@ -242,6 +242,33 @@ test("every Soroban transaction is built, signed and sent by the one sender, so 
   }
 });
 
+test("every command that hands a transaction to a signer calls the main-network guard in its run, not only names it somewhere in the file", () => {
+  // The call, with the network the command runs on, before anything is read or made.
+  const call = /assertSigningAllowed\(\s*ctx\.network\s*\)/;
+  const hands = /sep7SignUri\(|signClassic\(|fundFromFriendbot\(/;
+  // Each of these names the call in a helper the command's run reaches, reviewed one by one.
+  const reviewed: Readonly<Record<string, string>> = {};
+  const commands = readdirSync(repoPath("packages/cli/src/commands")).filter(
+    (f) => f.endsWith(".ts") && !f.endsWith(".test.ts"),
+  );
+  const missing = commands.filter((f) => {
+    const text = readFileSync(repoPath(`packages/cli/src/commands/${f}`), "utf8");
+    return hands.test(text) && !call.test(text) && !(f in reviewed);
+  });
+  assert.deepEqual(
+    missing,
+    [],
+    "these commands hand something to a signer and never call the guard",
+  );
+  // The SEP-7 link command calls it first, before it loads anything.
+  const sep7 = readFileSync(repoPath("packages/cli/src/commands/sep7.ts"), "utf8");
+  const body = sep7.slice(sep7.indexOf("async run("));
+  assert.ok(
+    body.search(call) >= 0 && body.search(call) < body.indexOf("loadProposal("),
+    "carried sep7 calls the guard before it loads the proposal",
+  );
+});
+
 test("every product file that signs, sends or asks the faucet names the main-network guard, or is on a short reviewed list", () => {
   const sign = /\.sign\(|signAuthEntry|signTransaction\(|\.sendTransaction\(|fundFromFriendbot\(/;
   const guarded =
@@ -256,6 +283,8 @@ test("every product file that signs, sends or asks the faucet names the main-net
       "a comment naming a wallet's call; it builds preimages and signs nothing",
     "packages/core/src/pool/proof.ts":
       "signs a message for the pool (a proposer or an action proof), never a transaction",
+    "packages/core/src/books/pack-fixture.ts":
+      "a recorded test world: it signs the envelopes of a made-up account for a replayed chain and sends nothing",
   };
   const unguarded = productSources()
     .map((path) => relative(repoPath(), path).split("\\").join("/"))

@@ -38,6 +38,10 @@ export interface CreationForm {
   readonly period: "day" | "week";
   readonly governance: string;
   readonly payout: string;
+  /** The second token as typed (a contract address or CODE:ISSUER), its limit and whether it has none; absent in an older record. */
+  readonly token?: string;
+  readonly tokenLimit?: string;
+  readonly tokenNoLimit?: boolean;
 }
 
 export const CREATIONS_KEY = "motion-carried.creations";

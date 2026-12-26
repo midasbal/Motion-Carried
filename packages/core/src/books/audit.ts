@@ -11,6 +11,7 @@ import {
   contentDigest,
 } from "./attestation.js";
 import { verifyCreation } from "./creation.js";
+import { FOLD_LEDGERS } from "./fold.js";
 import {
   type AuthorityEvent,
   type AuthoritySigner,
@@ -49,6 +50,7 @@ export const AUDIT_LIMITS: readonly string[] = [
   "An opening that was stated, not shown from the treasury's creation, is not checked: only what happened after it is.",
   "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements, and the creation transaction of an older smart treasury, are checked against the arithmetic and the signed proposals only.",
   "A token that reports false balances or false events is not caught by a balance proof; only the Stellar Asset Contract assets are identified by their own contract.",
+  "Incoming transfers the books folded (many tiny ones from one sender in one day) are checked as a count and a total per asset, sender and day, not one by one: the folding depends on how full the book was when it was read, so the check compares what the folding keeps.",
 ];
 
 export interface AuditBody {
@@ -484,20 +486,132 @@ async function checkOpening(
   }
 }
 
-/** The pack's movements are exactly the chain's, for the part of the history the chain still shows. */
+/** Every field of a movement that says what happened and to whom, so a changed payee or kind cannot pass. */
+const fullKey = (m: Movement): string =>
+  [
+    m.id,
+    m.asset,
+    m.delta,
+    m.kind,
+    m.counterparty ?? "",
+    m.muxedId ?? "",
+    m.txHash,
+    m.token ?? "",
+  ].join("|");
+
+/** The fields in which a movement of the pack differs from the chain's movement with the same id, named for a reader. */
+function differences(pack: Movement, chain: Movement): string[] {
+  const fields: [string, string, string][] = [
+    ["amount", String(pack.delta), String(chain.delta)],
+    ["kind", pack.kind, chain.kind],
+    ["counterparty", pack.counterparty ?? "none", chain.counterparty ?? "none"],
+    ["muxed id", pack.muxedId ?? "none", chain.muxedId ?? "none"],
+    ["transaction", pack.txHash, chain.txHash],
+    ["token", pack.token ?? "none", chain.token ?? "none"],
+  ];
+  return fields
+    .filter(([, a, b]) => a !== b)
+    .map(([name, a, b]) => `${name} is ${a} in the pack and ${b} on the chain`);
+}
+
+const incomingTransfer = (m: Movement): boolean => m.kind === "transfer" && m.delta > 0n;
+const foldDay = (m: Movement): number => Math.floor(m.ledger / FOLD_LEDGERS);
+const shortId = (id: string): string => (id.length > 24 ? `${id.slice(0, 20)}...` : id);
+
+/**
+ * Incoming transfers can be folded into one row per asset, sender and day when the book is made
+ * (many tiny ones, or a book that is filling). How a read folded depends on how full the book was
+ * then, so the check does not try to repeat the folding. It compares what folding keeps exactly: for
+ * each group the pack names, the number of transfers and their total, against the same group in the
+ * chain's own transfers. A group the pack folded without naming a sender is compared per asset and
+ * day. Everything that is not folded is compared field by field.
+ */
+export function checkFolded(
+  folded: readonly Movement[],
+  leftover: readonly Movement[],
+  fromLedger: number,
+): { problems: string[]; leftover: Movement[]; older: number } {
+  const problems: string[] = [];
+  let older = 0;
+  const bySender = new Map<string, { sum: bigint; count: number }>();
+  const byDay = new Map<string, { sum: bigint; count: number }>();
+  // A day that began before the chain read's first ledger is only partly visible: the pack's row
+  // may hold transfers from before it, so neither its total nor the transfers read now can be
+  // compared. It is counted with the older ones (a cannot-check, never a pass), and the chain's
+  // transfers of that asset and day are left out of the comparison.
+  const partial = new Set<string>();
+  for (const m of folded) {
+    if (foldDay(m) * FOLD_LEDGERS < fromLedger) {
+      older += 1;
+      partial.add(`${m.asset}|${foldDay(m)}`);
+      continue;
+    }
+    const table = m.counterparty === undefined ? byDay : bySender;
+    const key = `${m.asset}|${m.counterparty ?? ""}|${foldDay(m)}`;
+    const at = table.get(key) ?? { sum: 0n, count: 0 };
+    table.set(key, { sum: at.sum + m.delta, count: at.count + (m.folded ?? 1) });
+  }
+  const rest: Movement[] = [];
+  const chainSender = new Map<string, { sum: bigint; count: number }>();
+  const chainDay = new Map<string, { sum: bigint; count: number }>();
+  const add = (t: Map<string, { sum: bigint; count: number }>, k: string, m: Movement): void => {
+    const at = t.get(k) ?? { sum: 0n, count: 0 };
+    t.set(k, { sum: at.sum + m.delta, count: at.count + (m.folded ?? 1) });
+  };
+  for (const m of leftover) {
+    if (!incomingTransfer(m)) {
+      rest.push(m);
+      continue;
+    }
+    if (partial.has(`${m.asset}|${foldDay(m)}`)) continue;
+    const senderKey = `${m.asset}|${m.counterparty ?? ""}|${foldDay(m)}`;
+    if (bySender.has(senderKey)) add(chainSender, senderKey, m);
+    else add(chainDay, `${m.asset}||${foldDay(m)}`, m);
+  }
+  const said = (key: string): string => {
+    const [asset, who, day] = key.split("|");
+    return `${asset}${who ? ` from ${who}` : ""} on day ${day}`;
+  };
+  const compare = (
+    pack: Map<string, { sum: bigint; count: number }>,
+    chain: Map<string, { sum: bigint; count: number }>,
+  ): void => {
+    for (const [key, p] of pack) {
+      const c = chain.get(key) ?? { sum: 0n, count: 0 };
+      if (p.sum !== c.sum || p.count !== c.count) {
+        problems.push(
+          `folded transfers of ${said(key)}: the pack has ${p.count} adding up to ${p.sum} and the chain has ${c.count} adding up to ${c.sum}`,
+        );
+      }
+    }
+    for (const [key, c] of chain) {
+      if (!pack.has(key)) {
+        problems.push(
+          `transfers of ${said(key)} are on the chain (${c.count} adding up to ${c.sum}) and not in the pack`,
+        );
+      }
+    }
+  };
+  compare(bySender, chainSender);
+  compare(byDay, chainDay);
+  return { problems, leftover: rest, older };
+}
+
+/**
+ * The pack's movements are the chain's, for the part of the history the chain still shows: every
+ * movement that was not folded is compared in every field (who was paid, what kind, which
+ * transaction and token as well as the id and amount), and folded incoming transfers are compared
+ * as totals per asset, sender and day.
+ */
 function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): void {
   const inPackList: Movement[] = st.assets.flatMap((a) =>
     a.lines.map((l) => movementFromJson(l.movement as MovementJson)),
   );
   const lo = st.opening.ledger;
-  const key = (m: Movement): string => `${m.id}|${m.asset}|${m.delta}`;
-  const inPack = new Map(inPackList.map((m) => [key(m), m]));
-  const onChain = new Map(
-    fresh.movements
-      .filter((m) => m.ledger > lo && m.ledger <= asOf && m.ledger >= fresh.from)
-      .map((m) => [key(m), m]),
+  const onChainList = fresh.movements.filter(
+    (m) => m.ledger > lo && m.ledger <= asOf && m.ledger >= fresh.from,
   );
-  const checkable = [...inPack.values()].filter((m) => m.ledger >= fresh.from);
+  const checkable = inPackList.filter((m) => m.ledger >= fresh.from);
   const older = inPackList.length - checkable.length;
   if (fresh.from > asOf) {
     add(
@@ -507,26 +621,67 @@ function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): vo
     );
     return;
   }
-  const absent = checkable.filter((m) => !onChain.has(key(m)));
-  const extra = [...onChain.values()].filter((m) => !inPack.has(key(m)));
-  if (absent.length === 0 && extra.length === 0) {
+  const plain = checkable.filter((m) => m.folded === undefined);
+  const foldedRows = checkable.filter((m) => m.folded !== undefined);
+  const chainByKey = new Map(onChainList.map((m) => [fullKey(m), m]));
+  const chainById = new Map(onChainList.map((m) => [`${m.id}|${m.asset}`, m]));
+  const used = new Set<string>();
+  const wrong: string[] = [];
+  let absent = 0;
+  for (const m of plain) {
+    const k = fullKey(m);
+    if (chainByKey.has(k)) {
+      used.add(k);
+      continue;
+    }
+    absent += 1;
+    const same = chainById.get(`${m.id}|${m.asset}`);
+    if (wrong.length < 3) {
+      wrong.push(
+        same
+          ? `movement ${shortId(m.id)}: ${differences(m, same).join("; ")}`
+          : `movement ${shortId(m.id)} is not on the chain`,
+      );
+    }
+  }
+  // A chain movement that has the id of a pack movement but differs in a field is already named above.
+  const namedAbove = new Set(plain.map((m) => `${m.id}|${m.asset}`));
+  const unmatched = onChainList.filter(
+    (m) => !used.has(fullKey(m)) && !namedAbove.has(`${m.id}|${m.asset}`),
+  );
+  const grouped = checkFolded(foldedRows, unmatched, fresh.from);
+  const olderFolded = grouped.older;
+  const extra = grouped.leftover;
+  if (absent === 0 && extra.length === 0 && grouped.problems.length === 0) {
     add(
       "movements",
       "holds",
-      `${checkable.length} movement${checkable.length === 1 ? "" : "s"} were read again from the chain and are exactly the ones in the pack.`,
+      `${checkable.length} movement${checkable.length === 1 ? "" : "s"} were read again from the chain and match the pack in every field (payee, kind, amount, transaction and token)${foldedRows.length > 0 ? `; ${foldedRows.length} folded row${foldedRows.length === 1 ? " matches its" : "s match their"} transfers by count and total per asset, sender and day` : ""}.`,
     );
   } else {
-    add(
-      "movements",
-      "failed",
-      `${absent.length} movement${absent.length === 1 ? " in the pack is" : "s in the pack are"} not on the chain and ${extra.length} on the chain ${extra.length === 1 ? "is" : "are"} not in the pack.`,
-    );
+    const parts: string[] = [];
+    if (absent > 0) {
+      parts.push(
+        `${absent} movement${absent === 1 ? " in the pack does" : "s in the pack do"} not match the chain (${wrong.join("; ")})`,
+      );
+    }
+    if (extra.length > 0) {
+      parts.push(
+        `${extra.length} on the chain ${extra.length === 1 ? "is" : "are"} not in the pack (${extra
+          .slice(0, 3)
+          .map((m) => shortId(m.id))
+          .join(", ")})`,
+      );
+    }
+    if (grouped.problems.length > 0) parts.push(grouped.problems.slice(0, 3).join("; "));
+    add("movements", "failed", `${parts.join(". ")}.`);
   }
-  if (older > 0) {
+  const olderAll = older + olderFolded;
+  if (olderAll > 0) {
     add(
       "movements-older",
       "cannot-check",
-      `${older} movement${older === 1 ? "" : "s"} are older than the RPC keeps (it begins at ledger ${fresh.from}); they are covered by the pack's arithmetic and signed proposals only.`,
+      `${older + olderFolded} movement${older + olderFolded === 1 ? "" : "s"} are older than the RPC keeps (it begins at ledger ${fresh.from}); they are covered by the pack's arithmetic and signed proposals only.`,
     );
   }
 }

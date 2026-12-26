@@ -1,4 +1,9 @@
-import { MAX_LIST_BYTES, messageSignerLabel, recognise } from "@motion-carried/core";
+import {
+  MAX_LIST_BYTES,
+  messageSignerLabel,
+  recognise,
+  TESTNET_CONTRACTS,
+} from "@motion-carried/core";
 import { useRef, useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
@@ -233,6 +238,39 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               />
             </label>
           </p>
+          {!target.classic && target.tokens.length > 1 && (
+            <p>
+              <label>
+                Pay in{" "}
+                <select
+                  name="pay-in"
+                  data-testid="propose-token"
+                  value={
+                    target.tokens.find((t) => t.contract === asset.trim())?.contract ??
+                    (asset.trim() === ""
+                      ? (target.tokens.find((t) => t.contract === TESTNET_CONTRACTS.nativeAsset)
+                          ?.contract ?? "")
+                      : "")
+                  }
+                  onChange={(e) => {
+                    const t = target.tokens.find((x) => x.contract === e.target.value);
+                    edit(setAsset)(
+                      t ? (t.contract === TESTNET_CONTRACTS.nativeAsset ? "" : t.contract) : "",
+                    );
+                    if (t) edit(setRule)(String(t.rule));
+                  }}
+                >
+                  {target.tokens.map((t) => (
+                    <option key={t.contract} value={t.contract}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>{" "}
+              (this treasury has a payout rule for each of these tokens; the rule below is the one
+              that approves the token chosen)
+            </p>
+          )}
           {!target.classic && target.rules.length > 0 && (
             <p>
               <label>

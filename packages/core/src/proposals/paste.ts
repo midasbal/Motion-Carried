@@ -18,6 +18,7 @@ import {
   planClassicChunk,
   planSmartChunk,
   type RunOptions,
+  SMART_SLACK_SECONDS,
   type SmartContext,
   sendClassicChunk,
   sendSmartChunk,
@@ -222,6 +223,8 @@ export async function finishSmartExecution(
       submitSignedExecution(run.server, run.network, exported, signedXdr, beforeSend, {
         ...(opts.sendPacing ? { pacing: opts.sendPacing } : {}),
       }),
-    opts,
+    // The exported transaction can land until its own time bound, which is far longer than one built
+    // and sent at once: the chunk is not let go as "never reached the chain" before then.
+    { ...opts, landsUntil: prepared.validUntil + SMART_SLACK_SECONDS },
   );
 }

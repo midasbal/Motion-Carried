@@ -104,3 +104,44 @@ test("one funded page key serves every try of a page load: a retry asks the fauc
   assert.equal(again.publicKey(), asked[1]);
   forgetPageKey();
 });
+
+test("two calls at once fund the page key once, and a key whose account already exists is not funded again", async () => {
+  forgetPageKey();
+  const asked: string[] = [];
+  const faucet = async (address: string): Promise<void> => {
+    asked.push(address);
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const seen: string[] = [];
+  const reads = {
+    exists: async () => false,
+    seen: async (address: string) => void seen.push(address),
+  };
+  const [a, b] = await Promise.all([
+    pageKeyFor(TESTNET, () => undefined, faucet, reads),
+    pageKeyFor(TESTNET, () => undefined, faucet, reads),
+  ]);
+  assert.equal(a.publicKey(), b.publicKey());
+  assert.equal(asked.length, 1, "one faucet request for two calls at once");
+  assert.deepEqual(seen, [a.publicKey()], "the funded account was waited for before it was used");
+
+  // The faucet made the account but its answer was lost: the next call finds the account and does
+  // not ask again (a second ask would be refused as "already exists").
+  forgetPageKey();
+  asked.length = 0;
+  let made = false;
+  const lost = async (address: string): Promise<void> => {
+    asked.push(address);
+    made = true;
+    throw new Error("the faucet did not answer");
+  };
+  const existing = { exists: async () => made, seen: async () => undefined };
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, lost, existing),
+    /did not answer/,
+  );
+  const key = await pageKeyFor(TESTNET, () => undefined, lost, existing);
+  assert.equal(asked.length, 1, "the account exists, so the faucet was not asked again");
+  assert.equal(key.publicKey(), asked[0]);
+  forgetPageKey();
+});

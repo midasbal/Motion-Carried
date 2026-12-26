@@ -18,6 +18,7 @@ import {
   PERIOD_DAY_LEDGERS,
   PERIOD_WEEK_LEDGERS,
   type PlanSigner,
+  type PlanToken,
   type PreparedCreate,
   parseAmount,
   parsePasskeySignerText,
@@ -29,6 +30,7 @@ import {
   proposerMessage,
   proposerProofFromAssertion,
   readNetworkPrices,
+  resolveSecondToken,
   runCreate,
   setupApprovals,
   signerId,
@@ -54,6 +56,11 @@ export interface CreateForm {
   /** Empty means the plan's default for this many signers. */
   readonly governance: string;
   readonly payout: string;
+  /** A second token to pay: a contract address or CODE:ISSUER; empty or absent means XLM only. */
+  readonly token?: string;
+  /** Whole units of the second token a payout rule lets through per period; empty with `tokenNoLimit`. */
+  readonly tokenLimit?: string;
+  readonly tokenNoLimit?: boolean;
 }
 
 /** Why a page cannot make a treasury at all (not the test network, no RPC), or undefined. */
@@ -141,6 +148,8 @@ export function inputOf(
   form: CreateForm,
   signers: readonly PlanSigner[],
   creator: string,
+  /** The second token, read from the chain by `secondTokenOf`; absent when the form names none. */
+  second?: PlanToken,
 ): CreateInput {
   if (!form.noLimit && form.limit.trim() === "") {
     throw new Error("Give the most a payout rule lets through each period, or tick no limit.");
@@ -161,11 +170,28 @@ export function inputOf(
         limit: form.noLimit ? null : parseAmount(form.limit.trim(), 7),
         periodLedgers: periodLedgers(form.period),
       },
+      ...(second ? [second] : []),
     ],
     deployer: { address: creator, disposable: true },
     memberKeys: [],
     extendDays: DEFAULT_HORIZON_DAYS,
   };
+}
+
+/**
+ * The second token of a form, read from the chain with the code the command line's `--token` uses
+ * (its decimals decide how its limit is read), or undefined when the form names none. A token the
+ * plan cannot take is refused in one sentence before anything is made.
+ */
+export async function secondTokenOf(app: AppEnv, form: CreateForm): Promise<PlanToken | undefined> {
+  const text = (form.token ?? "").trim();
+  if (text === "") return undefined;
+  return resolveSecondToken(createEnvOf(app).rpc, app.network, {
+    token: text,
+    limit: form.tokenLimit ?? "",
+    noLimit: form.tokenNoLimit ?? false,
+    periodLedgers: periodLedgers(form.period),
+  });
 }
 
 /** A key for this one creation: in memory only, never one of the team's signers, never written anywhere. */
@@ -199,7 +225,8 @@ export async function planCreate(
   if (refused) throw new Error(refused);
   const signers = parseSigners(form.signers, held);
   if (signers.length === 0) throw new Error("Add at least one signer.");
-  const input = inputOf(app, form, signers, creator.publicKey());
+  const second = await secondTokenOf(app, form);
+  const input = inputOf(app, form, signers, creator.publicKey(), second);
   try {
     planOrStop(input);
     return await prepareCreate(createEnvOf(app), input, {

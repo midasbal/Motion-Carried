@@ -220,7 +220,11 @@ export function retryingReads(
   pacing: ReadPacing = {},
   callMs = RPC_CALL_TIMEOUT_MS,
 ): rpc.Server {
-  holdRpcReads(server, pacing);
+  // Each raw ask of a held read has its own limit; the hold between the asks waits on purpose.
+  const eachAsk = holdRpcReads(server, {
+    ...pacing,
+    limit: (method, ask) => answeredWithin(method, ask, callMs),
+  });
   return new Proxy(server, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -230,7 +234,9 @@ export function retryingReads(
       return async (...args: unknown[]) => {
         for (let attempt = 0; ; attempt++) {
           try {
-            return await answeredWithin(prop, () => value.apply(target, args), callMs);
+            return await (eachAsk.has(prop)
+              ? value.apply(target, args)
+              : answeredWithin(prop, () => value.apply(target, args), callMs));
           } catch (e) {
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.

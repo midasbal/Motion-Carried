@@ -4,10 +4,13 @@ import { createServer, type Server } from "node:http";
 import {
   address,
   TESTNET_CONTRACTS as C,
+  createClassicProposal,
   createHorizon,
+  draftOf,
   ed25519Signer,
   i128,
   loadClassicAccount,
+  openProposal,
   PoolClient,
   PoolError,
   readAccessMessage,
@@ -19,12 +22,13 @@ import {
   signEd25519,
   signerId,
   signMessage,
+  signProposer,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
   webhookMessage,
   webhookUrlDigest,
 } from "@motion-carried/core";
-import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Account, Asset, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { carried, type Json } from "./carried-driver.js";
 import { assertDecodeShows, decodeEvidence, shortId, shownDecode } from "./checks.js";
 import {
@@ -992,13 +996,13 @@ await step(
     tx.sign(a);
     tx.sign(b);
     const removed = await submitClassic(horizon, tx);
-    // The pool re-checks the issuer on a cache miss and in its sweep, which runs every minute.
+    // The pool revokes only on a certain reading: two readings at least 300 seconds apart that both miss the issuer (it re-checks on a cache miss and in its sweep, every minute).
     const started = Date.now();
     const reader = readerWith(issued.token);
     for (;;) {
       if ((await reader.list(classic)).items.length === 0) break;
-      if (Date.now() - started > 180_000)
-        throw new Error("the token still reads three minutes after its issuer was removed");
+      if (Date.now() - started > 420_000)
+        throw new Error("the token still reads seven minutes after its issuer was removed");
       await new Promise((r) => setTimeout(r, 5000));
     }
     if (!(await likeUnknown(classic, issued.token)))
@@ -1076,6 +1080,66 @@ await step(
     if (closed.status !== 200 || /fromLedger|movements|atCreation/.test(closed.body))
       throw new Error(`HTTP ${closed.status} ${closed.body}`);
     return `HTTP ${closed.status} ${closed.body} for a first registration, a kept book of a private treasury and one of a public treasury alike`;
+  },
+);
+
+await step(
+  "a private treasury's proposal posted again without a read token is refused and its view is not given; with the treasury's read token the same post answers with the view",
+  async () => {
+    // Reads of the treasury are private from the claims above; make sure.
+    const target = readTokenTarget("bearer", DAY);
+    const horizon = createHorizon(network);
+    const q = openProposal(
+      createClassicProposal({
+        account: classic,
+        creator: a.publicKey(),
+        accountSequence: (await loadClassicAccount(horizon, classic)).sequence,
+        groups: [
+          [
+            Operation.payment({
+              destination: payer.publicKey(),
+              asset: Asset.native(),
+              amount: "1",
+            }),
+          ],
+        ],
+        networkPassphrase: network.passphrase,
+        network: "testnet",
+        now: Math.floor(Date.now() / 1000),
+        label: "posted twice",
+      }),
+      Math.floor(Date.now() / 1000),
+    );
+    const proof = signProposer(q, a);
+    const issued = await privateClient.issueReadToken(classic, {
+      kind: "bearer",
+      lifetimeSeconds: DAY,
+      ...signedBy("issue", classic, target, a),
+    });
+    const reader = new PoolClient({
+      baseUrl: pool.url,
+      chain: false,
+      readTokens: () => [issued.token],
+    });
+    const first = await reader.create(draftOf(q), proof);
+    const stranger = new PoolClient({ baseUrl: pool.url, chain: false });
+    let said = "";
+    try {
+      await stranger.create(draftOf(q), proof);
+    } catch (e) {
+      if (!(e instanceof PoolError)) throw e;
+      said = `${e.code}: ${e.message}`;
+    }
+    if (!said) throw new Error("the second post without a token was answered with the proposal");
+    if (/posted twice|"chunks"/.test(said))
+      throw new Error(`the refusal shows the proposal: ${said}`);
+    const again = await reader.create(draftOf(q), proof).then(
+      (v) => v.proposal.id,
+      (e: unknown) => `refused: ${e instanceof Error ? e.message : String(e)}`,
+    );
+    if (again !== first.proposal.id)
+      throw new Error(`with the token the post gave ${again}, not ${first.proposal.id}`);
+    return `without a token: ${said.slice(0, 200)}; with token ${issued.info.id} the same post answered with proposal ${shortId(again)}`;
   },
 );
 
