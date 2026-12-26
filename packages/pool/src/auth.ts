@@ -99,7 +99,8 @@ function absenceIsCertain(
 }
 
 /**
- * Whether the signer who issued a token is still a signer of its treasury. A good answer is reused
+ * Whether the signer who issued a token is still a signer of its treasury, and, for a wallet
+ * signer, whether its key can still sign for its own account. A good answer is reused
  * for `readTokenRecheckSeconds`. When the chain cannot be read, or the reading is not certain to be
  * as recent as the grant (see `absenceIsCertain`), the last good answer is trusted for
  * `readTokenGraceSeconds` since it was made, then the token is refused for that request; it is kept
@@ -124,7 +125,17 @@ export async function checkIssuer(
   } catch {
     return lastGood === undefined ? "unreadable" : "ok";
   }
-  if (isTreasurySignerId(state, token.issuer)) {
+  let signs = isTreasurySignerId(state, token.issuer);
+  if (signs && token.issuer.startsWith("delegated:")) {
+    // A wallet signer is its own account's key: it counts only while that key can still sign now,
+    // the same rule a signer's proof meets (see delegateStillSigns).
+    try {
+      signs = await ctx.chain.masterKeyCanSign(token.issuer.slice("delegated:".length));
+    } catch {
+      return lastGood === undefined ? "unreadable" : "ok";
+    }
+  }
+  if (signs) {
     ctx.issuerChecks.set(token.id, at);
     ctx.issuerAbsent.delete(token.id);
     return "ok";

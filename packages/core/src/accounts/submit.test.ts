@@ -27,7 +27,7 @@ import {
   submitSignedExecution,
 } from "./execute.js";
 import { verifySmartProposal } from "./proposal.js";
-import { expectedTransfers } from "./reconcile.js";
+import { expectedTransfers, ReconciliationFailed } from "./reconcile.js";
 import { PINNED_TESTNET_CONTRACTS } from "./registry.js";
 
 const payer = Keypair.random();
@@ -299,6 +299,26 @@ test("a proposal that is about to expire is refused before anything is signed or
     ready(stub({ simulate: okSim, ledgersLeft: 0 })),
     /The proposal has expired/,
   );
+});
+
+test("an enforcing simulation whose transfers differ from the decode is refused before anything is signed, and one that matches is not", async () => {
+  const honest = honestEvents() as { event: { body: { value: { data: unknown } } } }[];
+  const first = honest[0];
+  assert.ok(first, "the fixture pays at least one transfer");
+  const paid =
+    expectedTransfers(verifySmartProposal(proposal).contexts, proposal.account)[0]?.amount ?? 0n;
+  assert.ok(paid > 0n);
+  const bigger = honest.map((e, i) => {
+    if (i !== 0) return e;
+    const data = nativeToScVal(paid + 1n, { type: "i128" });
+    return { event: { ...e.event, body: { value: { ...e.event.body.value, data } } } };
+  });
+  const lying = stub({ simulate: () => ({ ...okSim(), events: bigger }) });
+  await assert.rejects(ready(lying), ReconciliationFailed);
+  assert.equal(lying.sent.length, 0);
+  const missing = stub({ simulate: () => ({ ...okSim(), events: [] }) });
+  await assert.rejects(ready(missing), ReconciliationFailed);
+  await ready(stub({ simulate: okSim }));
 });
 
 /** The resources a prepared transaction asks the network for. */

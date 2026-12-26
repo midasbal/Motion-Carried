@@ -10,9 +10,7 @@ import {
   REPORT_PERIODS,
   type ReportPeriod,
   readAttention,
-  readAuthorityInput,
   readOpenProposals,
-  readTreasuryHealth,
   renderAttention,
   renderAuthorityMap,
   renderSpendingReport,
@@ -22,6 +20,7 @@ import {
   signerLabel,
   spendingCsv,
   spendingReport,
+  statusWords,
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import type { AppEnv } from "./env.js";
@@ -76,7 +75,7 @@ export async function loadOpenProposals(
     (p): OpenProposalRow => ({
       id: p.id,
       shortId: short(p.id),
-      status: plain(p.status),
+      status: plain(statusWords(p)),
       ...(p.label === undefined ? {} : { label: plain(p.label) }),
       chunks: p.chunks.length,
       createdAt: utcMinute(p.createdAt),
@@ -95,27 +94,17 @@ export async function loadOpenProposals(
 export async function loadAttention(
   app: AppEnv,
   treasury: string,
-  reads?: TreasuryReads,
+  reads: TreasuryReads,
 ): Promise<string> {
   return renderAttention(
-    await readAttention(
-      app.readers,
-      app.network,
-      () => app.client(),
-      treasury,
-      reads ? { shared: { authority: reads.authority, health: reads.health } } : {},
-    ),
+    await readAttention(app.readers, app.network, () => app.client(), treasury, {
+      shared: { authority: reads.authority, health: reads.health },
+    }),
   );
 }
 
-export async function loadAuthority(
-  app: AppEnv,
-  treasury: string,
-  reads?: TreasuryReads,
-): Promise<string> {
-  const input = await (reads
-    ? reads.authority()
-    : readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury)));
+export async function loadAuthority(app: AppEnv, reads: TreasuryReads): Promise<string> {
+  const input = await reads.authority();
   const names = app.signerNames();
   return renderAuthorityMap(
     buildAuthorityMap(
@@ -126,14 +115,8 @@ export async function loadAuthority(
 }
 
 /** The rent screen in the words of `carried health`. */
-export async function loadHealth(
-  app: AppEnv,
-  treasury: string,
-  reads?: TreasuryReads,
-): Promise<string> {
-  return renderTreasuryHealth(
-    await (reads ? reads.health() : readTreasuryHealth(app.readers, app.network, treasury)),
-  );
+export async function loadHealth(reads: TreasuryReads): Promise<string> {
+  return renderTreasuryHealth(await reads.health());
 }
 
 /** How long the chain is read directly (mainnet, or a treasury the pool has not read) before the read stops and says how far it got. */
@@ -233,38 +216,50 @@ export async function loadBooksSection(
     spending: spendingOf(statement),
     source: plain(loaded.source),
     lookAlikes: (loaded.lookAlikeNotes ?? Promise.resolve([])).then((n) => n.map((s) => plain(s))),
-    makeAuditPack: async (alive) => {
-      let proposals: Awaited<ReturnType<typeof bundlesOf>>;
-      try {
-        proposals = await bundlesOf(app.client(false), loaded.links, app.now(), alive);
-      } catch (e) {
-        throw new Error(
-          `The proposals behind the payments could not be fetched from the pool (${failureText(e)}). A pack without them would claim less than it should, so none was made.`,
-        );
-      }
-      // The sentences that arrived late belong to the statement a pack states, as they do on the command line.
-      const late = await (loaded.lookAlikeNotes ?? Promise.resolve([]));
-      const pack = buildAuditPack({
-        statement:
-          late.length === 0
-            ? loaded.statement
-            : { ...loaded.statement, notes: [...loaded.statement.notes, ...late] },
-        provenance: loaded.provenance,
-        proposals,
-        createdAt: app.now(),
-      });
-      return {
-        file: `${JSON.stringify(pack, null, 2)}\n`,
-        name: `audit-${treasury.slice(0, 8)}.json`,
-        digest: pack.digest,
-        summary: describeAuditPack({
-          assets: loaded.statement.assets.length,
-          proposals: proposals.length,
-          transactions: loaded.provenance.length,
-          proven: loaded.statement.proven,
-        }),
-      };
-    },
+    makeAuditPack: (alive) => makePack(app, treasury, loaded, alive),
+  };
+}
+
+/**
+ * The audit pack of books already read: the proposals behind the payments are fetched from the pool,
+ * and a pool that cannot give them means no pack, since a pack without them would claim less than it
+ * should. The file, its digest and the sentence about it are the command line's.
+ */
+export async function makePack(
+  app: AppEnv,
+  treasury: string,
+  loaded: Awaited<ReturnType<typeof loadBooks>>,
+  alive?: () => void,
+): Promise<AuditPackFile> {
+  let proposals: Awaited<ReturnType<typeof bundlesOf>>;
+  try {
+    proposals = await bundlesOf(app.client(false), loaded.links, app.now(), alive);
+  } catch (e) {
+    throw new Error(
+      `The proposals behind the payments could not be fetched from the pool (${failureText(e)}). A pack without them would claim less than it should, so none was made.`,
+    );
+  }
+  // The sentences that arrived late belong to the statement a pack states, as they do on the command line.
+  const late = await (loaded.lookAlikeNotes ?? Promise.resolve([]));
+  const pack = buildAuditPack({
+    statement:
+      late.length === 0
+        ? loaded.statement
+        : { ...loaded.statement, notes: [...loaded.statement.notes, ...late] },
+    provenance: loaded.provenance,
+    proposals,
+    createdAt: app.now(),
+  });
+  return {
+    file: `${JSON.stringify(pack, null, 2)}\n`,
+    name: `audit-${treasury.slice(0, 8)}.json`,
+    digest: pack.digest,
+    summary: describeAuditPack({
+      assets: loaded.statement.assets.length,
+      proposals: proposals.length,
+      transactions: loaded.provenance.length,
+      proven: loaded.statement.proven,
+    }),
   };
 }
 

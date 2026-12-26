@@ -245,7 +245,31 @@ test("the sixteenth signer of a rule is refused", () => {
 
 test("removing the only governance rule is a lockout and is refused outright", () => {
   const reasons = refusal(() => plan([gov(), pay()], [{ kind: "remove-rule", ruleId: 1 }]));
-  assert.ok(reasons.some((r) => /only rule that can authorize/.test(r) || /LOCKOUT/.test(r)));
+  assert.ok(reasons.some((r) => /only rule that can authorize/.test(r)));
+});
+
+test("a change that leaves the only governance rule unable to authorize is refused in the step that does it, whether by signers, by threshold or by the last signer", () => {
+  const unable = (ops: Parameters<typeof plan>[1]) => refusal(() => plan([gov(), pay()], ops));
+  assert.ok(
+    unable([
+      { kind: "remove-signer", ruleId: 1, signer: person(2) },
+      { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    ]).some((r) =>
+      /could not authorize anything: it needs 3 approvals but would have only 1 signer/.test(r),
+    ),
+  );
+  assert.ok(
+    unable([{ kind: "set-threshold", ruleId: 1, threshold: 9 }]).some((r) =>
+      /could not authorize anything: it needs 9 approvals but would have only 3 signers/.test(r),
+    ),
+  );
+  assert.ok(
+    unable([
+      { kind: "remove-signer", ruleId: 1, signer: person(1) },
+      { kind: "remove-signer", ruleId: 1, signer: person(2) },
+      { kind: "remove-signer", ruleId: 1, signer: person(3) },
+    ]).some((r) => /remove the last signer of/.test(r)),
+  );
 });
 
 test("removing the setup rule under the governance rule is allowed and is what the handover command runs", () => {

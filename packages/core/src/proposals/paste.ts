@@ -201,6 +201,11 @@ export async function finishSmartExecution(
   run: SmartContext,
   opts: RunOptions = {},
   now: () => number = () => Date.now() / SECOND,
+  /** The two steps that touch the network, replaceable so a test can watch what is recorded. */
+  steps: {
+    readonly plan?: typeof planSmartChunk;
+    readonly submit?: typeof submitSignedExecution;
+  } = {},
 ): Promise<Proposal> {
   const exported = exportedSmart(prepared, run.network);
   if (now() >= prepared.validUntil) {
@@ -208,7 +213,7 @@ export async function finishSmartExecution(
       "The exported transaction was valid for a limited time (about fifteen minutes) and it has passed. Prepare it again.",
     );
   }
-  const planned = await planSmartChunk(p, run, prepared.source, opts);
+  const planned = await (steps.plan ?? planSmartChunk)(p, run, prepared.source, opts);
   if (
     planned.chunk !== prepared.chunk ||
     operationOf(planned.ready.transaction) !== operationOf(exported)
@@ -220,9 +225,16 @@ export async function finishSmartExecution(
   return sendSmartChunk(
     planned,
     (beforeSend) =>
-      submitSignedExecution(run.server, run.network, exported, signedXdr, beforeSend, {
-        ...(opts.sendPacing ? { pacing: opts.sendPacing } : {}),
-      }),
+      (steps.submit ?? submitSignedExecution)(
+        run.server,
+        run.network,
+        exported,
+        signedXdr,
+        beforeSend,
+        {
+          ...(opts.sendPacing ? { pacing: opts.sendPacing } : {}),
+        },
+      ),
     // The exported transaction can land until its own time bound, which is far longer than one built
     // and sent at once: the chunk is not let go as "never reached the chain" before then.
     { ...opts, landsUntil: prepared.validUntil + SMART_SLACK_SECONDS },

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assembleProposal,
   TESTNET_CONTRACTS as C,
   changeIdOf,
   composeAddSigner,
@@ -14,15 +15,21 @@ import {
   type GovernEnv,
   governPreviewLines,
   NATIVE_UNITS,
+  newProposal,
   type OrderReads,
+  openProposal,
   type PolicyView,
   planSmartGovernance,
   type RuleView,
+  type SmartCall,
   type SmartState,
+  STANDING_ORDER_WASM_HASH,
   signerLabeller,
+  smartGovernCalls,
+  TESTNET,
 } from "@motion-carried/core";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { draftGovernance, governBuild } from "./govern.js";
+import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import { draftGovernance, governBuild, governScreen } from "./govern.js";
 import { fakePool, testApp } from "./test-support.js";
 
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
@@ -245,4 +252,83 @@ test("a signer, a limit, an end and a rule removal on the page reach the same co
   assert.deepEqual(never, [{ kind: "set-expiry", ruleId: 2, ledger: null }]);
   const gone = await governBuild(app, { kind: "rule-remove", rule: 2 }, env)(run);
   assert.deepEqual(gone, composeRemoveRule({ rules, ruleTokens: ["2"] }));
+});
+
+/** A proposal that creates an order paying `payee`, built the way the planner builds it. */
+function orderProposal(payee: string) {
+  const plan = planSmartGovernance({
+    account: ACCOUNT,
+    state: { ...state, wasmHashes: { [POLICY]: STANDING_ORDER_WASM_HASH } },
+    ops: [
+      {
+        kind: "add-order",
+        ruleId: -1,
+        token: C.nativeAsset,
+        policy: POLICY,
+        name: "rent",
+        terms: {
+          payee,
+          amount: 100_0000000n,
+          periodSeconds: 2_592_000n,
+          payments: 3,
+          firstDue: BigInt(state.closeTime ?? 0) + 7n * 86_400n,
+        },
+        validUntil: null,
+      },
+    ],
+    maxEntryTtl: 3_110_400,
+    units: {},
+  });
+  const { calls, ruleIds } = smartGovernCalls(plan, new Map());
+  const chunks = calls.map((call: SmartCall, i: number) => ({
+    signable: assembleProposal({
+      network: TESTNET,
+      account: ACCOUNT,
+      wasmHash: C.accountWasmHash,
+      call,
+      entry: new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+          new xdr.SorobanAddressCredentials({
+            address: new Address(ACCOUNT).toScAddress(),
+            nonce: xdr.Int64.fromString(String(900 + i)),
+            signatureExpirationLedger: 6_000_000,
+            signature: xdr.ScVal.scvVoid(),
+          }),
+        ),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            new xdr.InvokeContractArgs({
+              contractAddress: new Address(call.contract).toScAddress(),
+              functionName: call.function,
+              args: [...call.args],
+            }),
+          ),
+          subInvocations: [],
+        }),
+      }),
+      ruleIds: [ruleIds[i] as number],
+    }),
+  }));
+  return openProposal(
+    newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: Keypair.random().publicKey(),
+      createdAt: 1_800_000_000,
+      chunks: chunks.map((c) => c.signable),
+    }),
+    1_800_000_000,
+  );
+}
+
+test("when a standing order is proposed, its payee goes through the same first-payee guard and typed confirmation as when it is approved", async () => {
+  const payee = Keypair.random().publicKey();
+  const screen = await governScreen(app, orderProposal(payee), "abc123def456", []);
+  assert.deepEqual(
+    screen.plan.firstPayees,
+    [payee],
+    "the order's payee is asked for by its last characters",
+  );
+  assert.equal(screen.plan.kind, "type-id", "a governance change is always typed");
+  assert.ok(screen.payeeCheck !== undefined, "the payee guard ran");
 });

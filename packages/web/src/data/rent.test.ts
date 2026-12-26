@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAINNET, RentStopped, TESTNET, TransactionUnknown } from "@motion-carried/core";
+import {
+  MAINNET,
+  parseClassicSignerLine,
+  RentStopped,
+  TESTNET,
+  TransactionUnknown,
+} from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { parseReplacements } from "./drill.js";
 import type { AppEnv } from "./env.js";
@@ -39,16 +45,44 @@ test("nothing is sent without the plan's own code, and never on the main network
   const testnet = { network: TESTNET } as unknown as AppEnv;
   await assert.rejects(sendRent(testnet, plan(), "wrongcode"), /does not match.*Nothing was sent/s);
   const mainnet = { network: MAINNET } as unknown as AppEnv;
-  await assert.rejects(sendRent(mainnet, plan(), "1a2b3c4d"), /disabled|only reads|test network/i);
+  await assert.rejects(
+    sendRent(mainnet, plan(), "1a2b3c4d"),
+    new Error(
+      "Signing and submitting are disabled on mainnet. This product only reads from mainnet.",
+    ),
+  );
 });
 
-test("replacement signers are G addresses with a whole weight from 1 to 255", () => {
+test("replacement signers are read by the reader the command line uses: the same lines are taken and the same refused", () => {
   assert.deepEqual(parseReplacements(`${ACCOUNT}\n${ACCOUNT}:3\n\n`), [
     { key: ACCOUNT, weight: 1 },
     { key: ACCOUNT, weight: 3 },
   ]);
-  assert.throws(() => parseReplacements("alice"), /not a replacement signer/);
-  assert.throws(() => parseReplacements(`${ACCOUNT}:0`), /from 1 to 255/);
+  for (const line of [
+    `${ACCOUNT}:1e1`,
+    `${ACCOUNT}:0x10`,
+    `${ACCOUNT}:3.0`,
+    `${ACCOUNT}:0`,
+    `${ACCOUNT}:256`,
+    `${ACCOUNT}:x`,
+  ]) {
+    assert.equal(parseClassicSignerLine(line).kind, "refused", line);
+    assert.throws(
+      () => parseReplacements(line),
+      (e: Error) => {
+        assert.equal(e.message, (parseClassicSignerLine(line) as { problem: string }).problem);
+        return true;
+      },
+      line,
+    );
+  }
+  assert.throws(
+    () => parseReplacements("alice"),
+    /not a replacement signer: this page holds no keys by name/,
+  );
+  assert.throws(() => parseReplacements("alice:2"), /holds no keys by name/);
+  // What the page once took by reading the weight loosely, or by ignoring what followed it.
+  assert.throws(() => parseReplacements(`${ACCOUNT}:1:2`), /holds no keys by name/);
 });
 
 test("a send that stopped part way says what landed, that nothing more was sent, and that the plan is dropped, in words for a page", () => {

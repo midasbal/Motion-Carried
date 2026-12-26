@@ -59,6 +59,25 @@ test("recorded Ed25519 signatures verify against the recomputed digest", async (
   );
 });
 
+test("an approval is checked again when the entries are assembled for execution: one whose signature does not hold is refused, though it was stored", async () => {
+  const { proposal } = proposalFromFixture("smart-ed25519.json");
+  const fx = loadFixture<EdFixture>("smart-ed25519.json");
+  const approvals: Approval[] = fx.signatures.map((s) => ({
+    kind: "ed25519",
+    verifier: VERIFIER,
+    ...s,
+  }));
+  const first = approvals[0] as Approval & { signature: string };
+  const spoiled = {
+    ...first,
+    signature: first.signature.replace(/^../, (h) => (h === "ff" ? "00" : "ff")),
+  };
+  await assert.rejects(
+    () => assembleAuthEntries(proposal, [spoiled, ...approvals.slice(1)]),
+    /^Error: Approval refused: /,
+  );
+});
+
 test("a fresh key signs the digest it derives itself", async () => {
   const { proposal } = proposalFromFixture("smart-ed25519.json");
   const kp = Keypair.random();

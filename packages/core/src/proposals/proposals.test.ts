@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  Account,
   Address,
   Keypair,
+  Operation,
   StrKey,
   type Transaction,
   TransactionBuilder,
@@ -16,6 +18,7 @@ import { PINNED_TESTNET_CONTRACTS } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import { ed25519Signer, type SignerRef } from "../accounts/signers.js";
 import { attentionOf, needsAttention, renderAttention } from "../attention/attention.js";
+import { toHex } from "../bytes.js";
 import { TransactionUnknown } from "../chain.js";
 import { addClassicSigner, removeClassicSigner } from "../classic/operations.js";
 import { signClassic } from "../classic/proposal.js";
@@ -48,8 +51,9 @@ import {
   verifyApprovals,
   verifyProposal,
 } from "./model.js";
+import { finishSmartExecution } from "./paste.js";
 import { type ClassicState, revalidateProposal, type SmartState } from "./revalidate.js";
-import { sendSmartChunk } from "./run.js";
+import { SMART_SLACK_SECONDS, sendSmartChunk } from "./run.js";
 import { checkSpending, spendingRefusals } from "./spending.js";
 import { inspectProposal } from "./view.js";
 
@@ -1104,4 +1108,60 @@ test("a chunk signed in a wallet stays pending until the exported transaction's 
     NOW + 910,
     "a pasted chunk lasts as long as the exported transaction can land",
   );
+});
+
+test("finishing a pasted execution records the pending window from the exported transaction's own time bound, plus the slack", async () => {
+  const [a, b] = keys as [Keypair, Keypair, Keypair];
+  let q = await smartProposal(1);
+  q = await addApprovalSession(q, session(q, a), { now: NOW });
+  q = await addApprovalSession(q, session(q, b), { now: NOW });
+  q = applyRevalidation(q, revalidateProposal(q, state([rule(keys)])), NOW);
+  const source = Keypair.random().publicKey();
+  const validUntil = NOW + 900;
+  const tx = new TransactionBuilder(new Account(source, "1"), {
+    fee: "100",
+    networkPassphrase: TESTNET.passphrase,
+    timebounds: { minTime: 0, maxTime: validUntil },
+  })
+    .addOperation(Operation.bumpSequence({ bumpTo: "100" }))
+    .build();
+  const hash = toHex(tx.hash());
+  const prepared = {
+    unsignedXdr: tx.toXDR(),
+    hash,
+    source,
+    chunk: 0,
+    validUntil,
+    networkPassphrase: TESTNET.passphrase,
+  } as unknown as Parameters<typeof finishSmartExecution>[1];
+  let pending: number | undefined;
+  await assert.rejects(
+    finishSmartExecution(
+      q,
+      prepared,
+      "signed",
+      { network: TESTNET } as unknown as Parameters<typeof finishSmartExecution>[3],
+      {
+        now: () => NOW,
+        onUpdate: (p) => {
+          const c = p.chunks[0];
+          if (c?.state === "submitted") pending = c.validUntil;
+        },
+      },
+      () => NOW,
+      {
+        plan: async () =>
+          ({ proposal: q, chunk: 0, ready: { transaction: tx } }) as unknown as Awaited<
+            ReturnType<typeof import("./run.js").planSmartChunk>
+          >,
+        submit: async (_server, _network, _exported, _signed, beforeSend) => {
+          await beforeSend?.(hash);
+          throw new TransactionUnknown(hash, 1, 1);
+        },
+      },
+    ),
+    TransactionUnknown,
+  );
+  assert.equal(pending, validUntil + SMART_SLACK_SECONDS);
+  assert.notEqual(pending, NOW + 130, "not the 130 seconds of a transaction built here");
 });

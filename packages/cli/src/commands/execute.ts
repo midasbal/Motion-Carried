@@ -370,7 +370,7 @@ export async function executeProposal(
   }
   emit(
     ctx,
-    `The pool shows the proposal ${statusWords(final)} (this run: ${p.status}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
+    `The pool shows the proposal ${statusWords(final)} (this run: ${statusWords(p)}).\n${chunks.map((c, i) => `  chunk ${i + 1} ${c.state}${c.txHash ? ` ${c.txHash}` : ""}`).join("\n")}${recordErrors.length ? `\nThe pool could not be told: ${recordErrors.join("; ")}` : ""}`,
     { local: p.status, status: final.status, recorded, recordErrors, chunks },
   );
   return final.status === "executed" ? 0 : 1;
@@ -419,7 +419,7 @@ export const importCommand: Command = {
     const approvers = new Set(r.view.proposal.approvals.map((a) => a.signer)).size;
     emit(
       ctx,
-      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${r.view.proposal.status}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${storedSignerLabel(s.signer, { byAddress: keyNames() })} (${s.reason})`).join(", ")}` : ""}.`,
+      `Imported proposal ${r.view.proposal.id.slice(0, 12)}: ${statusWords(r.view.proposal)}, ${approvers} approver${approvers === 1 ? "" : "s"}${r.skipped.length ? `; skipped: ${r.skipped.map((s) => `${storedSignerLabel(s.signer, { byAddress: keyNames() })} (${s.reason})`).join(", ")}` : ""}.`,
       {
         id: r.view.proposal.id,
         status: r.view.proposal.status,

@@ -7,6 +7,7 @@ import { address, i128, scStruct, sym, u32, vec, voidVal, xdrString } from "../s
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { describeProposal, shortWalletValue } from "./decode.js";
 import { projectRules } from "./decode-governance.js";
+import { amountText } from "./decode-support.js";
 import { policiesMap, spendingLimitParams, thresholdParams } from "./deploy.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "./proposal.js";
 import { BATCH_WASM_HASHES, PINNED_TESTNET_CONTRACTS } from "./registry.js";
@@ -1355,4 +1356,14 @@ test("a rule added by another client that lets one signer pay past the limit is 
     sound.warnings.find((w) => w.code === "payout-without-limit"),
     undefined,
   );
+});
+
+test("an amount of a token whose scale is not known is shown in base units with the contract, never as a number of whole units", () => {
+  const token = C.nativeAsset;
+  assert.equal(amountText(token, 12_345_678n, {}), `12345678 base units of token ${token}`);
+  assert.equal(
+    amountText(token, 12_345_678n, { [token]: { symbol: "XLM", decimals: 7 } }),
+    "1.2345678 XLM",
+  );
+  assert.equal(amountText(token, undefined, {}), "an unreadable amount");
 });

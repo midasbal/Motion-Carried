@@ -321,8 +321,8 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   const reads = useMemo(() => newTreasuryReads(app, address), [app, address]);
   const attention = useAsync(`attention:${address}`, () => loadAttention(app, address, reads));
   const open = useAsync(`open:${address}`, (control) => loadOpenProposals(app, address, control));
-  const authority = useAsync(`authority:${address}`, () => loadAuthority(app, address, reads));
-  const health = useAsync(`health:${address}`, () => loadHealth(app, address, reads));
+  const authority = useAsync(`authority:${address}`, () => loadAuthority(app, reads));
+  const health = useAsync(`health:${address}`, () => loadHealth(reads));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
   // Standing orders are a smart account's: a classic multisig has none.

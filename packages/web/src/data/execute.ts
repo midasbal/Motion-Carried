@@ -242,7 +242,9 @@ async function conclude(
 ): Promise<ExecuteOutcome> {
   const told = await run.reporter.finish();
   const final = (await run.client.fetch(id)).proposal;
-  const parts = [`The pool shows the proposal ${statusWords(final)} (this run: ${run.p.status}).`];
+  const parts = [
+    `The pool shows the proposal ${statusWords(final)} (this run: ${statusWords(run.p)}).`,
+  ];
   if (stopped) {
     parts.unshift(
       `Stopped: ${stopped} A transaction sent from this browser is noted and may still land: open this page again later, it is settled from the chain before anything is sent.`,

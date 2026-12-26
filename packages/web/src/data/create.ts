@@ -475,3 +475,31 @@ export async function readPriceWarning(app: AppEnv): Promise<PriceRead> {
     return { kind: "unreadable" };
   }
 }
+
+/** What a page shows of the creation it last made. A new plan starts with none of it. */
+export interface LastCreation {
+  readonly outcome: CreateOutcome | undefined;
+  readonly steps: ShownStep[];
+  readonly stopped: string;
+  readonly funded: string;
+  readonly removal: { text: string; id?: string } | undefined;
+  readonly promptText: string;
+  readonly recordLost: boolean;
+}
+
+/** Nothing of a last creation: the state a page starts in and returns to when a new plan is checked. */
+export const noCreation = (): LastCreation => ({
+  outcome: undefined,
+  steps: [],
+  stopped: "",
+  funded: "",
+  removal: undefined,
+  promptText: "",
+  recordLost: false,
+});
+
+/** The paying key a new plan may use: the one a finished creation spent is never used again. */
+export const payerForNextPlan = (
+  finished: boolean,
+  payer: Keypair | undefined,
+): Keypair | undefined => (finished ? undefined : payer);

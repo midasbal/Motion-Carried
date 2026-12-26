@@ -9,7 +9,7 @@ import {
   type GovernDrafted,
   governFailure,
 } from "../data/govern.js";
-import { goOnWithout } from "../data/independent.js";
+import { goOnWithout, mayPost } from "../data/independent.js";
 import {
   creatorOf,
   loadPropose,
@@ -247,7 +247,7 @@ export function GovernPanel({
                   <button
                     type="button"
                     data-testid="govern-passkey"
-                    disabled={!ok || ready.independent.blocked !== undefined}
+                    disabled={!mayPost(ok, ready.independent)}
                     onClick={() =>
                       void sign(async () => ({
                         kind: "passkey",
@@ -263,7 +263,7 @@ export function GovernPanel({
                     <button
                       type="button"
                       data-testid="govern-wallet"
-                      disabled={!ok || ready.independent.blocked !== undefined}
+                      disabled={!mayPost(ok, ready.independent)}
                       onClick={() =>
                         void sign(async () => ({
                           kind: "wallet",
@@ -276,7 +276,7 @@ export function GovernPanel({
                     <button
                       type="button"
                       data-testid="govern-paste"
-                      disabled={!ok || ready.independent.blocked !== undefined}
+                      disabled={!mayPost(ok, ready.independent)}
                       onClick={() => setPasting(true)}
                     >
                       Sign elsewhere and paste the signature
@@ -292,7 +292,7 @@ export function GovernPanel({
                   signed={signature}
                   setSigned={setSignature}
                   onSubmit={() => void sign(async () => ({ kind: "paste", signature }))}
-                  disabled={!ok || ready.independent.blocked !== undefined}
+                  disabled={!mayPost(ok, ready.independent)}
                 />
               )}
             </div>

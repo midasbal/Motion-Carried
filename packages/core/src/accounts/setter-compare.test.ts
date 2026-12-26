@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Address, type rpc, StrKey, xdr } from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
+import { openProposal } from "../proposals/lifecycle.js";
+import { newProposal } from "../proposals/model.js";
+import { revalidateProposal } from "../proposals/revalidate.js";
 import { ExecutionRefused } from "../refused.js";
 import { address, i128, scStruct, sym, u32, vec, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
@@ -68,7 +71,22 @@ test("every policy setter is compared with the rule the account stores, directly
   }
 });
 
-const proposalOf = (call: SmartCall) => {
+const invocationOf = (
+  call: SmartCall,
+  subs: readonly SmartCall[] = [],
+): xdr.SorobanAuthorizedInvocation =>
+  new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(call.contract).toScAddress(),
+        functionName: call.function,
+        args: [...call.args],
+      }),
+    ),
+    subInvocations: subs.map((sub) => invocationOf(sub)),
+  });
+
+const proposalOf = (call: SmartCall, subs: readonly SmartCall[] = []) => {
   const entry = new xdr.SorobanAuthorizationEntry({
     credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
       new xdr.SorobanAddressCredentials({
@@ -78,16 +96,7 @@ const proposalOf = (call: SmartCall) => {
         signature: xdr.ScVal.scvVoid(),
       }),
     ),
-    rootInvocation: new xdr.SorobanAuthorizedInvocation({
-      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-        new xdr.InvokeContractArgs({
-          contractAddress: new Address(call.contract).toScAddress(),
-          functionName: call.function,
-          args: [...call.args],
-        }),
-      ),
-      subInvocations: [],
-    }),
+    rootInvocation: invocationOf(call, subs),
   });
   return assembleProposal({
     network: TESTNET,
@@ -95,7 +104,7 @@ const proposalOf = (call: SmartCall) => {
     wasmHash: C.accountWasmHash,
     call,
     entry,
-    ruleIds: [1],
+    ruleIds: Array<number>(1 + subs.length).fill(1),
   });
 };
 
@@ -129,4 +138,67 @@ test("execution preparation refuses a setter whose rule is no longer the account
       }
     }
   }
+});
+
+test("a setter that is not the first call of a chunk is compared with the stored rule too, and so is one the root call hides behind", async () => {
+  const server = {
+    getLatestLedger: async () => ({ sequence: 4_999_000 }),
+  } as unknown as rpc.Server;
+  const harmless: SmartCall = {
+    contract: ACCOUNT,
+    function: "update_context_rule_name",
+    args: [u32(1), xdrString("payout XLM")],
+  };
+  const options = (rules: RuleView[]) => ({
+    payer: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    readWasmHashes: async () => ({ [ACCOUNT]: C.accountWasmHash }),
+    readRulePolicies: async () => [],
+    readRules: async () => rules,
+  });
+  for (const setter of setters) {
+    for (const [what, chunk] of [
+      ["the second call", proposalOf(harmless, [setter])],
+      ["the third call", proposalOf(harmless, [harmless, setter])],
+      [
+        "a first call that is a setter and a second that is another",
+        proposalOf(setter, [harmless]),
+      ],
+    ] as const) {
+      await assert.rejects(
+        prepareExecution(server, chunk, [], options([live(two)])),
+        (e: unknown) =>
+          e instanceof ExecutionRefused &&
+          /lists 3 signers where the account has 2/.test(e.message),
+        `${setter.function}: ${what}`,
+      );
+    }
+  }
+});
+
+test("revalidation reads every call of the next chunk: a stale setter that is not the first call blocks it for good", () => {
+  const harmless: SmartCall = {
+    contract: ACCOUNT,
+    function: "update_context_rule_name",
+    args: [u32(1), xdrString("payout XLM")],
+  };
+  const setter = setters[0] as SmartCall;
+  const proposalWith = (chunk: ReturnType<typeof proposalOf>) =>
+    openProposal(
+      newProposal({
+        kind: "smart",
+        network: "testnet",
+        creator: StrKey.encodeEd25519PublicKey(new Uint8Array(32).fill(9)),
+        createdAt: 1_800_000_000,
+        chunks: [{ ...chunk, state: "pending" } as never],
+      }),
+      1_800_000_000,
+    );
+  const afterChange = { ledger: 4_000_000, wasmHash: C.accountWasmHash, rules: [live(two)] };
+  const found = (chunk: ReturnType<typeof proposalOf>) =>
+    revalidateProposal(proposalWith(chunk), afterChange)
+      .chunks.flatMap((c) => c.findings)
+      .find((f) => f.code === "policy-rule-stale");
+  assert.ok(found(proposalOf(setter)), "the first call");
+  assert.ok(found(proposalOf(harmless, [setter])), "the second call");
+  assert.ok(found(proposalOf(harmless, [harmless, setter])), "the third call");
 });

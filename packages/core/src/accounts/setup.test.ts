@@ -8,7 +8,7 @@ import { PINNED_TESTNET_CONTRACTS } from "./registry.js";
 import type { RuleView } from "./rules.js";
 import { EarlierAccountFound, SetupFailed, setupSafeTreasury } from "./setup.js";
 import { ed25519Signer } from "./signers.js";
-import { templateRules } from "./template.js";
+import { specView, TESTNET_POLICIES, templateRules } from "./template.js";
 
 const pinned = Object.fromEntries(PINNED_TESTNET_CONTRACTS.map((c) => [c.address, c.wasmHash]));
 const alice = ed25519Signer(C.ed25519Verifier, Buffer.alloc(32, 5));
@@ -226,6 +226,72 @@ test("a run told to continue on an account keeps the rules already there and sen
   assert.equal(node.sent.length, 0, "nothing was deployed");
   assert.equal(steps[0]?.id, "resume");
   assert.match(steps[0]?.step ?? "", /1 rule already on chain/);
+});
+
+test("a continued run counts every rule of its plan already on chain as done, and goes on to the first one that is missing, sending nothing before it", async () => {
+  const deployer = Keypair.random();
+  const account = contractIdFromSalt(TESTNET.passphrase, Keypair.random().publicKey(), salt);
+  const intended = templateRules(template, account);
+  assert.ok(intended.length >= 2, "the plan holds more than its governance rule");
+  const onChain = (count: number): RuleView[] => [
+    freshRule(),
+    ...intended.slice(0, count).map((spec, i) => specView(spec, i + 1, TESTNET_POLICIES)),
+  ];
+  for (let have = 0; have < intended.length; have++) {
+    const node = slowNode(deployer);
+    const steps: { id: string; step: string }[] = [];
+    const run = await setupSafeTreasury(
+      node.server,
+      TESTNET,
+      params(deployer, {
+        continueOn: account,
+        readAccount: async () => ({ wasmHash: C.accountWasmHash, rules: onChain(have) }),
+        onStep: (s: { id: string; step: string }) => steps.push(s),
+      }),
+    ).catch((e: unknown) => e);
+    assert.ok(run instanceof SetupFailed, `${have} rules on chain: it went on to a rule step`);
+    assert.equal(node.sent.length, 0, "nothing was sent");
+    assert.deepEqual(
+      steps.map((s) => s.id),
+      ["resume"],
+      "no rule was added before the failing step",
+    );
+    assert.match(
+      steps[0]?.step ?? "",
+      new RegExp(`${have} rules? already on chain`),
+      `${have} rules are counted as done`,
+    );
+  }
+});
+
+test("a continued run on an account that holds every rule of its plan sends nothing, adds nothing and completes", async () => {
+  const deployer = Keypair.random();
+  const account = contractIdFromSalt(TESTNET.passphrase, Keypair.random().publicKey(), salt);
+  const intended = templateRules(template, account);
+  const rules = [
+    freshRule(),
+    ...intended.map((spec, i) => specView(spec, i + 1, TESTNET_POLICIES)),
+  ];
+  const node = slowNode(deployer);
+  const steps: string[] = [];
+  const done = await setupSafeTreasury(
+    node.server,
+    TESTNET,
+    params(deployer, {
+      continueOn: account,
+      stopAfterRules: true,
+      readAccount: async () => ({ wasmHash: C.accountWasmHash, rules }),
+      approve: async () => {
+        throw new Error("nothing is left to approve");
+      },
+      onStep: (s: { id: string }) => steps.push(s.id),
+    }),
+  );
+  assert.equal(node.sent.length, 0, "no transaction was sent");
+  assert.deepEqual(steps, ["resume", "read-back", "handover"]);
+  assert.equal(done.account, account);
+  assert.equal(done.rules.length, rules.length);
+  assert.equal(done.governanceRuleId, 1);
 });
 
 test("a run told to continue refuses an account that is not an unfinished run of its plan", async () => {

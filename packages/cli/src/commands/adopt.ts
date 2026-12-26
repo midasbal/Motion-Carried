@@ -10,6 +10,7 @@ import {
   parseClassicProposal,
   signProposer,
   slotCollision,
+  statusWords,
 } from "@motion-carried/core";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS } from "../confirm.js";
@@ -123,7 +124,7 @@ export const adopt: Command = {
     const posted = await ctx.client(false).create(draftOf(p), signProposer(p, signer.keypair));
     emit(
       ctx,
-      `Posted proposal ${posted.proposal.id} (${posted.proposal.status}). Short id ${view.shortId}. Signers can approve it with carried approve, or you can take in wallet-signed copies with --signed-xdr.`,
+      `Posted proposal ${posted.proposal.id} (${statusWords(posted.proposal)}). Short id ${view.shortId}. Signers can approve it with carried approve, or you can take in wallet-signed copies with --signed-xdr.`,
       {
         id: posted.proposal.id,
         shortId: view.shortId,

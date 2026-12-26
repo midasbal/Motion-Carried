@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { creationsOf, noteCreationOf, startCreation } from "./creation-record.js";
-import { ACCOUNT, testApp } from "./test-support.js";
+import { ACCOUNT, fakePool, testApp } from "./test-support.js";
 import { newTreasuryReads } from "./treasury-read.js";
 
 test("the sections of a page ask for the same read and a failed read is asked again, not kept", async () => {
@@ -41,4 +41,57 @@ test("a creation record keeps the public form and a record is found again by its
   assert.deepEqual(kept?.form, form);
   assert.equal(kept?.account, ACCOUNT);
   assert.equal(noteCreationOf(store, "testnet", "ZZZZZZZZ", { stage: "stopped" }, 12), false);
+});
+
+test("one page load of a classic treasury asks the chain for its account fewer times than its sections would each alone", async () => {
+  const { loadAttention, loadAuthority, loadHealth } = await import("./treasury.js");
+  const { loadDrillChoices } = await import("./drill.js");
+  const { classicTreasury } = await import("./test-support.js");
+  const t = classicTreasury();
+  const real = (t.horizon as unknown as { loadAccount: (...a: unknown[]) => Promise<unknown> })
+    .loadAccount;
+  let asked = 0;
+  const horizon = {
+    ...(t.horizon as object),
+    loadAccount: async (...args: unknown[]) => {
+      asked += 1;
+      return real(...args);
+    },
+  } as unknown as typeof t.horizon;
+  const address = t.treasury.publicKey();
+  const app = testApp(fakePool({ "/v1/proposals?": { items: [] } }), { horizon } as never);
+  type Reads = ReturnType<typeof newTreasuryReads>;
+  const sections: ((reads: Reads) => Promise<unknown>)[] = [
+    (reads) => loadAttention(app, address, reads),
+    (reads) => loadAuthority(app, reads),
+    (reads) => loadHealth(reads),
+    (reads) => loadDrillChoices(app, reads),
+  ];
+  // The page: every section shares one read.
+  const shared = newTreasuryReads(app, address);
+  await Promise.allSettled(sections.map((s) => s(shared)));
+  const onePage = asked;
+  // The same sections, each on a read of its own: what a loader that falls back to its own read costs.
+  const alone: number[] = [];
+  for (const s of sections) {
+    asked = 0;
+    await s(newTreasuryReads(app, address)).catch(() => undefined);
+    alone.push(asked);
+  }
+  const eachAlone = alone.reduce((a, b) => a + b, 0);
+  assert.ok(onePage >= 1, "the account was read");
+  assert.ok(
+    onePage < eachAlone,
+    `a page load asks ${onePage} times and its sections alone ${eachAlone} times: sharing must save reads`,
+  );
+  // The whole page costs what its most demanding section costs alone: no section reads again for itself.
+  assert.equal(
+    onePage,
+    Math.max(...alone),
+    `a page load asks ${onePage} times, the most any one section asks alone is ${Math.max(...alone)} (${alone.join(", ")})`,
+  );
+  // And the loaders cannot be called without the shared read: the type says so.
+  // @ts-expect-error reads is required, so a section cannot fall back to a read of its own
+  const withoutReads = () => loadHealth();
+  assert.equal(typeof withoutReads, "function");
 });

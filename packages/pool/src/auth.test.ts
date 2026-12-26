@@ -53,7 +53,11 @@ function issuerWorld(state: unknown) {
     now: () => clock.t,
     issuerChecks: new TtlMap(3600, 100, () => clock.t),
     issuerAbsent: new TtlMap(3600, 100, () => clock.t),
-    chain: { network: { name: "testnet" }, state: async () => state },
+    chain: {
+      network: { name: "testnet" },
+      state: async () => state,
+      masterKeyCanSign: async () => true,
+    },
     store: {
       revokeReadToken: async (id: string) => {
         revoked.push(id);

@@ -1,3 +1,4 @@
+import { passkeyLabel } from "@motion-carried/core";
 import { type FormEvent, useState } from "react";
 import {
   passkeyCommands,
@@ -26,7 +27,7 @@ function Line({ made }: { made: RegisteredLine }) {
   return (
     <section data-testid="passkey-line">
       <h2>
-        {made.name}: passkey {made.fingerprint}
+        {made.name}: {passkeyLabel(made.fingerprint)}
       </h2>
       <p>
         Your signer line. It holds only public data. Whoever runs the command line needs all of it,
@@ -74,7 +75,7 @@ export function PasskeyPage({ app }: PageProps) {
       const { passkeyMaker } = await import("../signers/kits.js");
       const line = await registerPasskeyLine(app, passkeyMaker(app.network), store, name);
       setMade((rows) => [...rows, line]);
-      setResult(`Passkey ${line.fingerprint} registered for ${line.host}.`);
+      setResult(`Registered ${passkeyLabel(line.fingerprint)} for ${line.host}.`);
       setState("done");
     } catch (e) {
       setResult(failureText(e));

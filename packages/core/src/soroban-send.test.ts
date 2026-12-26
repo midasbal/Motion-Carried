@@ -19,7 +19,9 @@ import {
   isOversize,
   MAX_PLAIN_FEE,
   prepareSorobanTransaction,
+  sendSignedSoroban,
   sendSoroban,
+  signSoroban,
 } from "./soroban-send.js";
 
 const passphrase = Networks.TESTNET;
@@ -208,4 +210,67 @@ test("a node that answers with another transaction's hash is not followed: the l
   };
   const out = await sendSoroban(honest, signer, build(5_000_000n), passphrase, { pacing: instant });
   assert.equal(out.sent.hash, out.hash);
+});
+
+test("the note of a transaction is asked for before it is sent, with the hash that is sent, and a note that cannot be written sends nothing", async () => {
+  const signer = keypairSigner(payer);
+  // At the moment the hook runs, the network has been sent nothing: the count is read at call time.
+  const seen = recorder();
+  const calls: { hash: string; sentThen: number }[] = [];
+  const out = await sendSoroban(seen.server, signer, build(5_000_000n), passphrase, {
+    pacing: instant,
+    beforeSend: (hash) => {
+      calls.push({ hash, sentThen: seen.sent.length });
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.sentThen, 0, "nothing had gone out when the note was asked for");
+  assert.equal(calls[0]?.hash, out.hash, "the note is of the hash that was sent");
+  assert.equal(seen.sent.length, 1);
+
+  // A note that takes time is waited for: the send does not start until it has finished.
+  const slow = recorder();
+  let writtenAt = -1;
+  await sendSoroban(slow.server, signer, build(5_000_000n), passphrase, {
+    pacing: instant,
+    beforeSend: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      writtenAt = slow.sent.length;
+    },
+  });
+  assert.equal(writtenAt, 0, "the note finished before the send began");
+  assert.equal(slow.sent.length, 1);
+
+  // A note that cannot be written ends the call before anything leaves, wrapped or not, wallet signed or not.
+  const unwritable = (): never => {
+    throw new Error("the note could not be written");
+  };
+  for (const forceWrap of [false, true]) {
+    const refused = recorder();
+    await assert.rejects(
+      sendSoroban(refused.server, signer, build(5_000_000n), passphrase, {
+        pacing: instant,
+        forceWrap,
+        beforeSend: unwritable,
+      }),
+      /the note could not be written/,
+    );
+    assert.equal(refused.sent.length, 0, `forceWrap ${forceWrap}: nothing was sent`);
+  }
+  const wallet = recorder();
+  const signed = (await signSoroban(signer, build(5_000_000n), passphrase)).signed as Transaction;
+  await assert.rejects(
+    sendSignedSoroban(wallet.server, signed, { pacing: instant, beforeSend: unwritable }),
+    /the note could not be written/,
+  );
+  assert.equal(wallet.sent.length, 0);
+  const ordered = recorder();
+  const hooked: number[] = [];
+  await sendSignedSoroban(ordered.server, signed, {
+    pacing: instant,
+    beforeSend: () => {
+      hooked.push(ordered.sent.length);
+    },
+  });
+  assert.deepEqual(hooked, [0]);
 });

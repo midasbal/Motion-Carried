@@ -25,6 +25,7 @@ import {
   type OrderCreateInput,
   OrderRefused,
   type PlannedGovernance,
+  type Proposal,
   parseAmount,
   plain,
   planGovernanceChange,
@@ -231,14 +232,7 @@ export async function draftGovernance(
       `${creatorOf(signer)} is not a current signer of the rule that approves this change, so it cannot propose it. Nothing was signed.`,
     );
   }
-  // The decode, and the payee guard for a standing order's payee, as the signers will see them.
-  const screenOf: ConfirmScreen = await confirmScreen(
-    app.readers,
-    () => app.client(false),
-    app.network,
-    proposal,
-    { token: changeId, reasons: governReasons(plan), alwaysTyped: true, payees: {} },
-  );
+  const screenOf = await governScreen(app, proposal, changeId, governReasons(plan));
   const confirm: ConfirmationPlan = screenOf.plan;
   const independent = withCoverage(await app.independent(proposal), proposal);
   return {
@@ -257,6 +251,25 @@ export async function draftGovernance(
       message: proposerMessage(proposal),
     },
   };
+}
+
+/**
+ * The decode and the checks a signer confirms on when a governance change is proposed, with the
+ * payee guard for a standing order's payee: no earlier payments are given, so every payee of an order
+ * is a first-time one, its address typed back by its last characters.
+ */
+export function governScreen(
+  app: AppEnv,
+  proposal: Proposal,
+  changeId: string,
+  reasons: readonly string[],
+): Promise<ConfirmScreen> {
+  return confirmScreen(app.readers, () => app.client(false), app.network, proposal, {
+    token: changeId,
+    reasons,
+    alwaysTyped: true,
+    payees: {},
+  });
 }
 
 /** Why a draft failed, as a sentence: a refusal of the change in core's words, or the failure's own. */

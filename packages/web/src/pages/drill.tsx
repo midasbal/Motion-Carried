@@ -23,11 +23,7 @@ export function DrillSection({
   address: string;
   reads: TreasuryReads;
 }) {
-  const choices = useAsync(
-    `drill:${address}`,
-    () => loadDrillChoices(app, address, reads),
-    "the chain",
-  );
+  const choices = useAsync(`drill:${address}`, () => loadDrillChoices(app, reads), "the chain");
   const [lost, setLost] = useState<readonly string[]>([]);
   const [allowLowering, setAllowLowering] = useState(false);
   const [replace, setReplace] = useState("");
@@ -146,7 +142,7 @@ export function DrillSection({
               data-testid="drill-run"
               disabled={phase === "working" || lost.length === 0}
               onClick={() =>
-                void go(() => runDrill(app, address, lost, { allowLowering, replace }, reads))
+                void go(() => runDrill(app, address, lost, reads, { allowLowering, replace }))
               }
             >
               Drill the loss of the marked keys

@@ -6,6 +6,7 @@ import {
   drillEachKey,
   drillLoss,
   type MapSigner,
+  parseClassicSignerLine,
   plain as plainLine,
   type RecoveryCommands,
   type ReplacementKey,
@@ -15,9 +16,7 @@ import {
   signerId,
   signerLabel,
 } from "@motion-carried/core";
-import { StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
-import { isClassic } from "./treasury.js";
 import type { TreasuryReads } from "./treasury-read.js";
 
 const plain = (s: string): string => plainLine(s, { keep: "\n" });
@@ -29,27 +28,14 @@ export interface DrillChoices {
 }
 
 /** The authority input with the page's own names for signers, the same way the treasury page's map is drawn. */
-async function inputOf(
-  app: AppEnv,
-  treasury: string,
-  reads: TreasuryReads | undefined,
-): Promise<AuthorityInput> {
-  const input = await (reads ? reads.authority() : readInput(app, treasury));
+async function inputOf(app: AppEnv, reads: TreasuryReads): Promise<AuthorityInput> {
+  const input = await reads.authority();
   const names = app.signerNames();
   return input.kind === "classic" ? input : { ...input, label: (s) => signerLabel(s, names) };
 }
 
-async function readInput(app: AppEnv, treasury: string): Promise<AuthorityInput> {
-  const { readAuthorityInput } = await import("@motion-carried/core");
-  return readAuthorityInput(app.readers, app.network, treasury, isClassic(treasury));
-}
-
-export async function loadDrillChoices(
-  app: AppEnv,
-  treasury: string,
-  reads?: TreasuryReads,
-): Promise<DrillChoices> {
-  const map = buildAuthorityMap(await inputOf(app, treasury, reads));
+export async function loadDrillChoices(app: AppEnv, reads: TreasuryReads): Promise<DrillChoices> {
+  const map = buildAuthorityMap(await inputOf(app, reads));
   return {
     classic: map.kind === "classic",
     signers: map.signers.map((s: MapSigner) => ({ id: s.id, label: plain(s.label) })),
@@ -65,24 +51,25 @@ export interface DrillAnswer {
   readonly commands: readonly string[];
 }
 
-/** `G...` or `G...:WEIGHT` per line: the replacement signers of a classic account. */
+/**
+ * The replacement signers of a classic account, one per line, read by the same reader as the
+ * command line's `--replace` and `carried create`: the same lines are taken and the same refused.
+ * A page has no keystore, so a name is answered with a request for the signer's address.
+ */
 export function parseReplacements(text: string): ReplacementKey[] {
   return text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l !== "")
     .map((l) => {
-      const [key = "", weight] = l.split(":");
-      if (!StrKey.isValidEd25519PublicKey(key.trim())) {
+      const line = parseClassicSignerLine(l);
+      if (line.kind === "refused") throw new Error(line.problem);
+      if (line.kind === "name") {
         throw new Error(
-          `"${l}" is not a replacement signer: write a G address, then :WEIGHT if it is not 1.`,
+          `"${l}" is not a replacement signer: this page holds no keys by name, so write the signer's G address, then :WEIGHT if it is not 1.`,
         );
       }
-      const w = weight === undefined ? 1 : Number(weight);
-      if (!Number.isInteger(w) || w < 1 || w > 255) {
-        throw new Error(`The weight in "${l}" must be a whole number from 1 to 255.`);
-      }
-      return { key: key.trim(), weight: w };
+      return { key: line.key, weight: line.weight };
     });
 }
 
@@ -91,13 +78,13 @@ export async function runDrill(
   app: AppEnv,
   treasury: string,
   lost: readonly string[],
+  reads: TreasuryReads,
   options: { allowLowering?: boolean; replace?: string } = {},
-  reads?: TreasuryReads,
 ): Promise<DrillAnswer> {
   if (lost.length === 0) {
     throw new Error("Mark at least one key as lost, or drill every key in turn.");
   }
-  const input = await inputOf(app, treasury, reads);
+  const input = await inputOf(app, reads);
   const map = buildAuthorityMap(input);
   const replaceWith = options.replace ? parseReplacements(options.replace) : [];
   if (input.kind === "smart" && replaceWith.length > 0) {
@@ -132,10 +119,10 @@ export async function runDrill(
 /** The drill of every single key in turn, as `carried drill --each`. */
 export async function runDrillEach(
   app: AppEnv,
-  treasury: string,
-  reads?: TreasuryReads,
+  _treasury: string,
+  reads: TreasuryReads,
 ): Promise<DrillAnswer> {
-  const input = await inputOf(app, treasury, reads);
+  const input = await inputOf(app, reads);
   const map = buildAuthorityMap(input);
   return {
     text: plain(renderEachKey(map, drillEachKey(input))),

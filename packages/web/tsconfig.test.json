@@ -2,10 +2,19 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023", "DOM"],
+    "jsx": "react-jsx",
     "rootDir": "src",
     "outDir": "test/dist"
   },
-  "include": ["src/data", "src/route-match.ts", "src/route-match.test.ts"],
+  "include": [
+    "src/data",
+    "src/route-match.ts",
+    "src/route-match.test.ts",
+    "src/nav-holds.ts",
+    "src/nav-holds.test.ts",
+    "src/error-boundary.tsx",
+    "src/page-state.test.ts"
+  ],
   "exclude": ["src/data/app.ts", "src/data/independent-asset.ts"],
   "references": [{ "path": "../core" }, { "path": "../indexer" }]
 }

@@ -1,6 +1,7 @@
 export * from "./accounts/approvals.js";
 export * from "./accounts/approver.js";
 export * from "./accounts/balances.js";
+export * from "./accounts/classic-signer-line.js";
 export * from "./accounts/create-finish.js";
 export * from "./accounts/create-plan.js";
 export * from "./accounts/create-resume.js";

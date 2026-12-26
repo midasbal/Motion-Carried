@@ -11,6 +11,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import type { PasskeyOrigins } from "../accounts/approvals.js";
 import { passkeyFingerprint } from "../accounts/passkey-signer.js";
+import { passkeyLabel } from "../accounts/signer-label.js";
 import { fromHex } from "../bytes.js";
 import { type NetworkName, networkByName } from "../network.js";
 import { type TreasuryState, treasurySigner } from "../pool/membership.js";
@@ -76,7 +77,7 @@ export function withAttestation(pack: AuditPack, attestation: Attestation): Audi
 export function attesterName(proof: ActionProof): string {
   if (!isPasskeyProof(proof)) return proof.publicKey;
   return /^[0-9a-f]+$/.test(proof.keyData) && proof.keyData.length % 2 === 0
-    ? `passkey ${passkeyFingerprint(fromHex(proof.keyData))}`
+    ? passkeyLabel(passkeyFingerprint(fromHex(proof.keyData)))
     : "a passkey";
 }
 

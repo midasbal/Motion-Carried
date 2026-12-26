@@ -30,6 +30,7 @@ import {
   signerId,
   signerLabeller,
   signProposer,
+  statusWords,
   TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -220,7 +221,7 @@ export async function runGovern(
   const posted = await ctx.client(false).create(draftOf(p), signProposer(p, kp));
   emit(
     ctx,
-    `Posted ${verb} proposal ${posted.proposal.id} (${posted.proposal.status}, ${p.chunks.length} chunk${p.chunks.length === 1 ? "" : "s"}).\nShort id ${view.shortId}. The signers run carried approve ${posted.proposal.id}; then carried execute ${posted.proposal.id} runs the calls in order.`,
+    `Posted ${verb} proposal ${posted.proposal.id} (${statusWords(posted.proposal)}, ${p.chunks.length} chunk${p.chunks.length === 1 ? "" : "s"}).\nShort id ${view.shortId}. The signers run carried approve ${posted.proposal.id}; then carried execute ${posted.proposal.id} runs the calls in order.`,
     {
       id: posted.proposal.id,
       shortId: view.shortId,

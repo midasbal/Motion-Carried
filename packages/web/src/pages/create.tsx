@@ -3,6 +3,7 @@ import {
   checkTypedId,
   handoverInstructions,
   type PreparedCreate,
+  passkeyLabel,
   rentLines,
   ruleSummary,
   setupApprovalsSentence,
@@ -16,7 +17,9 @@ import {
   draftRemoval,
   fundTreasury,
   newCreator,
+  noCreation,
   type PriceRead,
+  payerForNextPlan,
   planCreate,
   postRemoval,
   promptLine,
@@ -160,14 +163,15 @@ export function CreatePage({ app }: PageProps) {
 
   /** A new plan starts from nothing of the last one: its result, its steps, its funding and its paying key. */
   function clearLastCreation(): void {
-    if (outcome) creator.current = undefined;
-    setOutcome(undefined);
-    setSteps([]);
-    setStopped("");
-    setFunded("");
-    setRemoval(undefined);
-    setPromptText("");
-    setRecordLost(false);
+    creator.current = payerForNextPlan(outcome !== undefined, creator.current);
+    const none = noCreation();
+    setOutcome(none.outcome);
+    setSteps(none.steps);
+    setStopped(none.stopped);
+    setFunded(none.funded);
+    setRemoval(none.removal);
+    setPromptText(none.promptText);
+    setRecordLost(none.recordLost);
   }
 
   async function check(): Promise<void> {
@@ -388,7 +392,7 @@ export function CreatePage({ app }: PageProps) {
               <ul data-testid="create-held">
                 {held.map((h) => (
                   <li key={h.line}>
-                    {h.name}: passkey {h.fingerprint}{" "}
+                    {h.name}: {passkeyLabel(h.fingerprint)}{" "}
                     <button
                       type="button"
                       disabled={form.signers.includes(h.line)}

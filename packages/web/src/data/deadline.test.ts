@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CALL_DEADLINE_MS, DidNotAnswer, withDeadline } from "./deadline.js";
 import { stillWaitingText } from "./text.js";
@@ -54,4 +55,29 @@ test("the still-waiting line offers Try again only for a step that sends nothing
   );
   const send = stillWaitingText("the pool", 12, true);
   assert.doesNotMatch(send, /Try again|Nothing was sent/);
+});
+
+test("every loader a page calls is wired to the time limit: inside useAsync or withDeadline, never awaited bare", () => {
+  const dir = new URL("../../../src/pages/", import.meta.url);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".tsx"));
+  assert.ok(files.length > 10, "the pages are found");
+  let calls = 0;
+  for (const file of files) {
+    const text = readFileSync(new URL(file, dir), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
+    for (const m of text.matchAll(/\b(load[A-Z]\w*)\(/g)) {
+      // The signer kit is this page's own code, loaded from its own origin: it is no read of the chain or the pool.
+      if (m[1] === "loadKit") continue;
+      calls += 1;
+      const before = text.slice(0, m.index);
+      const at = Math.max(before.lastIndexOf("useAsync("), before.lastIndexOf("withDeadline("));
+      const between = at < 0 ? ";" : before.slice(at);
+      assert.ok(!between.includes(";"), `${file}: ${m[1]} is called outside the time limit`);
+    }
+  }
+  assert.ok(
+    calls >= 20,
+    `only ${calls} loader calls were found: the scan is not reading the pages`,
+  );
 });

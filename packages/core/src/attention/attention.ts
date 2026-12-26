@@ -1,5 +1,6 @@
 import { addressesBehind } from "../accounts/one-person.js";
 import { passkeyFingerprint } from "../accounts/passkey-signer.js";
+import { passkeyLabel } from "../accounts/signer-label.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import type { AuthorityMap } from "../authority/types.js";
 import { dateText, durationText } from "../orders/describe.js";
@@ -85,7 +86,7 @@ const isSmartState = (s: RevalidationState): s is SmartState => "ledger" in s;
 export function shortSignerName(s: SignerRef): string {
   if (s.kind === "delegated") return s.address;
   if (s.verifier === TESTNET_CONTRACTS.webauthnVerifier) {
-    return `passkey ${passkeyFingerprint(s.keyData)}`;
+    return passkeyLabel(passkeyFingerprint(s.keyData));
   }
   return addressesBehind(s)[0] ?? `${signerId(s).slice(0, 24)}...`;
 }

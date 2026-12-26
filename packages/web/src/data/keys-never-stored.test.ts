@@ -8,15 +8,36 @@ import type { ListStore } from "./passkey.js";
 
 /**
  * The paying keys this page makes (for a creation, for an order's Send button, for an execution)
- * live in memory for one action. Nothing in the data modules may write one to a storage.
+ * live in memory for one action. Nothing in the page may write one to a storage or read its secret.
  */
 
-const dataDir = new URL("../../../src/data/", import.meta.url);
-const sources = readdirSync(dataDir)
-  .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
-  .map((f) => ({ name: f, text: readFileSync(new URL(f, dataDir), "utf8") }));
+const webSrc = new URL("../../../src/", import.meta.url);
 
-test("no data module reads a key's secret out of a Keypair", () => {
+/** Every source of the page, pages and signers included, not only the data modules: a page makes paying keys too. */
+function walk(dir: URL): { name: string; text: string }[] {
+  const out: { name: string; text: string }[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      out.push(...walk(new URL(`${entry.name}/`, dir)));
+    } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      out.push({
+        name: new URL(entry.name, dir).pathname.slice(webSrc.pathname.length),
+        text: readFileSync(new URL(entry.name, dir), "utf8"),
+      });
+    }
+  }
+  return out;
+}
+const sources = walk(webSrc);
+
+test("the scan reads the pages and the other folders too, not only the data modules", () => {
+  const names = sources.map((s) => s.name);
+  for (const expected of ["data/execute.ts", "pages/create.tsx", "error-boundary.tsx"]) {
+    assert.ok(names.includes(expected), `${expected} is not scanned`);
+  }
+});
+
+test("no source of the page reads a key's secret out of a Keypair", () => {
   for (const s of sources) {
     assert.doesNotMatch(
       s.text,
@@ -26,17 +47,33 @@ test("no data module reads a key's secret out of a Keypair", () => {
   }
 });
 
-test("only the four storage modules write to a storage at all", () => {
+test("nothing is written to the console but the error boundary's one line, which names no key", () => {
+  const calls = sources.flatMap((s) =>
+    [...s.text.matchAll(/\bconsole\.\w+\(([^)]*)\)/g)].map((m) => ({
+      name: s.name,
+      args: m[1] ?? "",
+    })),
+  );
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ["error-boundary.tsx"],
+    "a console call appeared outside the error boundary",
+  );
+  assert.equal(calls[0]?.args, '"A page stopped drawing:", error, info.componentStack');
+});
+
+test("only the storage modules and the passkey page write to a storage at all", () => {
   const writers = sources
     .filter((s) => /\.setItem\(|localStorage|sessionStorage|indexedDB/.test(s.text))
     .map((s) => s.name)
     .sort();
   assert.deepEqual(writers, [
-    "app.ts",
-    "creation-record.ts",
-    "passkey.ts",
-    "sent-notes.ts",
-    "tokens.ts",
+    "data/app.ts",
+    "data/creation-record.ts",
+    "data/passkey.ts",
+    "data/sent-notes.ts",
+    "data/tokens.ts",
+    "pages/passkey.tsx",
   ]);
 });
 

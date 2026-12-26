@@ -289,7 +289,7 @@ export interface SetupParams {
    * authorized by the approvals `approve` gives, as in a fresh run, so the paying key may be new.
    */
   readonly continueOn?: string;
-  /** Reads the account at an address, or says there is none; the default asks the network. */
+  /** Reads the account at an address, or says there is none; the default asks the network. The rules read back after the steps come from here too. */
   readonly readAccount?: (
     address: string,
   ) => Promise<{ wasmHash: string; rules: readonly RuleView[] } | undefined>;
@@ -602,8 +602,10 @@ export async function setupSafeTreasury(
       note({ id: "add-rule", step: `add rule "${spec.name}" (id ${id})`, txHash: out.hash });
     }
 
-    const readRules = (): Promise<RuleView[]> =>
-      readAccountRules(server, network, directory, account, payer);
+    const readRules = async (): Promise<RuleView[]> =>
+      params.readAccount
+        ? [...((await params.readAccount(account))?.rules ?? [])]
+        : readAccountRules(server, network, directory, account, payer);
     const afterAdd = await readRules();
     const problems = diffRules(afterAdd, intended, directory);
     if (problems.length > 0) {

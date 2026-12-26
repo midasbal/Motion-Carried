@@ -4,7 +4,15 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { openProposal } from "@motion-carried/core";
+import {
+  bookMessage,
+  draftOf,
+  newProposal,
+  openProposal,
+  readAccessMessage,
+  readTokenTarget,
+  signMessage,
+} from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { createPool } from "./handlers.js";
 import { listen } from "./http.js";
@@ -167,6 +175,96 @@ test("a wallet signer whose key no longer signs for its account cannot cancel, t
   assert.equal(refused.status, 403, JSON.stringify(refused.json));
   assert.equal(refused.json.error.code, "not_a_signer");
   assert.match(refused.json.error.message, /can no longer sign for its own account/);
+});
+
+test("a wallet signer whose key no longer signs is refused for creating, for switching private reads and for widening a book, and the token it issued stops opening reads", async () => {
+  const h = booksPool({ registrationsPerIpPerHour: 100 }, async () => ({ ok: true }));
+  const { world, pool, clock } = h;
+  const wallet = Keypair.random();
+  const rule = world.chain.smart.rules[0];
+  assert.ok(rule);
+  (rule.signers as unknown[]).push({ kind: "delegated", address: wallet.publicKey() });
+  const treasury = world.smartDraft().proposal.treasury;
+  world.chain.oldest = 500;
+  assert.equal((await call(pool, "POST", "/v1/treasuries", { treasury })).status, 200);
+  const create = (at: number) => {
+    const proposal = newProposal({
+      kind: "smart",
+      network: "testnet",
+      creator: wallet.publicKey(),
+      createdAt: at,
+      chunks: [world.smartChunk],
+      label: "test payout",
+    });
+    return call(pool, "POST", "/v1/proposals", {
+      draft: draftOf(proposal),
+      proof: world.proof(proposal, wallet),
+    });
+  };
+  const access = (method: "POST" | "DELETE", action: "on" | "off" | "issue", target: string) => {
+    clock.t += 1;
+    const at = clock.t;
+    const message = readAccessMessage(action, { network: "testnet", treasury, target, at });
+    const path = action === "issue" ? "read-tokens" : "private";
+    return call(pool, method, `/v1/treasuries/${treasury}/${path}`, {
+      at,
+      proof: signMessage(message, wallet),
+      ...(action === "issue" ? { kind: "bearer", lifetimeSeconds: 86_400 } : {}),
+    });
+  };
+  const widen = (from: number) => {
+    clock.t += 1;
+    const at = clock.t;
+    const message = bookMessage({
+      network: "testnet",
+      treasury,
+      fromLedger: from,
+      creationTx: undefined,
+      at,
+    });
+    return call(pool, "POST", "/v1/treasuries", {
+      treasury,
+      fromLedger: from,
+      at,
+      proof: signMessage(message, wallet),
+    });
+  };
+  // While the key can sign, each of them is accepted.
+  const firstCreate = await create(T0);
+  assert.equal(firstCreate.status, 201, JSON.stringify(firstCreate.json));
+  assert.equal((await access("POST", "on", "none")).status, 200);
+  const issued = await access("POST", "issue", readTokenTarget("bearer", 86_400));
+  assert.equal(issued.status, 201, JSON.stringify(issued.json));
+  const token = issued.json.token as string;
+  const read = () =>
+    call(pool, "GET", `/v1/proposals?treasury=${treasury}`, undefined, {
+      authorization: `Bearer ${token}`,
+    }).then((r) => (r.json.items as unknown[]).length);
+  assert.equal(await read(), 1, "the token opens the reads");
+  world.chain.oldest = 100;
+  assert.equal((await widen(300)).status, 200);
+  // The account drops its key.
+  world.chain.droppedMasterKeys.add(wallet.publicKey());
+  for (const [what, answer] of [
+    ["creating", await create(T0 + 5)],
+    ["switching private reads off", await access("DELETE", "off", "none")],
+    ["widening a book", await widen(250)],
+  ] as const) {
+    assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.json)}`);
+    assert.equal(answer.json.error.code, "not_a_signer", what);
+    assert.match(answer.json.error.message, /can no longer sign for its own account/, what);
+  }
+  // The token: the recheck made a moment ago is reused, then the key's loss is seen.
+  assert.equal(await read(), 1, "a check made a moment ago is reused");
+  clock.t += 301;
+  (world.chain.smart as { closeTime?: number }).closeTime = clock.t;
+  assert.equal(
+    await read(),
+    0,
+    "a token whose issuer's key can no longer sign opens nothing, as one whose issuer is gone",
+  );
+  const rows = await h.store.activeReadTokens(clock.t, 10, undefined);
+  assert.equal(rows.length, 0, "and it is revoked, not only refused");
 });
 
 test("a renewal with a signature that does not verify costs no chain read and counts against the address", async () => {

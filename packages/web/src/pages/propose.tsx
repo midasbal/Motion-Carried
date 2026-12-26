@@ -8,7 +8,7 @@ import { useRef, useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
-import { goOnWithout } from "../data/independent.js";
+import { goOnWithout, mayPost } from "../data/independent.js";
 import {
   creatorOf,
   type Drafted,
@@ -164,8 +164,8 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     ready !== undefined && skipCheck
       ? { ...ready, independent: goOnWithout(ready.independent) }
       : ready;
-  const stopped = gated?.independent.blocked !== undefined;
   const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
+  const may = mayPost(ok, { blocked: gated?.independent.blocked });
   return (
     <main data-state={pageState}>
       <h1>Propose a payout from {address}</h1>
@@ -375,7 +375,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   <button
                     type="button"
                     data-testid="propose-passkey"
-                    disabled={!ok || stopped}
+                    disabled={!may}
                     onClick={() =>
                       void sign(gated ?? ready, async () => ({
                         kind: "passkey",
@@ -391,7 +391,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     <button
                       type="button"
                       data-testid="propose-wallet"
-                      disabled={!ok || stopped}
+                      disabled={!may}
                       onClick={() =>
                         void sign(gated ?? ready, async () => ({
                           kind: "wallet",
@@ -404,7 +404,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     <button
                       type="button"
                       data-testid="propose-paste"
-                      disabled={!ok || stopped}
+                      disabled={!may}
                       onClick={() => setPasting(true)}
                     >
                       Sign elsewhere and paste the signature
@@ -422,7 +422,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   onSubmit={() =>
                     void sign(gated ?? ready, async () => ({ kind: "paste", signature }))
                   }
-                  disabled={!ok || stopped}
+                  disabled={!may}
                 />
               )}
             </div>

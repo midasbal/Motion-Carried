@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, Keypair, type rpc, SorobanDataBuilder, StrKey, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Keypair,
+  nativeToScVal,
+  type rpc,
+  SorobanDataBuilder,
+  StrKey,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
 import { ArchivedEntryError } from "../rent/archived.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
@@ -102,11 +110,13 @@ function tokenNode(counts: { simulations: number }): rpc.Server {
       const contract = Address.fromScAddress(call?.contractAddress as xdr.ScAddress).toString();
       const fn = String(call?.functionName);
       const answer =
-        contract === SAC && fn === "name"
-          ? xdr.ScVal.scvString(`USDC:${ISSUER}`)
-          : contract === OWN && fn === "decimals"
-            ? xdr.ScVal.scvU32(6)
-            : undefined;
+        fn === "balance"
+          ? nativeToScVal(0n, { type: "i128" })
+          : contract === SAC && fn === "name"
+            ? xdr.ScVal.scvString(`USDC:${ISSUER}`)
+            : contract === OWN && fn === "decimals"
+              ? xdr.ScVal.scvU32(6)
+              : undefined;
       return answer
         ? { minResourceFee: "1", events: [], result: { retval: answer, auth: [] } }
         : { error: "HostError: Error(WasmVm, MissingValue)", events: [] };
@@ -129,6 +139,33 @@ test("token units come from the chain: the network's own asset, a token's own de
   const before = counts.simulations;
   await readTokenUnits(server, TESTNET, SOURCE, [SAC, OWN]);
   assert.equal(counts.simulations, before);
+});
+
+test("the facts of a payout name the scale of each token from the chain, and a token that does not answer has none", async () => {
+  const server = tokenNode({ simulations: 0 });
+  const facts = await gatherFacts(server, {
+    lines: [SAC, OWN, SILENT].map((contract, i) => ({
+      line: i + 1,
+      to: Keypair.random().publicKey(),
+      amount: "1",
+      asset: { kind: "contract" as const, contract },
+    })),
+    treasury: C.nativeAsset,
+    kind: "smart",
+    network: TESTNET,
+    source: SOURCE,
+  });
+  assert.equal(
+    facts.decimals.get(SAC),
+    7,
+    "a Stellar Asset Contract has seven decimals by definition",
+  );
+  assert.equal(facts.decimals.get(OWN), 6, "any other token says its own");
+  assert.equal(
+    facts.decimals.has(SILENT),
+    false,
+    "a token that does not answer has no scale, so no amount in it is read",
+  );
 });
 
 test("the facts of an account are read with its liabilities, sponsorship and memo requirement", async () => {
@@ -206,4 +243,34 @@ test("the facts of an account are read with its liabilities, sponsorship and mem
   assert.equal(facts.accounts.get(treasury)?.balance, 500_000_000n);
   assert.ok(facts.memoRequired.has(payee));
   assert.ok(!facts.memoRequired.has(treasury));
+});
+
+test("a long payout list reports progress after every batch of keys it reads, so a caller with a time limit sees the read moving", async () => {
+  const asked: number[] = [];
+  const server = {
+    getLedgerEntries: async (...keys: xdr.LedgerKey[]) => {
+      asked.push(keys.length);
+      return { latestLedger: 10, entries: [] };
+    },
+  } as unknown as rpc.Server;
+  const lines = Array.from({ length: 500 }, (_, i) => ({
+    line: i + 1,
+    to: Keypair.random().publicKey(),
+    amount: "1",
+    asset: { kind: "native" as const },
+  }));
+  let beats = 0;
+  await gatherFacts(server, {
+    lines,
+    treasury: Keypair.random().publicKey(),
+    kind: "classic",
+    network: TESTNET,
+    source: SOURCE,
+    progress: () => {
+      beats += 1;
+      assert.equal(beats, asked.length, "a beat comes after each batch, not before it");
+    },
+  });
+  assert.ok(asked.length >= 3, `500 payees need several batches, there were ${asked.length}`);
+  assert.equal(beats, asked.length, "one beat for every batch read");
 });

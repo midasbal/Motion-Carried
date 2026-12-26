@@ -289,6 +289,8 @@ export async function approveWithWallet(
   wallet: WalletKit,
   address: string,
 ): Promise<Taken> {
+  const refusal = signingRefusal(app);
+  if (refusal) throw new Error(refusal);
   assertIndependent(view);
   const p = view.proposal;
   if (p.kind === "classic") {

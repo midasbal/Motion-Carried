@@ -1,6 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { isPasskeySignerText, parsePasskeySignerText } from "./passkey-signer.js";
+import { passkeyLabel } from "./signer-label.js";
 import { delegatedSigner, ed25519Signer, externalSigner, type SignerRef } from "./signers.js";
 
 /** A signer written as one line of text, resolved: what it is and how it is shown back. */
@@ -25,7 +26,7 @@ export function parseSignerLine(text: string): SignerLine | undefined {
     const passkey = parsePasskeySignerText(t);
     return {
       ref: externalSigner(TESTNET_CONTRACTS.webauthnVerifier, passkey.keyData),
-      label: `passkey ${passkey.fingerprint}`,
+      label: passkeyLabel(passkey.fingerprint),
     };
   }
   const prefixed = /^(ed25519|delegated):(.+)$/.exec(t);

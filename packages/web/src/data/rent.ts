@@ -1,25 +1,25 @@
 import {
   checkTypedId,
+  maxFeeOf as coreMaxFeeOf,
+  planExtend as corePlanExtend,
+  planRestore as corePlanRestore,
+  readRentSubject as coreReadRentSubject,
+  readTreasuryHealth as coreReadTreasuryHealth,
+  renderTreasuryHealth as coreRenderTreasuryHealth,
+  runExtend as coreRunExtend,
+  runRestore as coreRunRestore,
   DEFAULT_HORIZON_DAYS,
   daysText,
   type ExtendPlan,
   extendPlanText,
-  maxFeeOf,
   payerShortfall,
   plain as plainLine,
-  planExtend,
-  planRestore,
   priceText,
   RentRefused,
   RentStopped,
   type RestorePlan,
-  readRentSubject,
-  readTreasuryHealth,
-  renderTreasuryHealth,
   restoredDays,
   restorePlanText,
-  runExtend,
-  runRestore,
   stroopsText,
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -69,13 +69,13 @@ function readerOf(app: AppEnv) {
 export async function loadRent(app: AppEnv, address: string): Promise<RentView> {
   const rpc = readerOf(app);
   const [health, subject] = await Promise.all([
-    readTreasuryHealth(app.readers, app.network, address),
-    readRentSubject(rpc, app.network, address),
+    rentCore.readTreasuryHealth(app.readers, app.network, address),
+    rentCore.readRentSubject(rpc, app.network, address),
   ]);
   const refusal = app.network.name === "testnet" ? pageKeyRefusal(app) : COMMAND_NOTE;
   return {
     address,
-    health: plain(renderTreasuryHealth(health)),
+    health: plain(rentCore.renderTreasuryHealth(health)),
     archived: subject.entries.filter((e) => e.state === "archived").length,
     readOnly: refusal === undefined ? undefined : plain(refusal),
     command: `carried extend ${address} --key NAME`,
@@ -99,6 +99,21 @@ export interface RentPlan {
   readonly restorePlan?: RestorePlan;
 }
 
+/**
+ * The core functions this module calls, in one object so a test can hand each a canned answer and
+ * see how the page words the result. Nothing else changes them.
+ */
+export const rentCore = {
+  planExtend: corePlanExtend,
+  planRestore: corePlanRestore,
+  readRentSubject: coreReadRentSubject,
+  readTreasuryHealth: coreReadTreasuryHealth,
+  renderTreasuryHealth: coreRenderTreasuryHealth,
+  runExtend: coreRunExtend,
+  runRestore: coreRunRestore,
+  maxFeeOf: coreMaxFeeOf,
+};
+
 const PAYER = "a key made in this page after you confirm, funded from the test network's faucet";
 
 /** The extend plan to a horizon the person chose. Nothing is sent. */
@@ -109,10 +124,10 @@ export async function planRentExtend(
 ): Promise<RentPlan> {
   const rpc = readerOf(app);
   if (!Number.isFinite(days) || days <= 0) throw new Error("Give a number of days above zero.");
-  const read = await readRentSubject(rpc, app.network, address);
+  const read = await rentCore.readRentSubject(rpc, app.network, address);
   let plan: ExtendPlan;
   try {
-    plan = await planExtend(rpc, app.network, read.entries, days, read.settings);
+    plan = await rentCore.planExtend(rpc, app.network, read.entries, days, read.settings);
   } catch (e) {
     if (e instanceof RentRefused) throw new Error(e.message.replaceAll("--days ", "days: "));
     throw e;
@@ -134,7 +149,7 @@ export async function planRentExtend(
       mostCharged: 0n,
     };
   }
-  const mostCharged = await maxFeeOf(rpc, plan.txs);
+  const mostCharged = await rentCore.maxFeeOf(rpc, plan.txs);
   return {
     kind: "extend",
     address,
@@ -151,8 +166,8 @@ export async function planRentExtend(
 /** The restore plan for the archived entries of a contract. Nothing is sent. */
 export async function planRentRestore(app: AppEnv, address: string): Promise<RentPlan> {
   const rpc = readerOf(app);
-  const read = await readRentSubject(rpc, app.network, address);
-  const plan = await planRestore(rpc, app.network, read.entries);
+  const read = await rentCore.readRentSubject(rpc, app.network, address);
+  const plan = await rentCore.planRestore(rpc, app.network, read.entries);
   if (plan.entries.length === 0) {
     const live = read.entries.filter((e) => e.daysLeft !== undefined);
     const least = live.length > 0 ? Math.min(...live.map((e) => e.daysLeft as number)) : undefined;
@@ -167,7 +182,7 @@ export async function planRentRestore(app: AppEnv, address: string): Promise<Ren
       mostCharged: 0n,
     };
   }
-  const mostCharged = await maxFeeOf(rpc, plan.txs);
+  const mostCharged = await rentCore.maxFeeOf(rpc, plan.txs);
   return {
     kind: "restore",
     address,
@@ -271,7 +286,7 @@ async function sendPlanned(
   onSent: (s: { outcome: { hash: string } }, i: number) => void,
 ): Promise<RentDone> {
   if (plan.kind === "extend" && plan.extendPlan) {
-    const result = await runExtend(rpc, app.network, plan.extendPlan, key, onSent);
+    const result = await rentCore.runExtend(rpc, app.network, plan.extendPlan, key, onSent);
     const days = result.after.map((e) => e.daysLeft ?? 0);
     const least = days.length > 0 ? Math.min(...days) : 0;
     if (result.short.length > 0) {
@@ -292,13 +307,13 @@ async function sendPlanned(
     };
   }
   if (plan.kind === "restore" && plan.restorePlan) {
-    const result = await runRestore(rpc, app.network, plan.restorePlan, key, onSent);
+    const result = await rentCore.runRestore(rpc, app.network, plan.restorePlan, key, onSent);
     if (result.stillArchived.length > 0) {
       throw new Error(
         `The transactions landed (${result.hashes.join(", ")}) but ${result.stillArchived.length} entries are still not live: ${result.stillArchived.map((e) => e.label).join(", ")}.`,
       );
     }
-    const again = await readRentSubject(rpc, app.network, plan.address);
+    const again = await rentCore.readRentSubject(rpc, app.network, plan.address);
     const more = again.entries.filter((e) => e.state === "archived").length;
     return {
       lines: [

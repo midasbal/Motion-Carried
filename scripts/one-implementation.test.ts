@@ -269,37 +269,286 @@ test("every command that hands a transaction to a signer calls the main-network 
   );
 });
 
-test("every product file that signs, sends or asks the faucet names the main-network guard, or is on a short reviewed list", () => {
-  const sign = /\.sign\(|signAuthEntry|signTransaction\(|\.sendTransaction\(|fundFromFriendbot\(/;
-  const guarded =
-    /assertSigningAllowed|assertSigningPassphrase|signingNetwork|createRefusal|pageKeyRefusal|signingRefusal/;
-  // Each of these only names a signing call in a type or a sentence, or signs a message that is not a transaction.
+/**
+ * For each feature: the files of the page and of the command line, and the core functions both must
+ * call. A function missing from either side means that side does the step some other way.
+ */
+const SHARED: readonly { feature: string; page: string[]; cli: string[]; names: string[] }[] = [
+  {
+    feature: "extending rent",
+    page: ["packages/web/src/data/rent.ts"],
+    cli: ["packages/cli/src/commands/extend.ts"],
+    names: ["planExtend", "maxFeeOf", "runExtend", "extendPlanText", "priceText"],
+  },
+  {
+    feature: "restoring an archived entry",
+    page: ["packages/web/src/data/rent.ts"],
+    cli: ["packages/cli/src/commands/restore.ts"],
+    names: ["planRestore", "maxFeeOf", "runRestore", "restorePlanText", "restoredDays"],
+  },
+  {
+    feature: "the drill",
+    page: ["packages/web/src/data/drill.ts"],
+    cli: ["packages/cli/src/commands/drill.ts"],
+    names: ["drillLoss", "drillEachKey", "recoveryCommands", "renderDrill", "renderEachKey"],
+  },
+  {
+    feature: "reading a replacement signer's line",
+    page: ["packages/web/src/data/drill.ts"],
+    cli: ["packages/cli/src/commands/create-classic.ts"],
+    names: ["parseClassicSignerLine"],
+  },
+  {
+    feature: "the audit pack",
+    page: ["packages/web/src/data/treasury.ts"],
+    cli: ["packages/cli/src/commands/books.ts"],
+    names: ["buildAuditPack", "describeAuditPack", "bundlesOf"],
+  },
+  {
+    feature: "the books",
+    page: ["packages/web/src/data/treasury.ts"],
+    cli: ["packages/cli/src/commands/books.ts"],
+    names: ["renderStatement", "renderSpendingReport", "spendingReport", "spendingCsv"],
+  },
+  {
+    feature: "checking an audit pack",
+    page: ["packages/web/src/data/verify.ts"],
+    cli: ["packages/cli/src/commands/books.ts"],
+    names: ["renderAuditVerification"],
+  },
+  {
+    feature: "approving",
+    page: ["packages/web/src/data/approve.ts"],
+    cli: ["packages/cli/src/commands/approve.ts"],
+    names: ["intakeSignedXdrs", "storedSignerLabel", "nextChunkStanding", "delegateIsSigner"],
+  },
+  {
+    feature: "executing",
+    page: ["packages/web/src/data/execute.ts"],
+    cli: ["packages/cli/src/commands/execute.ts"],
+    names: [
+      "executeNextSmartChunk",
+      "executeNextClassicChunk",
+      "nextChunk",
+      "settleEarlier",
+      "describeBalanceCheck",
+      "describeFeeBump",
+      "syncSentNotes",
+      "statusWords",
+    ],
+  },
+];
+
+test("rent, the drill, the audit pack, the books, approving and executing call the same core functions in the page and in the command line", () => {
+  for (const f of SHARED) {
+    for (const [who, files] of [
+      ["page", f.page],
+      ["command line", f.cli],
+    ] as const) {
+      const text = withoutComments(files.map((file) => source(...file.split("/"))).join("\n"));
+      for (const name of f.names) {
+        assert.match(
+          text,
+          new RegExp(`\\b${name}\\b`),
+          `${f.feature}: the ${who} does not call ${name}`,
+        );
+      }
+    }
+  }
+});
+
+test("the pages of rent, the drill, the audit pack, approving and executing build no transaction, entry or operation themselves", () => {
+  const compose =
+    /\b(TransactionBuilder|encodeAuthPayload|assembleAuthEntries|buildNestedEntry|simulateTransaction|authorizeEntry)\b|\bOperation\.\w+\(|\bnew xdr\./;
+  for (const file of [
+    "packages/web/src/data/rent.ts",
+    "packages/web/src/data/drill.ts",
+    "packages/web/src/data/treasury.ts",
+    "packages/web/src/data/approve.ts",
+    "packages/web/src/data/execute.ts",
+    "packages/web/src/pages/rent.tsx",
+    "packages/web/src/pages/drill.tsx",
+    "packages/web/src/pages/approve.tsx",
+    "packages/web/src/pages/execute.tsx",
+  ]) {
+    assert.doesNotMatch(
+      withoutComments(source(...file.split("/"))),
+      compose,
+      `${file} composes a step itself`,
+    );
+  }
+});
+
+test("a signer carries one label on every page and command: none writes a passkey's label by hand or reads a signer's name below core's label", () => {
+  const byHand = /passkey\s*(?:\$\{[^}]*fingerprint|\{[^}]*fingerprint)/i;
+  const below = /\bsignerName\(/;
+  for (const path of productSources()) {
+    const file = relative(repoPath(), path).split("\\").join("/");
+    if (!/^packages\/(web|cli)\//.test(file) || file.includes("/lab/")) continue;
+    const text = withoutComments(readFileSync(path, "utf8"));
+    assert.doesNotMatch(
+      text,
+      byHand,
+      `${file} writes a passkey's label itself: use passkeyLabel or signerLabel`,
+    );
+    assert.doesNotMatch(text, below, `${file} names a signer below signerLabel`);
+  }
+  // The pages and the command line that name signers call core's one label.
+  for (const file of [
+    "packages/web/src/data/govern-rules.ts",
+    "packages/web/src/data/drill.ts",
+    "packages/cli/src/commands/govern.ts",
+  ]) {
+    assert.match(
+      source(...file.split("/")),
+      /\bsignerLabel\b|\bsignerLabeller\b/,
+      `${file} does not use core's label`,
+    );
+  }
+});
+
+test("a proposal's status is worded by core's one function wherever a page or a command prints it", () => {
+  const raw =
+    /\$\{(?:[\w.]*\.)?(?:proposal|p)\.status\}|plain\((?:[\w.]*\.)?(?:proposal|p)\.status\)/;
+  for (const path of productSources()) {
+    const file = relative(repoPath(), path).split("\\").join("/");
+    if (!/^packages\/(web|cli)\//.test(file)) continue;
+    assert.doesNotMatch(
+      withoutComments(readFileSync(path, "utf8")),
+      raw,
+      `${file} prints a proposal's raw status: use statusWords`,
+    );
+  }
+});
+
+/** A source file without its comments, with the lines kept so a position still means the same line. */
+const withoutComments = (text: string): string =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+/**
+ * A file cut into its functions: a block begins at a function, an arrow function bound to a name or
+ * a method, and runs to the next one. What is above the first is the block "(top)".
+ */
+function functionsOf(text: string): { name: string; body: string }[] {
+  const start =
+    /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)|^(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?(?:\(|<)|^ {2}(?:override\s+)?(?:async\s+)?(\w+)\s*\([^)]*\)[^;{=]*\{\s*$/;
+  const control = new Set(["if", "for", "while", "switch", "catch", "return", "else"]);
+  const blocks: { name: string; lines: string[] }[] = [{ name: "(top)", lines: [] }];
+  for (const line of withoutComments(text).split("\n")) {
+    const m = start.exec(line);
+    const name = m?.[1] ?? m?.[2] ?? m?.[3];
+    if (name !== undefined && !control.has(name)) blocks.push({ name, lines: [] });
+    (blocks.at(-1) as { lines: string[] }).lines.push(line);
+  }
+  return blocks.map((b) => ({ name: b.name, body: b.lines.join("\n") }));
+}
+
+test("every function that signs, sends or asks the faucet calls the main-network guard before it does, or is on a short reviewed list, so one mention of the guard in a file clears no other call", () => {
+  const sign =
+    /\.sign\(|signAuthEntry|signTransaction\(|\.sendTransaction\(|\.submitTransaction\(|(?<!function )fundFromFriendbot\(/;
+  const guard =
+    /\b(?:assertSigningAllowed|assertSigningPassphrase|signingNetwork|createRefusal|pageKeyRefusal|signingRefusal)\(/;
+  // Each of these names a signing call in a type, hands the call to a caller that guards it, signs a
+  // message that is not a transaction, or asks the faucet (which asserts the guard itself).
   const reviewed: Readonly<Record<string, string>> = {
-    "packages/web/src/pages/approve.tsx":
-      "a sentence that names signAuthEntry for a person to read",
-    "packages/web/src/data/signers.ts":
-      "the wallet's interface; the page's callers are guarded where they sign",
-    "packages/core/src/proposals/signing.ts":
-      "a comment naming a wallet's call; it builds preimages and signs nothing",
-    "packages/core/src/pool/proof.ts":
-      "signs a message for the pool (a proposer or an action proof), never a transaction",
-    "packages/core/src/books/pack-fixture.ts":
+    "packages/cli/src/commands/key.ts#fundKey":
+      "asks the faucet, which asserts the guard in the call",
+    "packages/core/src/testnet.ts#newFundedKeypair":
+      "asks the faucet, which asserts the guard in the call",
+    "packages/web/src/data/execute.ts#pageKeyFor":
+      "asks the faucet, which asserts the guard in the call; every caller passes the page's refusal first",
+    "packages/core/src/pool/proof.ts#signProposer":
+      "signs a message for the pool (a proposer proof), never a transaction",
+    "packages/core/src/pool/proof.ts#signMessage":
+      "signs a message for the pool, never a transaction",
+    "packages/core/src/books/pack-fixture.ts#chain":
       "a recorded test world: it signs the envelopes of a made-up account for a replayed chain and sends nothing",
+    "packages/web/src/data/signers.ts#(top)":
+      "the wallet's interface (types only); the page's callers are guarded where they sign",
+    "packages/web/src/data/signers.ts#walletTxSigner":
+      "the wallet's interface; the page's callers are guarded where they sign",
+    "packages/web/src/signers/kits.ts#signAuthEntry":
+      "the wallet adapter's one method; the page that calls it is guarded where it signs",
+    "packages/web/src/pages/approve.tsx#ApproveBody":
+      "a sentence that names signAuthEntry for a person to read",
   };
-  const unguarded = productSources()
-    .map((path) => relative(repoPath(), path).split("\\").join("/"))
-    .filter((name) => name.startsWith("packages/") && !name.includes("/lab/"))
-    .filter((name) => {
-      const text = readFileSync(repoPath(name), "utf8");
-      return sign.test(text) && !guarded.test(text);
-    });
+  const unguarded: string[] = [];
+  for (const path of productSources()) {
+    const file = relative(repoPath(), path).split("\\").join("/");
+    if (!file.startsWith("packages/") || file.includes("/lab/")) continue;
+    for (const fn of functionsOf(readFileSync(path, "utf8"))) {
+      const call = fn.body.search(sign);
+      if (call < 0) continue;
+      const guarded = fn.body.search(guard);
+      if (guarded < 0 || guarded > call) unguarded.push(`${file}#${fn.name}`);
+    }
+  }
   for (const name of unguarded) {
     assert.ok(
       name in reviewed,
-      `${name} signs, sends or asks the faucet and does not name the main-network guard: guard it, or review it onto the list with the reason`,
+      `${name} signs, sends or asks the faucet without calling the main-network guard first: guard it, or review it onto the list with the reason`,
     );
   }
   for (const name of Object.keys(reviewed)) {
     assert.ok(unguarded.includes(name), `${name} no longer needs to be on the reviewed list`);
+  }
+});
+
+test("the scan of functions sees a call that a mention elsewhere in the file would have hidden", () => {
+  const fns = functionsOf(
+    [
+      "export function sends(tx) {",
+      "  return server.sendTransaction(tx);",
+      "}",
+      "export function guarded(ctx, tx) {",
+      "  assertSigningAllowed(ctx.network);",
+      "  return server.sendTransaction(tx);",
+      "}",
+      "// assertSigningAllowed( only in a comment",
+      "export function viaComment(tx) {",
+      "  return server.sendTransaction(tx);",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    fns.map((f) => f.name),
+    ["(top)", "sends", "guarded", "viaComment"],
+  );
+  const sign = /\.sendTransaction\(/;
+  const guard = /\bassertSigningAllowed\(/;
+  const bad = fns
+    .filter(
+      (f) =>
+        sign.test(f.body) &&
+        !(f.body.search(guard) >= 0 && f.body.search(guard) < f.body.search(sign)),
+    )
+    .map((f) => f.name);
+  assert.deepEqual(bad, ["sends", "viaComment"]);
+});
+
+test("a send to Horizon and a node client are made in one place each: the sender, and the wrapper that holds a lagging read", () => {
+  const files = productSources().map((path) => ({
+    name: relative(repoPath(), path).split("\\").join("/"),
+    text: withoutComments(readFileSync(path, "utf8")),
+  }));
+  const only = (pattern: RegExp, allowed: readonly string[], what: string): void => {
+    const found = files.filter((f) => pattern.test(f.text)).map((f) => f.name);
+    for (const name of found) assert.ok(allowed.includes(name), `${what} in ${name}`);
+    for (const name of allowed) assert.ok(found.includes(name), `${name} no longer ${what}`);
+  };
+  // Two live checks play the wallet that sends a transaction itself, on the test network, to see it refused or accepted.
+  only(
+    /\.submitTransaction\(/,
+    ["packages/core/src/send.ts", "scripts/live/cli.ts", "scripts/live/proposals-classic.ts"],
+    "submits to Horizon",
+  );
+  // Every node client is wrapped where it is made, so none skips the read limit and the held read.
+  for (const f of files) {
+    for (const m of f.text.matchAll(/new rpc\.Server\(/g)) {
+      const before = f.text.slice(Math.max(0, (m.index ?? 0) - 20), m.index);
+      assert.match(before, /retryingReads\($/, `a bare rpc.Server in ${f.name}`);
+    }
   }
 });

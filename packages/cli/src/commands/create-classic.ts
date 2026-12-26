@@ -9,13 +9,13 @@ import {
   chooseMarketFee,
   classicCreateToken,
   containsSecretSeed,
+  parseClassicSignerLine,
   planClassicCreate,
   readBaseReserve,
   readClassicCreateCurrent,
   renderCheck,
   submitRetrying,
 } from "@motion-carried/core";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import { CONFIRM_OPTIONS, confirmAction } from "../confirm.js";
 import type { Ctx } from "../context.js";
@@ -71,35 +71,19 @@ export interface ParsedClassicSigner {
 
 /**
  * One signer of a classic multisig: `NAME:WEIGHT` (a key in the keystore) or `G...:WEIGHT` (someone
- * else's public key). The weight may be left out and is then 1. A classic signer is a plain key:
- * there is no verifier and no delegation here.
+ * else's public key). The weight may be left out and is then 1. The line is read by the one reader
+ * the page shares (`parseClassicSignerLine`); only the lookup of a name is the command line's own.
  */
 export function parseClassicSigner(text: string, keysDir: string): ParsedClassicSigner {
-  const t = text.trim();
-  const at = t.lastIndexOf(":");
-  const hasWeight = at > 0 && /^\d+$/.test(t.slice(at + 1));
-  const body = hasWeight ? t.slice(0, at) : t;
-  const weight = hasWeight ? Number(t.slice(at + 1)) : 1;
-  if (at > 0 && !hasWeight && !StrKey.isValidEd25519PublicKey(t)) {
-    throw new UsageError(
-      `"${t}" is not a signer. Write NAME:WEIGHT or G...:WEIGHT, for example ana:1 or ${Keypair.random().publicKey()}:1 (the weight is a whole number from 1 to 255).`,
-    );
-  }
-  if (StrKey.isValidEd25519PublicKey(body)) return { key: body, weight };
-  if (/^(ed25519|delegated):/.test(body)) {
-    throw new UsageError(
-      `"${t}": a classic multisig takes plain keys, written G...:WEIGHT. The ed25519: and delegated: forms are for a smart treasury.`,
-    );
-  }
-  if (/^[A-Z0-9]{56}$/.test(body)) {
-    throw new UsageError(`"${body}" is not a valid G address (check it for a typing mistake).`);
-  }
+  const line = parseClassicSignerLine(text);
+  if (line.kind === "refused") throw new UsageError(line.problem);
+  if (line.kind === "key") return { key: line.key, weight: line.weight };
   try {
-    const info = describeKey(keysDir, body);
-    return { key: info.publicKey, weight, label: body };
+    const info = describeKey(keysDir, line.name);
+    return { key: info.publicKey, weight: line.weight, label: line.name };
   } catch {
     throw new UsageError(
-      `"${body}" is neither a G address nor a key in the keystore. Make a key with carried key new ${body}, or give the signer's G address.`,
+      `"${line.name}" is neither a G address nor a key in the keystore. Make a key with carried key new ${line.name}, or give the signer's G address.`,
     );
   }
 }

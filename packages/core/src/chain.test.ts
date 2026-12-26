@@ -231,6 +231,27 @@ test("a node that keeps answering 503 slowly ends the wait by the clock, with th
   assert.ok(Date.now() - began < 1000);
 });
 
+test("the seconds a wait reports are the clock's, not the number of asks times the pause between them", async () => {
+  // One ask takes 700 ms and the pause is 200 ms: the wait lasted about 0.9 s, which the asks and
+  // the pause alone would put at 0.2 s. The window of 600 ms is over after the first ask.
+  let asked = 0;
+  const slow = {
+    getTransaction: async () => {
+      asked++;
+      await new Promise((r) => setTimeout(r, 700));
+      throw Object.assign(new Error("Request failed with status code 503"), {
+        response: { status: 503 },
+      });
+    },
+  } as unknown as rpc.Server;
+  await assert.rejects(waitForTransaction(slow, "slow", 3, 200), (e: unknown) => {
+    assert.ok(e instanceof TransactionUnknown);
+    assert.equal(asked, 1);
+    assert.equal(e.seconds, 1, "about 0.9 s were really waited");
+    return true;
+  });
+});
+
 test("a lookup that fails for a moment counts as no result yet, and a real error stops the wait", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {

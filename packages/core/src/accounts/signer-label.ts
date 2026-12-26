@@ -17,6 +17,9 @@ export interface SignerNames {
   readonly byFingerprint?: ReadonlyMap<string, string>;
 }
 
+/** How a passkey is named wherever it is shown: the word and its eight character fingerprint. */
+export const passkeyLabel = (fingerprint: string): string => `passkey ${fingerprint}`;
+
 /**
  * The one label a signer carries on every screen of the app and the command line: the name the
  * person gave it when there is one, then the stable form (a passkey's eight character fingerprint, a
