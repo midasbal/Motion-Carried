@@ -98,6 +98,8 @@ export interface LoadedBooks {
   readonly links: ReadonlyMap<string, ProposalLink>;
   readonly status?: BookStatus;
   readonly authority: readonly AuthorityEvent[];
+  /** With `lookAlikes: "later"`: the look-alike sentences, which are not in `statement.notes`. Never rejects. */
+  readonly lookAlikeNotes?: Promise<readonly string[]>;
 }
 
 export interface LoadBooksOptions {
@@ -130,6 +132,12 @@ export interface LoadBooksOptions {
    * default what the pool and the chain show; a caller with more (a local payee book) gives its own.
    */
   readonly knownPayees?: () => Promise<readonly KnownPayee[]>;
+  /**
+   * `later`: the look-alike sentences are not waited for. The statement and its proof come back as
+   * soon as they are made and `lookAlikeNotes` resolves with the sentences, which the caller shows
+   * (and keeps in an audit pack) when they arrive. Default: waited for and part of the statement.
+   */
+  readonly lookAlikes?: "later";
 }
 
 /** Where a book was opened, and what of its opening was not shown from the chain here. */
@@ -333,12 +341,16 @@ async function approversOf(
 }
 
 /** Addresses in the history that only ever sent dust and look like one the treasury has paid. */
-async function poisoningNotes(
+export async function poisoningNotes(
   known: () => Promise<readonly KnownPayee[]>,
   st: Statement,
 ): Promise<string[]> {
+  // With no address that only ever sent dust there is nothing to compare, so the chain is not read
+  // for the treasury's payees at all (that read takes most of a minute's patience on a busy node).
+  const senders = dustOnlySenders(st);
+  if (senders.length === 0) return [];
   try {
-    return poisoningAttempts(dustOnlySenders(st), await known()).map(
+    return poisoningAttempts(senders, await known()).map(
       (x) =>
         `Possible address poisoning: ${x.sender} only ever sent dust and starts and ends like ${x.imitates}, which this treasury has paid. Never copy an address from the history.`,
     );
@@ -391,12 +403,6 @@ export async function loadBooks(
   if (opened.status?.lastError) {
     notes.push(`The pool's last read of the chain failed: ${opened.status.lastError}`);
   }
-  let provenance: readonly Provenance[] = [];
-  if (o.approvers !== false) {
-    const got = await approversOf(env, statement, authority);
-    provenance = got.provenance;
-    notes.push(...got.notes);
-  }
   const known =
     o.knownPayees ??
     (pool
@@ -404,7 +410,24 @@ export async function loadBooks(
           (await readKnownPayees(o.readers, env.network, treasury, smart ? "smart" : "classic"))
             .known
       : undefined);
-  if (known) notes.push(...(await poisoningNotes(known, statement)));
+  // The look-alike comparison starts now and runs beside the approvers' lookups.
+  const lookAlikes: Promise<{ ok: true; notes: string[] } | { ok: false; error: unknown }> = known
+    ? poisoningNotes(known, statement).then(
+        (list) => ({ ok: true as const, notes: list }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : Promise.resolve({ ok: true as const, notes: [] });
+  let provenance: readonly Provenance[] = [];
+  if (o.approvers !== false) {
+    const got = await approversOf(env, statement, authority);
+    provenance = got.provenance;
+    notes.push(...got.notes);
+  }
+  if (o.lookAlikes !== "later") {
+    const done = await lookAlikes;
+    if (!done.ok) throw done.error;
+    notes.push(...done.notes);
+  }
   const asked = pool !== undefined;
   const { links, lookedUp } = pool
     ? await linkProposals(pool.client, o.readers, statement, asked)
@@ -436,6 +459,9 @@ export async function loadBooks(
     links,
     ...(opened.status ? { status: opened.status } : {}),
     authority,
+    ...(o.lookAlikes === "later"
+      ? { lookAlikeNotes: lookAlikes.then((d) => (d.ok ? d.notes : [])) }
+      : {}),
   };
 }
 

@@ -13,6 +13,8 @@ export interface RuntimeLimits {
   readonly strangerProofsPerIpPerMinute: number;
   /** Chain reads the pool spends on public GET requests, all addresses together, per minute. */
   readonly publicChainReadsPerMinute: number;
+  /** Chain reads the pool spends on the first look of signed changes (a proposal, an approval, a cancel, access, a book), all addresses together, per minute. */
+  readonly writeChainReadsPerMinute: number;
   readonly createsPerTreasuryPerHour: number;
   /** New proposals one creator may add per hour, across treasuries. */
   readonly createsPerCreatorPerHour: number;
@@ -55,6 +57,8 @@ export interface RuntimeLimits {
   readonly booksPerAddress: number;
   /** New treasuries one address may register per hour. */
   readonly registrationsPerIpPerHour: number;
+  /** The most movements a book may hold for the pool to build its statement; past it the statement is built on the machine that asks. */
+  readonly statementMovements: number;
   /** How long a built statement is reused, in seconds. */
   readonly statementCacheSeconds: number;
   /** The most built statements may weigh together, in bytes; the oldest are dropped first. */
@@ -81,6 +85,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   expensiveReadsPerIpPerMinute: 30,
   strangerProofsPerIpPerMinute: 10,
   publicChainReadsPerMinute: 300,
+  writeChainReadsPerMinute: 600,
   createsPerTreasuryPerHour: 20,
   createsPerCreatorPerHour: 20,
   openPerTreasury: POOL_LIMITS.openPerTreasury,
@@ -103,6 +108,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   maxTreasuries: 500,
   booksPerAddress: 25,
   registrationsPerIpPerHour: 20,
+  statementMovements: 30_000,
   statementCacheSeconds: 10,
   statementCacheBytes: 32 * 1024 * 1024,
   statementStaleSeconds: 3600,
@@ -169,13 +175,13 @@ export class RateLimiter {
     const t = this.now();
     const w = this.windows.get(key);
     if (!w || t - w.start >= this.windowSeconds) {
-      if (this.windows.size >= this.maxKeys) {
-        this.sweep();
-        // Still full of live windows: forget the oldest one, so the map never grows past its cap.
-        if (this.windows.size >= this.maxKeys) {
-          const oldest = this.windows.keys().next();
-          if (!oldest.done) this.windows.delete(oldest.value);
-        }
+      // Full: forget the oldest windows first. A window is put at the end of the map when it
+      // starts, so the front holds the ones that began longest ago, which are the ones that have
+      // ended; nothing scans the whole map on the way in.
+      while (this.windows.size >= this.maxKeys) {
+        const oldest = this.windows.keys().next();
+        if (oldest.done) break;
+        this.windows.delete(oldest.value);
       }
       this.windows.delete(key);
       this.windows.set(key, { start: t, count: 1 });

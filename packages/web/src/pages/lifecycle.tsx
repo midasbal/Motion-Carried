@@ -15,6 +15,7 @@ import {
   WITHDRAW_SENTENCE,
 } from "../data/lifecycle.js";
 import { failureText } from "../data/text.js";
+import { keyed } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -217,8 +218,8 @@ function Body(props: {
   return (
     <div>
       <ul data-testid="lifecycle-facts">
-        {view.facts.map((f) => (
-          <li key={f}>{f}</li>
+        {keyed(view.facts).map(({ key, line }) => (
+          <li key={key}>{line}</li>
         ))}
       </ul>
       <p>

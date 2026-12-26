@@ -441,11 +441,17 @@ test("sqlite: webhook URLs and secrets are sealed at rest, read back whole, and 
     await sealed.close();
 
     const wrong = new SqliteStore(path, { secretBox: new SecretBox(OTHER) });
-    await assert.rejects(wrong.getWebhook(hook(1, A).id), /not the key it was sealed with/);
+    // A row the key cannot open is shown as disabled with the reason; it never fails the read.
+    const unopened = await wrong.getWebhook(hook(1, A).id);
+    assert.equal(unopened?.status, "disabled");
+    assert.match(unopened?.reason ?? "", /POOL_SECRET_KEY/);
+    assert.equal(unopened?.secret, null);
     await wrong.close();
 
     const nokey = new SqliteStore(path);
-    await assert.rejects(nokey.getWebhook(hook(1, A).id), /POOL_SECRET_KEY/);
+    const unopenedNoKey = await nokey.getWebhook(hook(1, A).id);
+    assert.equal(unopenedNoKey?.status, "disabled");
+    assert.match(unopenedNoKey?.reason ?? "", /POOL_SECRET_KEY/);
     await nokey.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

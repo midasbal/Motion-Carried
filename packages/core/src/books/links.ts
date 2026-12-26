@@ -69,12 +69,15 @@ export async function bundlesOf(
   client: PoolClient,
   links: ReadonlyMap<string, ProposalLink>,
   now: number,
+  /** Called after each proposal is fetched, so a caller with a time limit can see the read is moving. */
+  progress?: () => void,
 ): Promise<ProposalBundle[]> {
   const ids = [...new Set([...links.values()].map((l) => l.id))];
   const out: ProposalBundle[] = [];
   for (const id of ids) {
     const view = await client.fetch(id);
     out.push(JSON.parse(exportBundle(view, now)) as ProposalBundle);
+    progress?.();
   }
   return out;
 }

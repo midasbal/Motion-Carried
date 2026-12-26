@@ -27,8 +27,9 @@ import { browserListStore, type CreationRecord, creationLine } from "../data/cre
 import { withDeadline } from "../data/deadline.js";
 import { rememberedPasskeys } from "../data/passkey.js";
 import { failureLines } from "../data/text.js";
-import { Link } from "../router.js";
-import { Screen } from "./parts.js";
+import { Link, useNavigationHold } from "../router.js";
+import { loadKit } from "./kit.js";
+import { keyed, Screen } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { StillWaiting } from "./waiting.js";
 
@@ -63,6 +64,10 @@ export function CreateResumePage({ app, params }: PageProps) {
   const standIn = useRef<Keypair | undefined>(undefined);
 
   const leaving = phase === "working";
+  useNavigationHold(
+    leaving,
+    "A creation is being finished in this tab. If you leave this page it goes on with nothing on screen: a passkey prompt can appear with no explanation.",
+  );
   useEffect(() => {
     if (!leaving) return;
     const guard = (e: BeforeUnloadEvent): void => {
@@ -115,12 +120,32 @@ export function CreateResumePage({ app, params }: PageProps) {
     setPromptText("");
     // The paying key is made here, after the person confirmed, and is gone with the page.
     const key = Keypair.random();
-    const { passkeyKit } = await import("../signers/kits.js");
-    const ended = await runResume(app, found, held, key, passkeyKit(app.network), {
-      onStep: (s) => setSteps((rows) => [...rows, s]),
-      onPrompt: (info) => setPromptText(promptLine(info)),
-      store,
-    });
+    let kit: Awaited<ReturnType<typeof loadKit>>;
+    try {
+      kit = await loadKit(app);
+    } catch (e) {
+      // Nothing was funded or sent: the page is as it was and the button works again.
+      setMessage(
+        `The signing code could not be loaded (${failureLines(e)}). Nothing was sent or funded. Check the connection and press the button again.`,
+      );
+      setPhase("looked");
+      return;
+    }
+    let ended: Awaited<ReturnType<typeof runResume>>;
+    try {
+      ended = await runResume(app, found, held, key, kit, {
+        onStep: (s) => setSteps((rows) => [...rows, s]),
+        onPrompt: (info) => setPromptText(promptLine(info)),
+        store,
+      });
+    } catch (e) {
+      setPromptText("");
+      setMessage(
+        `The creation stopped unexpectedly (${failureLines(e)}). Read the chain again with Look at the chain to see what is done and what is left.`,
+      );
+      setPhase("stopped");
+      return;
+    }
     setPromptText("");
     if (ended.outcome) {
       setOutcome(ended.outcome);
@@ -248,8 +273,8 @@ export function CreateResumePage({ app, params }: PageProps) {
                   : "not finished"}
               </h2>
               <ul data-testid="resume-lines">
-                {unfinished.summary.lines.map((l) => (
-                  <li key={l}>{l}</li>
+                {keyed(unfinished.summary.lines).map(({ key, line }) => (
+                  <li key={key}>{line}</li>
                 ))}
               </ul>
               <Screen testid="resume-text" text={unfinished.text} />

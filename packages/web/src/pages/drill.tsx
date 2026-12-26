@@ -55,8 +55,18 @@ export function DrillSection({
     }
   }
 
-  const toggle = (id: string): void =>
+  // An answer belongs to the inputs it was made from: changing one removes it, with its recovery
+  // commands, and a run still in flight is dropped when it ends.
+  const inputsChanged = (): void => {
+    call.current += 1;
+    setAnswer(undefined);
+    setMessage("");
+    setPhase("idle");
+  };
+  const toggle = (id: string): void => {
+    inputsChanged();
     setLost((rows) => (rows.includes(id) ? rows.filter((r) => r !== id) : [...rows, id]));
+  };
 
   return (
     <section data-testid="drill" data-state={choices.phase === "ready" ? phase : choices.phase}>
@@ -105,7 +115,10 @@ export function DrillSection({
                 type="checkbox"
                 name="allow-lowering"
                 checked={allowLowering}
-                onChange={(e) => setAllowLowering(e.currentTarget.checked)}
+                onChange={(e) => {
+                  inputsChanged();
+                  setAllowLowering(e.currentTarget.checked);
+                }}
               />{" "}
               Let the draft lower a threshold the remaining signers could never meet (a security
               decision: read what the draft says it lowers before carrying it out)
@@ -119,7 +132,10 @@ export function DrillSection({
                   name="replace"
                   rows={2}
                   value={replace}
-                  onChange={(e) => setReplace(e.currentTarget.value)}
+                  onChange={(e) => {
+                    inputsChanged();
+                    setReplace(e.currentTarget.value);
+                  }}
                 />
               </label>
             </p>

@@ -123,8 +123,8 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     setDrafted(undefined);
     setTyped({ id: "", tails: [], yes: false });
     try {
-      const made = await withDeadline("the chain or the pool", () =>
-        draftPayout(app, t, { list, asset, label, rule: Number(rule), signer }),
+      const made = await withDeadline("the chain or the pool", (alive) =>
+        draftPayout(app, t, { list, asset, label, rule: Number(rule), signer }, alive),
       );
       if (mine !== call.current) return;
       setDrafted(made);
@@ -347,8 +347,8 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               )}
               <p data-testid="propose-totals">{ready.totals}</p>
               <ul data-testid="propose-ends">
-                {ready.ends.map((l) => (
-                  <li key={l}>{l}</li>
+                {keyed(ready.ends).map(({ key, line }) => (
+                  <li key={key}>{line}</li>
                 ))}
               </ul>
               <p>What you are about to propose, every chunk of it:</p>
@@ -404,7 +404,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     <button
                       type="button"
                       data-testid="propose-paste"
-                      disabled={!ok}
+                      disabled={!ok || stopped}
                       onClick={() => setPasting(true)}
                     >
                       Sign elsewhere and paste the signature
@@ -422,7 +422,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   onSubmit={() =>
                     void sign(gated ?? ready, async () => ({ kind: "paste", signature }))
                   }
-                  disabled={!ok}
+                  disabled={!ok || stopped}
                 />
               )}
             </div>

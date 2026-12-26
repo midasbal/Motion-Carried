@@ -9,6 +9,7 @@ import {
   delegatedSigner,
   explainStop,
   handoverInstructions,
+  noDecimalsSentence,
   type PlanSigner,
   type PlanToken,
   type PreparedCreate,
@@ -89,9 +90,7 @@ async function tokensOf(ctx: Ctx, raw: RawCreate): Promise<PlanToken[]> {
         contract,
       );
       if (read === undefined) {
-        throw new UsageError(
-          `The token ${contract} did not report its decimals, so an amount cannot be written for it. Nothing was created.`,
-        );
+        throw new UsageError(noDecimalsSentence(contract));
       }
       decimals = read;
     }

@@ -4,7 +4,7 @@ import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
 import { ExecuteSection } from "./execute.js";
 import { LifecycleSection } from "./lifecycle.js";
-import { CommandNote, Screen } from "./parts.js";
+import { CommandNote, keyed, Screen } from "./parts.js";
 
 /** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
 export interface Signing {
@@ -45,8 +45,8 @@ export function ProposalDetail({
       <Screen testid="decode" text={page.decode} />
       {page.held.length > 0 && (
         <ul data-testid="held" data-state="held">
-          {page.held.map((h) => (
-            <li key={h}>{h}</li>
+          {keyed(page.held).map(({ key, line }) => (
+            <li key={key}>{line}</li>
           ))}
         </ul>
       )}
@@ -59,15 +59,15 @@ export function ProposalDetail({
       </CommandNote>
       <p data-testid="independent">{page.independent}</p>
       <ul data-testid="independent-coverage">
-        {page.independentCoverage.map((l) => (
-          <li key={l}>{l}</li>
+        {keyed(page.independentCoverage).map(({ key, line }) => (
+          <li key={key}>{line}</li>
         ))}
       </ul>
       <p data-testid="independent-scope">{page.independentScope}</p>
       {page.notes.length > 0 && (
         <ul data-testid="notes">
-          {page.notes.map((n) => (
-            <li key={n}>{n}</li>
+          {keyed(page.notes).map(({ key, line }) => (
+            <li key={key}>{line}</li>
           ))}
         </ul>
       )}

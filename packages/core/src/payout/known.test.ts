@@ -62,7 +62,7 @@ test("a smart treasury's known payees come from the transfers out of it that the
     ],
   );
   assert.deepEqual(read.unavailable, []);
-  assert.match(read.notes.join(" "), /ledgers the node still holds \(600 to /);
+  assert.match(read.notes.join(" "), /ledgers 600 to 900, the ledgers the node still holds/);
   // Only what the treasury sent is asked for: a flood of incoming transfers cannot crowd the answer.
   const events = asked.map((a) => JSON.parse(a)).filter((c) => c.method === "getEvents");
   assert.ok(events.length > 0);
@@ -106,4 +106,74 @@ test("the same address is listed once, but a name from the person's own book is 
     uniquePayees(list).map((k) => k.source),
     ["chain", "book"],
   );
+});
+
+test("a smart treasury's known payees are read from the newest ledgers back, so a read that runs out of budget loses the oldest payees, not the recent ones", async (t) => {
+  const latest = 400_000;
+  const oldest = 54_400;
+  const window = 34_560;
+  const recent = Keypair.random().publicKey();
+  const ancient = Keypair.random().publicKey();
+  const filler = Keypair.random().publicKey();
+  const toid = (ledger: number, n: number): string =>
+    `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-${String(n).padStart(10, "0")}`;
+  const event = (ledger: number, n: number, to: string) => ({
+    ledger,
+    ledgerClosedAt: "2026-12-19T10:00:00Z",
+    contractId: Address.contract(Buffer.alloc(32, 5)).toString(),
+    id: toid(ledger, n),
+    txHash: "c".repeat(64),
+    topic: [nativeToScVal("transfer", { type: "symbol" }).toXDR("base64"), addr(SMART), addr(to)],
+    value: nativeToScVal(5n, { type: "i128" }).toXDR("base64"),
+  });
+  // Each window of history takes three pages: two full ones and a short last one.
+  const windowOf = (ledger: number): { from: number; to: number } => {
+    const i = Math.floor((latest - ledger) / window);
+    const to = latest - i * window;
+    return { from: Math.max(oldest, to - window + 1), to };
+  };
+  const asked: number[] = [];
+  t.mock.method(globalThis, "fetch", (async (_url: unknown, init: { body: string }) => {
+    const call = JSON.parse(init.body) as {
+      method: string;
+      params?: { startLedger?: number; pagination?: { cursor?: string } };
+    };
+    let result: unknown;
+    if (call.method === "getHealth") result = { latestLedger: latest, oldestLedger: oldest };
+    else {
+      const cursor = call.params?.pagination?.cursor;
+      const startLedger = call.params?.startLedger;
+      const at = cursor
+        ? Number(BigInt(cursor.split("-")[0] as string) >> 32n)
+        : (startLedger as number);
+      const page = cursor ? Number(cursor.split("-")[1]) + 1 : 0;
+      const w = windowOf(at);
+      if (page === 0) asked.push(w.to);
+      const last = page >= 2;
+      const events = Array.from({ length: last ? 3 : 200 }, (_, n) =>
+        event(
+          w.from + page,
+          page * 1000 + n,
+          w.to === latest && page === 0 && n === 0
+            ? recent
+            : w.from === oldest && page === 0 && n === 0
+              ? ancient
+              : filler,
+        ),
+      );
+      result = {
+        events,
+        cursor: toid(last ? w.to : w.from + page, page),
+        latestLedger: latest,
+      };
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), { status: 200 });
+  }) as unknown as typeof fetch);
+  const read = await readKnownPayees({}, TESTNET, SMART, "smart");
+  const addresses = read.known.map((k) => k.address);
+  assert.ok(addresses.includes(recent), "the newest window was read");
+  assert.ok(!addresses.includes(ancient), "the oldest window was left, the budget ran out first");
+  assert.equal(asked[0], latest, "the first window asked for is the newest");
+  assert.ok((asked[1] ?? 0) < latest, "then the next older one");
+  assert.match(read.notes.join(" "), /not on the ledgers back to 54400 that the node still holds/);
 });

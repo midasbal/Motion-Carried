@@ -48,6 +48,8 @@ export interface PayoutEnv {
   readonly now: () => number;
   /** The payee book this machine keeps, when it keeps one. */
   readonly book?: PayeeBook;
+  /** Called as the reads go on (each batch of the list, each proposal), so a caller with a time limit sees them move. */
+  readonly progress?: () => void;
 }
 
 const needRpc = (env: PayoutEnv): rpc.Server => {
@@ -114,9 +116,13 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
     kind: p.kind,
     network: env.network,
     source: TESTNET_READ_SOURCE,
+    ...(env.progress ? { progress: env.progress } : {}),
   });
+  env.progress?.();
   const known = await knownPayeesOf(env, p.treasury, p.kind);
+  env.progress?.();
   const dust = await dustCheck(env.client, p.treasury);
+  env.progress?.();
   const notes = [...known.notes];
   for (const u of known.unavailable)
     notes.push(
@@ -205,6 +211,7 @@ export async function openSlots(
     truncated ||= list.truncated;
     for (const item of list.items) {
       const view = await env.client().get(item.id);
+      env.progress?.();
       if (view.unchanged) continue;
       const p = view.view.proposal;
       if (p.kind !== "classic") continue;

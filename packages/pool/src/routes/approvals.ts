@@ -9,7 +9,7 @@ import {
   signerAllowed,
 } from "@motion-carried/core";
 import { readAccess } from "../auth.js";
-import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
+import { mutate, type PoolContext, stateForWrite, viewOf } from "../context.js";
 import { infoFor } from "../events.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
 import { sessionOf } from "./session.js";
@@ -21,7 +21,12 @@ const blocksReapproval = (p: Proposal, signer: string): boolean =>
       a.signer === signer && !(a.data.scheme === "smart" && a.data.approval.kind === "delegated"),
   );
 
-export async function approvals(ctx: PoolContext, req: Request, id: string): Promise<Response> {
+export async function approvals(
+  ctx: PoolContext,
+  req: Request,
+  ip: string,
+  id: string,
+): Promise<Response> {
   const raw = await readBody(req);
   const session = sessionOf(raw.session);
   const first = await ctx.store.get(id);
@@ -50,25 +55,33 @@ export async function approvals(ctx: PoolContext, req: Request, id: string): Pro
     return fail("wrong_state", "This signer has already approved this proposal.");
   }
   const renewing = p0.approvals.some((a) => a.signer === session.signer);
-  const early = renewing ? await chainCall(() => ctx.chain.state(p0.kind, p0.treasury)) : undefined;
   // A passkey approval must have been made on one of the sites this pool serves (the sites it
   // already lets write from a browser): its own origin and relying party id are checked here, since
   // the chain's verifier does not look at them.
   const wrongSite = sessionPasskeyProblem(session, { origins: ctx.allowedOrigins });
   if (wrongSite) return fail("invalid_approval", `The approval does not verify: ${wrongSite}.`);
-  // Cryptography first: a forged approval costs the pool no network reads.
-  try {
-    await addApprovalSession(p0, session, {
-      now: ctx.now(),
-      ...(early && "ledger" in early ? { ledger: early.ledger } : {}),
-    });
-  } catch (e) {
-    return fail(
-      "invalid_approval",
-      `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
-    );
-  }
-  const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+  // Cryptography first: a forged approval costs the pool no network reads, a renewal included.
+  // One that does not verify is counted against the address like a key that is not a signer.
+  const verifies = async (ledger?: number): Promise<void> => {
+    try {
+      await addApprovalSession(p0, session, {
+        now: ctx.now(),
+        ...(ledger === undefined ? {} : { ledger }),
+      });
+    } catch (e) {
+      if (renewing) ctx.limiters.strangerProofs.hit(ip);
+      fail(
+        "invalid_approval",
+        `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
+      );
+    }
+  };
+  await verifies();
+  // A renewal is also checked against the ledger (whether the entry it replaces has lapsed), which
+  // needs the chain: that read comes only after the signature has held.
+  const early = renewing ? await stateForWrite(ctx, p0.kind, p0.treasury) : undefined;
+  if (early && "ledger" in early) await verifies(early.ledger);
+  const state = early ?? (await stateForWrite(ctx, p0.kind, p0.treasury));
   // Only the chunks still to run count: a rule an executed chunk used may be gone by now.
   if (
     !signerAllowed(

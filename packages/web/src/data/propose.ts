@@ -149,12 +149,13 @@ export function readList(
 }
 
 /** What core's payout functions need from this page: the chain readers, the pool, the clock. A browser keeps no payee book. */
-export function payoutEnvOf(app: AppEnv): PayoutEnv {
+export function payoutEnvOf(app: AppEnv, progress?: () => void): PayoutEnv {
   return {
     network: app.network,
     readers: app.readers,
     client: () => app.client(false),
     now: app.now,
+    ...(progress ? { progress } : {}),
   };
 }
 
@@ -223,11 +224,13 @@ export async function draftPayout(
   app: AppEnv,
   target: ProposeTarget,
   input: DraftInput,
+  /** Called as the reads go on, so a long list is not cut off by the page's time limit while it is moving. */
+  progress?: () => void,
 ): Promise<Drafted> {
   const kind = target.classic ? "classic" : "smart";
   const { lines, warnings } = readList(input.list, kind, input.asset);
   const label = input.label.trim();
-  const prepared = await preparePayout(payoutEnvOf(app), {
+  const prepared = await preparePayout(payoutEnvOf(app, progress), {
     kind,
     treasury: target.treasury,
     lines,

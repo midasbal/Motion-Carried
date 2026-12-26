@@ -11,7 +11,7 @@ import {
   SMART_SENTENCE,
 } from "../data/inspect.js";
 import { Link } from "../router.js";
-import { Screen, Section } from "./parts.js";
+import { keyed, Screen, Section } from "./parts.js";
 import { useAsync } from "./use-async.js";
 
 const subscribe = (fn: () => void): (() => void) => {
@@ -182,14 +182,14 @@ function Existing({
             <p data-testid="proof" data-proven={books.value.proven ? "yes" : "no"}>
               {books.value.headline}
             </p>
-            {books.value.why.map((w) => (
-              <p key={w} data-testid="proof-why">
+            {keyed(books.value.why).map(({ key, line: w }) => (
+              <p key={key} data-testid="proof-why">
                 {w}
               </p>
             ))}
             <ul>
-              {books.value.proofs.map((p) => (
-                <li key={p}>{p}</li>
+              {keyed(books.value.proofs).map(({ key, line }) => (
+                <li key={key}>{line}</li>
               ))}
             </ul>
             <p>

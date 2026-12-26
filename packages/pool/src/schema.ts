@@ -6,8 +6,9 @@ import { txHashesOf } from "./store.js";
  * The database schema, once, for both stores. A database holds a `schema_version` table and the
  * numbered steps below are applied in order, each only once, all inside one transaction that holds
  * a lock (Postgres) so two pool processes starting on the same database cannot collide. A step that
- * adds something never removes what an older pool still reads, so an older build can run against a
- * newer database while a deploy is rolled back.
+ * adds something never removes what an older pool still reads, but an older build does not start
+ * against a database that holds a step it does not know (`migrate` refuses it), so a rollback past a
+ * step first undoes that step with the statement written beside it.
  *
  * Step 1 is the schema as it stood when versions began. It is written to be harmless on a database
  * that already has it (the hosted pool's) and to bring a database from an earlier shape up to it.

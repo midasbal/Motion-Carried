@@ -71,7 +71,11 @@ export function listen(
           ),
         };
         if (req.method === "POST" || req.method === "DELETE") init.body = Buffer.concat(chunks);
-        request = new Request(new URL(req.url ?? "/", "http://pool.invalid"), init);
+        // The request target is a path (origin form): joined to the host as text, so one that
+        // starts with two slashes stays a path and is not read as another host's address.
+        const target = req.url ?? "/";
+        if (!target.startsWith("/")) throw new Error("not a path");
+        request = new Request(new URL(`http://pool.invalid${target}`), init);
       } catch {
         bad(res, 400, "That request cannot be read.");
         return;

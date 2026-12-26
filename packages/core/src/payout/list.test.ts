@@ -272,3 +272,26 @@ test("command-line entries continue the numbering of a file, so no two lines sha
   const args = parsePayeeArgs([`${b}:2`], { ...classic, firstLine: 4 });
   assert.equal(args.lines[0]?.line, 4);
 });
+
+test("a classic amount above the signed 64 bit range is refused on its own line, a smart one is not, and the largest that fits is kept", () => {
+  const a = G();
+  const over = "922337203685.4775808";
+  const top = "922337203685.4775807";
+  const r = parsePayeeCsv(`${a},${top}\n${a},${over}\n${a},1`, classic);
+  assert.deepEqual(
+    r.lines.map((l) => l.line),
+    [1, 3],
+  );
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0]?.message ?? "", /^Line 2: .*more than one classic payment can carry/);
+  const s = parsePayeeCsv(`${C()},${over}`, smart);
+  assert.equal(s.errors.length, 0);
+});
+
+test("an amount no token could hold is refused with a sentence, not an overflow later", () => {
+  assert.throws(
+    () => parseAmount("99999999999999999999999999999999999999999999"),
+    /more than any token amount can be/,
+  );
+  assert.equal(parseAmount("1000000000000"), 10_000_000_000_000_000_000n);
+});

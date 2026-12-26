@@ -116,13 +116,14 @@ const balanceKey = (contract: string, holder: string): xdr.LedgerKey =>
     }),
   );
 
-async function readKeys(server: rpc.Server, keys: readonly xdr.LedgerKey[]) {
+async function readKeys(server: rpc.Server, keys: readonly xdr.LedgerKey[], progress?: () => void) {
   const out: { key: string; val: xdr.LedgerEntryData }[] = [];
   let ledger = 0;
   for (let i = 0; i < keys.length; i += KEYS_PER_REQUEST) {
     const res = await server.getLedgerEntries(...keys.slice(i, i + KEYS_PER_REQUEST));
     ledger = Math.max(ledger, res.latestLedger);
     for (const e of res.entries) out.push({ key: e.key.toXDR("base64"), val: e.val });
+    progress?.();
   }
   return { entries: out, ledger };
 }
@@ -242,6 +243,8 @@ export interface FactsRequest {
   readonly network: NetworkConfig;
   /** Any funded account, as the source of read-only simulations. */
   readonly source: string;
+  /** Called after each read, so a caller with a time limit can see a long list is moving. */
+  readonly progress?: () => void;
 }
 
 /**
@@ -324,7 +327,7 @@ export async function gatherFacts(server: rpc.Server, req: FactsRequest): Promis
   if (req.kind === "smart") holders.add(req.treasury);
   for (const c of holders) for (const t of sacTokens) add(`b|${c}|${t}`, balanceKey(t, c));
 
-  const { entries, ledger } = await readKeys(server, keys);
+  const { entries, ledger } = await readKeys(server, keys, req.progress);
   const found = new Map<string, xdr.LedgerEntryData>();
   for (const e of entries) found.set(e.key, e.val);
   const accounts = new Map<string, AccountFact | null>();

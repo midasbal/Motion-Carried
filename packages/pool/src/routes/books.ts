@@ -19,7 +19,13 @@ import {
 import { type BookState, bookStatement } from "@motion-carried/indexer";
 import { treasuryOf } from "../address.js";
 import { readAccess } from "../auth.js";
-import { chainCall, chainReadAllowed, limited, type PoolContext } from "../context.js";
+import {
+  chainCall,
+  chainReadAllowed,
+  limited,
+  type PoolContext,
+  stateForWrite,
+} from "../context.js";
 import { FIXED } from "../limits.js";
 import {
   BASE_HEADERS,
@@ -32,6 +38,7 @@ import {
 } from "../respond.js";
 import { BookCapReached } from "../store.js";
 import { actionProof } from "./actions.js";
+import { delegateStillSigns } from "./delegate.js";
 
 const KEPT_BOOK =
   "This treasury is already kept, and a stranger cannot change how. Give the transaction that created it (creationTx), or a proof by a current signer (proof and at).";
@@ -255,7 +262,7 @@ async function requireSigner(
   });
   const check = await checkMessageProof(message, proof, { origins: ctx.allowedOrigins });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
-  const state = await chainCall(() => ctx.chain.state(t.kind, t.address));
+  const state = await stateForWrite(ctx, t.kind, t.address);
   const signer = treasurySigner(state, proof, {
     ed25519: ctx.chain.ed25519Verifiers,
     webauthn: ctx.chain.webauthnVerifiers,
@@ -266,6 +273,7 @@ async function requireSigner(
       "The proof is by a key that is not a current signer of this treasury.",
     );
   }
+  await delegateStillSigns(ctx, signer);
   const used = toHex(sha256(utf8(`books|${message}|${signer}`)));
   const fresh = await ctx.store.useWebhookProof(
     used,
@@ -357,6 +365,14 @@ export async function statement(
 ): Promise<Response> {
   const books = booksOf(ctx);
   const s = await registered(ctx, req, address);
+  // Building a statement walks every movement of the book on this one process; a book past this
+  // is built on the machine that asks for it, which reads the chain itself and proves the same.
+  if (s.movements > ctx.lim.statementMovements) {
+    return fail(
+      "too_large",
+      `This book holds ${s.movements} movements, more than the pool builds a statement for (${ctx.lim.statementMovements}). Build it on your own machine with \`carried books ${address} --direct\`, which reads the chain itself and proves the same.`,
+    );
+  }
   const key = `${s.registration.network}:${s.registration.treasury}`;
   const cached = ctx.statements.get(key);
   const age = cached ? ctx.now() - cached.at : Infinity;

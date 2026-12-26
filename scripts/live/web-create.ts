@@ -762,6 +762,78 @@ try {
       return `${interrupted}: rules ${rules.map((r) => `${r.id} ${r.name}`).join(", ")}, no Default rule; \`carried check\` reports no error; the page said "${lines.replace(/\s+/g, " ").slice(0, 200)}" and then ran: ${steps}`;
     },
   );
+
+  await step(
+    "while a creation waits for its signing code, the form cannot be edited and a move to another page asks first (leaving is the person's choice); when the signing code cannot be loaded the page says so in a sentence, nothing is funded, and the button works again",
+    async () => {
+      const t = need(tab, "the browser tab");
+      if (signerLines.length === 0) throw new Error("no signer lines kept by the first creation");
+      await openCreate(t, signerLines);
+      const before = t.requests.length;
+      // The signing code is a separate file the page fetches when a run starts; hold it, so the run waits for it.
+      const held: string[] = [];
+      let holding = true;
+      need(browser, "the browser").cdp.on("Fetch.requestPaused", (p) => {
+        const id = String(p.requestId ?? "");
+        if (!holding) return void t.send("Fetch.continueRequest", { requestId: id });
+        held.push(id);
+      });
+      await t.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*kits*", requestStage: "Request" }],
+      });
+      try {
+        await confirmPlan(t);
+        await t.evaluate(
+          `(() => { window.__asked = []; window.confirm = (m) => { window.__asked.push(String(m)); return false; }; })()`,
+        );
+        await t.waitEnabled(tid("create-go"), 10_000);
+        await t.click(tid("create-go"));
+        const stuck = Date.now() + 30_000;
+        while (held.length === 0 && Date.now() < stuck)
+          await new Promise((r) => setTimeout(r, 200));
+        if (held.length === 0) throw new Error("the page never asked for its signing code");
+        const locked = await t.evaluate<boolean>(
+          `document.querySelector(${json(tid("create-form"))}).disabled === true && document.querySelector(${json(tid("create-typed"))}).disabled === true`,
+        );
+        if (!locked) throw new Error("the form can still be edited while the creation runs");
+        await t.fill(tid("create-limit"), "7");
+        const limit = await t.value(tid("create-limit"));
+        if (limit !== "100") throw new Error(`the limit changed while creating: ${limit}`);
+        await t.evaluate(`document.querySelector('header a[href="/tokens"]').click()`);
+        const asked = await t.evaluate<string[]>("window.__asked");
+        const path = await t.evaluate<string>("window.location.pathname");
+        if (asked.length === 0 || !/creation/.test(asked[0] ?? ""))
+          throw new Error(`the page did not ask before leaving: ${json(asked)}`);
+        if (path !== "/create")
+          throw new Error(`the page was left although the answer was no: ${path}`);
+        // The signing code never arrives.
+        for (const id of held.splice(0))
+          await t.send("Fetch.failRequest", { requestId: id, errorReason: "Failed" });
+        await t.waitFor<boolean>(
+          `(document.querySelector(${json(tid("create-message"))})?.textContent ?? '').includes('could not be loaded')`,
+          "the page to say the signing code could not be loaded",
+          30_000,
+        );
+        const message = await t.text(tid("create-message"));
+        if (!/Nothing was created and nothing was funded/.test(message))
+          throw new Error(`the sentence does not say nothing happened: ${message}`);
+        if (!(await t.waitEnabled(tid("create-go"), 5_000)))
+          throw new Error("the Create button stays disabled after the failure");
+        const open = await t.evaluate<boolean>(
+          `document.querySelector(${json(tid("create-form"))}).disabled === false`,
+        );
+        if (!open) throw new Error("the form stays locked after the failure");
+        const asks = t.requests.slice(before).filter((r) => /friendbot/i.test(r.url));
+        if (asks.length > 0) throw new Error(`the faucet was asked: ${asks.length} request(s)`);
+        // Leaving is allowed when the person says yes.
+        await t.evaluate(`window.confirm = () => true`);
+        return `the form was locked (limit stayed 100), the move to /tokens asked "${(asked[0] ?? "").slice(0, 80)}" and stayed on /create on no; after the code failed to load the page said "${message.replace(/\s+/g, " ").slice(0, 150)}", the button is enabled again and the faucet was not asked`;
+      } finally {
+        holding = false;
+        await t.send("Fetch.disable").catch(() => undefined);
+      }
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

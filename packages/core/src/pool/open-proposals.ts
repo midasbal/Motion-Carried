@@ -20,14 +20,18 @@ export async function readOpenProposals(
   client: PoolClient,
   treasury: string,
   kind?: Proposal["kind"],
+  /** Called after each batch of proposals is read, so a caller with a time limit can see the read is moving. */
+  progress?: () => void,
 ): Promise<OpenProposals> {
   const list = await client.listAll(treasury, { status: "open" });
+  progress?.();
   const proposals: Proposal[] = [];
   for (let i = 0; i < list.items.length; i += AT_ONCE) {
     const fetched = await Promise.all(
       list.items.slice(i, i + AT_ONCE).map(async (item) => (await client.fetch(item.id)).proposal),
     );
     proposals.push(...fetched.filter((p) => kind === undefined || p.kind === kind));
+    progress?.();
   }
   return { proposals, cut: list.truncated };
 }

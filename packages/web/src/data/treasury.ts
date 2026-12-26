@@ -65,8 +65,13 @@ export interface OpenProposalsSection {
 export async function loadOpenProposals(
   app: AppEnv,
   treasury: string,
+  control?: { readonly report: (text: string) => void },
 ): Promise<OpenProposalsSection> {
-  const { proposals, cut } = await readOpenProposals(app.client(), treasury);
+  let read = 0;
+  const { proposals, cut } = await readOpenProposals(app.client(), treasury, undefined, () => {
+    read += 1;
+    control?.report(`Read ${read} step${read === 1 ? "" : "s"} of the open proposals.`);
+  });
   const rows = proposals.map(
     (p): OpenProposalRow => ({
       id: p.id,
@@ -154,7 +159,13 @@ export interface BooksSection {
   /** What was paid, by payee, for each way of cutting time: text to read and files to take away. */
   readonly spending: readonly SpendingFiles[];
   /** Builds the audit pack for these books: the statement, its proof, the proposals behind the payments and who approved. */
-  readonly makeAuditPack: () => Promise<AuditPackFile>;
+  readonly makeAuditPack: (alive?: () => void) => Promise<AuditPackFile>;
+  /**
+   * Look-alike sentences about dust senders and the payees this treasury has paid. They come after
+   * the statement (the comparison reads the chain's older payments, which takes a while and which
+   * the proof does not depend on), they are never an error, and a pack made from these books has them.
+   */
+  readonly lookAlikes: Promise<readonly string[]>;
 }
 
 /** An audit pack ready to take away. */
@@ -201,6 +212,7 @@ export async function loadBooksSection(
     readers: app.readers,
     ...(pool ? { pool } : {}),
     seconds: BOOKS_SECONDS,
+    lookAlikes: "later",
     stoppedAdvice: "Run carried books with a longer --timeout to read further.",
     progress: (through, chain) => {
       if (control.signal.aborted) throw new ReadStopped();
@@ -220,17 +232,23 @@ export async function loadBooksSection(
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),
     source: plain(loaded.source),
-    makeAuditPack: async () => {
+    lookAlikes: (loaded.lookAlikeNotes ?? Promise.resolve([])).then((n) => n.map((s) => plain(s))),
+    makeAuditPack: async (alive) => {
       let proposals: Awaited<ReturnType<typeof bundlesOf>>;
       try {
-        proposals = await bundlesOf(app.client(false), loaded.links, app.now());
+        proposals = await bundlesOf(app.client(false), loaded.links, app.now(), alive);
       } catch (e) {
         throw new Error(
           `The proposals behind the payments could not be fetched from the pool (${failureText(e)}). A pack without them would claim less than it should, so none was made.`,
         );
       }
+      // The sentences that arrived late belong to the statement a pack states, as they do on the command line.
+      const late = await (loaded.lookAlikeNotes ?? Promise.resolve([]));
       const pack = buildAuditPack({
-        statement: loaded.statement,
+        statement:
+          late.length === 0
+            ? loaded.statement
+            : { ...loaded.statement, notes: [...loaded.statement.notes, ...late] },
         provenance: loaded.provenance,
         proposals,
         createdAt: app.now(),

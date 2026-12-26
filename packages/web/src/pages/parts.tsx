@@ -103,8 +103,8 @@ export function Confirmation({
           </label>
         </p>
       )}
-      {plan.firstPayees.map((address, i) => (
-        <p key={address}>
+      {keyed(plan.firstPayees).map(({ key, line: address }, i) => (
+        <p key={key}>
           <label>
             This treasury has never paid {address}. Type its last {plan.typedTail} characters to go
             on{" "}

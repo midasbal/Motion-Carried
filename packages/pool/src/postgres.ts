@@ -63,11 +63,15 @@ import {
   eventOf,
   type MovementDbRow,
   movementOf,
+  NOTICES_KEPT,
+  openWebhook,
   type ProposalDbRow,
   proposalColumnList,
   type ReadTokenDbRow,
   readTokenOf,
   toStored,
+  UNSEALABLE,
+  unopenedWebhook,
   type WebhookDbRow,
   webhookOf,
 } from "./store-rows.js";
@@ -409,13 +413,13 @@ export class PostgresStore implements PoolStore {
     const rows = await this.sql<WebhookDbRow[]>`
       select * from webhooks where network = ${network} and treasury = ${treasury}
       order by created_at asc, id asc`;
-    return rows.map((r) => webhookOf(r, this.box));
+    return rows.map((r) => openWebhook(r, this.box) ?? unopenedWebhook(r));
   }
 
   async getWebhook(id: string): Promise<WebhookRow | undefined> {
     await this.init();
     const rows = await this.sql<WebhookDbRow[]>`select * from webhooks where id = ${id}`;
-    return rows[0] ? webhookOf(rows[0], this.box) : undefined;
+    return rows[0] ? (openWebhook(rows[0], this.box) ?? unopenedWebhook(rows[0])) : undefined;
   }
 
   async removeWebhook(
@@ -475,10 +479,17 @@ export class PostgresStore implements PoolStore {
           await tx`update deliveries set status = 'dead', last_result = 'gone' where id = ${d.id}`;
           continue;
         }
+        const hook = openWebhook(w[0], this.box);
+        if (!hook) {
+          // One row sealed with another key must not stop every other delivery: switch it off, say why.
+          await tx`update webhooks set status = 'disabled', reason = ${UNSEALABLE} where id = ${d.webhook}`;
+          await tx`update deliveries set status = 'dead', last_result = 'webhook disabled' where webhook = ${d.webhook} and status = 'pending'`;
+          continue;
+        }
         out.push({
           id: Number(d.id),
           attempts: Number(d.attempts),
-          webhook: webhookOf(w[0], this.box),
+          webhook: hook,
           event: eventOf(e[0]),
         });
       }
@@ -787,6 +798,10 @@ export class PostgresStore implements PoolStore {
       const idle = tx`select id from events where proposal = '' and at < ${time} and not exists (select 1 from webhooks w where w.network = events.network and w.treasury = events.treasury) and not exists (select 1 from private_treasuries x where x.network = events.network and x.treasury = events.treasury)`;
       await tx`delete from deliveries where event in (${idle})`;
       await tx`delete from events where id in (${idle})`;
+      // Whatever its flags, a treasury keeps only its newest notices that belong to no proposal.
+      const old = tx`select id from events e where e.proposal = '' and (select count(*) from events n where n.proposal = '' and n.network = e.network and n.treasury = e.treasury and n.seq > e.seq) >= ${NOTICES_KEPT}`;
+      await tx`delete from deliveries where event in (${old})`;
+      await tx`delete from events where id in (${old})`;
       // A record that was never tried (its hook was removed or switched off) has no last_at, so its due time dates it.
       await tx`delete from deliveries where status != 'pending' and coalesce(last_at, next_at) < ${time}`;
       return res.count;

@@ -5,7 +5,7 @@ import { createPool } from "./handlers.js";
 import { listen, stopListening } from "./http.js";
 import { PostgresStore } from "./postgres.js";
 import { SecretBox } from "./secret-box.js";
-import { listOf, remoteDatabase, setting, wholeNumber } from "./settings.js";
+import { listOf, originsOf, remoteDatabase, setting, wholeNumber } from "./settings.js";
 import { SqliteStore } from "./sqlite.js";
 import type { PoolStore } from "./store.js";
 
@@ -76,6 +76,11 @@ async function main(): Promise<void> {
     );
   }
   await reachable(store);
+  if (network.name === "mainnet") {
+    console.log(
+      "This pool is on the main network: it serves classic treasuries only (smart treasury contracts are known on the test network alone).",
+    );
+  }
   if (!env.POOL_SECRET_KEY) {
     console.log(
       "POOL_SECRET_KEY is not set: webhook URLs and signing secrets are stored as they are given.",
@@ -117,7 +122,9 @@ async function main(): Promise<void> {
     },
     trustedProxyHops: setting(env, "POOL_TRUSTED_HOPS", 0, 0),
     ...(env.POOL_CLIENT_IP_HEADER ? { clientIpHeader: env.POOL_CLIENT_IP_HEADER } : {}),
-    ...(env.POOL_ALLOWED_ORIGINS ? { allowedOrigins: listOf(env.POOL_ALLOWED_ORIGINS) ?? [] } : {}),
+    ...(env.POOL_ALLOWED_ORIGINS
+      ? { allowedOrigins: originsOf(env.POOL_ALLOWED_ORIGINS) ?? [] }
+      : {}),
     debugHeaders: env.POOL_DEBUG_HEADERS === "1",
     allowLoopbackWebhooks,
     ...(env.POOL_LINK_TEMPLATE ? { linkTemplate: env.POOL_LINK_TEMPLATE } : {}),

@@ -19,8 +19,9 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { readAccess } from "../auth.js";
-import { chainCall, mutate, type PoolContext, viewOf } from "../context.js";
+import { mutate, type PoolContext, stateForWrite, viewOf } from "../context.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
+import { delegateStillSigns } from "./delegate.js";
 
 export function actionProof(v: unknown): ActionProof {
   if (
@@ -143,16 +144,20 @@ export async function cancel(ctx: PoolContext, req: Request, id: string): Promis
     ? passkeyId(proof) === p0.creator
     : proof.publicKey === p0.creator;
   if (!allowed) {
-    const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+    const state = await stateForWrite(ctx, p0.kind, p0.treasury);
     const chunks = p0.chunks.map((c) => c.signable);
-    allowed = isPasskeyProof(proof)
-      ? signerAllowed(state, chunks, passkeyId(proof))
-      : proofSigner(
-          state,
-          chunks,
-          { kind: "ed25519", publicKey: proof.publicKey, signature: proof.signature },
-          ctx.chain.ed25519Verifiers,
-        ) !== undefined;
+    if (isPasskeyProof(proof)) {
+      allowed = signerAllowed(state, chunks, passkeyId(proof));
+    } else {
+      const member = proofSigner(
+        state,
+        chunks,
+        { kind: "ed25519", publicKey: proof.publicKey, signature: proof.signature },
+        ctx.chain.ed25519Verifiers,
+      );
+      allowed = member !== undefined;
+      if (member !== undefined) await delegateStillSigns(ctx, member);
+    }
   }
   if (!allowed) {
     return fail(
@@ -237,7 +242,7 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
   if (!p0.approvals.some((a) => a.signer === signer)) {
     return fail("not_found", "This signer has no approval on the proposal.");
   }
-  const state = await chainCall(() => ctx.chain.state(p0.kind, p0.treasury));
+  const state = await stateForWrite(ctx, p0.kind, p0.treasury);
   await spendProof(ctx, "withdraw", p0, signer, at);
   const saved = await mutate(ctx, id, async (s) => {
     if (!OPEN_STATUSES.includes(s.proposal.status)) {

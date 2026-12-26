@@ -1539,6 +1539,42 @@ try {
       return `changed ${changed} payee line(s); the command line exited ${cli.code}: ${cliFailed.text.slice(0, 160)}; the page: ${page.text.replace(/\s+/g, " ").slice(0, 200)}`;
     },
   );
+
+  await step(
+    "a drill answer is dropped as soon as its question changes: after the drill answered for one lost key, ticking another key removes the old answer and its recovery commands until the drill is run again",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const t = await open(`/treasury/${treasury}`);
+      await t.waitReady("main[data-state]", 180_000);
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(tid("drill"))})?.dataset.state === 'idle'`,
+        "the drill to list the signers",
+        90_000,
+      );
+      const boxes = await t.evaluate<number>(
+        `document.querySelectorAll(${json(tid("drill-lost"))}).length`,
+      );
+      if (boxes < 2) throw new Error(`the drill lists ${boxes} signers`);
+      await t.evaluate(`document.querySelectorAll(${json(tid("drill-lost"))})[0].click()`);
+      await t.click(tid("drill-run"));
+      await t.waitForOrRetry<boolean>(
+        `!!document.querySelector(${json(tid("drill-answer"))}) || !!document.querySelector(${json(tid("drill-error"))})`,
+        "the drill to answer",
+        90_000,
+      );
+      if (!(await t.waitForSelector(tid("drill-answer"), 1000)))
+        throw new Error(await t.text(tid("drill-error")));
+      await t.evaluate(`document.querySelectorAll(${json(tid("drill-lost"))})[1].click()`);
+      const stale = await t.waitFor<boolean>(
+        `!document.querySelector(${json(tid("drill-answer"))})`,
+        "the old answer to go when another key is ticked",
+        10_000,
+      );
+      if (!stale) throw new Error("the old drill answer stays after the question changed");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return "the answer for the first lost key was on the page; ticking a second key removed it";
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

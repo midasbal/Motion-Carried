@@ -18,10 +18,11 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { readAccess } from "../auth.js";
-import { chainCall, limited, type PoolContext, viewOf } from "../context.js";
+import { limited, type PoolContext, stateForWrite, viewOf } from "../context.js";
 import { FIXED } from "../limits.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 import { StoreConflict } from "../store.js";
+import { delegateStillSigns } from "./delegate.js";
 import { sessionOf } from "./session.js";
 
 export async function create(ctx: PoolContext, req: Request, ip: string): Promise<Response> {
@@ -148,7 +149,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       `This treasury already has ${ctx.lim.storedPerTreasury} proposals stored that paid nothing. Ended ones are cleared ${Math.round(ctx.retention / 86400)} days after they end; ones that paid do not count.`,
     );
   }
-  const state = await chainCall(() => ctx.chain.state(built.kind, built.treasury));
+  const state = await stateForWrite(ctx, built.kind, built.treasury);
   if ("ledger" in state) {
     if (built.expiry.value <= state.ledger + 6)
       return fail("invalid_proposal", "The proposal expires too soon to be approved.");
@@ -189,6 +190,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       "The proof is by a key that is not a current signer of this treasury, so the proposal is refused.",
     );
   }
+  await delegateStillSigns(ctx, signer);
   // Only now, with membership shown, does the request cost the treasury's or the creator's budget.
   // A stranger can never use up the allowance of a treasury they have no key in.
   limited(

@@ -35,7 +35,8 @@ import { withDeadline } from "../data/deadline.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
 import { linesOf } from "../data/signing.js";
 import { failureLines } from "../data/text.js";
-import { Link } from "../router.js";
+import { Link, useNavigationHold } from "../router.js";
+import { loadKit } from "./kit.js";
 import { CommandNote, Screen } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -82,6 +83,7 @@ export function CreatePage({ app }: PageProps) {
   const [outcome, setOutcome] = useState<CreateOutcome | undefined>();
   const [stopped, setStopped] = useState("");
   const [funded, setFunded] = useState("");
+  const [funding, setFunding] = useState(false);
   const [removal, setRemoval] = useState<{ text: string; id?: string } | undefined>();
   // The paying key lives only here: in memory, made when the plan is first checked, never saved.
   const creator = useRef<Keypair | undefined>(undefined);
@@ -111,7 +113,14 @@ export function CreatePage({ app }: PageProps) {
     return () => window.removeEventListener("beforeunload", guard);
   }, [leaving]);
 
+  useNavigationHold(
+    phase === "creating",
+    "A treasury is being created in this tab. If you leave this page the creation goes on with nothing on screen: a passkey prompt can appear with no explanation, and coming back shows an empty form while the first run is still working.",
+  );
+
   function edit<K extends keyof CreateForm>(key: K, value: CreateForm[K]): void {
+    // The plan being made is the one that was checked: nothing is edited while it is created.
+    if (phase === "creating") return;
     setForm((f) => ({ ...f, [key]: value }));
     setPrepared(undefined);
     setTyped("");
@@ -149,7 +158,20 @@ export function CreatePage({ app }: PageProps) {
 
   const call = useRef(0);
 
+  /** A new plan starts from nothing of the last one: its result, its steps, its funding and its paying key. */
+  function clearLastCreation(): void {
+    if (outcome) creator.current = undefined;
+    setOutcome(undefined);
+    setSteps([]);
+    setStopped("");
+    setFunded("");
+    setRemoval(undefined);
+    setPromptText("");
+    setRecordLost(false);
+  }
+
   async function check(): Promise<void> {
+    if (phase === "creating") return;
     const mine = ++call.current;
     setPhase("planning");
     setCheckFailed(false);
@@ -157,6 +179,7 @@ export function CreatePage({ app }: PageProps) {
     setPrepared(undefined);
     setTyped("");
     setYes(false);
+    clearLastCreation();
     try {
       creator.current ??= newCreator();
       const payer = creator.current;
@@ -181,24 +204,50 @@ export function CreatePage({ app }: PageProps) {
     setStopped("");
     setPromptText("");
     setRecordLost(false);
-    const { passkeyKit } = await import("../signers/kits.js");
-    const ended = await runPlan(app, p, key, passkeyKit(app.network), {
-      onStep: (s) => setSteps((rows) => [...rows, s]),
-      onPrompt: (info) => setPromptText(promptLine(info)),
-      store,
-      signerLines: linesOf(form.signers),
-      form: {
-        limit: form.limit,
-        noLimit: form.noLimit,
-        period: form.period,
-        governance: form.governance,
-        payout: form.payout,
-        token: form.token ?? "",
-        tokenLimit: form.tokenLimit ?? "",
-        tokenNoLimit: form.tokenNoLimit ?? false,
-      },
-      onRecordLost: () => setRecordLost(true),
-    });
+    setOutcome(undefined);
+    setFunded("");
+    setRemoval(undefined);
+    let kit: Awaited<ReturnType<typeof loadKit>>;
+    try {
+      kit = await loadKit(app);
+    } catch (e) {
+      // Nothing was funded or sent yet: the page is as it was, and the button works again.
+      setMessage(
+        `The signing code could not be loaded (${failureLines(e)}). Nothing was created and nothing was funded. Check the connection and press Create the treasury again.`,
+      );
+      setPhase("ready");
+      return;
+    }
+    let ended: Awaited<ReturnType<typeof runPlan>>;
+    try {
+      ended = await runPlan(app, p, key, kit, {
+        onStep: (s) => setSteps((rows) => [...rows, s]),
+        onPrompt: (info) => setPromptText(promptLine(info)),
+        store,
+        signerLines: linesOf(form.signers),
+        form: {
+          limit: form.limit,
+          noLimit: form.noLimit,
+          period: form.period,
+          governance: form.governance,
+          payout: form.payout,
+          token: form.token ?? "",
+          tokenLimit: form.tokenLimit ?? "",
+          tokenNoLimit: form.tokenNoLimit ?? false,
+        },
+        onRecordLost: () => setRecordLost(true),
+      });
+    } catch (e) {
+      // The run reports its own stops; this is a failure it did not expect. The chain, not this
+      // page, says how far it got.
+      setPromptText("");
+      setKept(creationsOf(store, app.network.name));
+      setMessage(
+        `The creation stopped unexpectedly (${failureLines(e)}). The chain shows how far it got: open Finish a creation that was left part way to see what is done and what is left.`,
+      );
+      setPhase("stopped");
+      return;
+    }
     setPromptText("");
     setKept(creationsOf(store, app.network.name));
     if (ended.outcome) {
@@ -212,12 +261,16 @@ export function CreatePage({ app }: PageProps) {
   }
 
   async function fund(account: string): Promise<void> {
+    if (funding) return;
     setMessage("");
+    setFunding(true);
     try {
       await fundTreasury(app, account);
       setFunded(`The test network's faucet funded ${account}.`);
     } catch (e) {
       setMessage(failureLines(e));
+    } finally {
+      setFunding(false);
     }
   }
 
@@ -280,196 +333,208 @@ export function CreatePage({ app }: PageProps) {
             treasury with <code>ed25519:</code> signers (<code>carried treasury create smart</code>
             ).
           </CommandNote>
-          <h2>Signers</h2>
-          <p>
-            One per line: a passkey line from the passkey page, or <code>delegated:G...</code> for a
-            wallet. A treasury with <code>ed25519:G...</code> keys is made with the command line (
-            <code>npm run carried -- treasury create smart</code>). Four signers with one kept as a
-            backup is the default; with three, the plan warns you. A passkey registered here can
-            approve here.
-          </p>
-          <p>
-            <textarea
-              name="signers"
-              data-testid="create-signers"
-              rows={6}
-              cols={100}
-              spellCheck={false}
-              value={form.signers}
-              onChange={(e) => edit("signers", e.target.value)}
-            />
-          </p>
-          <p>
-            <label>
-              Name of a new passkey{" "}
-              <input
-                name="passkey-name"
-                data-testid="create-passkey-name"
-                type="text"
-                autoComplete="off"
-                value={passkeyName}
-                onChange={(e) => setPasskeyName(e.target.value)}
-              />
-            </label>{" "}
-            <button
-              type="button"
-              data-testid="create-add-passkey"
-              onClick={() => void addPasskey()}
-            >
-              Register a passkey here and add it as a signer
-            </button>{" "}
-            <button type="button" data-testid="create-add-wallet" onClick={() => void addWallet()}>
-              Add my wallet as a signer
-            </button>
-          </p>
-          {held.length > 0 && (
-            <ul data-testid="create-held">
-              {held.map((h) => (
-                <li key={h.line}>
-                  {h.name}: passkey {h.fingerprint}{" "}
-                  <button
-                    type="button"
-                    disabled={form.signers.includes(h.line)}
-                    onClick={() =>
-                      edit(
-                        "signers",
-                        `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${h.line}`,
-                      )
-                    }
-                  >
-                    Add as a signer
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <h2>Payouts</h2>
-          <p data-testid="create-tokens-say">
-            {(form.token ?? "").trim() === ""
-              ? "This treasury will pay XLM only: a payout of any other token is refused by the rules until a governance proposal adds a rule for it. You can add one more token below now."
-              : "This treasury will pay XLM and the token named below, each with its own limit. A payout of any other token is refused by the rules until a governance proposal adds a rule for it."}
-          </p>
-          <p>
-            <label>
-              Name (optional, your own label){" "}
-              <input
-                name="name"
-                type="text"
-                autoComplete="off"
-                value={form.name}
-                onChange={(e) => edit("name", e.target.value)}
-              />
-            </label>
-          </p>
-          <p>
-            <label>
-              Most XLM a payout rule lets through{" "}
-              <input
-                name="limit"
-                data-testid="create-limit"
-                type="text"
-                autoComplete="off"
-                value={form.limit}
-                disabled={form.noLimit}
-                onChange={(e) => edit("limit", e.target.value)}
-              />
-            </label>{" "}
-            <label>
-              per{" "}
-              <select
-                name="period"
-                value={form.period}
-                onChange={(e) => edit("period", e.target.value as CreateForm["period"])}
-              >
-                <option value="day">day</option>
-                <option value="week">week</option>
-              </select>
-            </label>{" "}
-            <label>
-              <input
-                name="no-limit"
-                type="checkbox"
-                checked={form.noLimit}
-                onChange={(e) => edit("noLimit", e.target.checked)}
-              />{" "}
-              no limit
-            </label>
-          </p>
-          <p>
-            <label>
-              Second token to pay, optional (a token contract address, or CODE:ISSUER){" "}
-              <input
-                name="token"
-                data-testid="create-token"
-                type="text"
-                autoComplete="off"
+          <fieldset
+            data-testid="create-form"
+            disabled={phase === "creating"}
+            style={{ border: 0, margin: 0, padding: 0 }}
+          >
+            <h2>Signers</h2>
+            <p>
+              One per line: a passkey line from the passkey page, or <code>delegated:G...</code> for
+              a wallet. A treasury with <code>ed25519:G...</code> keys is made with the command line
+              (<code>npm run carried -- treasury create smart</code>). Four signers with one kept as
+              a backup is the default; with three, the plan warns you. A passkey registered here can
+              approve here.
+            </p>
+            <p>
+              <textarea
+                name="signers"
+                data-testid="create-signers"
+                rows={6}
+                cols={100}
                 spellCheck={false}
-                size={58}
-                value={form.token ?? ""}
-                onChange={(e) => edit("token", e.target.value)}
+                value={form.signers}
+                onChange={(e) => edit("signers", e.target.value)}
               />
-            </label>
-          </p>
-          {(form.token ?? "").trim() !== "" && (
+            </p>
             <p>
               <label>
-                Most of the second token a payout rule lets through, in its own units (the period is
-                the one above){" "}
+                Name of a new passkey{" "}
                 <input
-                  name="token-limit"
-                  data-testid="create-token-limit"
+                  name="passkey-name"
+                  data-testid="create-passkey-name"
                   type="text"
                   autoComplete="off"
-                  value={form.tokenLimit ?? ""}
-                  disabled={form.tokenNoLimit ?? false}
-                  onChange={(e) => edit("tokenLimit", e.target.value)}
+                  value={passkeyName}
+                  onChange={(e) => setPasskeyName(e.target.value)}
+                />
+              </label>{" "}
+              <button
+                type="button"
+                data-testid="create-add-passkey"
+                onClick={() => void addPasskey()}
+              >
+                Register a passkey here and add it as a signer
+              </button>{" "}
+              <button
+                type="button"
+                data-testid="create-add-wallet"
+                onClick={() => void addWallet()}
+              >
+                Add my wallet as a signer
+              </button>
+            </p>
+            {held.length > 0 && (
+              <ul data-testid="create-held">
+                {held.map((h) => (
+                  <li key={h.line}>
+                    {h.name}: passkey {h.fingerprint}{" "}
+                    <button
+                      type="button"
+                      disabled={form.signers.includes(h.line)}
+                      onClick={() =>
+                        edit(
+                          "signers",
+                          `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${h.line}`,
+                        )
+                      }
+                    >
+                      Add as a signer
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h2>Payouts</h2>
+            <p data-testid="create-tokens-say">
+              {(form.token ?? "").trim() === ""
+                ? "This treasury will pay XLM only: a payout of any other token is refused by the rules until a governance proposal adds a rule for it. You can add one more token below now."
+                : "This treasury will pay XLM and the token named below, each with its own limit. A payout of any other token is refused by the rules until a governance proposal adds a rule for it."}
+            </p>
+            <p>
+              <label>
+                Name (optional, your own label){" "}
+                <input
+                  name="name"
+                  type="text"
+                  autoComplete="off"
+                  value={form.name}
+                  onChange={(e) => edit("name", e.target.value)}
+                />
+              </label>
+            </p>
+            <p>
+              <label>
+                Most XLM a payout rule lets through{" "}
+                <input
+                  name="limit"
+                  data-testid="create-limit"
+                  type="text"
+                  autoComplete="off"
+                  value={form.limit}
+                  disabled={form.noLimit}
+                  onChange={(e) => edit("limit", e.target.value)}
                 />
               </label>{" "}
               <label>
+                per{" "}
+                <select
+                  name="period"
+                  value={form.period}
+                  onChange={(e) => edit("period", e.target.value as CreateForm["period"])}
+                >
+                  <option value="day">day</option>
+                  <option value="week">week</option>
+                </select>
+              </label>{" "}
+              <label>
                 <input
-                  name="token-no-limit"
+                  name="no-limit"
                   type="checkbox"
-                  checked={form.tokenNoLimit ?? false}
-                  onChange={(e) => edit("tokenNoLimit", e.target.checked)}
+                  checked={form.noLimit}
+                  onChange={(e) => edit("noLimit", e.target.checked)}
                 />{" "}
                 no limit
               </label>
             </p>
-          )}
-          <p>
-            <label>
-              Approvals governance needs (empty: the default for the signers){" "}
-              <input
-                name="governance"
-                data-testid="create-governance"
-                type="text"
-                size={4}
-                value={form.governance}
-                onChange={(e) => edit("governance", e.target.value)}
-              />
-            </label>{" "}
-            <label>
-              Approvals a payout needs (empty: the default){" "}
-              <input
-                name="payout"
-                data-testid="create-payout"
-                type="text"
-                size={4}
-                value={form.payout}
-                onChange={(e) => edit("payout", e.target.value)}
-              />
-            </label>
-          </p>
-          <p>
-            <button
-              type="button"
-              data-testid="create-check"
-              disabled={phase === "planning" || phase === "creating" || form.signers.trim() === ""}
-              onClick={() => void check()}
-            >
-              Check the plan
-            </button>
-          </p>
+            <p>
+              <label>
+                Second token to pay, optional (a token contract address, or CODE:ISSUER){" "}
+                <input
+                  name="token"
+                  data-testid="create-token"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  size={58}
+                  value={form.token ?? ""}
+                  onChange={(e) => edit("token", e.target.value)}
+                />
+              </label>
+            </p>
+            {(form.token ?? "").trim() !== "" && (
+              <p>
+                <label>
+                  Most of the second token a payout rule lets through, in its own units (the period
+                  is the one above){" "}
+                  <input
+                    name="token-limit"
+                    data-testid="create-token-limit"
+                    type="text"
+                    autoComplete="off"
+                    value={form.tokenLimit ?? ""}
+                    disabled={form.tokenNoLimit ?? false}
+                    onChange={(e) => edit("tokenLimit", e.target.value)}
+                  />
+                </label>{" "}
+                <label>
+                  <input
+                    name="token-no-limit"
+                    type="checkbox"
+                    checked={form.tokenNoLimit ?? false}
+                    onChange={(e) => edit("tokenNoLimit", e.target.checked)}
+                  />{" "}
+                  no limit
+                </label>
+              </p>
+            )}
+            <p>
+              <label>
+                Approvals governance needs (empty: the default for the signers){" "}
+                <input
+                  name="governance"
+                  data-testid="create-governance"
+                  type="text"
+                  size={4}
+                  value={form.governance}
+                  onChange={(e) => edit("governance", e.target.value)}
+                />
+              </label>{" "}
+              <label>
+                Approvals a payout needs (empty: the default){" "}
+                <input
+                  name="payout"
+                  data-testid="create-payout"
+                  type="text"
+                  size={4}
+                  value={form.payout}
+                  onChange={(e) => edit("payout", e.target.value)}
+                />
+              </label>
+            </p>
+            <p>
+              <button
+                type="button"
+                data-testid="create-check"
+                disabled={
+                  phase === "planning" || phase === "creating" || form.signers.trim() === ""
+                }
+                onClick={() => void check()}
+              >
+                Check the plan
+              </button>
+            </p>
+          </fieldset>
           <StillWaiting
             active={phase === "planning"}
             what="the Soroban RPC to price the plan (nothing is funded or sent while it is checked)"
@@ -498,6 +563,7 @@ export function CreatePage({ app }: PageProps) {
                     autoComplete="off"
                     spellCheck={false}
                     value={typed}
+                    disabled={phase === "creating"}
                     onChange={(e) => setTyped(e.target.value)}
                   />
                 </label>
@@ -509,6 +575,7 @@ export function CreatePage({ app }: PageProps) {
                     data-testid="create-yes"
                     type="checkbox"
                     checked={yes}
+                    disabled={phase === "creating"}
                     onChange={(e) => setYes(e.target.checked)}
                   />{" "}
                   I have read the plan and what happens if this page closes, and create the treasury
@@ -609,9 +676,10 @@ export function CreatePage({ app }: PageProps) {
                     <button
                       type="button"
                       data-testid="create-fund"
+                      disabled={funding}
                       onClick={() => void fund(result.account)}
                     >
-                      Fund it from the test network's faucet
+                      {funding ? "Asking the faucet..." : "Fund it from the test network's faucet"}
                     </button>{" "}
                     {funded}
                   </p>

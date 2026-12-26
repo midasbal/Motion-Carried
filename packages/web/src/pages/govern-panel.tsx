@@ -215,8 +215,8 @@ export function GovernPanel({
           )}
           {ready && (
             <div data-testid="govern-draft" data-state="ready">
-              {ready.notes.map((n) => (
-                <p key={n}>{n}</p>
+              {keyed(ready.notes).map(({ key, line }) => (
+                <p key={key}>{line}</p>
               ))}
               <Screen testid="govern-preview" text={ready.preview} />
               <p>What you are about to propose, every call of it:</p>
@@ -276,7 +276,7 @@ export function GovernPanel({
                     <button
                       type="button"
                       data-testid="govern-paste"
-                      disabled={!ok}
+                      disabled={!ok || ready.independent.blocked !== undefined}
                       onClick={() => setPasting(true)}
                     >
                       Sign elsewhere and paste the signature
@@ -292,7 +292,7 @@ export function GovernPanel({
                   signed={signature}
                   setSigned={setSignature}
                   onSubmit={() => void sign(async () => ({ kind: "paste", signature }))}
-                  disabled={!ok}
+                  disabled={!ok || ready.independent.blocked !== undefined}
                 />
               )}
             </div>

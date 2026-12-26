@@ -48,6 +48,8 @@ export class FixedChain implements PoolChain {
   /** Hashes the pool was asked to look up, in order. */
   readonly lookups: string[] = [];
   failReads = false;
+  /** Accounts whose own key no longer signs for them (a wallet signer that dropped its master key). */
+  readonly droppedMasterKeys = new Set<string>();
 
   constructor(smart: SmartState, classic: ClassicState) {
     this.smart = smart;
@@ -71,6 +73,11 @@ export class FixedChain implements PoolChain {
   async state(kind: ProposalKind, _treasury: string): Promise<TreasuryState> {
     if (this.failReads) throw new TypeError("fetch failed");
     return kind === "smart" ? { ...this.smart, ledger: this.ledgerNow } : this.classic;
+  }
+
+  async masterKeyCanSign(account: string): Promise<boolean> {
+    if (this.failReads) throw new TypeError("fetch failed");
+    return !this.droppedMasterKeys.has(account);
   }
 
   async confirm(_chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation> {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { jsonGet, type PoolClient, PoolError, ReadRefused, TESTNET } from "@motion-carried/core";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { BooksNotKept, loadBooks, openBooksEnv } from "./load.js";
+import { BooksNotKept, loadBooks, openBooksEnv, poisoningNotes } from "./load.js";
 import type { BooksEnv } from "./sync.js";
 
 const env: BooksEnv = { network: TESTNET, horizon: jsonGet("http://127.0.0.1:1"), now: () => 1 };
@@ -58,4 +58,40 @@ test("the second RPC is kept when the caller names its own first one, and left o
     undefined,
     "the same node as the first proves nothing",
   );
+});
+
+const statementWith = (lines: { who: string; delta: string; dust: boolean }[]) =>
+  ({
+    assets: [
+      {
+        asset: "native",
+        dust: { threshold: "10000" },
+        lines: lines.map((l) => ({
+          dust: l.dust,
+          movement: { counterparty: l.who, delta: l.delta },
+        })),
+      },
+    ],
+  }) as unknown as Parameters<typeof poisoningNotes>[1];
+
+test("the look-alike comparison reads the treasury's payees only when some address sent nothing but dust", async () => {
+  let asked = 0;
+  const known = async () => {
+    asked += 1;
+    return [];
+  };
+  assert.deepEqual(await poisoningNotes(known, statementWith([])), []);
+  assert.deepEqual(
+    await poisoningNotes(
+      known,
+      statementWith([{ who: Keypair.random().publicKey(), delta: "50000000", dust: false }]),
+    ),
+    [],
+  );
+  assert.equal(asked, 0, "no address to compare, so the chain was not read for payees");
+  await poisoningNotes(
+    known,
+    statementWith([{ who: Keypair.random().publicKey(), delta: "1", dust: true }]),
+  );
+  assert.equal(asked, 1, "a dust sender needs the payees to be compared with");
 });

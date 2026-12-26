@@ -39,6 +39,7 @@ import {
 } from "./approvals.js";
 import { type BalanceCheckSummary, checkSimulatedBalances } from "./balances.js";
 import { callsPolicySetter, setterRuleProblems } from "./decode-governance.js";
+import { FALLBACK_EXECUTION_LIMITS, readExecutionLimits } from "./execution-limits.js";
 import {
   assertPinned,
   chainReader,
@@ -73,9 +74,6 @@ const ISSUER = Symbol("ReadyToSubmit");
  * still pays the fee). The budgets are capped at the network's per-transaction limits.
  */
 export const RESOURCE_FEE_MARGIN_PERCENT = 20;
-const MAX_INSTRUCTIONS = 100_000_000;
-const MAX_READ_BYTES = 200_000;
-const MAX_WRITE_BYTES = 132_096;
 
 /**
  * Ledgers an authorization must still have left when a transaction is prepared. The transaction is
@@ -109,7 +107,7 @@ export function contractEventBytes(events: readonly xdr.DiagnosticEvent[]): numb
  * submission with resource_limit_exceeded (seen on testnet at 16892 of 16384 bytes),
  * so prepareExecution checks it itself.
  */
-export const EVENT_BYTES_LIMIT = 16_384;
+export const EVENT_BYTES_LIMIT = FALLBACK_EXECUTION_LIMITS.eventBytes;
 
 export class ReadyToSubmit {
   readonly mode = "enforce" as const;
@@ -352,11 +350,13 @@ export async function prepareExecution(
     proposal.account,
   );
   if (!bal.ok) throw new ReconciliationFailed("execution", bal.mismatches);
+  // The network's own limits, read now; the testnet values this was written with only when it cannot be read.
+  const { limits } = await readExecutionLimits(server);
   const eventBytes = contractEventBytes(sim.events);
-  if (eventBytes > EVENT_BYTES_LIMIT) {
+  if (eventBytes > limits.eventBytes) {
     throw new ExecutionRefused(
       "This transaction would emit more event data than the network allows in one transaction. Split the payouts into smaller batches.",
-      `${eventBytes} of ${EVENT_BYTES_LIMIT} event bytes`,
+      `${eventBytes} of ${limits.eventBytes} event bytes`,
     );
   }
   const resourceFee = withMargin(BigInt(sim.minResourceFee));
@@ -364,9 +364,9 @@ export async function prepareExecution(
   const data = sim.transactionData
     .setResourceFee(resourceFee)
     .setResources(
-      budgetWithMargin(measured.instructions, MAX_INSTRUCTIONS),
-      budgetWithMargin(measured.diskReadBytes, MAX_READ_BYTES),
-      budgetWithMargin(measured.writeBytes, MAX_WRITE_BYTES),
+      budgetWithMargin(measured.instructions, limits.instructions),
+      budgetWithMargin(measured.diskReadBytes, limits.readBytes),
+      budgetWithMargin(measured.writeBytes, limits.writeBytes),
     )
     .build();
   const resources = measured;

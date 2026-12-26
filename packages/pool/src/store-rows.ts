@@ -133,6 +133,43 @@ export const webhookOf = (r: WebhookDbRow, box: SecretBox | undefined): WebhookR
   ...(r.last_result === null ? {} : { lastResult: r.last_result }),
 });
 
+/** The notices (events that belong to no proposal) a treasury keeps, newest first, whatever its flags. */
+export const NOTICES_KEPT = 200;
+
+/** Why a webhook whose sealed parts cannot be opened is switched off. */
+export const UNSEALABLE =
+  "The pool cannot open this webhook's stored address or secret: POOL_SECRET_KEY is not the key it was sealed with. Set the original POOL_SECRET_KEY, or register the webhook again.";
+
+/** The webhook, or undefined when its sealed address or secret cannot be opened with this key. */
+export function openWebhook(r: WebhookDbRow, box: SecretBox | undefined): WebhookRow | undefined {
+  try {
+    return webhookOf(r, box);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a listing shows for a webhook that cannot be opened: nothing sealed, switched off, with the
+ * reason, so one such row neither hides the others nor fails the listing.
+ */
+export const unopenedWebhook = (r: WebhookDbRow): WebhookRow => ({
+  id: r.id,
+  network: r.network as NetworkName,
+  treasury: r.treasury,
+  url: "",
+  digest: r.digest,
+  fingerprint: r.fingerprint,
+  format: r.format as WebhookRow["format"],
+  events: [],
+  labels: false,
+  secret: null,
+  status: "disabled",
+  reason: UNSEALABLE,
+  failStreak: Number(r.fail_streak),
+  createdAt: Number(r.created_at),
+});
+
 export interface MovementDbRow {
   id: string;
   source: string;

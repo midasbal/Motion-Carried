@@ -11,7 +11,7 @@ import {
 } from "../data/verify.js";
 import { Link } from "../router.js";
 import { AttestSection } from "./attest.js";
-import { Screen } from "./parts.js";
+import { keyed, Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -25,8 +25,8 @@ function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }
     case "transaction":
       return (
         <>
-          {result.lines.map((l) => (
-            <p key={l}>{l}</p>
+          {keyed(result.lines).map(({ key, line }) => (
+            <p key={key}>{line}</p>
           ))}
           {result.proposals.map((p) => (
             <ProposalDetail key={p.id} page={p} withLink />

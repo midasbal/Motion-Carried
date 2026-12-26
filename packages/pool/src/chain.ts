@@ -38,6 +38,11 @@ export interface PoolChain {
   /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
   state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
   /**
+   * Whether the account's own key can still sign for it now: the account exists and lists its own
+   * key as a signer with a weight above zero. A wallet signer of a smart treasury is that account.
+   */
+  masterKeyCanSign(account: string): Promise<boolean>;
+  /**
    * Look a transaction up and decide whether it executed this chunk. Everything is read from the
    * chain: a hash is only where to look, never a claim to believe.
    */
@@ -102,6 +107,15 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
       value.catch(() => cache.delete(key));
       if (cache.size > 500) for (const [k, v] of cache) if (clock() - v.at >= ttl) cache.delete(k);
       return value;
+    },
+    async masterKeyCanSign(account) {
+      try {
+        const found = await retried(() => horizon.loadAccount(account));
+        return found.signers.some((s) => s.key === account && s.weight > 0);
+      } catch (e) {
+        if ((e as { response?: { status?: number } }).response?.status === 404) return false;
+        throw e;
+      }
     },
     confirm: (chunk, txHash) =>
       retried(() => confirmChunk({ rpc, horizon }, network, chunk, txHash)),

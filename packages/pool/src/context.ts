@@ -133,6 +133,7 @@ export interface PoolContext {
     readonly hintsByProposal: RateLimiter;
     readonly webhookChanges: RateLimiter;
     readonly registrations: RateLimiter;
+    readonly writeChainReads: RateLimiter;
     readonly expensiveReads: RateLimiter;
     readonly publicChainReads: RateLimiter;
     readonly strangerProofs: RateLimiter;
@@ -192,6 +193,7 @@ export function makeContext(opts: PoolOptions): PoolContext {
       hintsByProposal: new RateLimiter(lim.hintsPerProposalPerHour, 3600, now),
       webhookChanges: new RateLimiter(lim.webhookChangesPerTreasuryPerHour, 3600, now),
       registrations: new RateLimiter(lim.registrationsPerIpPerHour, 3600, now),
+      writeChainReads: new RateLimiter(lim.writeChainReadsPerMinute, 60, now),
       expensiveReads: new RateLimiter(lim.expensiveReadsPerIpPerMinute, 60, now),
       publicChainReads: new RateLimiter(lim.publicChainReadsPerMinute, 60, now),
       strangerProofs: new RateLimiter(lim.strangerProofsPerIpPerMinute, 60, now),
@@ -207,6 +209,21 @@ export function makeContext(opts: PoolOptions): PoolContext {
 }
 
 /** Count one hit against a limiter and refuse with a plain message when it is over. */
+/**
+ * The treasury's state as a signed change needs it. Each of these reads costs the pool's public
+ * node a call, and an address-by-address limit is easy to spread over many addresses, so one budget
+ * for everyone together is spent first. When it is gone the change is asked to wait; reads of what
+ * the pool already stores are not touched.
+ */
+export function stateForWrite(
+  ctx: PoolContext,
+  kind: Parameters<PoolContext["chain"]["state"]>[0],
+  treasury: string,
+): ReturnType<PoolContext["chain"]["state"]> {
+  limited(ctx.limiters.writeChainReads.hit("all"), "signed changes to treasuries from everyone");
+  return chainCall(() => ctx.chain.state(kind, treasury));
+}
+
 export function limited(r: ReturnType<RateLimiter["hit"]>, what: string): void {
   if (!r.ok) {
     throw new PoolError("rate_limited", `Too many ${what}. Try again in ${r.retryAfter} seconds.`, {

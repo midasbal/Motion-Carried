@@ -78,6 +78,8 @@ export const MAX_LIST_BYTES = 2_500_000;
 const AMOUNT = /^\d+(\.\d+)?$/;
 const MAX_TEXT_MEMO_BYTES = 28;
 const U64_MAX = (1n << 64n) - 1n;
+/** The most a classic payment amount can hold, in base units: the network stores it as a signed 64 bit number. */
+const I64_MAX = (1n << 63n) - 1n;
 
 export const NATIVE: PayeeAsset = { kind: "native" };
 
@@ -118,6 +120,9 @@ export function tokenContractOf(a: PayeeAsset, networkPassphrase: string): strin
   return asset.contractId(networkPassphrase);
 }
 
+/** The largest amount a Soroban token can hold: a signed 128 bit number of base units. */
+const I128_MAX = 2n ** 127n - 1n;
+
 /** Decimal text into base units. `decimals` is 7 for every classic asset and for XLM. */
 export function parseAmount(text: string, decimals = 7): bigint {
   if (!AMOUNT.test(text)) {
@@ -133,6 +138,11 @@ export function parseAmount(text: string, decimals = 7): bigint {
   }
   const units = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, "0") || "0");
   if (units <= 0n) throw new Error(`"${text}" is not more than zero.`);
+  if (units > I128_MAX) {
+    throw new Error(
+      `"${text}" is more than any token amount can be: at most ${formatAmount(I128_MAX, decimals)} with ${decimals} decimals. Nothing was changed.`,
+    );
+  }
   return units;
 }
 
@@ -345,7 +355,12 @@ function readEntries(entries: readonly Entry[], opts: ParseOptions): ParsedPayee
     }
     let amount = "";
     try {
-      parseAmount(amountText);
+      const units = parseAmount(amountText);
+      if (opts.kind === "classic" && units > I64_MAX) {
+        throw new Error(
+          `"${amountText}" is more than one classic payment can carry (at most ${formatAmount(I64_MAX)}).`,
+        );
+      }
       amount = amountText.replace(/^0+(?=\d)/, "");
     } catch (e) {
       fail(entry.line, amountText === "" ? "there is no amount." : (e as Error).message);

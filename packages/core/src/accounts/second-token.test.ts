@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Address, Asset, type rpc, StrKey, xdr } from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
+import { parseAsset, tokenContractOf } from "../payout/list.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { buildCreatePlan, type CreateInput } from "./create-plan.js";
-import { resolveSecondToken, SecondTokenRefused } from "./second-token.js";
+import { noDecimalsSentence, resolveSecondToken, SecondTokenRefused } from "./second-token.js";
 
 const ISSUER = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 5));
 const USD = new Asset("USD", ISSUER).contractId(TESTNET.passphrase);
@@ -110,13 +111,14 @@ test("a token the plan cannot take is refused in one sentence: not a token, a tr
     }
     throw new Error(`${token} was taken`);
   };
-  assert.match(await refused(SILENT), /does not answer as a token \(it reports no decimals\)/);
+  assert.equal(await refused(SILENT), noDecimalsSentence(SILENT));
   assert.match(await refused(TREASURY), /is a treasury, not a token/);
   assert.match(await refused("XLM"), /XLM is already in the plan/);
   assert.match(await refused(C.nativeAsset), /XLM is already in the plan/);
-  assert.match(
+  // An issued asset whose contract is not deployed says what the command line says of its address.
+  assert.equal(
     await refused(`XLM:${ISSUER}`),
-    /does not answer as a token on this network.*deployed/,
+    noDecimalsSentence(tokenContractOf(parseAsset(`XLM:${ISSUER}`), TESTNET.passphrase)),
   );
   assert.match(await refused("nonsense"), /is not a token: write a token contract address/);
   assert.match(await refused(SIX, "1.12345678"), /limit/i);

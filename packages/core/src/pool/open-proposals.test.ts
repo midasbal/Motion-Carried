@@ -38,3 +38,13 @@ test("a kind narrows the proposals that are kept", async () => {
   );
   assert.equal(read.cut, false);
 });
+
+test("a read of many proposals says after each batch that it is moving, so a caller's time limit does not cut it off", async () => {
+  const ids = Array.from({ length: 40 }, (_, i) => `p${i}`);
+  let beats = 0;
+  await readOpenProposals(client(ids, {}), "T", undefined, () => {
+    beats += 1;
+  });
+  assert.ok(beats >= 2, `${beats} signs of progress for 40 proposals`);
+  assert.ok(beats > 1 + Math.floor(40 / 100), "more than the one for the list itself");
+});

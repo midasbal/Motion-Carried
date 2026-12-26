@@ -113,6 +113,8 @@ export interface EventScan {
   readonly gaps: CoverageGap[];
   readonly oldestLedger: number;
   readonly latestLedger: number;
+  /** Pages of events the read fetched (absent when it fetched none). */
+  readonly pagesRead?: number;
 }
 
 const ledgerOfCursor = (cursor: string): number => ledgerOfToid(toidOf(cursor));
@@ -168,6 +170,8 @@ export interface ScanBudget {
   readonly room?: number;
   /** Read only the events that name the treasury as the sender (its payments out), not what others send it. */
   readonly outgoingOnly?: boolean;
+  /** Stop at this ledger (inclusive) instead of the RPC's latest: a read of one window of the history. */
+  readonly to?: number;
 }
 
 /**
@@ -200,7 +204,8 @@ export async function scanTreasuryEvents(
     ? treasuryFilters(treasury).slice(0, 1)
     : treasuryFilters(treasury);
   let latest = health.latestLedger;
-  let target = health.latestLedger;
+  const ceiling = opts.to ?? Number.POSITIVE_INFINITY;
+  let target = Math.min(health.latestLedger, ceiling);
   if (start > target) {
     return {
       movements,
@@ -215,12 +220,20 @@ export async function scanTreasuryEvents(
   const maxPages = opts.maxPages ?? MAX_PAGES;
   let covered = start - 1;
   let complete = false;
+  let pagesRead = 0;
   for (let page = 0; page < maxPages; page++) {
     if (opts.deadline !== undefined && Date.now() > opts.deadline) break;
     const params = (): unknown =>
       cursor
         ? { filters, pagination: { cursor, limit: PAGE } }
-        : { startLedger: start, filters, pagination: { limit: PAGE } };
+        : {
+            startLedger: start,
+            ...(opts.to !== undefined && opts.to < health.latestLedger
+              ? { endLedger: opts.to + 1 }
+              : {}),
+            filters,
+            pagination: { limit: PAGE },
+          };
     const res = await getEventsPatiently(rpc, params, (oldest) => {
       // The RPC's oldest ledger moved past where this read is: what fell off is a gap, and the read
       // goes on from the new oldest ledger.
@@ -232,12 +245,15 @@ export async function scanTreasuryEvents(
         covered = Math.max(covered, oldest - 1);
       }
     });
-    if (page === 0) target = res.latestLedger;
+    if (page === 0) target = Math.min(res.latestLedger, ceiling);
     latest = res.latestLedger;
+    pagesRead = page + 1;
     for (const ev of res.events) {
       if (seen.has(ev.id)) continue;
       seen.add(ev.id);
-      movements.push(...movementsOfEvent(ev, treasury, passphrase));
+      movements.push(
+        ...movementsOfEvent(ev, treasury, passphrase).filter((m) => m.ledger <= ceiling),
+      );
     }
     const reached = res.cursor ? ledgerOfCursor(res.cursor) : target;
     if (res.events.length < PAGE && reached >= target) {
@@ -265,6 +281,7 @@ export async function scanTreasuryEvents(
     gaps,
     oldestLedger: health.oldestLedger,
     latestLedger: latest,
+    pagesRead,
   };
 }
 

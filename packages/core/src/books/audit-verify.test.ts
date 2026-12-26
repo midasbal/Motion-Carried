@@ -347,3 +347,31 @@ test("a folded row of a day that began before the chain read's first ledger is a
     1,
   );
 });
+
+test("transfers read in two syncs, a folded row for the first two and one plain row for the third, compare as the chain's three", () => {
+  const sender = Keypair.random().publicKey();
+  const day = 373;
+  const at = day * FOLD_LEDGERS + 100;
+  const row = (id: string, ledger: number, delta: bigint, folded?: number): Movement => ({
+    id,
+    source: "events",
+    ledger,
+    closedAt: 0,
+    txHash: id,
+    asset: "native",
+    delta,
+    kind: "transfer",
+    counterparty: sender,
+    ...(folded ? { folded } : {}),
+  });
+  // The plain row was matched by its id before this step, so the chain's other two are what is left.
+  const left = [row("c1", at + 1, 2000n), row("c2", at + 2, 2001n)];
+  const held = checkFolded([row("fold:a", at + 2, 4001n, 2)], left, day * FOLD_LEDGERS);
+  assert.deepEqual(held.problems, []);
+  assert.equal(held.older, 0);
+  // A folded row that claims three where the chain has two is named.
+  assert.equal(
+    checkFolded([row("fold:a", at + 2, 4001n, 3)], left, day * FOLD_LEDGERS).problems.length,
+    1,
+  );
+});

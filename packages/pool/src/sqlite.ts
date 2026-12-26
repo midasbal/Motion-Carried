@@ -65,12 +65,16 @@ import {
   eventOf,
   type MovementDbRow,
   movementOf,
+  NOTICES_KEPT,
+  openWebhook,
   PROPOSAL_COLUMNS,
   type ProposalDbRow,
   proposalColumnList,
   type ReadTokenDbRow,
   readTokenOf,
   toStored,
+  UNSEALABLE,
+  unopenedWebhook,
   type WebhookDbRow,
   webhookOf,
 } from "./store-rows.js";
@@ -421,7 +425,7 @@ export class SqliteStore implements PoolStore {
     const rows = this.stmt(
       "select * from webhooks where network = ? and treasury = ? order by created_at asc, id asc",
     ).all(network, treasury) as unknown as WebhookDbRow[];
-    return rows.map((r) => webhookOf(r, this.box));
+    return rows.map((r) => openWebhook(r, this.box) ?? unopenedWebhook(r));
   }
 
   async getWebhook(id: string): Promise<WebhookRow | undefined> {
@@ -429,7 +433,7 @@ export class SqliteStore implements PoolStore {
     const row = this.stmt("select * from webhooks where id = ?").get(id) as
       | WebhookDbRow
       | undefined;
-    return row ? webhookOf(row, this.box) : undefined;
+    return row ? (openWebhook(row, this.box) ?? unopenedWebhook(row)) : undefined;
   }
 
   async removeWebhook(
@@ -489,10 +493,16 @@ export class SqliteStore implements PoolStore {
           );
           continue;
         }
+        const hook = openWebhook(w, this.box);
+        if (!hook) {
+          // One row sealed with another key must not stop every other delivery: switch it off, say why.
+          this.disable(d.webhook, UNSEALABLE);
+          continue;
+        }
         out.push({
           id: Number(d.id),
           attempts: Number(d.attempts),
-          webhook: webhookOf(w, this.box),
+          webhook: hook,
           event: eventOf(e),
         });
       }
@@ -830,6 +840,10 @@ export class SqliteStore implements PoolStore {
         "select id from events where proposal = '' and at < ? and not exists (select 1 from webhooks w where w.network = events.network and w.treasury = events.treasury) and not exists (select 1 from private_treasuries x where x.network = events.network and x.treasury = events.treasury)";
       this.stmt(`delete from deliveries where event in (${idle})`).run(time);
       this.stmt(`delete from events where id in (${idle})`).run(time);
+      // Whatever its flags, a treasury keeps only its newest notices that belong to no proposal.
+      const old = `select id from events e where e.proposal = '' and (select count(*) from events n where n.proposal = '' and n.network = e.network and n.treasury = e.treasury and n.seq > e.seq) >= ${NOTICES_KEPT}`;
+      this.stmt(`delete from deliveries where event in (${old})`).run();
+      this.stmt(`delete from events where id in (${old})`).run();
       // Finished delivery records are kept only as long as proposals are. A record that was never
       // tried (its hook was removed or switched off) has no last_at, so its due time dates it.
       this.stmt(

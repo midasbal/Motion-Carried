@@ -1,5 +1,5 @@
 import { type ReadAccessRequest, recognise } from "@motion-carried/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type AccessAction,
   type AccessTarget,
@@ -76,13 +76,23 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
           ? "unavailable"
           : phase;
 
+  // The tick confirms one action on one treasury for these days: it ends with that action, and
+  // when the treasury or the days change it no longer says what it was ticked for.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the treasury and the days are what resets it
+  useEffect(() => {
+    setConfirmed(false);
+    setWaiting(undefined);
+  }, [treasury, days]);
+
   async function act(action: AccessAction): Promise<void> {
     if (!target) return;
+    const tick = confirmed;
+    setConfirmed(false);
     setPhase("working");
     setResult("");
     setIssued("");
     try {
-      const request = accessRequest(app, target.treasury, action, confirmed);
+      const request = accessRequest(app, target.treasury, action, tick);
       if (proof === "paste") {
         // The signature is made elsewhere: the message is shown, and the send waits for it.
         setWaiting({ request, treasury: target.treasury });

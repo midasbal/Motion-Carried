@@ -55,20 +55,22 @@ test("a read of a proposal by id or of a transaction asks for every token of the
   assert.ok(sent.every((s) => s.authorization === "Bearer mcr_one,mcr_two"));
 });
 
-test("health never carries a token, a write carries none, and a book registration does", async () => {
+test("health never carries a token, a write carries none, and a book registration and a proposal post do", async () => {
   const { client, sent, asked } = rig(() => ["mcr_one"]);
   await client.health();
   await swallow(client.removeWebhook(treasury, "a".repeat(32), {} as never));
   await swallow(client.registerBook({ treasury } as never));
+  await swallow(client.create({ id } as never, {} as never));
   assert.deepEqual(
     sent.map((s) => [s.method, s.path, s.authorization]),
     [
       ["GET", "/v1/health", undefined],
       ["DELETE", `/v1/treasuries/${treasury}/webhooks/${"a".repeat(32)}`, undefined],
       ["POST", "/v1/treasuries", "Bearer mcr_one"],
+      ["POST", "/v1/proposals", "Bearer mcr_one"],
     ],
   );
-  assert.deepEqual(asked, [undefined]);
+  assert.deepEqual(asked, [undefined, undefined]);
 });
 
 test("no token means no header, and no more than eight are sent", async () => {

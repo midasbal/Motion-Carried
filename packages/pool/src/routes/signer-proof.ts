@@ -5,9 +5,10 @@ import {
   type ProposalKind,
   treasurySigner,
 } from "@motion-carried/core";
-import { chainCall, type PoolContext } from "../context.js";
+import { type PoolContext, stateForWrite } from "../context.js";
 import { fail } from "../respond.js";
 import { actionProof } from "./actions.js";
+import { delegateStillSigns } from "./delegate.js";
 
 /** The time a signed change says it was made, which must be close to the pool's clock. */
 export function proofTime(raw: unknown, ctx: PoolContext): number {
@@ -39,7 +40,7 @@ export async function requireSigner(
   }
   const check = await checkMessageProof(message, proof, { origins: ctx.allowedOrigins });
   if (!check.ok) return fail("proof_invalid", `The proof does not hold: ${check.reason}.`);
-  const state = await chainCall(() => ctx.chain.state(t.kind, t.address));
+  const state = await stateForWrite(ctx, t.kind, t.address);
   const signer = treasurySigner(state, proof, {
     ed25519: ctx.chain.ed25519Verifiers,
     webauthn: ctx.chain.webauthnVerifiers,
@@ -50,6 +51,7 @@ export async function requireSigner(
       "The proof is by a key that is not a current signer of this treasury.",
     );
   }
+  await delegateStillSigns(ctx, signer);
   return signer;
 }
 

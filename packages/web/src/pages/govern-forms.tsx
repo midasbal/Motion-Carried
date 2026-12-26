@@ -13,6 +13,7 @@ import {
 } from "../data/govern-rules.js";
 import type { ProposeLoad } from "../data/propose.js";
 import { GovernPanel } from "./govern-panel.js";
+import { keyed } from "./parts.js";
 
 type Ready = Extract<ProposeLoad, { kind: "ready" }>;
 
@@ -294,21 +295,24 @@ export function RemoveSignerForm({ app, address, loaded }: FormProps) {
       </p>
       <fieldset>
         <legend>Signers to remove</legend>
-        {team.map((t, i) => (
-          <p key={t.label}>
-            <label>
-              <input
-                type="checkbox"
-                name={`signer-${i}`}
-                checked={chosen.includes(i)}
-                onChange={(e) =>
-                  setChosen(e.target.checked ? [...chosen, i] : chosen.filter((x) => x !== i))
-                }
-              />{" "}
-              {t.label} (rules {t.rules.join(", ")})
-            </label>
-          </p>
-        ))}
+        {keyed(team.map((t) => t.label)).map(({ key }, i) => {
+          const t = team[i] as (typeof team)[number];
+          return (
+            <p key={key}>
+              <label>
+                <input
+                  type="checkbox"
+                  name={`signer-${i}`}
+                  checked={chosen.includes(i)}
+                  onChange={(e) =>
+                    setChosen(e.target.checked ? [...chosen, i] : chosen.filter((x) => x !== i))
+                  }
+                />{" "}
+                {t.label} (rules {t.rules.join(", ")})
+              </label>
+            </p>
+          );
+        })}
       </fieldset>
       <RuleChecks
         rows={allRuleRows(state)}

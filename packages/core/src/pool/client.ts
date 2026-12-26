@@ -160,7 +160,10 @@ export class PoolClient {
   private authFor(path: string, init: RequestInit): Record<string, string> {
     if (!this.readTokens || path.startsWith("/v1/health")) return {};
     const method = init.method ?? "GET";
-    if (method !== "GET" && !(method === "POST" && path === "/v1/treasuries")) return {};
+    // A proposal posted again is answered only to someone who may read its treasury, so a post
+    // carries the tokens held too (the pool reads them only to decide that, never to allow a write).
+    const carries = path === "/v1/treasuries" || path === "/v1/proposals";
+    if (method !== "GET" && !(method === "POST" && carries)) return {};
     const named = /\/treasuries\/([^/?]+)\//.exec(path) ?? /[?&]treasury=([^&]+)/.exec(path);
     const tokens = this.readTokens(named?.[1]).slice(0, READ_TOKENS_PER_REQUEST);
     return tokens.length === 0 ? {} : { authorization: `Bearer ${tokens.join(",")}` };

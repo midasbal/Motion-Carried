@@ -25,7 +25,7 @@ import { newTreasuryReads } from "../data/treasury-read.js";
 import { Link } from "../router.js";
 import { DrillSection } from "./drill.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
-import { CommandNote, Screen, Section } from "./parts.js";
+import { CommandNote, keyed, Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -53,8 +53,32 @@ function download(name: string, type: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** The look-alike sentences, which come after the statement and are not part of its proof. */
+function LookAlikes({ pending }: { pending: Promise<readonly string[]> }) {
+  const [notes, setNotes] = useState<readonly string[] | undefined>();
+  useEffect(() => {
+    let live = true;
+    setNotes(undefined);
+    void pending.then((n) => {
+      if (live) setNotes(n);
+    });
+    return () => {
+      live = false;
+    };
+  }, [pending]);
+  if (notes === undefined) {
+    return (
+      <p data-testid="lookalike-checking">
+        Checking the senders of small transfers against the payees this treasury has paid, for
+        look-alike addresses. The statement above does not wait for it.
+      </p>
+    );
+  }
+  return notes.length === 0 ? null : <Screen testid="lookalike" text={notes.join("\n")} />;
+}
+
 /** Make the audit pack of these books and hand it over as a file; the pack is checked again with Verify or `carried audit verify`. */
-function AuditPackPart({ make }: { make: () => Promise<AuditPackFile> }) {
+function AuditPackPart({ make }: { make: (alive?: () => void) => Promise<AuditPackFile> }) {
   const [phase, setPhase] = useState<"idle" | "working" | "done" | "error">("idle");
   const [made, setMade] = useState<AuditPackFile | undefined>();
   const [message, setMessage] = useState("");
@@ -65,7 +89,7 @@ function AuditPackPart({ make }: { make: () => Promise<AuditPackFile> }) {
     setMessage("");
     setMade(undefined);
     try {
-      const file = await withDeadline("the pool", () => make());
+      const file = await withDeadline("the pool", (alive) => make(alive));
       if (mine !== call.current) return;
       setMade(file);
       setPhase("done");
@@ -296,7 +320,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   // One read of the treasury per page load: the sections below draw on it instead of reading again.
   const reads = useMemo(() => newTreasuryReads(app, address), [app, address]);
   const attention = useAsync(`attention:${address}`, () => loadAttention(app, address, reads));
-  const open = useAsync(`open:${address}`, () => loadOpenProposals(app, address));
+  const open = useAsync(`open:${address}`, (control) => loadOpenProposals(app, address, control));
   const authority = useAsync(`authority:${address}`, () => loadAuthority(app, address, reads));
   const health = useAsync(`health:${address}`, () => loadHealth(app, address, reads));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
@@ -466,12 +490,13 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           <>
             <p data-testid="proof">{books.value.headline}</p>
             <ul>
-              {books.value.proofs.map((p) => (
-                <li key={p}>{p}</li>
+              {keyed(books.value.proofs).map(({ key, line }) => (
+                <li key={key}>{line}</li>
               ))}
             </ul>
             <p>Read from {books.value.source}.</p>
             <Screen testid="statement" text={books.value.statement} />
+            <LookAlikes pending={books.value.lookAlikes} />
             <Spending files={books.value.spending} treasury={address} />
             <AuditPackPart make={books.value.makeAuditPack} />
           </>

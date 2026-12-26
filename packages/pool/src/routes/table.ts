@@ -44,7 +44,7 @@ export const ROUTES: readonly Route[] = [
   {
     method: "POST",
     path: "/v1/proposals/{id}/approvals",
-    run: (c) => approvals(c.ctx, c.req, c.param("id")),
+    run: (c) => approvals(c.ctx, c.req, c.ip, c.param("id")),
   },
   {
     method: "POST",

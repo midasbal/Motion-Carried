@@ -35,6 +35,14 @@ const asLabel = (text: unknown): string | undefined =>
     : undefined;
 
 /**
+ * What both front ends say of a token contract that does not report its decimals. Nothing is
+ * created, and neither the command line nor the page deploys the contract of an issued asset: a
+ * contract that is not deployed answers nothing, so it lands here too.
+ */
+export const noDecimalsSentence = (contract: string): string =>
+  `The token ${contract} did not report its decimals, so an amount cannot be written for it. Nothing was created.`;
+
+/**
  * The plan's token entry for a second token, read from the chain the way the command line's
  * `--token` is: the contract is asked for its decimals (a limit is written in the token's own
  * units) and, for a label, its symbol. An issued asset is written CODE:ISSUER and means its asset
@@ -70,13 +78,7 @@ export async function resolveSecondToken(
     );
   }
   const decimals = await readContractDecimals(server, network, TESTNET_READ_SOURCE, contract);
-  if (decimals === undefined) {
-    throw new SecondTokenRefused(
-      asset.kind === "issued"
-        ? `${text} does not answer as a token on this network: the contract of an issued asset must be deployed before a treasury can pay it, and this page does not deploy it.`
-        : `${contract} does not answer as a token (it reports no decimals), so a spending limit cannot be written for it.`,
-    );
-  }
+  if (decimals === undefined) throw new SecondTokenRefused(noDecimalsSentence(contract));
   let label: string | undefined = asset.kind === "issued" ? asLabel(asset.code) : undefined;
   if (label === undefined) {
     try {

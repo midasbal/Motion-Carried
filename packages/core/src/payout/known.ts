@@ -1,4 +1,5 @@
 import { jsonRpc, scanTreasuryEvents } from "../books/read.js";
+import type { Movement } from "../books/types.js";
 import type { NetworkConfig } from "../network.js";
 import type { ChainReaders } from "../proposals/inflight.js";
 import { whyText } from "../text.js";
@@ -16,6 +17,54 @@ export interface KnownPayeeRead {
   readonly notes: string[];
   /** Sources that could not be read at all (each a plain reason): the check ran on less than it should. */
   readonly unavailable: string[];
+}
+
+/** The span of ledgers one request of the scan reads: about two days. */
+const WINDOW_LEDGERS = 34_560;
+
+/**
+ * The transfers out of a treasury, newest first: the node's history is read in windows from the
+ * latest ledger backwards, each window forwards (the node pages only that way), under one budget of
+ * pages and seconds. A window the budget cuts short gives nothing it did not read, and `oldestCovered`
+ * is the first ledger of the oldest window read completely, so the read always says how far back it
+ * truly reaches.
+ */
+export async function scanNewestFirst(
+  rpc: ReturnType<typeof jsonRpc>,
+  treasury: string,
+  passphrase: string,
+): Promise<{
+  movements: Movement[];
+  oldestCovered: number;
+  oldestHeld: number;
+  latest: number;
+}> {
+  const health = await rpc.call<{ latestLedger: number; oldestLedger: number }>("getHealth");
+  const deadline = Date.now() + KNOWN_EVENT_SECONDS * 1000;
+  const movements: Movement[] = [];
+  let pages = KNOWN_EVENT_PAGES;
+  let high = health.latestLedger;
+  let oldestCovered = health.latestLedger + 1;
+  while (high >= health.oldestLedger && pages > 0 && Date.now() <= deadline) {
+    const from = Math.max(health.oldestLedger, high - WINDOW_LEDGERS + 1);
+    const scan = await scanTreasuryEvents(rpc, treasury, passphrase, from, {
+      to: high,
+      maxPages: pages,
+      deadline,
+      outgoingOnly: true,
+    });
+    movements.push(...scan.movements);
+    pages -= Math.max(1, scan.pagesRead ?? 1);
+    if (scan.throughLedger < high) break;
+    oldestCovered = from;
+    high = from - 1;
+  }
+  return {
+    movements,
+    oldestCovered,
+    oldestHeld: health.oldestLedger,
+    latest: health.latestLedger,
+  };
 }
 
 /** The same address listed twice is listed once; a named entry (the person's own book) is always kept. */
@@ -52,17 +101,7 @@ export async function readKnownPayees(
   if (kind === "smart") {
     try {
       if (!network.rpcUrl) throw new Error("this network has no Soroban RPC address");
-      const scan = await scanTreasuryEvents(
-        jsonRpc(network.rpcUrl),
-        treasury,
-        network.passphrase,
-        1,
-        {
-          maxPages: KNOWN_EVENT_PAGES,
-          deadline: Date.now() + KNOWN_EVENT_SECONDS * 1000,
-          outgoingOnly: true,
-        },
-      );
+      const scan = await scanNewestFirst(jsonRpc(network.rpcUrl), treasury, network.passphrase);
       out.push(
         ...knownFromPayments(
           scan.movements.flatMap((m) =>
@@ -71,10 +110,15 @@ export async function readKnownPayees(
           "chain",
         ),
       );
-      const first = scan.gaps[0]?.to;
-      if (scan.gaps.length > 0 || scan.throughLedger < scan.latestLedger) {
+      // The newest ledgers are read first, so a read that runs out of budget loses the oldest end,
+      // never the recent payments that an address-poisoning copy imitates.
+      if (scan.oldestCovered > scan.latest) {
         notes.push(
-          `Known payees are based on the transfers out of this treasury in the ledgers the node still holds (${scan.oldestLedger} to ${scan.throughLedger})${first === undefined ? "" : ", not on anything older"}${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before that counts as a first payment.`,
+          `Known payees could not be based on any of the node's ledgers: the read stopped at its time or page limit first${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before counts as a first payment.`,
+        );
+      } else if (scan.oldestCovered > 1) {
+        notes.push(
+          `Known payees are based on the transfers out of this treasury in ledgers ${scan.oldestCovered} to ${scan.latest}${scan.oldestCovered > scan.oldestHeld ? `, not on the ledgers back to ${scan.oldestHeld} that the node still holds (the read stopped at its time or page limit)` : ", the ledgers the node still holds, and not on anything older"}${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before that counts as a first payment.`,
         );
       }
     } catch (e) {
