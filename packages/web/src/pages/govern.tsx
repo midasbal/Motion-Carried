@@ -61,7 +61,11 @@ function Govern({ app, address }: { app: PageProps["app"]; address: string }) {
       </p>
       {rules.phase === "loading" && <p>Loading...</p>}
       {rules.phase === "loading" && (
-        <StillWaiting active what="the treasury's rules from the chain and the pool" />
+        <StillWaiting
+          active
+          what="the treasury's rules from the chain and the pool"
+          onRetry={rules.retry}
+        />
       )}
       {rules.phase === "error" && (
         <>

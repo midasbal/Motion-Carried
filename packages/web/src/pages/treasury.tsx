@@ -356,7 +356,11 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           </p>
         )}
         {books.phase === "loading" && (
-          <StillWaiting active what="the books from the pool and the Soroban RPC" />
+          <StillWaiting
+            active
+            what="the books from the pool and the Soroban RPC"
+            onRetry={books.retry}
+          />
         )}
         {books.phase === "error" && (
           <>

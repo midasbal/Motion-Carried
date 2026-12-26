@@ -1,6 +1,7 @@
 import { MAX_LIST_BYTES, messageSignerLabel, recognise } from "@motion-carried/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
+import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import { goOnWithout } from "../data/independent.js";
 import {
@@ -54,6 +55,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   const [skipCheck, setSkipCheck] = useState(false);
   const [waitingFor, setWaitingFor] = useState("");
   const [failedDraft, setFailedDraft] = useState(false);
+  /** The draft is being read from the chain and the pool: nothing is sent, so it may be asked again at once. */
+  const [reading, setReading] = useState(false);
+  const call = useRef(0);
   const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
 
   const target: ProposeTarget | undefined =
@@ -104,7 +108,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       setPhase("error");
       return;
     }
+    const mine = ++call.current;
     setPhase("working");
+    setReading(true);
     setWaitingFor("the chain and the pool to check the list and draft the proposal");
     setFailedDraft(false);
     setSkipCheck(false);
@@ -112,16 +118,25 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     setDrafted(undefined);
     setTyped({ id: "", tails: [], yes: false });
     try {
-      setDrafted(await draftPayout(app, t, { list, asset, label, rule: Number(rule), signer }));
+      const made = await withDeadline("the chain or the pool", () =>
+        draftPayout(app, t, { list, asset, label, rule: Number(rule), signer }),
+      );
+      if (mine !== call.current) return;
+      setDrafted(made);
       setPhase("idle");
     } catch (e) {
+      if (mine !== call.current) return;
       setMessage(failureLines(e));
       setFailedDraft(true);
       setPhase("error");
+    } finally {
+      if (mine === call.current) setReading(false);
     }
   }
 
   async function sign(draft: ReadyDraft, how: () => Promise<Proving>): Promise<void> {
+    call.current++;
+    setReading(false);
     setPhase("working");
     setWaitingFor("the signer's proof and the pool to post the proposal");
     setFailedDraft(false);
@@ -151,7 +166,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       <h1>Propose a payout from {address}</h1>
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "loading" && (
-        <StillWaiting active what="the treasury from the chain and the pool" />
+        <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
       )}
       {load.phase === "error" && (
         <>
@@ -270,7 +285,11 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               Check the list and draft the proposal
             </button>
           </p>
-          <StillWaiting active={phase === "working"} what={waitingFor} />
+          <StillWaiting
+            active={phase === "working"}
+            what={waitingFor}
+            {...(reading ? { onRetry: () => void check(target) } : {})}
+          />
           {phase === "error" && failedDraft && (
             <p>
               <Retry onRetry={() => void check(target)} />

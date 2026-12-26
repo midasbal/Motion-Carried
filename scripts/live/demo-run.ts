@@ -1,5 +1,6 @@
 import { formatAmount, measurePriceFactor, newFundedKeypair } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
+import { retriesUsed } from "./browser.js";
 import { describeError } from "./checks.js";
 import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
 import { installCrashNet } from "./crash-net.js";
@@ -26,6 +27,7 @@ import {
   unreachableProblem,
 } from "./preflight.js";
 import { priceBlock } from "./price-block.js";
+import { cleanupWarnings } from "./scratch.js";
 import { storyHeader, toolingLine } from "./story-plan.js";
 import {
   directFaucetCalls,
@@ -228,6 +230,14 @@ const faucetParts = [
 console.log(
   `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${parts.length + fallbacks + direct}, ${parts.length} for the root${parts.length > 1 ? "s" : ""}${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
 );
+if (retriesUsed.length > 0)
+  console.log(
+    `Try again used by a claim: ${retriesUsed.length} time${retriesUsed.length > 1 ? "s" : ""} (each logged above with what the page showed).`,
+  );
+if (cleanupWarnings.length > 0)
+  console.log(
+    `Cleanup warnings (${cleanupWarnings.length}, no claim failed because of them): ${cleanupWarnings.join("; ")}`,
+  );
 if (sharedRentSpent > 0n)
   console.log(
     `Shared contract rent paid by the root account: ${formatAmount(sharedRentSpent)} XLM (restore and extension of archived shared entries, see the line printed at the start).`,

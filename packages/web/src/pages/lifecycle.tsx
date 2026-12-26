@@ -98,7 +98,7 @@ export function LifecycleSection({
       <h3>Cancel the proposal or withdraw an approval</h3>
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "loading" && (
-        <StillWaiting active what="the proposal and the treasury's signers" />
+        <StillWaiting active what="the proposal and the treasury's signers" onRetry={load.retry} />
       )}
       {load.phase === "error" && (
         <>

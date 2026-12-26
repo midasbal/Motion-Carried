@@ -68,7 +68,9 @@ export function ApproveSection({
     <section data-testid="approve" data-state={state}>
       <h3>Approve</h3>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && <StillWaiting active what="the proposal from the pool" />}
+      {load.phase === "loading" && (
+        <StillWaiting active what="the proposal from the pool" onRetry={load.retry} />
+      )}
       {load.phase === "error" && (
         <>
           <p role="alert">{load.error}</p>

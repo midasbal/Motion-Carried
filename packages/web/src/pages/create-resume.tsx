@@ -24,11 +24,13 @@ import {
   unfinishedRecords,
 } from "../data/create-resume.js";
 import { browserListStore, type CreationRecord, creationLine } from "../data/creation-record.js";
+import { withDeadline } from "../data/deadline.js";
 import { rememberedPasskeys } from "../data/passkey.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import { Screen } from "./parts.js";
 import type { PageProps } from "./props.js";
+import { StillWaiting } from "./waiting.js";
 
 const noStore = { getItem: () => null, setItem: () => undefined };
 const explorer = (tx: string): string => `https://stellar.expert/explorer/testnet/tx/${tx}`;
@@ -71,7 +73,12 @@ export function CreateResumePage({ app, params }: PageProps) {
     return () => window.removeEventListener("beforeunload", guard);
   }, [leaving]);
 
+  const lastLook = useRef<{ address?: string; record?: CreationRecord }>({});
+  const call = useRef(0);
+
   async function lookAt(target: { address?: string; record?: CreationRecord }): Promise<void> {
+    const mine = ++call.current;
+    lastLook.current = target;
     setPhase("looking");
     setMessage("");
     setLook(undefined);
@@ -81,10 +88,15 @@ export function CreateResumePage({ app, params }: PageProps) {
     setRemoval(undefined);
     try {
       standIn.current ??= newCreator();
-      const found = await lookForCreation(app, store, held, standIn.current, target);
+      const creator = standIn.current;
+      const found = await withDeadline("the chain", () =>
+        lookForCreation(app, store, held, creator, target),
+      );
+      if (mine !== call.current) return;
       setLook(found);
       setPhase("looked");
     } catch (e) {
+      if (mine !== call.current) return;
       setMessage(failureLines(e));
       setPhase("idle");
     }
@@ -211,6 +223,11 @@ export function CreateResumePage({ app, params }: PageProps) {
             </button>
           </p>
           {phase === "looking" && <p role="status">Reading the chain...</p>}
+          <StillWaiting
+            active={phase === "looking"}
+            what="the chain to read this creation"
+            onRetry={() => void lookAt(lastLook.current)}
+          />
           {look?.kind === "cannot" && (
             <p role="alert" data-testid="resume-cannot">
               {look.text}

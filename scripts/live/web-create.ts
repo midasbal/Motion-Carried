@@ -138,7 +138,7 @@ async function openCreate(t: Tab, lines: readonly string[]): Promise<void> {
 async function confirmPlan(t: Tab): Promise<string> {
   await t.waitEnabled(tid("create-check"), 10_000);
   await t.click(tid("create-check"));
-  await t.waitFor<boolean>(
+  await t.waitForOrRetry<boolean>(
     `!!document.querySelector(${json(tid("create-plan"))}) || (document.querySelector(${json(tid("create-message"))})?.textContent ?? '').length > 0`,
     "the page to show the plan or refuse it",
     120_000,

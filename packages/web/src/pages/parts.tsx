@@ -25,7 +25,7 @@ export function Section<T>({
       <h2>{title}</h2>
       {load.phase === "loading" && <p>Loading...{load.progress ? ` ${load.progress}` : ""}</p>}
       {load.phase === "loading" && (
-        <StillWaiting active what={`${title.toLowerCase()} from ${from}`} />
+        <StillWaiting active what={`${title.toLowerCase()} from ${from}`} onRetry={load.retry} />
       )}
       {load.phase === "error" && (
         <>

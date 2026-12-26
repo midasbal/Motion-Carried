@@ -33,12 +33,25 @@ export class Scratch {
     };
   }
 
+  /**
+   * Remove the folder. A browser that has just been stopped may still be writing into its profile for
+   * a moment, so Node's own removal retries for several seconds. If the folder still cannot be
+   * removed that is a cleanup warning (printed and counted, never thrown): it must not fail a claim.
+   */
   remove(): void {
     open.delete(this);
-    // A browser that has just been stopped may still be writing into its profile for a moment.
-    rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    try {
+      rmSync(this.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      cleanupWarnings.push(`${this.dir} was not removed: ${why}`);
+      console.warn(`Cleanup warning: ${this.dir} was not removed (${why}).`);
+    }
   }
 }
+
+/** The scratch folders that could not be removed; the run's last lines list them. */
+export const cleanupWarnings: string[] = [];
 
 const open = new Set<Scratch>();
 

@@ -1,6 +1,7 @@
 import { messageSignerLabel } from "@motion-carried/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { confirmed, type Typed } from "../data/approve.js";
+import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import {
   draftGovernance,
@@ -67,6 +68,9 @@ export function GovernPanel({
   const [skipCheck, setSkipCheck] = useState(false);
   const [waitingFor, setWaitingFor] = useState("");
   const [failedDraft, setFailedDraft] = useState(false);
+  /** The draft is being read from the chain and the pool: nothing is sent, so it may be asked again at once. */
+  const [reading, setReading] = useState(false);
+  const call = useRef(0);
   const [posted, setPosted] = useState<{ id: string; text: string } | undefined>();
   const changeKey = JSON.stringify(change, (_k, v: unknown) =>
     typeof v === "bigint" ? v.toString() : v,
@@ -99,7 +103,9 @@ export function GovernPanel({
       setPhase("error");
       return;
     }
+    const mine = ++call.current;
     setPhase("working");
+    setReading(true);
     setWaitingFor("the chain and the pool to check the change and draft the proposal");
     setFailedDraft(false);
     setSkipCheck(false);
@@ -107,17 +113,26 @@ export function GovernPanel({
     setDrafted(undefined);
     setTyped({ id: "", tails: [], yes: false });
     try {
-      setDrafted(await draftGovernance(app, t, c, signer));
+      const made = await withDeadline("the chain or the pool", () =>
+        draftGovernance(app, t, c, signer),
+      );
+      if (mine !== call.current) return;
+      setDrafted(made);
       setPhase("idle");
     } catch (e) {
+      if (mine !== call.current) return;
       setMessage(governFailure(e));
       setFailedDraft(true);
       setPhase("error");
+    } finally {
+      if (mine === call.current) setReading(false);
     }
   }
 
   async function sign(how: () => Promise<Proving>): Promise<void> {
     if (!ready || !confirmed(ready.plan, typed)) return;
+    call.current++;
+    setReading(false);
     setPhase("working");
     setWaitingFor("the signer's proof and the pool to post the proposal");
     setFailedDraft(false);
@@ -140,7 +155,7 @@ export function GovernPanel({
     <div data-testid="govern-panel" data-state={phase}>
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "loading" && (
-        <StillWaiting active what="the treasury from the chain and the pool" />
+        <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
       )}
       {load.phase === "error" && (
         <>
@@ -183,7 +198,11 @@ export function GovernPanel({
               Check the change and draft the proposal
             </button>
           </p>
-          <StillWaiting active={phase === "working"} what={waitingFor} />
+          <StillWaiting
+            active={phase === "working"}
+            what={waitingFor}
+            {...(reading && change ? { onRetry: () => void check(target, change) } : {})}
+          />
           {phase === "error" && failedDraft && change && (
             <p>
               <Retry onRetry={() => void check(target, change)} />

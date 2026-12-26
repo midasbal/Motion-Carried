@@ -22,6 +22,14 @@ export const utcDay = (seconds: number): string =>
 export const short = (id: string): string => id.slice(0, 8);
 
 /** What a read or step that has waited a while says: for what, how long, and what it means for the person. */
-export function stillWaitingText(what: string, seconds: number, sends = false): string {
-  return `Still waiting for ${what} (${seconds} seconds so far).${sends ? "" : " Nothing was sent."} It may answer yet; if it fails, a button offers to try again.`;
+export function stillWaitingText(
+  what: string,
+  seconds: number,
+  sends = false,
+  canRetry = false,
+): string {
+  const ask = canRetry
+    ? " Try again starts the same step again; after a minute without an answer it is stopped and says so."
+    : " If it fails, a button offers to try again.";
+  return `Still waiting for ${what} (${seconds} seconds so far).${sends ? "" : " Nothing was sent."} It may answer yet.${sends ? "" : ask}`;
 }

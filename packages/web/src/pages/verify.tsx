@@ -1,5 +1,6 @@
 import { recognise } from "@motion-carried/core";
 import { type FormEvent, useRef, useState } from "react";
+import { withDeadline } from "../data/deadline.js";
 import { failureText } from "../data/text.js";
 import {
   loadVerify,
@@ -71,7 +72,7 @@ export function VerifyPage({ app }: PageProps) {
     setError(undefined);
     setPhase("loading");
     try {
-      const answer = await loadVerify(app, found);
+      const answer = await withDeadline("the chain or the pool", () => loadVerify(app, found));
       if (mine !== latest.current) return;
       setResult(answer);
       setPhase("ready");
@@ -149,7 +150,11 @@ export function VerifyPage({ app }: PageProps) {
         {phase === "loading" && (
           <>
             <p>Loading...</p>
-            <StillWaiting active what="the answer to this lookup" />
+            <StillWaiting
+              active
+              what="the answer to this lookup"
+              onRetry={() => void run(lastText.current)}
+            />
           </>
         )}
         {error && (

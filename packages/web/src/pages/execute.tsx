@@ -1,5 +1,6 @@
 import { checkTypedId } from "@motion-carried/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import {
   type ExecuteOutcome,
@@ -70,6 +71,9 @@ export function ExecuteSection({
   const [outcome, setOutcome] = useState<ExecuteOutcome | undefined>();
   const [problem, setProblem] = useState("");
   const [progress, setProgress] = useState("");
+  /** The transaction to sign elsewhere is being prepared: only reads and a simulation, so it may be asked again at once. */
+  const [preparing, setPreparing] = useState(false);
+  const call = useRef(0);
 
   const keyRefusal = pageKeyRefusal(app);
   const state =
@@ -82,6 +86,8 @@ export function ExecuteSection({
           : phase;
 
   async function attempt(work: () => Promise<ExecuteOutcome | undefined>): Promise<void> {
+    call.current++;
+    setPreparing(false);
     setPhase("working");
     setProblem("");
     setProgress("");
@@ -112,11 +118,29 @@ export function ExecuteSection({
   const pageKey = (): Promise<void> =>
     attempt(() => executeWithPageKey(app, id, typed, setProgress));
 
-  const prepare = (): Promise<void> =>
-    attempt(async () => {
-      setPaste(await prepareExecutorPaste(app, id, executor, typed));
-      return undefined;
-    });
+  async function prepare(): Promise<void> {
+    const mine = ++call.current;
+    setPhase("working");
+    setPreparing(true);
+    setProblem("");
+    setProgress("");
+    setOutcome(undefined);
+    try {
+      const made = await withDeadline("the chain", () =>
+        prepareExecutorPaste(app, id, executor, typed),
+      );
+      if (mine !== call.current) return;
+      setPaste(made);
+      setPhase("done");
+      onChanged();
+    } catch (e) {
+      if (mine !== call.current) return;
+      setProblem(failureText(e));
+      setPhase("error");
+    } finally {
+      if (mine === call.current) setPreparing(false);
+    }
+  }
 
   const send = (pasted: ExecutePaste): Promise<void> =>
     attempt(() => finishExecutorPaste(app, id, pasted.prepared, signed));
@@ -125,7 +149,9 @@ export function ExecuteSection({
     <section data-testid="execute" data-state={state}>
       <h3>Execute</h3>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && <StillWaiting active what="the proposal from the pool" />}
+      {load.phase === "loading" && (
+        <StillWaiting active what="the proposal from the pool" onRetry={load.retry} />
+      )}
       {load.phase === "error" && (
         <>
           <p role="alert">{load.error}</p>
@@ -208,8 +234,13 @@ export function ExecuteSection({
           )}
           <StillWaiting
             active={phase === "working"}
-            what="the network, the pool or the faucet"
-            sends
+            what={
+              preparing
+                ? "the chain to prepare the transaction"
+                : "the network, the pool or the faucet"
+            }
+            sends={!preparing}
+            {...(preparing ? { onRetry: () => void prepare() } : {})}
           />
           {paste && (
             <div>

@@ -123,6 +123,9 @@ export class Cdp {
   }
 }
 
+/** Every time a page's own Try again button was used by a claim, with what the page showed at that moment. */
+export const retriesUsed: string[] = [];
+
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ launching
@@ -160,11 +163,17 @@ export async function launchBrowser(chrome: string | undefined = findChrome()): 
       `--user-data-dir=${profile.dir}`,
       "about:blank",
     ],
-    { stdio: "ignore", env: { ...process.env, ...home } },
+    // Its own process group, so the helper processes that write into the profile are stopped with it.
+    { stdio: "ignore", env: { ...process.env, ...home }, detached: true },
   );
-  const stop = (): void => {
-    proc.kill();
+  const stopGroup = (signal: NodeJS.Signals): void => {
+    try {
+      if (proc.pid !== undefined) process.kill(-proc.pid, signal);
+    } catch {
+      proc.kill(signal);
+    }
   };
+  const stop = (): void => stopGroup("SIGTERM");
   process.once("exit", stop);
   const portFile = profile.path("DevToolsActivePort");
   for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(200);
@@ -189,9 +198,12 @@ export async function launchBrowser(chrome: string | undefined = findChrome()): 
       cdp.close();
       await Promise.race([exited, sleep(5000)]);
       if (proc.exitCode === null && proc.signalCode === null) {
-        proc.kill("SIGKILL");
+        stopGroup("SIGKILL");
         await Promise.race([exited, sleep(5000)]);
       }
+      // The helpers may outlive the main process by a moment: stop what is left of the group.
+      stopGroup("SIGKILL");
+      await sleep(300);
       process.removeListener("exit", stop);
       profile.remove();
     },
@@ -344,16 +356,75 @@ export class Tab {
     throw new Error(`Timed out waiting for ${what}${await this.pageDump()}`);
   }
 
-  /** What the page showed when something timed out: its visible text and the state of every section that has one. */
+  /**
+   * `waitFor`, except that a read the page itself gave up on, or one that is still waiting after
+   * `retryAfterMs`, is asked again once through the page's own Try again button. The use is logged
+   * and kept in `retriesUsed`, so a slow network shows as evidence of the page's waiting behaviour and
+   * never as a quiet pass.
+   */
+  async waitForOrRetry<T = boolean>(
+    expression: string,
+    what: string,
+    timeoutMs = 120_000,
+    retryAfterMs = 40_000,
+  ): Promise<T> {
+    const started = Date.now();
+    const end = started + timeoutMs;
+    let retried = false;
+    while (Date.now() < end) {
+      if (!retried) {
+        const seen = await this.evaluate<{ gaveUp: boolean; waiting: boolean; button: boolean }>(
+          `(() => ({
+            gaveUp: /did not answer within/.test(document.body?.innerText ?? ''),
+            waiting: !!document.querySelector('[data-testid="still-waiting"]'),
+            button: !!document.querySelector('[data-testid="retry"]'),
+          }))()`,
+        ).catch(() => undefined);
+        const slow = seen?.waiting && Date.now() - started >= retryAfterMs;
+        if (seen?.button && (seen.gaveUp || slow)) {
+          const line = await this.pageDump();
+          await this.evaluate(`document.querySelector('[data-testid="retry"]').click()`);
+          retried = true;
+          const note = `Retry used once while waiting for ${what}, after ${Math.round((Date.now() - started) / 1000)} s${line}`;
+          retriesUsed.push(note);
+          console.log(note);
+          continue;
+        }
+      }
+      const value = await this.evaluate<T>(expression).catch(() => undefined);
+      if (value) return value;
+      await sleep(150);
+    }
+    throw new Error(`Timed out waiting for ${what}${await this.pageDump()}`);
+  }
+
+  /**
+   * What the page showed when something timed out: which page (its address), its visible text, the
+   * state of every section that has one, the still-waiting line it was showing (or that it showed none)
+   * and whether a Try again button was on offer.
+   */
   async pageDump(): Promise<string> {
     try {
-      const d = await this.evaluate<{ text: string; states: string[] }>(
+      const d = await this.evaluate<{
+        url: string;
+        text: string;
+        states: string[];
+        waiting: string[];
+        retry: number;
+      }>(
         `(() => ({
+          url: location.pathname + location.search,
           text: (document.body?.innerText ?? '').replace(/\\s+/g, ' ').slice(0, 1500),
           states: [...document.querySelectorAll('[data-state]')].slice(0, 40).map((e) => (e.dataset.testid ?? e.tagName.toLowerCase()) + '=' + e.dataset.state),
+          waiting: [...document.querySelectorAll('[data-testid="still-waiting"]')].map((e) => (e.textContent ?? '').replace(/\\s+/g, ' ').trim()),
+          retry: document.querySelectorAll('[data-testid="retry"]').length,
         }))()`,
       );
-      return `\n  page text: ${d.text}\n  section states: ${d.states.join(", ")}`;
+      const waiting =
+        d.waiting.length > 0
+          ? d.waiting.map((w) => `"${w}"`).join(" | ")
+          : "none (no still-waiting line was showing)";
+      return `\n  stuck on page: ${d.url}\n  still-waiting line: ${waiting}\n  Try again buttons on the page: ${d.retry}\n  page text: ${d.text}\n  section states: ${d.states.join(", ")}`;
     } catch (e) {
       return `\n  (the page could not be read: ${e instanceof Error ? e.message : String(e)})`;
     }

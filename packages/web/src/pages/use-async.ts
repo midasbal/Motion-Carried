@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { withDeadline } from "../data/deadline.js";
 import { failureText } from "../data/text.js";
 import { ReadStopped } from "../data/treasury.js";
 
@@ -24,9 +25,15 @@ export type Loaded<T> = Settled<T> & {
 /**
  * The one state machine of the pages: loading, then ready with the value or error with a sentence.
  * The load starts again when `key` changes, and an answer that comes after that is dropped.
- * `stop` ends a load the person no longer wants; the section then says so.
+ * `stop` ends a load the person no longer wants; the section then says so. A load that gives no
+ * answer and reports no progress for the shared time limit is abandoned, and the section says
+ * that `what` did not answer.
  */
-export function useAsync<T>(key: string, load: (control: Control) => Promise<T>): Loaded<T> {
+export function useAsync<T>(
+  key: string,
+  load: (control: Control) => Promise<T>,
+  what = "the chain or the pool",
+): Loaded<T> {
   const latest = useRef(load);
   latest.current = load;
   const stopper = useRef<() => void>(() => undefined);
@@ -47,15 +54,18 @@ export function useAsync<T>(key: string, load: (control: Control) => Promise<T>)
     };
     if (!quiet.current) setState({ phase: "loading" });
     quiet.current = false;
-    latest
-      .current({
+    withDeadline(what, (alive) =>
+      latest.current({
         signal: controller.signal,
-        report: (progress) => settle({ phase: "loading", progress }),
-      })
-      .then(
-        (value) => settle({ phase: "ready", value }),
-        (e: unknown) => settle({ phase: "error", error: failureText(e) }),
-      );
+        report: (progress) => {
+          alive();
+          settle({ phase: "loading", progress });
+        },
+      }),
+    ).then(
+      (value) => settle({ phase: "ready", value }),
+      (e: unknown) => settle({ phase: "error", error: failureText(e) }),
+    );
     return () => {
       current = false;
       controller.abort();

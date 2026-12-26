@@ -32,17 +32,21 @@ export function StillWaiting({
   active,
   what,
   sends = false,
+  onRetry,
 }: {
   active: boolean;
   what: string;
   /** True for a step that sends something, so the line does not claim nothing was sent. */
   sends?: boolean;
+  /** Asks the same step again while it waits. Never given to a step that sends. */
+  onRetry?: () => void;
 }) {
   const seconds = useWaited(active);
   if (!active || seconds === 0) return null;
   return (
     <p role="status" data-testid="still-waiting">
-      {stillWaitingText(what, seconds, sends)}
+      {stillWaitingText(what, seconds, sends, onRetry !== undefined)}{" "}
+      {onRetry && <Retry onRetry={onRetry} />}
     </p>
   );
 }

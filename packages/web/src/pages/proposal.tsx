@@ -11,7 +11,9 @@ export function ProposalPageView({ app, params }: PageProps) {
     <main data-state={load.phase}>
       <h1>Proposal</h1>
       {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && <StillWaiting active what="the proposal from the pool" />}
+      {load.phase === "loading" && (
+        <StillWaiting active what="the proposal from the pool" onRetry={load.retry} />
+      )}
       {load.phase === "error" && (
         <>
           <p role="alert">{load.error}</p>

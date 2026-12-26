@@ -31,6 +31,7 @@ import {
   creationLine,
   creationsOf,
 } from "../data/creation-record.js";
+import { withDeadline } from "../data/deadline.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
 import { linesOf } from "../data/signing.js";
 import { failureLines } from "../data/text.js";
@@ -143,7 +144,10 @@ export function CreatePage({ app }: PageProps) {
     }
   }
 
+  const call = useRef(0);
+
   async function check(): Promise<void> {
+    const mine = ++call.current;
     setPhase("planning");
     setCheckFailed(false);
     setMessage("");
@@ -152,10 +156,13 @@ export function CreatePage({ app }: PageProps) {
     setYes(false);
     try {
       creator.current ??= newCreator();
-      const made = await planCreate(app, form, held, creator.current);
+      const payer = creator.current;
+      const made = await withDeadline("the Soroban RPC", () => planCreate(app, form, held, payer));
+      if (mine !== call.current) return;
       setPrepared(made);
       setPhase("ready");
     } catch (e) {
+      if (mine !== call.current) return;
       setMessage(failureLines(e));
       setCheckFailed(true);
       setPhase("idle");
@@ -414,6 +421,7 @@ export function CreatePage({ app }: PageProps) {
           <StillWaiting
             active={phase === "planning"}
             what="the Soroban RPC to price the plan (nothing is funded or sent while it is checked)"
+            onRetry={() => void check()}
           />
           {phase === "idle" && checkFailed && message !== "" && form.signers.trim() !== "" && (
             <p>
