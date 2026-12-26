@@ -9,6 +9,7 @@ import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import { ProposePage } from "./pages/propose.js";
 import type { PageProps } from "./pages/props.js";
+import { RentPage } from "./pages/rent.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
 import { VerifyPage } from "./pages/verify.js";
@@ -43,6 +44,7 @@ const routes: Route[] = [
   { path: "/create/resume/:address", Page: CreateResumePage },
   { path: "/propose/:address", Page: ProposePage },
   { path: "/govern/:address", Page: GovernPage },
+  { path: "/rent/:address", Page: RentPage },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },

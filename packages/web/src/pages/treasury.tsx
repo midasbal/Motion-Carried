@@ -1,15 +1,17 @@
 import { recognise } from "@motion-carried/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRefusal, fundTreasury } from "../data/create.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
+import { withDeadline } from "../data/deadline.js";
 import {
   loadOrders,
   type OrderPageRow,
   type SendResult,
   sendOrderPayment,
 } from "../data/orders.js";
-import { failureLines } from "../data/text.js";
+import { failureLines, failureText } from "../data/text.js";
 import {
+  type AuditPackFile,
   isClassic,
   loadAttention,
   loadAuthority,
@@ -21,6 +23,7 @@ import {
 } from "../data/treasury.js";
 import { newTreasuryReads } from "../data/treasury-read.js";
 import { Link } from "../router.js";
+import { DrillSection } from "./drill.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
 import { CommandNote, Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
@@ -48,6 +51,78 @@ function download(name: string, type: string, text: string): void {
   link.download = name;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+/** Make the audit pack of these books and hand it over as a file; the pack is checked again with Verify or `carried audit verify`. */
+function AuditPackPart({ make }: { make: () => Promise<AuditPackFile> }) {
+  const [phase, setPhase] = useState<"idle" | "working" | "done" | "error">("idle");
+  const [made, setMade] = useState<AuditPackFile | undefined>();
+  const [message, setMessage] = useState("");
+  const call = useRef(0);
+  async function build(): Promise<void> {
+    const mine = ++call.current;
+    setPhase("working");
+    setMessage("");
+    setMade(undefined);
+    try {
+      const file = await withDeadline("the pool", () => make());
+      if (mine !== call.current) return;
+      setMade(file);
+      setPhase("done");
+    } catch (e) {
+      if (mine !== call.current) return;
+      setMessage(failureText(e));
+      setPhase("error");
+    }
+  }
+  return (
+    <section data-testid="audit-pack" data-state={phase}>
+      <h3>Audit pack</h3>
+      <p>
+        One file for an auditor: the statement and its proof, the proposals behind the payments in
+        the same signed format as an export, who approved each payment, and what no pack can
+        establish. Anyone can check it again against the chain with Verify on the first page or{" "}
+        <code>carried audit verify</code>; a current signer can attest it there with a passkey.
+      </p>
+      <p>
+        <button
+          type="button"
+          data-testid="audit-pack-make"
+          disabled={phase === "working"}
+          onClick={() => void build()}
+        >
+          Make the audit pack
+        </button>
+      </p>
+      <StillWaiting
+        active={phase === "working"}
+        what="the pool for the proposals behind the payments"
+        onRetry={() => void build()}
+      />
+      {phase === "error" && (
+        <>
+          <p role="alert">{message}</p>
+          <p>
+            <Retry onRetry={() => void build()} />
+          </p>
+        </>
+      )}
+      {made && (
+        <p data-testid="audit-pack-done">
+          Made the audit pack: {made.summary} Its digest is {made.digest}.{" "}
+          <button
+            type="button"
+            data-testid="audit-pack-download"
+            onClick={() => download(made.name, "application/json", made.file)}
+          >
+            Download {made.name}
+          </button>{" "}
+          Check it again any time with <code>carried audit verify {made.name}</code> or{" "}
+          <Link href="/">on the first page</Link>.
+        </p>
+      )}
+    </section>
+  );
 }
 
 function Spending({ files, treasury }: { files: readonly SpendingFiles[]; treasury: string }) {
@@ -343,8 +418,20 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
         )}
       </Section>
       <Section title="Rent" from="the Soroban RPC" testid="health" load={health}>
-        {(text) => <Screen text={text} />}
+        {(text) => (
+          <>
+            <Screen text={text} />
+            {!isClassic(address) && (
+              <p>
+                <Link href={`/rent/${address}`} data-testid="rent-open">
+                  Extend or restore rent
+                </Link>
+              </p>
+            )}
+          </>
+        )}
       </Section>
+      <DrillSection app={app} address={address} reads={reads} />
       <section data-testid="books" data-state={books.phase}>
         <h2>Books</h2>
         {books.phase === "loading" && (
@@ -381,6 +468,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             <p>Read from {books.value.source}.</p>
             <Screen testid="statement" text={books.value.statement} />
             <Spending files={books.value.spending} treasury={address} />
+            <AuditPackPart make={books.value.makeAuditPack} />
           </>
         )}
       </section>

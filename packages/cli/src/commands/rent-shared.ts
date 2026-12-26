@@ -1,21 +1,17 @@
 import {
-  type ArchivalSettings,
   assertServesNetwork,
   assertSigningAllowed,
   type Dependency,
-  daysText,
   describeLedgerKey,
-  type EntryHealth,
   isRentKey,
-  listDependencies,
+  needsOnHand,
+  payerShortfall,
+  planEntryLine,
   poolTokenContracts,
   priceText,
   ReadRefused,
-  readArchivalSettings,
-  readEntries,
+  readRentSubject,
   retryingReads,
-  spendableStroops,
-  stroopsText,
   tokenContracts,
 } from "@motion-carried/core";
 import { type Keypair, rpc, StrKey, xdr } from "@stellar/stellar-sdk";
@@ -131,28 +127,12 @@ export async function tokensToCheck(
 }
 
 /** The entries of a contract or treasury and where each stands, with the network's settings. */
-export async function readSubject(
+export const readSubject = (
   server: rpc.Server,
   ctx: Ctx,
   address: string,
   tokens: readonly string[] = [],
-): Promise<{
-  entries: readonly EntryHealth[];
-  ledger: number;
-  settings: ArchivalSettings;
-  smart: boolean;
-  notes: readonly string[];
-}> {
-  const list = await listDependencies(server, ctx.network, address, { tokens });
-  const reading = await readEntries(server, ctx.network, list.dependencies);
-  return {
-    entries: reading.entries,
-    ledger: reading.ledger,
-    settings: await readArchivalSettings(server),
-    smart: list.smart,
-    notes: list.notes,
-  };
-}
+) => readRentSubject(server, ctx.network, address, tokens);
 
 /** Ledger keys given as XDR text, as entries to look at. Only entries that have rent are accepted. */
 export function entriesOfKeys(texts: readonly string[]): Dependency[] {
@@ -235,17 +215,13 @@ export async function requireFunds(
     }
     throw e;
   }
-  const spendable = spendableStroops(account as unknown as Parameters<typeof spendableStroops>[0]);
-  if (spendable < mostCharged) {
-    throw new UsageError(
-      `The paying account can spend ${stroopsText(spendable < 0n ? 0n : spendable)} (its balance after the reserve). The plan costs ${priceText(price)}, and the network needs up to ${priceText(mostCharged)} on hand to take it (the fee bid; what is not used is refunded). Fund the account and run the same command again. Nothing was sent.`,
-    );
-  }
+  const short = payerShortfall(
+    account as unknown as Parameters<typeof payerShortfall>[0],
+    price,
+    mostCharged,
+  );
+  if (short !== undefined) throw new UsageError(short);
 }
-
-/** What the plan needs on hand, said once in a plan screen. */
-export const needsOnHand = (mostCharged: bigint): string =>
-  `On hand: the payer needs up to ${priceText(mostCharged)} to submit it (the fee bid; the unused part is refunded).`;
 
 /** The ceiling for unattended runs: --max-price in stroops. */
 export const MAX_PRICE_OPTION = {
@@ -270,8 +246,4 @@ export function assertWithinMaxPrice(o: Record<string, unknown>, total: bigint):
   }
 }
 
-/** One entry as a line of a plan. */
-export function planEntryLine(e: EntryHealth): string {
-  const left = e.daysLeft === undefined ? "archived" : `${daysText(e.daysLeft)} days left`;
-  return `  ${e.label.padEnd(52)} ${left.padEnd(18)} ${e.address ?? e.codeHash ?? ""}`;
-}
+export { needsOnHand, planEntryLine };

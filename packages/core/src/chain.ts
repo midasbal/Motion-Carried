@@ -13,7 +13,7 @@ import {
 import { toHex } from "./bytes.js";
 import { contractErrorFromEvents, type ExplainedError, explainError } from "./errors.js";
 import type { NetworkConfig } from "./network.js";
-import { assertSigningAllowed, isTransient } from "./network.js";
+import { assertSigningAllowed, isTransient, RpcDidNotAnswer } from "./network.js";
 import { archivedReadError } from "./rent/archived.js";
 import { NetworkBusy } from "./send.js";
 import { asTxSigner, type TxSigner } from "./signer.js";
@@ -88,6 +88,9 @@ export class TransactionUnknown extends Error {
 export const TRANSACTION_WAIT_SECONDS = 120;
 const POLL_INTERVAL_MS = 1500;
 
+/** How many lookups of a sent transaction may go unanswered before the wait ends as unknown. */
+const SILENT_LOOKUPS = 4;
+
 /**
  * Poll until the transaction is final, for as long as the transaction itself can still land. A
  * lookup that fails for a moment (a busy or restarting node) counts as "no result yet", not as an
@@ -99,6 +102,10 @@ export async function waitForTransaction(
   attempts = Math.ceil((TRANSACTION_WAIT_SECONDS * 1000) / POLL_INTERVAL_MS),
   intervalMs = POLL_INTERVAL_MS,
 ): Promise<TxOutcome> {
+  // A lookup the node never answers is also "no result yet", a few times: the transaction is already
+  // sent, so ending the wait early would only hide it. After that the wait ends as unknown, which says so.
+  let silent = 0;
+  const started = Date.now();
   for (let i = 0; i < attempts; i++) {
     try {
       const r = await server.getTransaction(hash);
@@ -107,7 +114,11 @@ export async function waitForTransaction(
       }
       if (r.status === "FAILED") return { hash, ledger: r.ledger, status: "FAILED", raw: r };
     } catch (e) {
-      if (!isTransient(e)) throw e;
+      if (e instanceof RpcDidNotAnswer) {
+        silent++;
+        if (silent >= SILENT_LOOKUPS)
+          throw new TransactionUnknown(hash, i + 1, Math.round((Date.now() - started) / 1000));
+      } else if (!isTransient(e)) throw e;
     }
     await sleep(intervalMs);
   }

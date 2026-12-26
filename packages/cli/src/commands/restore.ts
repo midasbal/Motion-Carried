@@ -5,10 +5,10 @@ import {
   maxFeeOf,
   planRestore,
   priceText,
-  type RestorePlan,
   readArchivalSettings,
   readEntries,
   restoredDays,
+  restorePlanText,
   runRestore,
   stroopsText,
 } from "@motion-carried/core";
@@ -21,10 +21,8 @@ import {
   entriesOfKeys,
   explorerTx,
   MAX_PRICE_OPTION,
-  needsOnHand,
   openPayer,
   payerOf,
-  planEntryLine,
   RENT_OPTIONS,
   readSubject,
   requireFunds,
@@ -33,31 +31,6 @@ import {
   tokensToCheck,
 } from "./rent-shared.js";
 import { emit } from "./shared.js";
-
-function planText(
-  p: RestorePlan,
-  what: string,
-  payer: string,
-  days: number,
-  mostCharged: bigint,
-): string {
-  return [
-    `Restore ${what} (plan code ${p.code})`,
-    "",
-    `Price: ${priceText(p.total)} in ${p.txs.length} ${p.txs.length === 1 ? "transaction" : "transactions"}, from simulation (the network refunds what is not used).`,
-    ...(p.txs.length > 1
-      ? p.txs.map(
-          (t, i) => `  transaction ${i + 1}: ${t.keys.length} entries, ${priceText(t.total)}`,
-        )
-      : []),
-    `Paid by: ${payer}. Anyone can restore an entry: no approval of the treasury's owners is needed, the payer only pays.`,
-    needsOnHand(mostCharged),
-    `A restored entry gets the network's minimum time to live, ${days.toFixed(0)} days; extend it afterwards with carried extend.`,
-    "",
-    `Archived entries to restore (${p.entries.length}):`,
-    ...p.entries.map(planEntryLine),
-  ].join("\n");
-}
 
 export const restore: Command = {
   name: "restore",
@@ -159,7 +132,7 @@ export const restore: Command = {
     const mostCharged = await maxFeeOf(server, plan.txs);
     const payer = o["dry-run"] === true ? undefined : await payerOf(ctx, o);
     ctx.io.err(
-      `${planText(plan, what, payer?.address ?? "the account given with --key", restoredDays(settings), mostCharged)}\n\n`,
+      `${restorePlanText(plan, what, payer?.address ?? "the account given with --key", restoredDays(settings), mostCharged)}\n\n`,
     );
     if (o["dry-run"] === true || !payer) {
       emit(ctx, "Dry run: nothing was sent.", {

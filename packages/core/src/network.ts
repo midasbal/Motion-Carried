@@ -175,11 +175,50 @@ export function rpcRetryWaitMs(waitMs: number = RPC_READ_WAIT_MS): number {
   return total;
 }
 
-/** Retry a transient failure of a read a few times with a growing wait, then give up with the original error. */
+/** How long one ask of a read or simulation may go without an answer before it is given up on. */
+export const RPC_CALL_TIMEOUT_MS = 30_000;
+
+/** The failure of a read the node took and never answered: one sentence naming the method. Never repeated, and never raised for a send. */
+export class RpcDidNotAnswer extends Error {
+  constructor(
+    readonly method: string,
+    readonly seconds: number,
+  ) {
+    super(
+      `The Soroban RPC did not answer ${method} within ${seconds} seconds, so the read was stopped. A read changes nothing; if a transaction was sent just before it, check whether that landed before sending again. Try again, or use another Soroban RPC.`,
+    );
+    this.name = "RpcDidNotAnswer";
+  }
+}
+
+/** Wait for one ask of `call`, and give up with `RpcDidNotAnswer` when it outlasts `ms`. */
+function answeredWithin<T>(method: string, call: () => Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new RpcDidNotAnswer(method, Math.round(ms / 1000))), ms);
+    call().then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/**
+ * Retry a transient failure of a read a few times with a growing wait, then give up with the original
+ * error. Each ask of a read or simulation is also limited to `callMs` (30 seconds): a node that takes
+ * the request and never answers fails the read with one sentence naming the method, instead of
+ * keeping the program waiting for good. A send is never limited or repeated here.
+ */
 export function retryingReads(
   server: rpc.Server,
   waitMs = RPC_READ_WAIT_MS,
   pacing: ReadPacing = {},
+  callMs = RPC_CALL_TIMEOUT_MS,
 ): rpc.Server {
   holdRpcReads(server, pacing);
   return new Proxy(server, {
@@ -191,7 +230,7 @@ export function retryingReads(
       return async (...args: unknown[]) => {
         for (let attempt = 0; ; attempt++) {
           try {
-            return await value.apply(target, args);
+            return await answeredWithin(prop, () => value.apply(target, args), callMs);
           } catch (e) {
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.

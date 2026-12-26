@@ -5,6 +5,7 @@ import {
   PoolClient,
   parsePasskeySignerText,
   passkeyOriginsWith,
+  readRentSubject,
 } from "@motion-carried/core";
 import { Keypair, Networks, type Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
@@ -41,6 +42,7 @@ import {
   network,
   noteFaucetCall,
   sendNative,
+  server,
   setup,
   skip,
   step,
@@ -1211,6 +1213,254 @@ try {
           `neither tab says the payment was made once: ${words.join(" | ").slice(0, 600)}`,
         );
       return `tab one ended ${states[0]}, tab two ${states[1]}; the payee gained exactly 1 XLM, the pool says executed; the other tab said: "${told.slice(0, 200)}"`;
+    },
+  );
+
+  // ---------------------------------------------------------------- rent, audit pack and drill pages
+
+  /** The page's plan screen and its code, after the plan button of `kind` was pressed. */
+  async function rentPlan(
+    t: Tab,
+    kind: "extend" | "restore",
+  ): Promise<{ text: string; code: string }> {
+    await t.waitEnabled(tid(`rent-plan-${kind}`), 30_000);
+    await t.click(tid(`rent-plan-${kind}`));
+    await t.waitForOrRetry<boolean>(
+      `!!document.querySelector(${json(tid("rent-plan"))}) || (document.querySelector(${json(tid("rent-message"))})?.textContent ?? '').length > 0`,
+      "the rent page to show the plan",
+      120_000,
+    );
+    if (!(await t.waitForSelector(tid("rent-plan"), 1000)))
+      throw new Error(`no plan: ${await t.text(tid("rent-message")).catch(() => "")}`);
+    const planText = await t.text(tid("rent-plan-text"));
+    const code = /plan code ([0-9a-f]+)/.exec(planText)?.[1];
+    if (!code) throw new Error(`the plan shows no code: ${planText.slice(0, 300)}`);
+    const sentence = await t.text(tid("rent-confirm-sentence"));
+    if (!sentence.includes(code) || !/XLM/.test(sentence) || !/faucet/.test(sentence))
+      throw new Error(`the confirmation does not name the price and the key: ${sentence}`);
+    return { text: planText, code };
+  }
+
+  /** Type the code, press the send button and wait for the page's result; returns its text. */
+  async function rentSend(t: Tab, code: string): Promise<string> {
+    await t.fill(tid("rent-code"), code);
+    await t.waitEnabled(tid("rent-send"), 10_000);
+    noteFaucetCall();
+    await t.click(tid("rent-send"));
+    const ended = await t.waitFor<string>(
+      `(() => {
+        if (document.querySelector(${json(tid("rent-done"))})) return 'done';
+        const m = document.querySelector(${json(tid("rent-message"))});
+        return m && (m.textContent ?? '').length > 0 && document.querySelector('main')?.dataset.state === 'ready' ? 'message' : false;
+      })()`,
+      "the rent page to finish",
+      240_000,
+    );
+    if (ended !== "done")
+      throw new Error(`the page did not finish: ${await t.text(tid("rent-message"))}`);
+    return t.text(tid("rent-done-text"));
+  }
+
+  const PROBE = "CBZLXMAZXDSM2QVECPQH5RS7OGAPZHVC4BV27LUXNRPWT5AGFIXRVPED";
+  const RESTORE_CLAIM =
+    "the archived probe account is restored from the app's rent page with a key made in the page after the typed code, and the chain then shows its instance live";
+  const probeBefore = await readRentSubject(server, network, PROBE);
+  if (!probeBefore.entries.some((e) => e.state === "archived")) {
+    skip(
+      RESTORE_CLAIM,
+      `no entry of ${PROBE} is archived now (it was restored by an earlier run): there is nothing to restore`,
+    );
+  } else {
+    await step(RESTORE_CLAIM, async () => {
+      const t = await open(`/rent/${PROBE}`);
+      await t.waitReady("main[data-state]", 120_000);
+      const health = await t.text(tid("rent-health"));
+      if (!/archived/i.test(health))
+        throw new Error(`the page does not say it is archived: ${health.slice(0, 300)}`);
+      const plan = await rentPlan(t, "restore");
+      if (!/Archived entries to restore \(\d+\)/.test(plan.text) || !/Price: /.test(plan.text))
+        throw new Error(`the restore plan lacks its entries or price: ${plan.text.slice(0, 400)}`);
+      const done = await rentSend(t, plan.code);
+      const hash = /transactions?\/([0-9a-f]{64})|tx\/([0-9a-f]{64})/.exec(done);
+      const hashes = [...done.matchAll(/tx\/([0-9a-f]{64})/g)].map((m) => m[1]);
+      const fee = /network charged ([0-9.]+ XLM)/.exec(done)?.[1];
+      if (hashes.length === 0 || !fee)
+        throw new Error(`the page's result lacks a hash or a fee: ${done}`);
+      void hash;
+      const after = await readRentSubject(server, network, PROBE);
+      const stillArchived = after.entries.filter((e) => e.state === "archived");
+      const instance = after.entries.find(
+        (e) => e.kind === "contract-instance" && e.address === PROBE,
+      );
+      if (!instance || instance.state === "archived" || instance.liveUntil === undefined)
+        throw new Error(
+          `the chain does not show the instance live: ${after.entries.map((e) => `${e.label} ${e.state}`).join(", ")}`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `restored through the page: ${explorer(hashes[0] as string)}, fee ${fee}; the chain shows the instance live until ledger ${instance.liveUntil} (${instance.daysLeft?.toFixed(1)} days); ${stillArchived.length} entries still archived`;
+    });
+  }
+
+  await step(
+    "the treasury's entries are extended from the app's rent page to a horizon the person typed, the plan shows the price first, and the chain shows each entry below it now reaches it",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const HORIZON = 100;
+      const before = await readRentSubject(server, network, treasury);
+      const below = before.entries.filter(
+        (e) => e.daysLeft !== undefined && e.daysLeft < HORIZON - 1,
+      );
+      if (below.length === 0)
+        throw new Error(
+          "every entry of the treasury already reaches the horizon: nothing to extend",
+        );
+      const t = await open(`/rent/${treasury}`);
+      await t.waitReady("main[data-state]", 120_000);
+      await t.fill(tid("rent-days"), String(HORIZON));
+      const plan = await rentPlan(t, "extend");
+      const named = /Entries to extend \((\d+)\)/.exec(plan.text)?.[1];
+      if (Number(named) !== below.length || !new RegExp(`to ${HORIZON} days`).test(plan.text))
+        throw new Error(
+          `the plan names ${named} entries to ${HORIZON} days, the chain has ${below.length} below it: ${plan.text.slice(0, 500)}`,
+        );
+      const done = await rentSend(t, plan.code);
+      const hashes = [...done.matchAll(/tx\/([0-9a-f]{64})/g)].map((m) => m[1]);
+      const fee = /network charged ([0-9.]+ XLM)/.exec(done)?.[1];
+      if (hashes.length === 0 || !fee)
+        throw new Error(`the page's result lacks a hash or a fee: ${done}`);
+      const after = await readRentSubject(server, network, treasury);
+      const short = below.filter((b) => {
+        const n = after.entries.find((e) => e.keyXdr === b.keyXdr);
+        return n?.daysLeft === undefined || n.daysLeft < HORIZON - 1;
+      });
+      if (short.length > 0)
+        throw new Error(
+          `${short.length} entries still end before ${HORIZON} days: ${short.map((e) => e.label).join(", ")}`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `${below.length} entries (${Math.min(...below.map((e) => e.daysLeft as number)).toFixed(1)} days at least before) now reach ${HORIZON} days on the chain; ${explorer(hashes[0] as string)}, fee ${fee}`;
+    },
+  );
+
+  await step(
+    "an audit pack is made on the treasury page and downloaded, and `carried audit verify` finds its digest right and no check failed",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const t = await open(`/treasury/${treasury}`);
+      await t.waitReady("main[data-state]", 180_000);
+      await t.waitForSelector(tid("audit-pack-make"), 120_000);
+      await t.click(tid("audit-pack-make"));
+      const made = await t.waitForOrRetry<boolean>(
+        `!!document.querySelector(${json(tid("audit-pack-done"))}) || !!document.querySelector('[data-testid="audit-pack"] [role="alert"]')`,
+        "the page to make the audit pack",
+        180_000,
+      );
+      if (!made || !(await t.waitForSelector(tid("audit-pack-done"), 1000)))
+        throw new Error(await t.text(tid("audit-pack")));
+      const summary = await t.text(tid("audit-pack-done"));
+      const digest = /digest is ([0-9a-f]{64})/.exec(summary)?.[1];
+      if (!digest) throw new Error(`the page shows no digest: ${summary}`);
+      const folder = scratch.path("pack-downloads");
+      mkdirSync(folder, { recursive: true });
+      await need(browser, "the browser").cdp.send("Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: folder,
+      });
+      await t.click(tid("audit-pack-download"));
+      let saved: string | undefined;
+      for (let i = 0; i < 50 && !saved; i++) {
+        await sleep(200);
+        saved = readdirSync(folder).find((f) => f.endsWith(".json"));
+      }
+      if (!saved) throw new Error("no file was saved");
+      const file = join(folder, saved);
+      const pack = JSON.parse(readFileSync(file, "utf8")) as { digest: string };
+      if (pack.digest !== digest)
+        throw new Error("the file's digest is not the one the page showed");
+      const checked = await run(["audit", "verify", file, ...where]);
+      const checks = checked.checks as { id: string; status: string; text: string }[];
+      const failed = checks.filter((c) => c.status === "failed");
+      const held = checks.filter((c) => c.status === "holds");
+      if (failed.length > 0 || held.length === 0)
+        throw new Error(JSON.stringify(checks).slice(0, 800));
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `${summary.replace(/\s+/g, " ").slice(0, 200)} The command line: ${held.length} checks hold, ${checks.length - held.length} cannot be checked, none failed (the reverse, a pack of the command line checked on the verify page, is the attestation claim above)`;
+    },
+  );
+
+  await step(
+    "the drill runs on the treasury page for a key marked lost and for every key in turn, and says what the command line's drill says for the same treasury",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const t = await open(`/treasury/${treasury}`);
+      await t.waitReady("main[data-state]", 180_000);
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(tid("drill"))})?.dataset.state === 'idle'`,
+        "the drill to list the signers",
+        90_000,
+      );
+      const signers = await t.evaluate<{ id: string; label: string }[]>(
+        `[...document.querySelectorAll(${json(tid("drill-lost"))})].map((e) => ({ id: e.dataset.id, label: e.dataset.label }))`,
+      );
+      if (signers.length < 2) throw new Error(`the drill lists ${signers.length} signers`);
+      const lost = signers[0] as { id: string; label: string };
+      await t.evaluate(`document.querySelector(${json(tid("drill-lost"))}).click()`);
+      await t.click(tid("drill-run"));
+      await t.waitForOrRetry<boolean>(
+        `!!document.querySelector(${json(tid("drill-answer"))}) || !!document.querySelector(${json(tid("drill-error"))})`,
+        "the drill to answer",
+        90_000,
+      );
+      if (!(await t.waitForSelector(tid("drill-answer"), 1000)))
+        throw new Error(await t.text(tid("drill-error")));
+      const pageText = await t.text(tid("drill-result"));
+      const pageRecovery = await t.evaluate<string>(
+        `document.querySelector(${json(tid("drill-answer"))}).dataset.recovery`,
+      );
+      await t.click(tid("drill-each"));
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(tid("drill-answer"))})?.dataset.recovery === 'each'`,
+        "the each-key drill to answer",
+        90_000,
+      );
+      const eachText = await t.text(tid("drill-result"));
+      // The same treasury through the command line.
+      const cli = await carried(["drill", treasury, "--lose", lost.id, ...where], { env: cliEnv });
+      const cliJson = await run(["drill", treasury, "--lose", lost.id, "--json", ...where]);
+      const cliEach = await carried(["drill", treasury, "--each", ...where], { env: cliEnv });
+      const cliEachJson = await run(["drill", treasury, "--each", "--json", ...where]);
+      if (cli.code !== 0 || cliEach.code !== 0) throw new Error(text(cli) + text(cliEach));
+      const possible = (cliJson.recovery as { possible: boolean }).possible;
+      if ((pageRecovery === "possible") !== possible)
+        throw new Error(
+          `the page says recovery is ${pageRecovery}, the command line says ${possible}`,
+        );
+      // Names differ (the page names the passkey it registered, the command line its keystore); the ids do not.
+      const names = new Map<string, string[]>();
+      for (const s of signers) names.set(s.id, [s.label]);
+      for (const row of (cliEachJson.rows as { id: string; label: string }[]) ?? [])
+        names.set(row.id, [...(names.get(row.id) ?? []), row.label]);
+      for (const l of (cliJson.lost as { id?: string; label: string }[]) ?? [])
+        if (l.id) names.set(l.id, [...(names.get(l.id) ?? []), l.label]);
+      const normal = (raw: string): string => {
+        let out = raw.replace(/\s+$/g, "");
+        const pairs = [...names.entries()].flatMap(([id, labels]) =>
+          labels.map((label) => [label, `<${id.slice(-8)}>`] as const),
+        );
+        for (const [label, id] of pairs.sort((a, b) => b[0].length - a[0].length))
+          out = out.split(label).join(id);
+        return out;
+      };
+      if (normal(pageText) !== normal(cli.stdout))
+        throw new Error(
+          `the page's drill differs from the command line's:\n--- page\n${normal(pageText).slice(0, 900)}\n--- command line\n${normal(cli.stdout).slice(0, 900)}`,
+        );
+      if (normal(eachText) !== normal(cliEach.stdout))
+        throw new Error(
+          `the page's each-key drill differs from the command line's:\n--- page\n${normal(eachText).slice(0, 900)}\n--- command line\n${normal(cliEach.stdout).slice(0, 900)}`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `losing ${lost.label}: recovery ${pageRecovery}, the page and the command line print the same ${pageText.split("\n").length} lines; every key in turn: the same ${eachText.split("\n").length} lines`;
     },
   );
 } finally {

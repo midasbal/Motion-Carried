@@ -1,6 +1,9 @@
 import {
   assetTitle,
+  buildAuditPack,
   buildAuthorityMap,
+  bundlesOf,
+  describeAuditPack,
   type PoolEvent,
   plain,
   poolKey,
@@ -22,7 +25,7 @@ import {
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import type { AppEnv } from "./env.js";
-import { short, utcMinute } from "./text.js";
+import { failureText, short, utcMinute } from "./text.js";
 import type { TreasuryReads } from "./treasury-read.js";
 
 /** A treasury address is a G account or a C contract; the page has already checked which. */
@@ -150,6 +153,18 @@ export interface BooksSection {
   readonly source: string;
   /** What was paid, by payee, for each way of cutting time: text to read and files to take away. */
   readonly spending: readonly SpendingFiles[];
+  /** Builds the audit pack for these books: the statement, its proof, the proposals behind the payments and who approved. */
+  readonly makeAuditPack: () => Promise<AuditPackFile>;
+}
+
+/** An audit pack ready to take away. */
+export interface AuditPackFile {
+  /** The file's text, as `carried audit pack` writes it. */
+  readonly file: string;
+  readonly name: string;
+  readonly digest: string;
+  /** What it holds, in the words of the command line. */
+  readonly summary: string;
 }
 
 export interface SpendingFiles {
@@ -205,6 +220,33 @@ export async function loadBooksSection(
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),
     source: plain(loaded.source),
+    makeAuditPack: async () => {
+      let proposals: Awaited<ReturnType<typeof bundlesOf>>;
+      try {
+        proposals = await bundlesOf(app.client(false), loaded.links, app.now());
+      } catch (e) {
+        throw new Error(
+          `The proposals behind the payments could not be fetched from the pool (${failureText(e)}). A pack without them would claim less than it should, so none was made.`,
+        );
+      }
+      const pack = buildAuditPack({
+        statement: loaded.statement,
+        provenance: loaded.provenance,
+        proposals,
+        createdAt: app.now(),
+      });
+      return {
+        file: `${JSON.stringify(pack, null, 2)}\n`,
+        name: `audit-${treasury.slice(0, 8)}.json`,
+        digest: pack.digest,
+        summary: describeAuditPack({
+          assets: loaded.statement.assets.length,
+          proposals: proposals.length,
+          transactions: loaded.provenance.length,
+          proven: loaded.statement.proven,
+        }),
+      };
+    },
   };
 }
 

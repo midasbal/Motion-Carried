@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
-import { assertServesNetwork, isTransient, MAINNET, retryingReads, TESTNET } from "./network.js";
+import {
+  assertServesNetwork,
+  isTransient,
+  MAINNET,
+  RPC_CALL_TIMEOUT_MS,
+  RpcDidNotAnswer,
+  retryingReads,
+  TESTNET,
+} from "./network.js";
 
 function fake(failures: unknown[]): {
   server: rpc.Server;
@@ -196,4 +204,33 @@ test("the SDK's own TypeError for an empty node reply is a no-answer, and a Type
   ours.stack =
     "TypeError: Cannot convert undefined or null to object\n    at planSomething (file:///repo/packages/core/dist/x.js:1:1)";
   assert.equal(isTransient(ours), false);
+});
+
+test("a read the node never answers fails with one sentence naming the method, and is not repeated", async () => {
+  let asked = 0;
+  const silent = {
+    async getLedgerEntries() {
+      asked++;
+      return new Promise(() => undefined);
+    },
+    async sendTransaction() {
+      return "sent";
+    },
+  } as unknown as rpc.Server;
+  const server = retryingReads(silent, 1, {}, 40) as unknown as {
+    getLedgerEntries(): Promise<unknown>;
+    sendTransaction(): Promise<string>;
+  };
+  await assert.rejects(
+    server.getLedgerEntries(),
+    (e) =>
+      e instanceof RpcDidNotAnswer &&
+      e.method === "getLedgerEntries" &&
+      /^The Soroban RPC did not answer getLedgerEntries within 0 seconds, so the read was stopped\. A read changes nothing/.test(
+        e.message,
+      ),
+  );
+  assert.equal(asked, 1, "a silent node is not asked again");
+  assert.equal(await server.sendTransaction(), "sent", "a send has no time limit");
+  assert.equal(RPC_CALL_TIMEOUT_MS, 30_000);
 });

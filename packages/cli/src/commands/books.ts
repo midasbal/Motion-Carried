@@ -7,6 +7,7 @@ import {
   buildAuditPack,
   bundlesOf,
   contentDigest,
+  describeAuditPack,
   type PoolClient,
   PoolError,
   parseAuditPack,
@@ -246,7 +247,7 @@ export const auditPack: Command = {
     writeOutput(out, `${JSON.stringify(pack, null, 2)}\n`);
     emit(
       ctx,
-      `Wrote the audit pack to ${out}: ${loaded.statement.assets.length} asset${loaded.statement.assets.length === 1 ? "" : "s"}, ${proposals.length} proposal${proposals.length === 1 ? "" : "s"}, ${loaded.provenance.length} transaction${loaded.provenance.length === 1 ? "" : "s"} with approvers. ${loaded.statement.proven ? "The statement is proven against the chain." : "The statement is NOT fully proven; the pack says why."}\nCheck it again any time with: carried audit verify ${out}`,
+      `Wrote the audit pack to ${out}: ${describeAuditPack({ assets: loaded.statement.assets.length, proposals: proposals.length, transactions: loaded.provenance.length, proven: loaded.statement.proven })}\nCheck it again any time with: carried audit verify ${out}`,
       { out, digest: pack.digest, proven: loaded.statement.proven, proposals: proposals.length },
     );
     return 0;

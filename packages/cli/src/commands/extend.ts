@@ -3,6 +3,7 @@ import {
   DEFAULT_HORIZON_DAYS,
   daysText,
   type ExtendPlan,
+  extendPlanText,
   maxFeeOf,
   planExtend,
   priceText,
@@ -19,7 +20,6 @@ import {
   daysOption,
   explorerTx,
   MAX_PRICE_OPTION,
-  needsOnHand,
   openPayer,
   payerOf,
   planEntryLine,
@@ -31,38 +31,6 @@ import {
   tokensToCheck,
 } from "./rent-shared.js";
 import { emit } from "./shared.js";
-
-/** The plan as shown before anything is sent: the price first. */
-function planText(p: ExtendPlan, subject: string, payer: string, mostCharged: bigint): string {
-  return [
-    `Extend ${subject} to ${p.horizonDays} days (plan code ${p.code})`,
-    "",
-    `Price: ${priceText(p.total)} in ${p.txs.length} ${p.txs.length === 1 ? "transaction" : "transactions"}, from simulation (the network refunds what is not used).`,
-    ...(p.txs.length > 1
-      ? p.txs.map(
-          (t, i) => `  transaction ${i + 1}: ${t.keys.length} entries, ${priceText(t.total)}`,
-        )
-      : []),
-    `Paid by: ${payer}. Anyone can extend any entry: the treasury's owners do not have to approve, and the payer only pays the rent.`,
-    needsOnHand(mostCharged),
-    "",
-    `Entries to extend (${p.entries.length}):`,
-    ...p.entries.map(planEntryLine),
-    ...(p.leftAlone.length > 0
-      ? [
-          "",
-          `Left alone (${p.leftAlone.length}): each is already within a day of ${p.horizonDays} days or past it.`,
-          ...p.leftAlone.map(planEntryLine),
-        ]
-      : []),
-    ...(p.unreachable.length > 0
-      ? [
-          "",
-          `NOT reachable (${p.unreachable.length}): archived or missing entries cannot be extended; restore them first with carried restore.`,
-        ]
-      : []),
-  ].join("\n");
-}
 
 export const extend: Command = {
   name: "extend",
@@ -151,7 +119,7 @@ export const extend: Command = {
     const mostCharged = await maxFeeOf(server, plan.txs);
     const payer = o["dry-run"] === true ? undefined : await payerOf(ctx, o);
     ctx.io.err(
-      `${planText(plan, subject.address, payer?.address ?? "the account given with --key", mostCharged)}\n\n`,
+      `${extendPlanText(plan, subject.address, payer?.address ?? "the account given with --key", mostCharged)}\n\n`,
     );
     if (o["dry-run"] === true || !payer) {
       emit(ctx, "Dry run: nothing was sent.", {

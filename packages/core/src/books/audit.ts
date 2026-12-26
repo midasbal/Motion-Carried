@@ -98,6 +98,17 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 const isUnits = (v: unknown): v is string => isStr(v) && /^-?\d+$/.test(v);
 
+/** What an audit pack holds, said once for the command line and the web app. */
+export function describeAuditPack(facts: {
+  readonly assets: number;
+  readonly proposals: number;
+  readonly transactions: number;
+  readonly proven: boolean;
+}): string {
+  const n = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
+  return `${n(facts.assets, "asset")}, ${n(facts.proposals, "proposal")}, ${n(facts.transactions, "transaction")} with approvers. ${facts.proven ? "The statement is proven against the chain." : "The statement is NOT fully proven; the pack says why."}`;
+}
+
 /** The shape every later check reads. A file that is not this shape is refused here, not crashed on later. */
 function shapeProblem(p: Record<string, unknown>): string | undefined {
   const st = p.statement;

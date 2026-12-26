@@ -13,7 +13,7 @@ import {
   TransactionUnknown,
   waitForTransaction,
 } from "./chain.js";
-import { MAINNET, TESTNET } from "./network.js";
+import { MAINNET, RpcDidNotAnswer, TESTNET } from "./network.js";
 import { ArchivedEntryError } from "./rent/archived.js";
 
 const CONTRACT = StrKey.encodeContract(Buffer.alloc(32, 9));
@@ -234,6 +234,29 @@ test("a lookup that fails for a moment counts as no result yet, and a real error
       },
     } as unknown as rpc.Server;
     await assert.rejects(drive(waitForTransaction(broken, "h"), 1500, 10), /status code 400/);
+
+    // A lookup the node never answers is "no result yet" for a few asks, then the wait ends as unknown.
+    let asked = 0;
+    const lagging = {
+      getTransaction: async () => {
+        asked++;
+        if (asked <= 2) throw new RpcDidNotAnswer("getTransaction", 30);
+        return { status: "SUCCESS", ledger: 5, returnValue: undefined };
+      },
+    } as unknown as rpc.Server;
+    assert.equal((await drive(waitForTransaction(lagging, "h"), 1500, 10)).status, "SUCCESS");
+    let silent = 0;
+    const mute = {
+      getTransaction: async () => {
+        silent++;
+        throw new RpcDidNotAnswer("getTransaction", 30);
+      },
+    } as unknown as rpc.Server;
+    await assert.rejects(
+      drive(waitForTransaction(mute, "h"), 1500, 10),
+      (e: unknown) => e instanceof TransactionUnknown && /may still land/.test(e.message),
+    );
+    assert.equal(silent, 4);
   } finally {
     mock.timers.reset();
   }
