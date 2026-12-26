@@ -73,7 +73,7 @@ export async function readOrderListing(
   treasury: string,
   source: string,
   /** The rules and the network's clock, when the caller has just read them: they are not read again. */
-  known?: { readonly rules: readonly RuleView[]; readonly closeTime: number },
+  known?: { readonly rules: readonly RuleView[]; readonly closeTime?: number },
 ): Promise<OrderListing> {
   const rules =
     known?.rules ?? (await readAccountRules(server, network, TESTNET_POLICIES, treasury, source));

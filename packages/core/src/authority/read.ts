@@ -62,6 +62,8 @@ export async function readAuthorityInput(
   address: string,
   classic: boolean,
   labels: AuthorityLabels = {},
+  /** Rules a caller has already started reading, for a smart treasury: they are not read again. */
+  shared: { readonly rules?: Promise<readonly RuleView[]> } = {},
 ): Promise<AuthorityInput> {
   if (classic) {
     if (!readers.horizon)
@@ -96,13 +98,20 @@ export async function readAuthorityInput(
     address,
     TESTNET_READ_SOURCE,
     TESTNET_POLICIES,
-    { units: NATIVE_UNITS, ...(readers.horizon ? { horizon: readers.horizon } : {}) },
+    {
+      units: NATIVE_UNITS,
+      ...(readers.horizon ? { horizon: readers.horizon } : {}),
+      ...(shared.rules ? { rules: shared.rules } : {}),
+    },
   );
-  const lint = await liveLintContext(readers.rpc, address, state.rules);
+  const [lint, units] = await Promise.all([
+    liveLintContext(readers.rpc, address, state.rules),
+    unitsOf(readers.rpc, network, state.rules),
+  ]);
   return {
     kind: "smart",
     account: address,
-    state: { ...state, units: await unitsOf(readers.rpc, network, state.rules) },
+    state: { ...state, units },
     batchContracts: lint.batchContracts ?? [],
     ...(labels.smart ? { label: labels.smart } : {}),
   };

@@ -290,7 +290,7 @@ export interface ListOptions {
 }
 
 /** How many simulations are in flight at once. The public RPC refuses a burst. */
-const SIMULATIONS_AT_ONCE = 4;
+const SIMULATIONS_AT_ONCE = 16;
 
 /** A balance entry: persistent data of the token itself, not its instance. */
 const isBalanceKey = (key: xdr.LedgerKey, token: string): boolean =>
@@ -343,7 +343,12 @@ export async function listDependencies(
   const source = options.source ?? SIMULATION_SOURCE;
   const notes: string[] = [];
   const unchecked: string[] = [];
-  const own = (await readInstances(server, [subject])).get(subject) ?? { kind: "unreadable" };
+  // Rules the caller has just read say the contract is a smart account, so its instance is read with
+  // the others in one request instead of first.
+  const given = options.rules !== undefined;
+  const own: InstanceInfo = given
+    ? { kind: "unreadable" }
+    : ((await readInstances(server, [subject])).get(subject) ?? { kind: "unreadable" });
 
   // Whether the contract is a smart account is decided by what it is, never by how a read failed:
   // a Stellar Asset Contract is not one; a contract with this product's account code is, and a read
@@ -392,7 +397,8 @@ export async function listDependencies(
     ...named.scoped,
     ...(smart ? [nativeAsset, ...(options.tokens ?? [])] : []),
   ]);
-  const instances = new Map([[subject, own], ...(await readInstances(server, [...others]))]);
+  const readOthers = await readInstances(server, given ? [subject, ...others] : [...others]);
+  const instances = given ? new Map(readOthers) : new Map([[subject, own], ...readOthers]);
   const isBatch = (c: string): boolean => {
     const hash = instances.get(c)?.wasmHash;
     return hash !== undefined && BATCH_WASM_HASHES.includes(hash);
@@ -432,23 +438,26 @@ export async function listDependencies(
       probes.push({
         what: `the balance in ${tokenLabel(token)}`,
         token,
-        read: () => footprintOf(server, network, source, token, "balance", [addressVal(subject)]),
+        // A balance read names the treasury's entry whether or not it exists: only an entry that is
+        // live is something to keep alive. Asked here, right after the read, not after all of them.
+        read: async () => {
+          const keys = (
+            await footprintOf(server, network, source, token, "balance", [addressVal(subject)])
+          ).filter((k) => isBalanceKey(k, token));
+          if (keys.length === 0) return [];
+          const { liveUntil } = await readLiveUntil(server, keys);
+          return keys.filter((k) => liveUntil.has(k.toXDR("base64")));
+        },
       });
     }
   }
 
   const footprint: xdr.LedgerKey[] = [];
   const held = new Map<string, boolean>();
-  const balanceKeys = new Map<string, xdr.LedgerKey[]>();
   for (const result of await runProbes(probes)) {
     if ("keys" in result) {
-      if (result.probe.token === undefined) footprint.push(...result.keys);
-      else {
-        balanceKeys.set(
-          result.probe.token,
-          result.keys.filter((k) => isBalanceKey(k, result.probe.token as string)),
-        );
-      }
+      footprint.push(...result.keys);
+      if (result.probe.token !== undefined) held.set(result.probe.token, result.keys.length > 0);
     } else if ("archived" in result) {
       footprint.push(
         ...result.archived.entries.map((e) => xdr.LedgerKey.fromXDR(e.keyXdr, "base64")),
@@ -463,15 +472,6 @@ export async function listDependencies(
       notes.push(text);
       unchecked.push(text);
     }
-  }
-  // A balance read names the treasury's entry whether or not it exists: only an entry that is live
-  // is something to keep alive; a token the treasury never held has none.
-  for (const [token, keys] of balanceKeys) {
-    const live =
-      keys.length === 0 ? new Map<string, number>() : (await readLiveUntil(server, keys)).liveUntil;
-    const kept = keys.filter((k) => live.has(k.toXDR("base64")));
-    footprint.push(...kept);
-    held.set(token, kept.length > 0);
   }
   if (archived) {
     for (const e of archived.entries) footprint.push(xdr.LedgerKey.fromXDR(e.keyXdr, "base64"));

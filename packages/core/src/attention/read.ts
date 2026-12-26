@@ -52,6 +52,8 @@ export async function readAttention(
     }
   };
   const classic = treasury.startsWith("G");
+  // The chain's clock as the shared authority read saw it, so the orders due need no read of their own.
+  let sharedClose: number | undefined;
   const [proposals, health, authority] = await Promise.all([
     tried("open proposals", async () => {
       if (!client) throw new Error("no pool was given");
@@ -64,19 +66,26 @@ export async function readAttention(
     ),
     tried("single points of failure", async () => {
       const labels = { smart: shortSignerName, ...options.labels };
+      if (options.shared?.authority) {
+        const input = await options.shared.authority();
+        if (input.kind === "smart" && input.state.closeTime !== undefined)
+          sharedClose = input.state.closeTime;
+        return buildAuthorityMap(withAuthorityLabels(input, labels));
+      }
       return buildAuthorityMap(
-        options.shared?.authority
-          ? withAuthorityLabels(await options.shared.authority(), labels)
-          : await readAuthorityInput(readers, network, treasury, classic, labels),
+        await readAuthorityInput(readers, network, treasury, classic, labels),
       );
     }),
   ]);
   const closeTime = authority?.routes.some((r) => r.order)
-    ? await tried("standing orders due", async () =>
+    ? (sharedClose ??
+      (await tried("standing orders due", async () =>
         Number(
-          (await (readers.rpc as NonNullable<typeof readers.rpc>).getLatestLedger()).closeTime,
+          (
+            await (readers.rpc as NonNullable<typeof readers.rpc>).getLatestLedger()
+          ).closeTime,
         ),
-      )
+      )))
     : undefined;
   const first = proposals?.proposals[0];
   // The state of a smart treasury is what the authority read already holds; only a classic

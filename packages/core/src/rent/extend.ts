@@ -5,6 +5,7 @@ import { LEDGERS_PER_DAY } from "../accounts/template.js";
 import { toHex } from "../bytes.js";
 import { mapLimit } from "../concurrency.js";
 import type { NetworkConfig } from "../network.js";
+import type { TransactionLimits } from "./limits.js";
 import {
   type PricedTx,
   PriceRefused,
@@ -78,21 +79,28 @@ export async function planExtend(
   entries: readonly EntryHealth[],
   horizonDays: number,
   settings: ArchivalSettings,
-  options: { readonly perEntry?: boolean } = {},
+  options: {
+    readonly perEntry?: boolean;
+    /** The network's transaction limits, when the caller has already started reading them. */
+    readonly limits?: Promise<TransactionLimits | undefined>;
+  } = {},
 ): Promise<ExtendPlan> {
   const extendTo = horizonLedgers(horizonDays, settings);
   const reachable = entries.filter((e) => e.state === "live" || e.state === "expiring");
   const margin = Math.min(LEDGERS_PER_DAY, Math.floor(extendTo / 2));
   const touched = reachable.filter((e) => (e.ledgersLeft ?? 0) < extendTo - margin);
-  const txs = await packTransactions(
-    server,
-    network,
-    { kind: "extend", extendTo },
-    touched.map((e) => xdr.LedgerKey.fromXDR(e.keyXdr, "base64")),
-  );
-  const perEntry = options.perEntry
-    ? await priceEachExtension(server, network, touched, extendTo)
-    : undefined;
+  // The plan's price and each entry's own price do not depend on each other.
+  const [txs, perEntry] = await Promise.all([
+    (async () =>
+      packTransactions(
+        server,
+        network,
+        { kind: "extend", extendTo },
+        touched.map((e) => xdr.LedgerKey.fromXDR(e.keyXdr, "base64")),
+        await options.limits,
+      ))(),
+    options.perEntry ? priceEachExtension(server, network, touched, extendTo) : undefined,
+  ]);
   return {
     horizonDays,
     extendTo,
@@ -122,7 +130,7 @@ export async function priceEachExtension(
   extendTo: number,
 ): Promise<Record<string, bigint>> {
   const out: Record<string, bigint> = {};
-  await mapLimit(entries, 4, async (e) => {
+  await mapLimit(entries, 8, async (e) => {
     try {
       const priced = await priceTransaction(server, network, { kind: "extend", extendTo }, [
         xdr.LedgerKey.fromXDR(e.keyXdr, "base64"),

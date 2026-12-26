@@ -63,15 +63,17 @@ export async function loadOrders(
 ): Promise<OrdersSection> {
   const server = app.readers.rpc;
   if (server === undefined) throw new Error("This app has no Soroban RPC configured.");
-  // The rules and the clock of the page's own read, when a section has started it and it holds them.
+  // The rules the page's own read has made (or is making) and the chain's clock, asked together;
+  // without a shared read the listing reads both itself.
   let known: { rules: readonly RuleView[]; closeTime: number } | undefined;
-  try {
-    const input = await reads?.started();
-    if (input?.kind === "smart" && input.state.closeTime !== undefined) {
-      known = { rules: input.state.rules, closeTime: input.state.closeTime };
+  if (reads) {
+    try {
+      const [rules, latest] = await Promise.all([reads.rules(), server.getLatestLedger()]);
+      const closeTime = Number(latest.closeTime);
+      if (Number.isSafeInteger(closeTime) && closeTime > 0) known = { rules, closeTime };
+    } catch {
+      known = undefined;
     }
-  } catch {
-    known = undefined;
   }
   const listing = await readOrderListing(server, app.network, treasury, TESTNET_READ_SOURCE, known);
   const readAt = performance.now();

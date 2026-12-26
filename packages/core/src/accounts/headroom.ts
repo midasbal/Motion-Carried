@@ -90,7 +90,7 @@ export function headroomFromPolicyData(data: Native, ledger: number): Headroom {
 export async function readHeadroom(
   server: rpc.Server,
   network: NetworkConfig,
-  p: { policy: string; account: string; ruleId: number; source: string },
+  p: { policy: string; account: string; ruleId: number; source: string; ledger?: number },
 ): Promise<Headroom> {
   const data = scValToNative(
     await readContract(server, network, p.source, p.policy, "get_spending_limit_data", [
@@ -98,7 +98,7 @@ export async function readHeadroom(
       address(p.account),
     ]),
   ) as Native;
-  const ledger = (await server.getLatestLedger()).sequence;
+  const ledger = p.ledger ?? (await server.getLatestLedger()).sequence;
   return headroomFromPolicyData(data, ledger);
 }
 

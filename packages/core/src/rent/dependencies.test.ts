@@ -367,16 +367,16 @@ test("a healthy verdict names the tokens whose balance was checked and says othe
 });
 
 test("reads run a few at a time, never all at once", async () => {
-  const tokens = [1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
+  const tokens = Array.from({ length: 30 }, (_, i) => i + 1).map((n) =>
     StrKey.encodeContract(Buffer.alloc(32, 20 + n)),
   );
   const world = smartChain();
   for (const t of tokens) world.contracts[t] = "sac";
   const { server, asked } = chain(world, 5);
   const list = await listDependencies(server, TESTNET, ACCOUNT, { tokens });
-  assert.equal(list.tokens.length, 9);
+  assert.equal(list.tokens.length, 31);
   assert.ok(asked.peak > 1, "reads overlap");
-  assert.ok(asked.peak <= 4, `at most 4 at once, saw ${asked.peak}`);
+  assert.ok(asked.peak <= 16, `at most 16 at once, saw ${asked.peak}`);
 });
 
 test("a treasury whose own entries are archived lists what the network names and flags the list as incomplete", async () => {

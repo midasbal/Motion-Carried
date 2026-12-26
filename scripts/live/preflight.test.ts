@@ -66,11 +66,11 @@ const reviver = (over: Partial<Reviver> = {}) => {
   const r: Reviver = {
     restore: async (entries) => {
       calls.push(`restore ${entries.map((e) => e.label).join("+")}`);
-      return 66_000_000n;
+      return { fee: 66_000_000n, hashes: ["aa11"] };
     },
     extend: async (entries, days) => {
       calls.push(`extend ${entries.map((e) => e.label).join("+")} ${days}`);
-      return 480_000_000n;
+      return { fee: 480_000_000n, hashes: ["bb22"], liveUntil: 6_900_000 };
     },
     ...over,
   };
@@ -80,13 +80,17 @@ const oneArchived = [entry("weighted threshold policy (code)", "archived"), entr
 
 test("an archived shared entry is restored and extended, and one line says what and what it cost", async () => {
   const { r, calls } = reviver();
-  const line = await reviveShared(TESTNET, oneArchived, r);
+  const { line, spent } = await reviveShared(TESTNET, oneArchived, r);
   assert.deepEqual(calls, [
     "restore weighted threshold policy (code)",
     "extend weighted threshold policy (code) 45",
   ]);
   assert.match(line, /^Restored weighted threshold policy \(code\), archived on the test network/);
-  assert.match(line, /restore fee 6\.6 XLM, extended to 45 days for 48 XLM\.$/);
+  assert.match(
+    line,
+    /restore fee 6\.6 XLM, transaction aa11, extended to 45 days \(live until ledger 6900000\) for 48 XLM, transaction bb22\. Paid by the run's root account: 54\.6 XLM\.$/,
+  );
+  assert.equal(spent, 546_000_000n, "what the run's root paid is counted");
 });
 
 test("a restore that fails stops with a sentence; a failed extension only says so", async () => {
@@ -104,7 +108,7 @@ test("a restore that fails stops with a sentence; a failed extension only says s
       throw new Error("timeout");
     },
   });
-  assert.match(await reviveShared(TESTNET, oneArchived, short.r), /minimum only.*timeout/);
+  assert.match((await reviveShared(TESTNET, oneArchived, short.r)).line, /minimum only.*timeout/);
 });
 
 test("nothing is ever restored off the test network", async () => {

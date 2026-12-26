@@ -9,14 +9,13 @@ test("the sections of a page ask for the same read and a failed read is asked ag
   const reads = newTreasuryReads(app, ACCOUNT);
   const first = reads.authority();
   assert.equal(reads.authority(), first, "a second section shares the first section's read");
-  assert.equal(reads.started(), first);
+  assert.equal(reads.rules(), reads.rules(), "the rules are read once for every section");
   await assert.rejects(first);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(reads.started(), undefined, "a read that failed is not kept");
   const again = reads.authority();
-  assert.notEqual(again, first);
+  assert.notEqual(again, first, "a read that failed is not kept");
   reads.renew();
-  assert.equal(reads.started(), undefined, "renew forgets what was read");
+  assert.notEqual(reads.authority(), again, "renew forgets what was read");
   await assert.rejects(again);
 });
 

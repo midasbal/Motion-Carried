@@ -117,45 +117,62 @@ export async function readShared(
   return (await readEntries(server, network, deps)).entries;
 }
 
+/** What one transaction step of a revival did: the fee the network charged, the transactions and where the entries end. */
+export interface Revived {
+  readonly fee: bigint;
+  readonly hashes: readonly string[];
+  /** The last ledger the entries are live for after the step, the earliest of them. */
+  readonly liveUntil?: number;
+}
+
 /** The two things done to an archived entry. The real ones send transactions; a test passes its own. */
 export interface Reviver {
-  /** Restore these entries; returns the fee the network charged, in stroops. */
-  readonly restore: (entries: readonly EntryHealth[]) => Promise<bigint>;
-  /** Extend the entries, now live again, to `days`; returns the fee charged. */
-  readonly extend: (entries: readonly EntryHealth[], days: number) => Promise<bigint>;
+  /** Restore these entries. */
+  readonly restore: (entries: readonly EntryHealth[]) => Promise<Revived>;
+  /** Extend the entries, now live again, to `days`. */
+  readonly extend: (entries: readonly EntryHealth[], days: number) => Promise<Revived>;
 }
 
 const amount = (stroops: bigint): string => `${formatAmount(stroops)} XLM`;
 
+const txText = (hashes: readonly string[]): string =>
+  hashes.length === 0 ? "no transaction" : `transaction ${hashes.join(", ")}`;
+
 /**
  * Bring back the archived shared entries, which anyone may do by paying, so that a run is not
- * stopped by a rent nobody paid. Returns the one line that says what was done. A restore that fails
- * throws a sentence to stop with; an extension that fails only says so, since the entries are live.
- * Never called for anything but the test network.
+ * stopped by a rent nobody paid. Returns the one line that says what was done (the entries, each
+ * fee, each transaction and the ledger the entries are live to) and the total the payer spent, so the
+ * run can count it. A restore that fails throws a sentence to stop with; an extension that fails only
+ * says so, since the entries are live. Never called for anything but the test network.
  */
 export async function reviveShared(
   network: NetworkConfig,
   entries: readonly EntryHealth[],
   reviver: Reviver,
-): Promise<string> {
+): Promise<{ readonly line: string; readonly spent: bigint }> {
   const archived = entries.filter((e) => e.state === "archived");
   const names = archived.map((e) => e.label).join(", ");
   const stop = sharedProblem(entries) ?? "No shared entry is archived.";
   if (network.name !== "testnet" || archived.length === 0) throw new Error(stop);
-  let restored: bigint;
+  let restored: Revived;
   try {
     restored = await reviver.restore(archived);
   } catch (e) {
     throw new Error(`${stop} This run tried to restore them and could not: ${describeError(e)}`);
   }
   let after: string;
+  let spent = restored.fee;
   try {
-    const fee = await reviver.extend(archived, REVIVED_DAYS);
-    after = `extended to ${REVIVED_DAYS} days for ${amount(fee)}`;
+    const done = await reviver.extend(archived, REVIVED_DAYS);
+    spent += done.fee;
+    after = `extended to ${REVIVED_DAYS} days${done.liveUntil === undefined ? "" : ` (live until ledger ${done.liveUntil})`} for ${amount(done.fee)}, ${txText(done.hashes)}`;
   } catch (e) {
     after = `live for the network's minimum only, because extending them failed (${describeError(e)})`;
   }
-  return `Restored ${names}, archived on the test network and needed by the checks below: restore fee ${amount(restored)}, ${after}.`;
+  return {
+    line: `Restored ${names}, archived on the test network and needed by the checks below: restore fee ${amount(restored.fee)}, ${txText(restored.hashes)}, ${after}. Paid by the run's root account: ${amount(spent)}.`,
+    spent,
+  };
 }
 
 /** The reviver that uses the product's own restore and extend, paid by `payer`. */
@@ -166,16 +183,21 @@ export function chainReviver(server: rpc.Server, network: NetworkConfig, payer: 
       const done = await runRestore(server, network, plan, payer);
       if (done.stillArchived.length > 0)
         throw new Error(`${done.stillArchived.length} entries are still not live`);
-      return done.feeCharged;
+      return { fee: done.feeCharged, hashes: done.hashes };
     },
     extend: async (entries, days) => {
       const settings = await readArchivalSettings(server);
       const read = await readEntries(server, network, entries.map(dependencyOf));
       const plan = await planExtend(server, network, read.entries, days, settings);
-      if (plan.entries.length === 0) return 0n;
+      if (plan.entries.length === 0) return { fee: 0n, hashes: [] };
       const done = await runExtend(server, network, plan, payer);
       if (done.short.length > 0) throw new Error(`${done.short.length} entries are still short`);
-      return done.feeCharged;
+      const ends = done.after.flatMap((e) => (e.liveUntil === undefined ? [] : [e.liveUntil]));
+      return {
+        fee: done.feeCharged,
+        hashes: done.hashes,
+        ...(ends.length > 0 ? { liveUntil: Math.min(...ends) } : {}),
+      };
     },
   };
 }

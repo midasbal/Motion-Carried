@@ -1,4 +1,4 @@
-import { measurePriceFactor, newFundedKeypair } from "@motion-carried/core";
+import { formatAmount, measurePriceFactor, newFundedKeypair } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { describeError } from "./checks.js";
 import { beginSet, claimResults, record, report, setupResults } from "./claims.js";
@@ -114,6 +114,7 @@ const shared = await readShared(server, network).catch((e: unknown) =>
 );
 // An archived entry can be restored by anyone, so on the test network the run does that itself
 // once it has an account; a missing one cannot be.
+let sharedRentSpent = 0n;
 const archived = shared.some((e) => e.state === "archived");
 const missing = shared.some((e) => e.state === "missing");
 if (missing || (archived && network.name !== "testnet"))
@@ -151,9 +152,12 @@ for (const [i] of parts.entries()) {
 const root = roots[0] as Keypair;
 if (archived) {
   const t0 = Date.now();
-  const line = await reviveShared(network, shared, chainReviver(server, network, root)).catch(
-    (e: unknown) => stop(describeError(e), EXIT.sharedContracts),
-  );
+  const { line, spent } = await reviveShared(
+    network,
+    shared,
+    chainReviver(server, network, root),
+  ).catch((e: unknown) => stop(describeError(e), EXIT.sharedContracts));
+  sharedRentSpent = spent;
   console.log(line);
   record(
     "preflight",
@@ -224,4 +228,8 @@ const faucetParts = [
 console.log(
   `Run time ${Math.floor(secs / 60)} min ${secs % 60} s. Faucet calls: ${parts.length + fallbacks + direct}, ${parts.length} for the root${parts.length > 1 ? "s" : ""}${faucetParts.length ? ` and ${faucetParts.join(" and ")}` : ""}.`,
 );
+if (sharedRentSpent > 0n)
+  console.log(
+    `Shared contract rent paid by the root account: ${formatAmount(sharedRentSpent)} XLM (restore and extension of archived shared entries, see the line printed at the start).`,
+  );
 process.exit(code);

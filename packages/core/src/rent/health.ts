@@ -11,6 +11,7 @@ import {
   type TokenCheck,
 } from "./dependencies.js";
 import { type ExtendPlan, horizonLedgers, planExtend } from "./extend.js";
+import { readTransactionLimits } from "./limits.js";
 import { planRestore, type RestorePlan } from "./restore.js";
 import { type ArchivalSettings, readArchivalSettings, readEntries } from "./ttl.js";
 import { DEFAULT_HORIZON_DAYS, type EntryHealth, EXPIRING_SOON_DAYS } from "./types.js";
@@ -216,35 +217,39 @@ export async function contractHealth(
   options: HealthOptions = {},
 ): Promise<ContractHealth> {
   const days = options.days ?? DEFAULT_HORIZON_DAYS;
-  const settings = await readArchivalSettings(server);
-  horizonLedgers(days, settings);
-  const list =
+  // The archival settings, the network's transaction limits and the list of entries do not depend on each other.
+  const limits = readTransactionLimits(server).catch(() => undefined);
+  const [settings, list] = await Promise.all([
+    readArchivalSettings(server),
     options.list ??
-    (await listDependencies(server, network, subject, {
-      ...(options.tokens ? { tokens: options.tokens } : {}),
-      ...(options.rules ? { rules: options.rules } : {}),
-    }));
+      listDependencies(server, network, subject, {
+        ...(options.tokens ? { tokens: options.tokens } : {}),
+        ...(options.rules ? { rules: options.rules } : {}),
+      }),
+  ]);
+  horizonLedgers(days, settings);
   const reading = await readEntries(server, network, list.dependencies);
   const readAt = (options.now ?? Date.now)();
   const entries = reading.entries;
 
-  let extend: PriceBlock<ExtendPlan>;
-  let restore: PriceBlock<RestorePlan>;
-  try {
-    extend = {
-      plan: await planExtend(server, network, entries, days, settings, { perEntry: true }),
-    };
-  } catch (e) {
-    extend = { error: e instanceof Error ? e.message : String(e) };
-  }
-  try {
-    restore = { plan: await planRestore(server, network, entries) };
-  } catch (e) {
-    restore = { error: e instanceof Error ? e.message : String(e) };
-  }
-
+  // The two prices and the code hashes all start from the entries just read.
   const instances = list.instances;
-  const hashes = await readWasmHashes(server, [list.subject, ...instances.keys()]);
+  const hashRead = readWasmHashes(server, [list.subject, ...instances.keys()]);
+  const [extend, restore, hashes] = await Promise.all([
+    planExtend(server, network, entries, days, settings, { perEntry: true, limits }).then(
+      (plan): PriceBlock<ExtendPlan> => ({ plan }),
+      (e: unknown): PriceBlock<ExtendPlan> => ({
+        error: e instanceof Error ? e.message : String(e),
+      }),
+    ),
+    planRestore(server, network, entries).then(
+      (plan): PriceBlock<RestorePlan> => ({ plan }),
+      (e: unknown): PriceBlock<RestorePlan> => ({
+        error: e instanceof Error ? e.message : String(e),
+      }),
+    ),
+    hashRead,
+  ]);
   const pins = pinResults(pinTargets(subject, list.smart, list.rules, instances), hashes);
   const batchContracts = [...instances]
     .filter(([, i]) => i.wasmHash !== undefined && BATCH_WASM_HASHES.includes(i.wasmHash))

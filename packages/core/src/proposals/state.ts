@@ -1,7 +1,12 @@
 import { type Horizon, NotFoundError, type rpc } from "@stellar/stellar-sdk";
 import { type Headroom, readHeadroom, type UnitFormat } from "../accounts/headroom.js";
 import { contractsToCheck, readWasmHashes, type WasmHashes } from "../accounts/pins.js";
-import { hasLimit, type PolicyDirectory, readAccountRules } from "../accounts/rules.js";
+import {
+  hasLimit,
+  type PolicyDirectory,
+  type RuleView,
+  readAccountRules,
+} from "../accounts/rules.js";
 import { ContractNotFound, fetchContractWasmHash } from "../chain.js";
 import { loadClassicAccount } from "../classic/account.js";
 import type { ClassicAccountInfo } from "../classic/threshold.js";
@@ -45,6 +50,8 @@ export async function readSmartState(
     readonly horizon?: Horizon.Server;
     /** Contracts a proposal names that the treasury's rules do not (a policy about to be installed): their code is read too. */
     readonly alsoCheck?: readonly string[];
+    /** The rules, when the caller has already started reading them (a page whose sections share one read): they are not read again. */
+    readonly rules?: Promise<readonly RuleView[]>;
   },
 ): Promise<SmartState> {
   // A contract with no live instance is either absent or archived. The rules read says which: an
@@ -53,19 +60,19 @@ export async function readSmartState(
     (hash) => ({ hash }),
     (error: unknown) => ({ error }),
   );
-  const rulesRead = readAccountRules(server, network, directory, account, source).catch(
-    async (e: unknown) => {
-      const read = await wasm;
-      if (
-        !(e instanceof ArchivedEntryError) &&
-        "error" in read &&
-        read.error instanceof ContractNotFound
-      ) {
-        throw new AccountNotFound(account, "smart");
-      }
-      throw e;
-    },
-  );
+  const rulesRead = (
+    opts.rules ?? readAccountRules(server, network, directory, account, source)
+  ).catch(async (e: unknown) => {
+    const read = await wasm;
+    if (
+      !(e instanceof ArchivedEntryError) &&
+      "error" in read &&
+      read.error instanceof ContractNotFound
+    ) {
+      throw new AccountNotFound(account, "smart");
+    }
+    throw e;
+  });
   const [latest, found, rules] = await Promise.all([server.getLatestLedger(), wasm, rulesRead]);
   if ("error" in found) {
     throw found.error instanceof ContractNotFound
@@ -75,43 +82,60 @@ export async function readSmartState(
   const ledger = latest.sequence;
   const closeTime = Number(latest.closeTime);
   const wasmHash = found.hash;
-  const headroom: Record<number, Headroom> = {};
-  for (const rule of rules) {
-    if (!hasLimit(rule)) continue;
-    const policy = rule.policies.find((p) => p.kind === "spending-limit");
-    if (!policy) continue;
-    headroom[rule.id] = await readHeadroom(server, network, {
-      policy: policy.address,
-      account,
-      ruleId: rule.id,
-      source,
-    });
-  }
-  const delegateAccounts: Record<string, ClassicAccountInfo> = {};
-  if (opts.horizon) {
+  // What is read next depends on the rules and on nothing else, so it is read all at once.
+  const limited = rules.flatMap((rule) => {
+    const policy = hasLimit(rule)
+      ? rule.policies.find((p) => p.kind === "spending-limit")
+      : undefined;
+    return policy ? [{ rule, policy }] : [];
+  });
+  const readHeadrooms = Promise.all(
+    limited.map(({ rule, policy }) =>
+      readHeadroom(server, network, {
+        policy: policy.address,
+        account,
+        ruleId: rule.id,
+        source,
+        ledger,
+      }),
+    ),
+  );
+  const readDelegates = async (): Promise<Record<string, ClassicAccountInfo>> => {
+    const out: Record<string, ClassicAccountInfo> = {};
+    if (!opts.horizon) return out;
+    const horizon = opts.horizon;
     const addresses = new Set<string>();
     for (const rule of rules)
       for (const s of rule.signers)
         if (s.kind === "delegated" && s.address.startsWith("G")) addresses.add(s.address);
-    for (const address of addresses) {
-      try {
-        delegateAccounts[address] = await loadClassicAccount(opts.horizon, address);
-      } catch {
-        // An account that cannot be read is simply not rechecked; the enforcing simulation still decides.
-      }
-    }
-  }
+    await Promise.all(
+      [...addresses].map(async (address) => {
+        try {
+          out[address] = await loadClassicAccount(horizon, address);
+        } catch {
+          // An account that cannot be read is simply not rechecked; the enforcing simulation still decides.
+        }
+      }),
+    );
+    return out;
+  };
   // The code each contract of the treasury runs now, so the decode can compare it with the pins. A
   // node that cannot answer leaves it out: the decode then says the code was not checked.
-  let wasmHashes: WasmHashes | undefined;
-  try {
-    wasmHashes = await readWasmHashes(server, [
-      ...contractsToCheck(rules, account),
-      ...(opts.alsoCheck ?? []),
-    ]);
-  } catch {
-    wasmHashes = undefined;
-  }
+  const readHashes = readWasmHashes(server, [
+    ...contractsToCheck(rules, account),
+    ...(opts.alsoCheck ?? []),
+  ]).then(
+    (h): WasmHashes | undefined => h,
+    () => undefined,
+  );
+  const [headrooms, delegateAccounts, wasmHashes] = await Promise.all([
+    readHeadrooms,
+    readDelegates(),
+    readHashes,
+  ]);
+  const headroom: Record<number, Headroom> = {};
+  for (const [i, h] of headrooms.entries())
+    headroom[(limited[i] as { rule: { id: number } }).rule.id] = h;
   return {
     ledger,
     ...(Number.isSafeInteger(closeTime) && closeTime > 0 ? { closeTime } : {}),

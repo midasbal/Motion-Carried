@@ -205,23 +205,29 @@ export async function readTokenUnits(
   unitMemory.set(server, memory);
   const units: Record<string, UnitFormat> = {};
   const unread: string[] = [];
-  for (const token of new Set(tokens)) {
-    let unit = token === TESTNET_CONTRACTS.nativeAsset ? NATIVE_UNIT : memory.get(token);
-    if (!unit) {
-      try {
-        const asset = await readStellarAsset(server, network, source, token);
-        if (asset?.kind === "native") unit = NATIVE_UNIT;
-        else if (asset?.kind === "issued") {
-          unit = { symbol: `${asset.code}:${asset.issuer}`, decimals: 7 };
-        } else {
-          const decimals = await readContractDecimals(server, network, source, token);
-          if (decimals !== undefined) unit = { decimals };
+  // Each token is asked about at once: they do not depend on each other.
+  const found = await Promise.all(
+    [...new Set(tokens)].map(async (token) => {
+      let unit = token === TESTNET_CONTRACTS.nativeAsset ? NATIVE_UNIT : memory.get(token);
+      if (!unit) {
+        try {
+          const asset = await readStellarAsset(server, network, source, token);
+          if (asset?.kind === "native") unit = NATIVE_UNIT;
+          else if (asset?.kind === "issued") {
+            unit = { symbol: `${asset.code}:${asset.issuer}`, decimals: 7 };
+          } else {
+            const decimals = await readContractDecimals(server, network, source, token);
+            if (decimals !== undefined) unit = { decimals };
+          }
+        } catch {
+          unit = undefined;
         }
-      } catch {
-        unit = undefined;
+        if (unit) memory.set(token, unit);
       }
-      if (unit) memory.set(token, unit);
-    }
+      return { token, unit };
+    }),
+  );
+  for (const { token, unit } of found) {
     if (unit) units[token] = unit;
     else unread.push(token);
   }

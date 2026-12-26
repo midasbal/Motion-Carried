@@ -283,7 +283,32 @@ function decodeWeights(value: xdr.ScVal): SignerWeight[] {
   }));
 }
 
-/** Read a rule's policy parameters from the policy contracts. */
+/**
+ * The policy contract said it holds nothing for this rule: its stored parameters are gone. That is
+ * what a read sees when the rule was removed after the rule itself was read (the account removes
+ * the rule's policy data with the rule); an expired rule keeps its data, so this is never the case
+ * of a rule whose end has passed.
+ */
+class RuleGone extends Error {}
+
+/** Read one policy parameter; "nothing installed for this rule" says the rule went away meanwhile. */
+async function readParam(
+  server: rpc.Server,
+  network: NetworkConfig,
+  source: string,
+  policy: string,
+  fn: string,
+  args: readonly xdr.ScVal[],
+): Promise<xdr.ScVal> {
+  try {
+    return await readContract(server, network, source, policy, fn, args);
+  } catch (e) {
+    if (e instanceof ContractReadError && /NotInstalled/.test(e.reason.name)) throw new RuleGone();
+    throw e;
+  }
+}
+
+/** Read a rule's policy parameters from the policy contracts, all of them at once. */
 async function withPolicyParams(
   server: rpc.Server,
   network: NetworkConfig,
@@ -291,39 +316,46 @@ async function withPolicyParams(
   account: string,
   rule: RuleView,
   ruleValue: xdr.ScVal,
+  order?: (policy: PolicyView) => Promise<PolicyView>,
 ): Promise<RuleView> {
-  const policies: PolicyView[] = [];
-  for (const p of rule.policies) {
-    if (p.kind === "weighted-threshold") {
-      const t = await readContract(server, network, source, p.address, "get_threshold", [
-        u32(rule.id),
-        address(account),
-      ]);
-      const w = await readContract(server, network, source, p.address, "get_signer_weights", [
-        ruleValue,
-        address(account),
-      ]);
-      policies.push({ ...p, threshold: Number(scValToNative(t)), weights: decodeWeights(w) });
-    } else if (p.kind === "threshold") {
-      const t = await readContract(server, network, source, p.address, "get_threshold", [
-        u32(rule.id),
-        address(account),
-      ]);
-      policies.push({ ...p, threshold: Number(scValToNative(t)) });
-    } else if (p.kind === "spending-limit") {
-      const d = (await readContract(server, network, source, p.address, "get_spending_limit_data", [
-        u32(rule.id),
-        address(account),
-      ]).then(scValToNative)) as Native;
-      policies.push({
-        ...p,
-        limit: BigInt(d.spending_limit as bigint),
-        periodLedgers: Number(d.period_ledgers),
-      });
-    } else {
-      policies.push(p);
-    }
-  }
+  const policies = await Promise.all(
+    rule.policies.map(async (p): Promise<PolicyView> => {
+      if (p.kind === "weighted-threshold") {
+        const [t, w] = await Promise.all([
+          readParam(server, network, source, p.address, "get_threshold", [
+            u32(rule.id),
+            address(account),
+          ]),
+          readParam(server, network, source, p.address, "get_signer_weights", [
+            ruleValue,
+            address(account),
+          ]),
+        ]);
+        return { ...p, threshold: Number(scValToNative(t)), weights: decodeWeights(w) };
+      }
+      if (p.kind === "threshold") {
+        const t = await readParam(server, network, source, p.address, "get_threshold", [
+          u32(rule.id),
+          address(account),
+        ]);
+        return { ...p, threshold: Number(scValToNative(t)) };
+      }
+      if (p.kind === "spending-limit") {
+        const d = scValToNative(
+          await readParam(server, network, source, p.address, "get_spending_limit_data", [
+            u32(rule.id),
+            address(account),
+          ]),
+        ) as Native;
+        return {
+          ...p,
+          limit: BigInt(d.spending_limit as bigint),
+          periodLedgers: Number(d.period_ledgers),
+        };
+      }
+      return p.kind === "unknown" && order ? order(p) : p;
+    }),
+  );
   return { ...rule, policies };
 }
 
@@ -385,11 +417,20 @@ export async function readRule(
   return value === undefined ? undefined : decodeContextRule(value, directory);
 }
 
+/** Rule ids read at once: a treasury has a handful, and ids of removed rules are never reused. */
+const RULES_AT_ONCE = 8;
+
 /**
  * Every rule of an account, with the parameters of the policies this product knows (threshold,
- * weighted threshold with its signer weights, and spending limit).
- * Rule ids are never reused, so removed rules leave gaps; the scan stops once it has
- * found as many rules as the account counts.
+ * weighted threshold with its signer weights, and spending limit) and the order a standing order
+ * policy holds. Rule ids are never reused, so removed rules leave gaps; the scan reads the ids a few
+ * at a time and stops after the group that found as many rules as the account counts. Each rule's
+ * policies are read as soon as the rule is, and all at once.
+ *
+ * The reads are separate requests, so a rule can be removed between the read of the rule and the read
+ * of its policy data; the whole read is then made again (a rule that really lacks its data keeps
+ * failing and the failure is raised). A rule whose end has passed is a rule like any other here: the
+ * account counts it and its policies keep their data until the rule is removed.
  */
 export async function readAccountRules(
   server: rpc.Server,
@@ -399,77 +440,83 @@ export async function readAccountRules(
   source: string,
 ): Promise<RuleView[]> {
   new Address(account);
-  const count = Number(
-    scValToNative(
-      await readContract(server, network, source, account, "get_context_rules_count", []),
-    ),
-  );
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readRulesOnce(server, network, directory, account, source);
+    } catch (e) {
+      if (!(e instanceof RuleGone)) throw e;
+      if (attempt >= 2) {
+        throw new ContractReadError("get_context_rules_count", account, {
+          kind: "unknown",
+          name: "PolicyDataMissing",
+          message:
+            "A policy contract holds nothing for a rule the account lists, three reads in a row.",
+        });
+      }
+    }
+  }
+}
+
+async function readRulesOnce(
+  server: rpc.Server,
+  network: NetworkConfig,
+  directory: PolicyDirectory,
+  account: string,
+  source: string,
+): Promise<RuleView[]> {
+  // The count and the first rules are asked together: a treasury has a handful of rules, so the
+  // first group of ids almost always holds them all. An id that has no rule answers "not found".
+  const countRead = readContract(server, network, source, account, "get_context_rules_count", []);
+  // What the code of each policy this product does not know by address runs, asked once for each.
+  const hashes = new Map<string, Promise<Readonly<Record<string, string>> | undefined>>();
+  const hashOf = (policy: string): Promise<Readonly<Record<string, string>> | undefined> => {
+    let h = hashes.get(policy);
+    if (!h) {
+      h = readWasmHashes(server, [policy]).catch(() => undefined);
+      hashes.set(policy, h);
+    }
+    return h;
+  };
+  const order = async (p: PolicyView, ruleId: number): Promise<PolicyView> => {
+    const read = await hashOf(p.address);
+    if (!isStandingOrderWasm(read?.[p.address] ?? "")) return p;
+    const state = await readParam(server, network, source, p.address, "get_order", [
+      u32(ruleId),
+      address(account),
+    ]);
+    return { ...p, kind: "standing-order", order: readOrderState(state) };
+  };
+  const one = async (id: number): Promise<RuleView | undefined> => {
+    const value = await readRuleValue(server, network, source, account, id);
+    if (value === undefined) return undefined;
+    return withPolicyParams(
+      server,
+      network,
+      source,
+      account,
+      decodeContextRule(value, directory),
+      value,
+      (p) => order(p, id),
+    );
+  };
+  const group = (first: number, last: number): Promise<(RuleView | undefined)[]> =>
+    Promise.all(Array.from({ length: last - first }, (_, i) => one(first + i)));
+  const firstGroup = group(0, RULES_AT_ONCE);
+  // If the count cannot be read, nothing else is wanted, and a failed group is not left unhandled.
+  firstGroup.catch(() => undefined);
+  const count = Number(scValToNative(await countRead));
   const rules: RuleView[] = [];
   const scanLimit = count + 256;
-  for (let id = 0; rules.length < count && id < scanLimit; id++) {
-    const value = await readRuleValue(server, network, source, account, id);
-    if (value === undefined) continue;
-    rules.push(
-      await withPolicyParams(
-        server,
-        network,
-        source,
-        account,
-        decodeContextRule(value, directory),
-        value,
-      ),
-    );
+  for (let first = 0; rules.length < count && first < scanLimit; first += RULES_AT_ONCE) {
+    const found = await (first === 0
+      ? firstGroup
+      : group(first, Math.min(first + RULES_AT_ONCE, scanLimit)));
+    for (const rule of found) if (rule) rules.push(rule);
   }
   if (rules.length < count) {
     throw new Error(`The account reports ${count} rules but only ${rules.length} could be read`);
   }
-  return withStandingOrders(server, network, source, account, rules);
-}
-
-/**
- * Tell the standing order policies among the policies this product does not know by address: a
- * policy is an order policy when the code it runs is the pinned build, wherever it is deployed.
- * Each such rule gets its order, as the policy reports it. A node that cannot answer which code a
- * policy runs leaves the policy as unknown, which the linter already warns about.
- */
-async function withStandingOrders(
-  server: rpc.Server,
-  network: NetworkConfig,
-  source: string,
-  account: string,
-  rules: RuleView[],
-): Promise<RuleView[]> {
-  const unknown = [
-    ...new Set(
-      rules.flatMap((r) => r.policies.filter((p) => p.kind === "unknown")).map((p) => p.address),
-    ),
-  ];
-  if (unknown.length === 0) return rules;
-  let hashes: Readonly<Record<string, string>>;
-  try {
-    hashes = await readWasmHashes(server, unknown);
-  } catch {
-    return rules;
-  }
-  const orderPolicies = new Set(unknown.filter((a) => isStandingOrderWasm(hashes[a] ?? "")));
-  if (orderPolicies.size === 0) return rules;
-  const out: RuleView[] = [];
-  for (const r of rules) {
-    const policies: PolicyView[] = [];
-    for (const p of r.policies) {
-      if (p.kind !== "unknown" || !orderPolicies.has(p.address)) {
-        policies.push(p);
-        continue;
-      }
-      const state = await readContract(server, network, source, p.address, "get_order", [
-        u32(r.id),
-        address(account),
-      ]);
-      policies.push({ ...p, kind: "standing-order", order: readOrderState(state) });
-    }
-    out.push({ ...r, policies });
-  }
-  return out;
+  return rules;
 }
 
 export { signerId };
