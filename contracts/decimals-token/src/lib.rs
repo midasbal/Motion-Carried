@@ -58,6 +58,7 @@ impl DecimalsToken {
             panic!("amount must be positive");
         }
         write(&env, &to, read(&env, &to) + amount);
+        #[allow(deprecated)]
         env.events()
             .publish((symbol_short!("mint"), to.clone()), amount);
     }
@@ -75,6 +76,7 @@ impl DecimalsToken {
         }
         write(&env, &from, held - amount);
         write(&env, &to, read(&env, &to) + amount);
+        #[allow(deprecated)]
         env.events().publish(
             (symbol_short!("transfer"), from.clone(), to.clone()),
             amount,

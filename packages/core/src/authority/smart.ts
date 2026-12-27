@@ -62,6 +62,14 @@ const GOVERNANCE: CapabilitySeed = {
   title: "Change rules, signers and policies of the treasury",
   kind: "governance",
 };
+/**
+ * What a spending limit on a token's rule leaves the rule able to do. The shared spending limit policy
+ * (OpenZeppelin stellar-accounts 0.8.0) accepts only `transfer` with an amount inside the limit and
+ * stops every other call with "not allowed", `approve` included.
+ */
+export const LIMIT_REACH_NOTE =
+  "Its spending limit lets through only a transfer inside the limit: any other function of the token (approve, transfer_from, burn, mint and the rest) is refused by the limit, so this rule cannot grant an allowance or move value any other way.";
+
 const DEPLOY: CapabilitySeed = { id: "deploy", title: "Deploy contracts", kind: "deploy" };
 const ANY_CALL: CapabilitySeed = {
   id: "any-call",
@@ -431,6 +439,14 @@ export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
     }
     if (rule.policies.filter((p) => p.kind === "spending-limit").length > 1) {
       notes.push("It has more than one spending limit; the smallest is shown.");
+    }
+    if (
+      rule.scope.kind === "call" &&
+      rule.scope.contract !== account &&
+      kindOf(rule.scope.contract) === "move-token" &&
+      hasLimit(rule)
+    ) {
+      notes.push(LIMIT_REACH_NOTE);
     }
     const people = reading.ok ? peopleOf(rule, reading, label, holders) : undefined;
     const status = dead ? "unusable" : reading.ok ? "usable" : "unknown";

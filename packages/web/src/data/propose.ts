@@ -32,6 +32,7 @@ import {
   TESTNET_CONTRACTS,
   type TreasuryState,
   toHex,
+  tokenContractOf,
   whyText,
 } from "@motion-carried/core";
 import { parseSignature, readTreasury } from "./access.js";
@@ -45,6 +46,8 @@ import { passkeyHostSentence, signingRefusal } from "./signing.js";
 export interface ProposeTarget {
   readonly treasury: string;
   readonly classic: boolean;
+  /** The network's passphrase: it turns CODE:ISSUER into the contract of that asset. */
+  readonly passphrase: string;
   readonly state: TreasuryState;
   readonly signers: readonly MessageSigner[];
   /** Smart: the rules of the treasury, to choose the one that approves payouts. Empty for classic. */
@@ -86,17 +89,24 @@ export function payoutTokensOf(
 
 /**
  * The rule that approves a payout of what was typed in "asset": the payout rule of that token when the
- * treasury has one (nothing typed or XLM is the network's own asset), else the rule named for payouts,
+ * treasury has one (nothing typed or XLM is the network's own asset; CODE:ISSUER is read as the create
+ * page reads it), else the rule named for payouts,
  * else the first rule.
  */
 export function ruleForAsset(
-  target: Pick<ProposeTarget, "rules" | "tokens">,
+  target: Pick<ProposeTarget, "rules" | "tokens" | "passphrase">,
   asset: string,
 ): string {
-  const typed = asset.trim();
-  const contract =
-    typed === "" || typed.toUpperCase() === "XLM" ? TESTNET_CONTRACTS.nativeAsset : typed;
-  const token = target.tokens.find((t) => t.contract === contract);
+  // The asset is read as the list is: XLM, a token contract, or CODE:ISSUER, which is the contract of
+  // that issued asset. Text that is none of these has no rule of its own.
+  let contract: string | undefined;
+  try {
+    contract = tokenContractOf(parseAsset(asset), target.passphrase);
+  } catch {
+    contract = undefined;
+  }
+  const token =
+    contract === undefined ? undefined : target.tokens.find((t) => t.contract === contract);
   if (token) return String(token.rule);
   return String((target.rules.find((r) => /payout/i.test(r.name)) ?? target.rules[0])?.id ?? 0);
 }
@@ -125,6 +135,7 @@ export async function loadPropose(app: AppEnv, address: string): Promise<Propose
     target: {
       treasury: named.address,
       classic: named.classic,
+      passphrase: app.network.passphrase,
       state,
       signers: messageSignersOf(state),
       rules: "rules" in state ? state.rules.map((r) => ({ id: r.id, name: plain(r.name) })) : [],

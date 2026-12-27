@@ -39,6 +39,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { MemoryBooks } from "./memory.js";
+import { hostOf, sameNode } from "./second-rpc-compare.js";
 import { type BooksEnv, bookStatement, syncUntilCaughtUp } from "./sync.js";
 
 /** A second RPC the books are compared against, where one is known. */
@@ -75,7 +76,9 @@ export async function openBooksEnv(
     network,
     horizon: jsonGet(network.horizonUrl),
     ...(rpc ? { rpc } : {}),
-    ...(rpc && second && second !== url ? { rpc2: jsonRpc(second) } : {}),
+    ...(rpc && second && url !== undefined && !sameNode(second, url)
+      ? { rpc2: jsonRpc(second) }
+      : {}),
     now,
   };
 }
@@ -295,7 +298,7 @@ async function openFromChain(
     throw new Error(`The chain could not be read: ${plain(read.state.lastError)}`);
   }
   return {
-    source: `the chain directly (${smart ? (env.rpc?.url ?? "") : env.horizon.url})`,
+    source: `the chain directly (${smart ? hostOf(env.rpc?.url ?? "") : hostOf(env.horizon.url)})`,
     notes: [],
     openingFromPool: false,
     ...(read.reachedEnd

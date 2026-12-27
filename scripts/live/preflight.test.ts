@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type EntryHealth, MAINNET, TESTNET } from "@motion-carried/core";
+import {
+  codeKey,
+  type EntryHealth,
+  MAINNET,
+  STANDING_ORDER_WASM_HASH,
+  TESTNET,
+} from "@motion-carried/core";
+import type { rpc } from "@stellar/stellar-sdk";
 import {
   type Probe,
   type Reviver,
+  readShared,
   reviveShared,
   sharedProblem,
   unreachableProblem,
@@ -75,6 +83,23 @@ test("the standing order policy is a shared contract the run checks, and its res
   assert.deepEqual(commands, [
     "carried restore CD52FNCPNXNVLVORXSEAFEKERU2UPPUPCH5SFGXJAUVR2OQSAOZBZ2VM --key NAME",
   ]);
+});
+
+test("when the node reports no code for the standing order policy, the product's own pin of its code is the one read", async () => {
+  // A node that holds no instance entry for any shared contract and no restorable entry either.
+  const asked: string[] = [];
+  const server = {
+    getLedgerEntries: async (...keys: { toXDR: (f: "base64") => string }[]) => {
+      asked.push(...keys.map((k) => k.toXDR("base64")));
+      return { entries: [], latestLedger: 1_000 };
+    },
+    simulateTransaction: async () => ({ error: "HostError: missing entry to restore" }),
+  } as unknown as rpc.Server;
+  const entries = await readShared(server, TESTNET);
+  const code = entries.find((e) => e.label === "standing order policy (code)");
+  assert.ok(code, "the code entry of the standing order policy is among those read");
+  assert.equal(code.keyXdr, codeKey(STANDING_ORDER_WASM_HASH).toXDR("base64"));
+  assert.ok(asked.includes(code.keyXdr), "and the network was asked for exactly that entry");
 });
 
 const reviver = (over: Partial<Reviver> = {}) => {

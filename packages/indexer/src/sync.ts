@@ -9,7 +9,6 @@ import {
   type JsonGet,
   type JsonRpc,
   type Movement,
-  type MovementJson,
   movementFromJson,
   movementToJson,
   type NetworkConfig,
@@ -21,6 +20,7 @@ import {
   scanClassicAccount,
   scanTreasuryEvents,
 } from "@motion-carried/core";
+import { compareMovements, hostOf, MOST_DIFFERENCES_SAID } from "./second-rpc-compare.js";
 import {
   type BookState,
   type BooksStore,
@@ -276,7 +276,24 @@ async function crossCheckClassic(
       ? (scan.gaps[0]?.to ?? 0) + 1
       : Math.max(1, state.throughLedger - WINDOW_CHECK);
   const hi = Math.min(scan.throughLedger, state.throughLedger);
-  if (lo > hi) return state; // the RPC holds nothing inside the range the books cover: nothing to compare
+  if (lo > hi) {
+    // The RPC holds nothing inside the range the books cover: say so, so that an older agreement stays no longer.
+    return store.applySync(reg.network, reg.treasury, {
+      movements: [],
+      throughLedger: state.throughLedger,
+      crossChecks: [
+        {
+          id: "effects-vs-events",
+          ok: false,
+          text: `Horizon's effects were not compared with the RPC's contract events this time: the RPC holds no ledger inside the range the books cover (${Math.max(1, state.throughLedger - WINDOW_CHECK)} to ${state.throughLedger}).`,
+          checkedAt: env.now(),
+          fromLedger: Math.max(1, state.throughLedger - WINDOW_CHECK),
+          toLedger: state.throughLedger,
+        },
+      ],
+      now: env.now(),
+    });
+  }
   const stored = (
     await store.movementsOf(reg.network, reg.treasury, { limit: MAX_MOVEMENTS_PER_BOOK })
   )
@@ -329,23 +346,6 @@ async function crossCheckClassic(
 /** Whether a token's balance can be proved: native, a Stellar Asset Contract, or a verified token contract. */
 const provableAsset = (env: BooksEnv, a: AssetKey): boolean =>
   !a.startsWith("contract:") || env.verifiedTokens?.has(a.slice(9)) === true;
-
-/** The first thing that differs between two records of one movement, as a sentence; none when they agree. */
-function movementDifference(mine: MovementJson, theirs: MovementJson): string | undefined {
-  const same = (x: string | undefined, y: string | undefined): boolean => (x ?? "") === (y ?? "");
-  const where = `movement ${mine.id}`;
-  if (mine.delta !== theirs.delta)
-    return `${where} has a different amount: ${mine.delta} base units here, ${theirs.delta} there`;
-  if (mine.asset !== theirs.asset)
-    return `${where} is of a different asset: ${mine.asset} here, ${theirs.asset} there`;
-  if (mine.kind !== theirs.kind)
-    return `${where} is a different kind of movement: ${mine.kind} here, ${theirs.kind} there`;
-  if (!same(mine.counterparty, theirs.counterparty))
-    return `${where} has a different counterparty: ${mine.counterparty ?? "none"} here, ${theirs.counterparty ?? "none"} there`;
-  if (!same(mine.muxedId, theirs.muxedId))
-    return `${where} has a different muxed id: ${mine.muxedId ?? "none"} here, ${theirs.muxedId ?? "none"} there`;
-  return undefined;
-}
 
 /** What reading the same balances from both RPCs found. */
 interface BalanceComparison {
@@ -405,7 +405,6 @@ async function compareBalances(
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** The most differences a verdict spells out; the rest are counted. */
-const MOST_DIFFERENCES_SAID = 3;
 
 /** The widest span of ledgers asked of the second RPC at once; a node that refuses it is asked for half. */
 const SECOND_RPC_WINDOW = 1500;
@@ -510,28 +509,40 @@ async function crossCheckSecondRpc(
     const scan = await scanInWindows(env.rpc2, reg.treasury, env.network.passphrase, start);
     const lo = scan.from;
     const hi = Math.min(scan.through, state.throughLedger);
-    if (lo > hi) return state; // the second RPC holds nothing inside the range the books cover
+    if (lo > hi) {
+      // The second RPC holds nothing inside the range the books cover: say so now, so that an older
+      // agreement with older ledgers is not left standing as if it were current.
+      return store.applySync(reg.network, reg.treasury, {
+        movements: [],
+        throughLedger: state.throughLedger,
+        crossChecks: [
+          {
+            id: "second-rpc",
+            ok: false,
+            text: `A second RPC (${hostOf(env.rpc2.url)}) was not compared this time: it holds no ledger inside the range the books cover (${start} to ${state.throughLedger}).`,
+            checkedAt: env.now(),
+            fromLedger: start,
+            toLedger: state.throughLedger,
+          },
+        ],
+        now: env.now(),
+      });
+    }
     const stored = await store.movementsOf(reg.network, reg.treasury, {
       limit: MAX_MOVEMENTS_PER_BOOK,
     });
-    const mine = new Map(
-      stored
-        .filter((m) => m.source === "events" && m.ledger >= lo && m.ledger <= hi)
-        .map((m) => [m.id, m] as const),
+    const keptAssets = new Set(stored.map((m) => m.asset));
+    const compared = compareMovements(
+      stored,
+      scan.movements.map(movementToJson),
+      { lo, hi, booksFrom: reg.fromLedger, booksThrough: state.throughLedger },
+      // The books hold no transfer of an unproved token contract they did not keep, so the second
+      // RPC's transfers of one are left out of the comparison too.
+      (asset) =>
+        !asset.startsWith("contract:") ||
+        env.verifiedTokens?.has(asset.slice(9)) === true ||
+        keptAssets.has(asset),
     );
-    const theirs = new Map(
-      scan.movements
-        .filter((m) => m.ledger >= lo && m.ledger <= hi)
-        .map((m) => [m.id, movementToJson(m)] as const),
-    );
-    const onlyMine = [...mine.keys()].filter((x) => !theirs.has(x));
-    const onlyTheirs = [...theirs.keys()].filter((x) => !mine.has(x));
-    const differences: string[] = [];
-    for (const [id, m] of mine) {
-      const t = theirs.get(id);
-      const d = t ? movementDifference(m, t) : undefined;
-      if (d) differences.push(d);
-    }
     let balances: BalanceComparison = { compared: 0, skipped: 0, differing: [] };
     let balanceFailure: string | undefined;
     if (env.rpc) {
@@ -552,15 +563,18 @@ async function crossCheckSecondRpc(
       }
     }
     const problems = [
-      ...(onlyMine.length > 0 || onlyTheirs.length > 0
+      ...(compared.onlyMine > 0 || compared.onlyTheirs > 0
         ? [
-            `${plural(onlyMine.length, "movement", "movements")} only here, ${plural(onlyTheirs.length, "movement", "movements")} only there`,
+            `${plural(compared.onlyMine, "movement", "movements")} only here, ${plural(compared.onlyTheirs, "movement", "movements")} only there`,
           ]
         : []),
-      ...differences.slice(0, MOST_DIFFERENCES_SAID),
-      ...(differences.length > MOST_DIFFERENCES_SAID
-        ? [`${differences.length - MOST_DIFFERENCES_SAID} more movements differ in their details`]
+      ...compared.differences.slice(0, MOST_DIFFERENCES_SAID),
+      ...(compared.differences.length > MOST_DIFFERENCES_SAID
+        ? [
+            `${compared.differences.length - MOST_DIFFERENCES_SAID} more movements differ in their details`,
+          ]
         : []),
+      ...compared.totals.slice(0, MOST_DIFFERENCES_SAID),
       ...balances.differing,
     ];
     const ok = problems.length === 0;
@@ -576,6 +590,7 @@ async function crossCheckSecondRpc(
         `ledgers ${hi + 1} to ${state.throughLedger} (the second RPC had not reached them)`,
       );
     }
+    for (const group of compared.skipped) notCompared.push(group);
     const partial = notCompared.length > 0 ? ` Not compared: ${notCompared.join(" and ")}.` : "";
     const balanceSaid =
       balances.compared > 0
@@ -589,8 +604,8 @@ async function crossCheckSecondRpc(
       id: "second-rpc",
       ok,
       text: ok
-        ? `A second RPC (${env.rpc2.url}) returned exactly the same ${plural(theirs.size, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}${partial}`
-        : `A second RPC (${env.rpc2.url}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.${partial}`,
+        ? `A second RPC (${hostOf(env.rpc2.url)}) returned exactly the same ${plural(compared.compared, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}${partial}`
+        : `A second RPC (${hostOf(env.rpc2.url)}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.${partial}`,
       checkedAt: env.now(),
       fromLedger: lo,
       toLedger: hi,

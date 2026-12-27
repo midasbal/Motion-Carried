@@ -8,6 +8,7 @@ import {
   classicStartsAtCreation,
   type JsonGet,
   jsonGet,
+  jsonRpc,
   scanClassicAccount,
   scanTreasuryEvents,
 } from "./read.js";
@@ -158,6 +159,52 @@ test("a request that never gets an answer is given up on, with a plain error", a
     const started = Date.now();
     await assert.rejects(jsonGet(`http://127.0.0.1:${port}`, 150).get("/"), /timeout|aborted/i);
     assert.ok(Date.now() - started < 10_000, "it does not wait for the network's own limit");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("an answer larger than the cap is not read on, from the RPC and from Horizon, and a smaller one is read as before", async () => {
+  const big = `{"result":"${"x".repeat(5000)}"}`;
+  const small = '{"result":"ok"}';
+  let streamed = false;
+  const server = createServer((req, res) => {
+    if (req.url === "/small") {
+      res.setHeader("content-type", "application/json");
+      res.end(small);
+    } else if (req.url === "/chunked") {
+      // No length is announced: the cap has to hold while the body arrives.
+      res.setHeader("content-type", "application/json");
+      res.write('{"result":"');
+      const more = (): void => {
+        if (res.destroyed) return;
+        streamed = true;
+        res.write("y".repeat(2000), more);
+      };
+      more();
+    } else {
+      res.setHeader("content-type", "application/json");
+      res.end(big);
+    }
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const { port } = server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    await assert.rejects(jsonRpc(base, 5000, 1000).call("x"), /The RPC answered with more than/);
+    await assert.rejects(jsonGet(base, 5000, 1000).get("/big"), /Horizon answered with more than/);
+    await assert.rejects(
+      jsonGet(`${base}`, 5000, 1000).get("/chunked"),
+      /Horizon answered with more than/,
+    );
+    assert.equal(streamed, true);
+    assert.equal(
+      await jsonGet(base, 5000, 1000)
+        .get("/small")
+        .then((b) => (b as { result: string }).result),
+      "ok",
+    );
   } finally {
     server.closeAllConnections();
     server.close();

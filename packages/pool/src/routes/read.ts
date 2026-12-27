@@ -42,16 +42,27 @@ export const toItem = (s: StoredProposal): PoolListItem => ({
 
 export async function health(ctx: PoolContext, req: Request, client: string): Promise<Response> {
   const stats = await poolStats(ctx);
-  // The chain is asked at most every 10 seconds, however often health is: it is a free route.
-  let ledger: number | undefined;
+  // The chain is asked at most every 10 seconds, however often health is: it is a free route. A read
+  // that failed is kept for those 10 seconds too, and requests that arrive while one read is under
+  // way wait for it, so a node that is down is not asked again by every request.
   const cached = ctx.healthLedger;
+  let ledger: number | undefined;
   if (cached && ctx.now() - cached.at < 10) ledger = cached.ledger;
   else {
+    ctx.healthRead ??= ctx.chain.ledger().then(
+      (l) => {
+        ctx.healthLedger = { ledger: l, at: ctx.now() };
+        return l;
+      },
+      () => {
+        ctx.healthLedger = { ledger: undefined, at: ctx.now() };
+        return undefined;
+      },
+    );
     try {
-      ledger = await ctx.chain.ledger();
-      ctx.healthLedger = { ledger, at: ctx.now() };
-    } catch {
-      ledger = undefined;
+      ledger = await ctx.healthRead;
+    } finally {
+      ctx.healthRead = undefined;
     }
   }
   const out: PoolHealth = {

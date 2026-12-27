@@ -4,6 +4,7 @@ import { type PinProblem, type PinTarget, pinProblem, readWasmHashes } from "../
 import { BATCH_WASM_HASHES, pinnedContract } from "../accounts/registry.js";
 import type { RuleView } from "../accounts/rules.js";
 import type { NetworkConfig } from "../network.js";
+import { isStandingOrderWasm } from "../orders/pin.js";
 import {
   type DependencyList,
   type InstanceInfo,
@@ -140,8 +141,17 @@ export function pinTargets(
     out.push({ target: { address, role }, label });
   };
   for (const r of rules) {
-    for (const p of r.policies)
-      add(p.address, "policy", pinnedContract(p.address)?.name ?? "policy contract");
+    for (const p of r.policies) {
+      // A standing order policy is known by the code it runs, at whatever address it was deployed.
+      const hash = instances.get(p.address)?.wasmHash;
+      const byCode =
+        p.kind === "standing-order" || (hash !== undefined && isStandingOrderWasm(hash));
+      add(
+        p.address,
+        "policy",
+        byCode ? "standing order policy" : (pinnedContract(p.address)?.name ?? "policy contract"),
+      );
+    }
     for (const s of r.signers)
       if (s.kind === "external")
         add(s.verifier, "verifier", pinnedContract(s.verifier)?.name ?? "signature verifier");

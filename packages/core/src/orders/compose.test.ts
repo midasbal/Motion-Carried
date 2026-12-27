@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { StrKey } from "@stellar/stellar-sdk";
+import { type rpc, StrKey } from "@stellar/stellar-sdk";
 import type { RuleView } from "../accounts/rules.js";
+import { TESTNET } from "../network.js";
 import { InputRefused } from "../refused.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
-import { composeOrderCancel, composeOrderCreate, type OrderReads } from "./compose.js";
+import {
+  composeOrderCancel,
+  composeOrderCreate,
+  type OrderReads,
+  orderPolicyOf,
+} from "./compose.js";
 import { STANDING_ORDER_WASM_HASH } from "./pin.js";
 
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
@@ -127,4 +133,16 @@ test("cancelling names a standing order's rule only", () => {
     /Name the order's rule/,
   );
   assert.ok(STANDING_ORDER_WASM_HASH.length === 64);
+});
+
+test("a policy the network cannot read is not built on, and the sentence says how an archived one is restored", async () => {
+  // A node that holds no entry for the address: an archived contract reads exactly like this.
+  const server = {
+    getLedgerEntries: async () => ({ entries: [], latestLedger: 1 }),
+  } as unknown as rpc.Server;
+  const text = await refusal(orderPolicyOf(server, TESTNET, POLICY));
+  assert.match(text, /could not be read from the network/);
+  assert.ok(text.includes(`carried restore ${POLICY} --key NAME`), text);
+  assert.match(text, /nothing was built/);
+  assert.doesNotMatch(text, /runs code/);
 });

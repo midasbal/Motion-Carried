@@ -43,6 +43,7 @@ fn write(env: &Env, who: &Address, v: i128) {
 }
 
 fn announce(env: &Env, from: &Address, to: &Address, amount: i128) {
+    #[allow(deprecated)]
     env.events().publish(
         (symbol_short!("transfer"), from.clone(), to.clone()),
         amount,

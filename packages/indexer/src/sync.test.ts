@@ -153,6 +153,7 @@ async function secondRpcVerdict(
   rpc2: ReturnType<typeof replayRpc>,
   balance = 500n,
   from = 6319900,
+  firstEvents?: Parameters<typeof replayRpc>[0],
 ) {
   const store = new MemoryBooks();
   const id = idOf("A");
@@ -160,7 +161,7 @@ async function secondRpcVerdict(
   assert.ok(acct);
   const { state } = await store.registerBook(reg(id, "smart", from, true));
   const synced = await syncBook(
-    envOf({ rpc: rpcWithBalance(acct.events, balance), rpc2 }),
+    envOf({ rpc: rpcWithBalance(firstEvents ?? acct.events, balance), rpc2 }),
     store,
     state,
   );
@@ -419,4 +420,80 @@ test("a second RPC that answers no span at all is still said to be unreadable, w
   const { check } = await secondRpcVerdict(narrowRpc(rpcWithBalance(acct.events, 500n), 0));
   assert.equal(check.ok, false);
   assert.match(check.text, /The second RPC could not be read \(.*processing limit/);
+});
+
+/** The recorded events with two tiny incoming transfers from one sender added on one day. */
+function withDust(events: Parameters<typeof replayRpc>[0], second = 7n): typeof events {
+  const first = events[0];
+  assert.ok(first);
+  const dust = (n: number, amount: bigint): (typeof events)[number] => ({
+    ...first,
+    id: `${String(BigInt(first.id.slice(0, 19)) + BigInt(n)).padStart(19, "0")}-0000000000`,
+    txHash: String(n).repeat(64).slice(0, 64),
+    value: nativeToScVal(amount, { type: "i128" }).toXDR("base64"),
+  });
+  return [first, dust(21, 5n), dust(22, second), ...events.slice(1)];
+}
+
+test("two dust transfers from one sender, folded into one row by the books, are not a difference on the second RPC", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const events = withDust(acct.events);
+  const { check } = await secondRpcVerdict(rpcWithBalance(events, 500n), 500n, 6319900, events);
+  assert.equal(check.ok, true, check.text);
+  assert.doesNotMatch(check.text, /only here|only there/);
+});
+
+test("a changed amount of one of those dust transfers on the second RPC still fails, with the totals of both sides", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const { check } = await secondRpcVerdict(
+    rpcWithBalance(withDust(acct.events, 8n), 500n),
+    500n,
+    6319900,
+    withDust(acct.events, 7n),
+  );
+  assert.equal(check.ok, false);
+  assert.match(
+    check.text,
+    /3 totalling 100000000012 base units here and 3 totalling 100000000013 there/,
+  );
+});
+
+test("a second RPC that holds nothing inside the range replaces an older agreement with a line that says nothing was compared", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const store = new MemoryBooks();
+  const { state } = await store.registerBook(reg(idOf("A"), "smart", 6319900, true));
+  const first = await syncBook(
+    envOf({ rpc: rpcWithBalance(acct.events, 500n), rpc2: rpcWithBalance(acct.events, 500n) }),
+    store,
+    state,
+  );
+  assert.equal(first.crossChecks.find((c) => c.id === "second-rpc")?.ok, true);
+  // The second node now keeps only ledgers after the last one the books cover.
+  const late = { latestLedger: 6320090, oldestLedger: 6320090 };
+  clock.t += 3600;
+  const again = await syncBook(
+    envOf({
+      rpc: rpcWithBalance(acct.events, 500n),
+      rpc2: replayRpc(acct.events, late),
+    }),
+    store,
+    first,
+  );
+  const check = again.crossChecks.find((c) => c.id === "second-rpc");
+  assert.equal(check?.ok, false);
+  assert.match(check?.text ?? "", /was not compared this time/);
+  assert.doesNotMatch(check?.text ?? "", /exactly the same/);
+});
+
+test("a second RPC's address is not printed in the note, only its host", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const base = rpcWithBalance(acct.events, 500n);
+  const keyed = { ...base, url: "https://user:secret@node.example:8443/KEYKEY?token=abc" };
+  const { check } = await secondRpcVerdict(keyed);
+  assert.match(check.text, /A second RPC \(node\.example:8443\)/);
+  assert.doesNotMatch(check.text, /KEYKEY|secret|token=abc/);
 });

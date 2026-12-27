@@ -9,11 +9,12 @@ import {
   proposerMessage,
   sep53Hash,
   signProposer,
+  TESTNET,
   TESTNET_CONTRACTS,
   toHex,
   webAuthnKeyData,
 } from "@motion-carried/core";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Asset, Keypair } from "@stellar/stellar-sdk";
 import type { IndependentResult } from "./independent.js";
 import {
   creatorOf,
@@ -239,13 +240,29 @@ test("the rule offered for a payout is the one of the token typed, and a rule na
     { id: 2, name: "payout \u202eUSD", scope: { kind: "call", contract: T } },
   ];
   const tokens = payoutTokensOf(rules, "CTREASURY");
-  const target = { rules: rules.map((r) => ({ id: r.id, name: r.name })), tokens };
+  const target = {
+    rules: rules.map((r) => ({ id: r.id, name: r.name })),
+    tokens,
+    passphrase: TESTNET.passphrase,
+  };
   assert.equal(ruleForAsset(target, ""), "1");
   assert.equal(ruleForAsset(target, "xlm"), "1");
   assert.equal(ruleForAsset(target, T), "2");
   assert.equal(ruleForAsset(target, `  ${T} `), "2");
-  // A token the treasury has no rule for falls back to the rule named for payouts.
+  // A token the treasury has no rule for, or text that is no asset, falls back to the rule named for payouts.
   assert.equal(ruleForAsset(target, "USDC:GABC"), "1");
+  assert.equal(ruleForAsset(target, "not an asset"), "1");
+  // CODE:ISSUER is the contract of that issued asset, read as the create page reads it.
+  const issuer = Keypair.random().publicKey();
+  const issued = new Asset("USDC", issuer).contractId(TESTNET.passphrase);
+  const withIssued = {
+    ...target,
+    rules: [...target.rules, { id: 3, name: "payout USDC" }],
+    tokens: [...tokens, { contract: issued, label: "USDC", rule: 3 }],
+  };
+  assert.equal(ruleForAsset(withIssued, `USDC:${issuer}`), "3");
+  assert.equal(ruleForAsset(withIssued, `  USDC:${issuer} `), "3");
+  assert.equal(ruleForAsset(withIssued, `EURC:${issuer}`), "1", "another code is another asset");
   assert.equal(
     tokens[1]?.label.includes("\u202e"),
     false,

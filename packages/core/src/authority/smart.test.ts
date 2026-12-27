@@ -101,6 +101,13 @@ test("the safe template reads naturally: governance, one capability per token wi
   assert.equal(route?.limit?.display, "200 XLM");
   assert.equal(route?.limit?.periodLedgers, 17_280);
   assert.equal(route?.scope, `calls to the token contract ${TOKEN}`);
+  // The limit lets through only a transfer inside it, and the map says so on that rule alone.
+  assert.ok(route?.notes.some((n) => /refused by the limit/.test(n) && /approve/.test(n)));
+  assert.ok(
+    !(m.routes.find((r) => r.id === "rule:1")?.notes ?? []).some((n) =>
+      /refused by the limit/.test(n),
+    ),
+  );
   assert.equal(cap(m, "governance").groupCount, 3);
   assert.deepEqual(m.aloneKeys, []);
   assert.deepEqual(m.lossStops, []);
@@ -112,6 +119,12 @@ test("a rule for a token with no limit is unlimited, a batch rule and another co
   const other = rule(4, "other", { kind: "call", contract: OTHER }, team(1, 2), [thr(2)]);
   const m = mapOf([gov(), open, batch, other], { batchContracts: [BATCH] });
   assert.equal(cap(m, `move:${TOKEN}`).unlimited, true);
+  // No limit, no such sentence: nothing refuses the token's other functions.
+  assert.ok(
+    !(m.routes.find((r) => r.id === "rule:2")?.notes ?? []).some((n) =>
+      /refused by the limit/.test(n),
+    ),
+  );
   assert.equal(cap(m, `batch:${BATCH}`).kind, "batch");
   assert.equal(cap(m, `call:${OTHER}`).kind, "call-contract");
   assert.match(

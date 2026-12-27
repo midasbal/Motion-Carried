@@ -529,8 +529,10 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
     }
   }
 
-  // A rule with no limit that can call a token contract can call approve there. The spending limit
-  // policy only watches transfers, so an approved spender then moves funds with transfer_from and no limit.
+  // A rule with no limit that can call a token contract can call approve there, and an approved
+  // spender then moves funds with transfer_from and no limit. A rule WITH the spending limit is skipped
+  // on purpose: that policy lets through only a transfer inside the limit and refuses every other
+  // function (approve included), and it cannot be installed on a Default rule at all.
   for (const r of active) {
     if (hasLimit(r) || isOrderRule(r)) continue;
     const reachesToken =

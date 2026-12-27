@@ -16,6 +16,7 @@ import { ed25519Signer } from "../accounts/signers.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import { readContract } from "../chain.js";
 import { TESTNET } from "../network.js";
+import { STANDING_ORDER_WASM_HASH } from "../orders/pin.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { ArchivedEntryError, archivedReadError, describeLedgerKey } from "./archived.js";
 import { buildDependencies, type InstanceInfo } from "./dependencies.js";
@@ -539,6 +540,40 @@ test("pinned-code results: the pinned code passes, a changed one is a warning, a
   assert.equal(gone.find((r) => r.role === "batch")?.ok, false);
   assert.deepEqual(pinTargets(C.thresholdPolicy, false, [], instances()), []);
   assert.ok(PINNED_TESTNET_CONTRACTS.length > 0);
+});
+
+test("a standing order policy is named for what it is in the pinned code list, by its kind or by the code it runs, at any address", () => {
+  const ORDER = "CDKJ4PVD6KCMLQM7LNAKZXXJ2YX4IEBQYM5LNXNVNIEHFLHQQMAFNMEI";
+  const byKind = pinTargets(
+    ACCOUNT,
+    true,
+    [rule({ id: 3, policies: [{ address: ORDER, kind: "standing-order" }] })],
+    instances(),
+  );
+  assert.equal(byKind.find((t) => t.target.address === ORDER)?.label, "standing order policy");
+  const withCode = new Map(instances());
+  withCode.set(ORDER, { kind: "wasm", wasmHash: STANDING_ORDER_WASM_HASH });
+  const byCode = pinTargets(
+    ACCOUNT,
+    true,
+    [rule({ id: 3, policies: [{ address: ORDER, kind: "unknown" } as never] })],
+    withCode,
+  );
+  assert.equal(byCode.find((t) => t.target.address === ORDER)?.label, "standing order policy");
+  const results = pinResults(byKind, {
+    [ACCOUNT]: ACCOUNT_CODE,
+    [ORDER]: STANDING_ORDER_WASM_HASH,
+  });
+  assert.equal(results.find((r) => r.address === ORDER)?.ok, true);
+  assert.match(
+    results.find((r) => r.address === ORDER)?.message ?? "",
+    /The standing order policy runs/,
+  );
+  // Other policies keep the name the registry gives them.
+  assert.equal(
+    pinTargets(ACCOUNT, true, [rule()], instances()).find((t) => t.target.role === "policy")?.label,
+    pinnedContract(C.thresholdPolicy)?.name,
+  );
 });
 
 // ------------------------------------------------------------------ the classic case

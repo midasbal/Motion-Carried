@@ -41,6 +41,40 @@ export interface JsonGet {
 /** The longest one request may take. A hung endpoint must not hold a book "in flight" for minutes. */
 export const REQUEST_TIMEOUT_MS = 20_000;
 
+/**
+ * The largest answer one read takes, in bytes. A page of events or a ledger entry is far smaller;
+ * a node (or something answering in its place) that sends more is not read on, so one answer cannot
+ * fill the memory of whoever asked.
+ */
+export const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
+
+/** The body as JSON, stopping with a plain error as soon as it is larger than the cap. */
+async function jsonCapped(res: Response, what: string, maxBytes: number): Promise<unknown> {
+  const tooLarge = (): Error =>
+    new Error(
+      `${what} answered with more than ${Math.round(maxBytes / (1024 * 1024))} MiB, so it was not read.`,
+    );
+  if (Number(res.headers.get("content-length") ?? 0) > maxBytes) {
+    await res.body?.cancel();
+    throw tooLarge();
+  }
+  if (!res.body) return JSON.parse(await res.text());
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return JSON.parse(text + decoder.decode());
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 async function retried<T>(fn: () => Promise<T>): Promise<T> {
   let last: unknown;
   for (let i = 0; i < 4; i++) {
@@ -55,7 +89,11 @@ async function retried<T>(fn: () => Promise<T>): Promise<T> {
   throw last;
 }
 
-export function jsonRpc(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonRpc {
+export function jsonRpc(
+  url: string,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxBytes = MAX_ANSWER_BYTES,
+): JsonRpc {
   return {
     url,
     call: (method, params) =>
@@ -67,14 +105,21 @@ export function jsonRpc(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonRpc {
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) throw new Error(`The RPC answered ${res.status}`);
-        const body = (await res.json()) as { result?: unknown; error?: { message?: string } };
+        const body = (await jsonCapped(res, "The RPC", maxBytes)) as {
+          result?: unknown;
+          error?: { message?: string };
+        };
         if (body.error) throw new Error(`RPC ${method}: ${body.error.message ?? "refused"}`);
         return body.result as never;
       }),
   };
 }
 
-export function jsonGet(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonGet {
+export function jsonGet(
+  url: string,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxBytes = MAX_ANSWER_BYTES,
+): JsonGet {
   const base = url.replace(/\/+$/, "");
   return {
     url: base,
@@ -86,7 +131,7 @@ export function jsonGet(url: string, timeoutMs = REQUEST_TIMEOUT_MS): JsonGet {
         });
         if (res.status === 404) throw new NotFound(path);
         if (!res.ok) throw new Error(`Horizon answered ${res.status} for ${path}`);
-        return (await res.json()) as never;
+        return (await jsonCapped(res, "Horizon", maxBytes)) as never;
       }),
   };
 }

@@ -113,7 +113,9 @@ export interface PoolContext {
   readonly publicUrl: string;
   readonly registrantSalt: string;
   /** The latest ledger health last read, so the free health route does not reach the RPC every time. */
-  healthLedger?: { ledger: number; at: number };
+  healthLedger?: { ledger: number | undefined; at: number };
+  /** The read of the latest ledger that is under way, shared by every health request that arrives meanwhile. */
+  healthRead?: Promise<number | undefined>;
   /** Ask for the delivery queue to be looked at soon. Set by createPool; does nothing before. */
   kick: () => void;
   /** Ask for the indexer to run soon (after a registration). Set by createPool. */
@@ -264,12 +266,20 @@ export function limited(r: ReturnType<RateLimiter["hit"]>, what: string): void {
  * were archived and any failure of the pool's own are different problems with different answers.
  * Nothing is changed by a failed read.
  */
+/**
+ * "Nothing is at this address": the network has no such account. It is a `not_found` like any other,
+ * and tells the caller the same, but the pool also knows who asked about an address that does not
+ * exist, so that a caller who keeps sending changes for such addresses is slowed like one who keeps
+ * sending keys that are not signers.
+ */
+export class UnknownAddress extends PoolError {}
+
 export async function chainCall<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
     if (e instanceof PoolError) throw e;
-    if (e instanceof AccountNotFound) throw new PoolError("not_found", e.message);
+    if (e instanceof AccountNotFound) throw new UnknownAddress("not_found", e.message);
     // A contract that does not answer as a smart account has no rules to read: the address is wrong, not the pool.
     if (notASmartAccount(e)) {
       throw new PoolError(

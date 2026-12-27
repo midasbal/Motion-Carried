@@ -155,6 +155,13 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
       return fail("too_large", capMessage({ scope: "registrant", limit: caps.perRegistrant }));
     }
   }
+  // A book the pool keeps, asked for again with no creation proof and no start ledger, can change
+  // nothing (the start would be the latest ledger, never earlier than what is kept): it is in use
+  // again, and no read of the chain is spent on it.
+  if (known && draft.creationTx === undefined && fromRaw === undefined) {
+    await touch(ctx, known.registration);
+    return kept(t);
+  }
   const latest = t.kind === "smart" ? await chainCall(() => ctx.chain.ledger()) : 0;
   // A treasury made moments ago is registered by its creator at once, and the node asked here may
   // not hold it yet: what it does not show is read again before it is refused. Reads only.

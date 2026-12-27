@@ -26,6 +26,6 @@ export const AUTHORITY_LIMITS: readonly string[] = [
   "One person holding two keys is flagged only where the same key stands for two slots of a rule (an Ed25519 key and a delegated account with the same address). Two unrelated keys held by one person are not seen.",
   "A delegated signer is another account. How that account itself approves or recovers is not inspected.",
   "A policy this product does not know is shown as unknown. Its signers are never counted, and what it could grant is marked incomplete.",
-  "A rule scoped to a contract covers every function of it: the account's rules do not restrict function names.",
+  "A rule scoped to a contract covers every function of it: the account's rules do not restrict function names. Only a spending limit on the rule narrows that: it lets through nothing but a transfer inside the limit.",
   "A drill is arithmetic on the rules and weights as they stand now. Its draft is a dry run of the govern planner: nothing is signed, proposed or sent.",
 ];

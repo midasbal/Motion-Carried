@@ -1,4 +1,5 @@
 import {
+  AccountNotFound,
   addressCredentials,
   type ChunkConfirmation,
   type ChunkRecord,
@@ -95,11 +96,18 @@ export function notASmartAccount(e: unknown): e is ContractReadError {
 export const NOT_AN_ACCOUNT_KEEP_MS = 60_000;
 
 /**
+ * How long the answer "the network has no such account" is kept, in milliseconds. It is short
+ * because the remedy for it is to fund the account, and a funded one should be seen soon.
+ */
+export const ACCOUNT_NOT_FOUND_KEEP_MS = 30_000;
+
+/**
  * Readings of a treasury's state, reused briefly. A reading the pool holds costs the network nothing
  * (`cached` says so, so the pool wide budget is not spent on it). A contract that is not a smart
  * account does not become one, and the host's refusal of a call is the contract's own answer, not a
  * network that failed: that answer is kept for a minute, so asking again about it costs the
- * network nothing either. Any other failed read is forgotten at once.
+ * network nothing either. An address the network has no account for is kept for half a minute, since
+ * funding it is the remedy and that should be seen soon. Any other failed read is forgotten at once.
  */
 export function stateCache(
   read: (kind: ProposalKind, treasury: string) => Promise<TreasuryState>,
@@ -122,6 +130,7 @@ export function stateCache(
       cache.set(key, entry);
       value.catch((e: unknown) => {
         if (notASmartAccount(e)) entry.keep = NOT_AN_ACCOUNT_KEEP_MS;
+        else if (e instanceof AccountNotFound) entry.keep = ACCOUNT_NOT_FOUND_KEEP_MS;
         else cache.delete(key);
       });
       if (cache.size > 500)

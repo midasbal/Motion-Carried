@@ -65,7 +65,11 @@ export async function newFundedKeypair(
   return kp;
 }
 
-/** The longest one Horizon request may take, in milliseconds. The SDK's own default is no limit at all. */
+/**
+ * How long one Horizon request may sit without an answer, in milliseconds. In Node the SDK's HTTP
+ * client applies this as an idle timer on the connection, not a limit on the whole request: a server
+ * that keeps sending a few bytes can hold a request longer. The SDK's own default is no limit at all.
+ */
 export const HORIZON_TIMEOUT_MS = 30_000;
 
 export function createHorizon(network: NetworkConfig): Horizon.Server {

@@ -10,7 +10,7 @@ import {
   type NetworkConfig,
   NotFound,
 } from "@motion-carried/core";
-import type { BooksEnv } from "@motion-carried/indexer";
+import { type BooksEnv, sameNode } from "@motion-carried/indexer";
 
 /** What the pool's books need: where to read, and how to tell a treasury from any other account or contract. */
 export interface PoolBooks {
@@ -46,7 +46,8 @@ export function rpcBooks(opts: RpcBooksOptions): PoolBooks {
   const second = opts.rpcUrl2 ?? DEFAULT_SECOND_RPC[network.name];
   const horizon: JsonGet = jsonGet(opts.horizonUrl ?? network.horizonUrl);
   const rpc: JsonRpc | undefined = url ? jsonRpc(url) : undefined;
-  const rpc2: JsonRpc | undefined = second && second !== url ? jsonRpc(second) : undefined;
+  const rpc2: JsonRpc | undefined =
+    second && !(url !== undefined && sameNode(second, url)) ? jsonRpc(second) : undefined;
   const clock = opts.clock ?? (() => Math.floor(Date.now() / 1000));
   return {
     env: {

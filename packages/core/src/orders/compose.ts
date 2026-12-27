@@ -52,9 +52,15 @@ export async function orderPolicyOf(
   }
   const hashes = await readWasmHashes(server, [policy], { fresh: true });
   const code = hashes[policy];
-  if (code === undefined || !isStandingOrderWasm(code)) {
+  if (code === undefined) {
+    // An archived contract cannot be read either, and anyone can restore one: say how.
     throw new InputRefused(
-      `${policy} ${code === undefined ? "could not be read from the network" : `runs code ${code}`}, which is not the standing order policy this product has reviewed (${STANDING_ORDER_WASM_HASH}). Nothing was built.`,
+      `${policy} could not be read from the network, so its code cannot be checked and nothing was built. If its entries are archived, anyone can restore them with no signature of the team's: carried restore ${policy} --key NAME (NAME is a key of the keystore that holds a little test XLM), then run this again. If the address is wrong, give the standing order policy this product has reviewed (code ${STANDING_ORDER_WASM_HASH}).`,
+    );
+  }
+  if (!isStandingOrderWasm(code)) {
+    throw new InputRefused(
+      `${policy} runs code ${code}, which is not the standing order policy this product has reviewed (${STANDING_ORDER_WASM_HASH}). Nothing was built.`,
     );
   }
   return policy;

@@ -5,6 +5,7 @@ import {
   type PoolContext,
   type PoolOptions,
   type RequestContext,
+  UnknownAddress,
 } from "./context.js";
 import { type DeliverResult, makeDeliverer } from "./deliver.js";
 import { type IndexResult, makeIndexer } from "./index-books.js";
@@ -89,7 +90,10 @@ export function createPool(opts: PoolOptions): Pool {
       });
       return head ? new Response(null, { status: answer.status, headers: answer.headers }) : answer;
     } catch (e) {
-      if (e instanceof PoolError && e.code === "not_a_signer")
+      if (
+        (e instanceof PoolError && e.code === "not_a_signer") ||
+        (write && e instanceof UnknownAddress)
+      )
         ctx.limiters.strangerProofs.hit(strangerKey(ip));
       throw e;
     }
