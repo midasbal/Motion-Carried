@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   MAX_LIST_BYTES,
   newProposal,
+  parsePayeeCsv,
   passkeyProofId,
   payeeListProblemsText,
   proposerMessage,
@@ -19,6 +20,7 @@ import type { IndependentResult } from "./independent.js";
 import {
   creatorOf,
   defaultAssetOf,
+  PAYEE_EXAMPLE_LINE,
   payoutTokensOf,
   proveProposer,
   type ReadyDraft,
@@ -268,4 +270,13 @@ test("the rule offered for a payout is the one of the token typed, and a rule na
     false,
     "the label is written without the bidi control",
   );
+});
+
+test("the example line under the payee list is itself a valid payee line", () => {
+  const parsed = parsePayeeCsv(PAYEE_EXAMPLE_LINE, { kind: "smart" });
+  assert.deepEqual(parsed.errors, []);
+  assert.equal(parsed.lines.length, 1);
+  assert.equal(parsed.lines[0]?.amount, "12.5");
+  const classic = parsePayeeCsv(`${PAYEE_EXAMPLE_LINE},invoice 42`, { kind: "classic" });
+  assert.deepEqual(classic.errors, []);
 });

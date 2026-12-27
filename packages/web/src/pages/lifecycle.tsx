@@ -4,9 +4,12 @@ import type { AppEnv } from "../data/env.js";
 import {
   type Actor,
   CANCEL_SENTENCE,
+  defaultActor,
   type LifecycleKind,
   type LifecycleView,
   loadLifecycle,
+  NO_SIGNER_HERE,
+  offersFor,
   type PreparedAction,
   type Proving,
   prepareAction,
@@ -44,7 +47,8 @@ export function LifecycleSection({
 }) {
   const load = useAsync(`lifecycle:${id}:${revision}`, () => loadLifecycle(app, id));
   const [phase, setPhase] = useState<Phase>("idle");
-  const [who, setWho] = useState("0");
+  // "" until the person chooses: then the first signer this browser holds, and none when it holds none.
+  const [chosen, setChosen] = useState("");
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
   const [pasting, setPasting] = useState<LifecycleKind | undefined>();
@@ -61,8 +65,11 @@ export function LifecycleSection({
           ? "unavailable"
           : phase;
 
+  const whoOf = (view: LifecycleView): number =>
+    chosen === "" ? defaultActor(view.actors) : Number(chosen);
+
   async function act(view: LifecycleView, kind: LifecycleKind, how: Proving): Promise<void> {
-    const actor = view.actors[Number(who)];
+    const actor = view.actors[whoOf(view)];
     if (!actor) return;
     setPhase("working");
     setResult("");
@@ -85,7 +92,7 @@ export function LifecycleSection({
   }
 
   function startPaste(view: LifecycleView, kind: LifecycleKind): void {
-    const actor = view.actors[Number(who)];
+    const actor = view.actors[whoOf(view)];
     if (!actor) return;
     try {
       setHeld(prepareAction(app, view, kind, actor, reason));
@@ -129,9 +136,9 @@ export function LifecycleSection({
       {load.phase === "ready" && load.value.kind === "ready" && (
         <Body
           view={load.value.view}
-          who={who}
+          who={whoOf(load.value.view)}
           setWho={(v) => {
-            setWho(v);
+            setChosen(String(v));
             setPasting(undefined);
             setHeld(undefined);
           }}
@@ -158,8 +165,8 @@ export function LifecycleSection({
 
 function Body(props: {
   view: LifecycleView;
-  who: string;
-  setWho: (v: string) => void;
+  who: number;
+  setWho: (v: number) => void;
   reason: string;
   setReason: (v: string) => void;
   typed: Typed;
@@ -174,7 +181,8 @@ function Body(props: {
   startPaste: (view: LifecycleView, kind: LifecycleKind) => void;
 }) {
   const { view, typed, setTyped, phase } = props;
-  const actor: Actor | undefined = view.actors[Number(props.who)];
+  const actor: Actor | undefined = view.actors[props.who];
+  const offers = actor === undefined ? undefined : offersFor(actor);
   if (view.actors.length === 0) {
     return (
       <p>
@@ -190,7 +198,7 @@ function Body(props: {
   const canWithdraw = ready && actor.approval !== undefined;
   const pick = (kind: LifecycleKind, ok: boolean) => (
     <p>
-      {actor?.signer.kind === "passkey" ? (
+      {offers === undefined || (!offers.passkey && !offers.elsewhere) ? null : offers.passkey ? (
         <button
           type="button"
           data-testid={`lifecycle-${kind}-passkey`}
@@ -243,18 +251,28 @@ function Body(props: {
           Act as{" "}
           <select
             name="lifecycle-signer"
-            value={props.who}
-            onChange={(e) => props.setWho(e.target.value)}
+            value={props.who < 0 ? "" : String(props.who)}
+            onChange={(e) => props.setWho(Number(e.target.value))}
           >
+            {props.who < 0 && (
+              <option value="" disabled>
+                Choose a signer
+              </option>
+            )}
             {view.actors.map((a, i) => (
               <option key={a.label} value={String(i)}>
                 {a.label}
+                {a.heldHere ? " (held in this browser)" : ""}
                 {a.approval ? " (has approved)" : ""}
               </option>
             ))}
           </select>
         </label>
       </p>
+      {!view.actors.some((a) => a.heldHere) && (
+        <p data-testid="lifecycle-none-here">{NO_SIGNER_HERE}</p>
+      )}
+      {offers && offers.why !== "" && <p data-testid="lifecycle-actor-note">{offers.why}</p>}
       <p>{CANCEL_SENTENCE}</p>
       <p>
         <label>
@@ -305,7 +323,9 @@ function Body(props: {
       <p>{WITHDRAW_SENTENCE}</p>
       {actor?.approval === undefined && (
         <p data-testid="lifecycle-no-approval">
-          This signer has no approval on the proposal, so there is nothing to withdraw.
+          {actor === undefined
+            ? "Choose a signer first."
+            : "This signer has no approval on the proposal, so there is nothing to withdraw."}
         </p>
       )}
       {actor?.approval !== undefined && pick("withdraw", canWithdraw)}

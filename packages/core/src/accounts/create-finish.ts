@@ -14,12 +14,16 @@ import {
 import { smartPlanText } from "../govern/smart-text.js";
 import type { NetworkConfig } from "../network.js";
 import { planToken } from "../plan-token.js";
+import type { PoolClient } from "../pool/client.js";
+import { openProposalsOrWhy } from "../pool/open-proposals.js";
 import { createSmartProposal } from "../proposals/create.js";
 import type { Proposal } from "../proposals/model.js";
 import { NATIVE_UNITS } from "../proposals/screen.js";
 import { readSmartState } from "../proposals/state.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
 import { liveLintContext } from "./pins.js";
+import { type SignerNames, signerLabel } from "./signer-label.js";
+import type { SignerRef } from "./signers.js";
 import { TESTNET_POLICIES } from "./template.js";
 
 export interface BootstrapRemoval {
@@ -40,7 +44,16 @@ export async function draftBootstrapRemoval(
   server: rpc.Server,
   network: NetworkConfig,
   horizon: Horizon.Server,
-  input: { readonly account: string; readonly creator: string; readonly now: number },
+  input: {
+    readonly account: string;
+    readonly creator: string;
+    readonly now: number;
+    /** The names this screen knows signers by (a browser's remembered passkeys, a keystore). */
+    readonly names?: SignerNames;
+    /** The pool, to read the treasury's open proposals for the impact section; without it they are not read. */
+    readonly client?: () => PoolClient;
+    readonly surface?: "command-line" | "web";
+  },
 ): Promise<BootstrapRemoval> {
   const state = await readSmartState(
     server,
@@ -54,13 +67,21 @@ export async function draftBootstrapRemoval(
     throw new GovernRefused(["This treasury has no rule 0: there is nothing to remove."]);
   }
   const lint = await liveLintContext(server, input.account, state.rules);
-  const plan = planSmartGovernance({
-    account: input.account,
-    state,
-    ops: [{ kind: "remove-rule", ruleId: 0 }],
-    batchContracts: lint.batchContracts ?? [],
-    units: NATIVE_UNITS,
-  });
+  const label = (s: SignerRef): string => signerLabel(s, input.names ?? {});
+  const open = input.client ? await openProposalsOrWhy(input.client(), input.account) : undefined;
+  const plan = planSmartGovernance(
+    {
+      account: input.account,
+      state,
+      ops: [{ kind: "remove-rule", ruleId: 0 }],
+      ...(open?.proposals ? { proposals: open.proposals } : {}),
+      ...(open?.unavailable ? { proposalsUnavailable: open.unavailable } : {}),
+      ...(open?.cut ? { proposalsCut: true } : {}),
+      batchContracts: lint.batchContracts ?? [],
+      units: NATIVE_UNITS,
+    },
+    label,
+  );
   const structs = await readRuleStructs(
     server,
     network,
@@ -80,7 +101,12 @@ export async function draftBootstrapRemoval(
     units: NATIVE_UNITS,
     label: "remove rule 0 (the bootstrap rule)",
   });
-  const text = smartPlanText(plan, { units: NATIVE_UNITS, ledger: state.ledger }).join("\n");
+  const text = smartPlanText(plan, {
+    label,
+    units: NATIVE_UNITS,
+    ledger: state.ledger,
+    ...(input.surface ? { surface: input.surface } : {}),
+  }).join("\n");
   const changeId = planToken(
     JSON.stringify({ a: plan.account, v: plan.via, s: plan.steps.map((s) => s.summary) }),
     12,

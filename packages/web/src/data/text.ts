@@ -1,5 +1,12 @@
 import { plain, whyText } from "@motion-carried/core";
 
+/**
+ * Text the program laid out in lines of its own (a note, a plan, a result of a check): control
+ * characters are escaped, only the line breaks stay, so a break shows as a break and never as the
+ * escape of one. Text from outside is still made safe one field at a time before it goes in.
+ */
+export const plainBlock = (s: string): string => plain(s, { keep: "\n" });
+
 /** Why a read failed, as one plain line a page can show: what a chain or a pool said never reaches the page unfiltered. */
 export const failureText = (e: unknown): string => plain(whyText(e));
 

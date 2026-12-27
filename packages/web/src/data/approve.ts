@@ -31,6 +31,7 @@ import {
   readTreasuryState,
   type SmartProposal,
   sessionOf,
+  standingLine,
   statusWords,
   storedSignerLabel,
   whyText,
@@ -39,6 +40,7 @@ import type { AppEnv } from "./env.js";
 import { type IndependentResult, withCoverage } from "./independent.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { linesOf, passkeyHostSentence, passphraseLine, signingRefusal } from "./signing.js";
+import { plainBlock } from "./text.js";
 
 /** What the approve section needs to show before anything is signed, and to sign. */
 export interface ApproveView {
@@ -115,7 +117,7 @@ export function confirmFacts(screen: ConfirmScreen, independent: IndependentResu
   for (const u of screen.payeeCheck?.unavailable ?? []) facts.push(`Not checked: ${u}`);
   for (const n of [...(screen.payeeCheck?.notes ?? []), ...screen.notes]) facts.push(`Note: ${n}`);
   facts.push(independent.text, ...independent.coverage, independent.scope);
-  return facts.map((f) => plain(f));
+  return facts.map((f) => plainBlock(f));
 }
 
 /** What a person typed into the confirmation fields. */
@@ -354,8 +356,26 @@ export async function approveWithPaste(
 
 // ---------------------------------------------------------------- posting
 
+/** What the page says after approvals were posted, with the sentence about the next chunk kept apart so it can be replaced once it is no longer true. */
+export interface PostedApprovals {
+  readonly text: string;
+  /** The sentence inside `text` that says whether the next chunk can run. */
+  readonly standing: string;
+}
+
+/** The result as it reads now: once every chunk has run, "Chunk 1 can run now" is replaced by what is true. */
+export function approvalResultNow(posted: PostedApprovals, everyChunkRun: boolean): string {
+  return everyChunkRun
+    ? posted.text.replace(posted.standing, "Every chunk of this proposal has run.")
+    : posted.text;
+}
+
 /** Post the approvals to the pool (which checks each again) and say what stands now, in the command line's words. */
-export async function postApprovals(app: AppEnv, view: ApproveView, taken: Taken): Promise<string> {
+export async function postApprovals(
+  app: AppEnv,
+  view: ApproveView,
+  taken: Taken,
+): Promise<PostedApprovals> {
   const client = app.client();
   let after: PoolProposal | undefined;
   for (const session of taken.sessions)
@@ -373,7 +393,10 @@ export async function postApprovals(app: AppEnv, view: ApproveView, taken: Taken
           `Took in ${taken.sessions.length} approval${taken.sessions.length === 1 ? "" : "s"} from signed transactions.`,
         ]
       : [];
-  return plain(
-    [approvedText(q, standing, "the Execute section below"), ...took, ...taken.notes].join(" "),
-  );
+  return {
+    text: plain(
+      [approvedText(q, standing, "the Execute section below"), ...took, ...taken.notes].join(" "),
+    ),
+    standing: plain(standingLine(standing, "the Execute section below")),
+  };
 }

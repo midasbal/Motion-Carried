@@ -30,6 +30,7 @@ import {
   ruleLabel,
   scopeScVal,
 } from "../accounts/rules.js";
+import { signerLabel } from "../accounts/signer-label.js";
 import { type SignerRef, signerId, signerScVal } from "../accounts/signers.js";
 import { thresholdDrift } from "../accounts/weakening.js";
 import { readContract } from "../chain.js";
@@ -656,7 +657,7 @@ function sharedSignerFindings(
  */
 export function planSmartGovernance(
   input: SmartGovernInput,
-  label: (s: SignerRef) => string = signerId,
+  label: (s: SignerRef) => string = (s) => signerLabel(s),
 ): SmartGovernPlan {
   const { state, account } = input;
   const policies = input.policies ?? {

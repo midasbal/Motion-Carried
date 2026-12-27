@@ -24,8 +24,11 @@ function txLines(txs: readonly PricedTx[]): string[] {
   );
 }
 
+/** Where a screen is read: a page says its own controls first, the command line its commands. */
+export type Surface = "command-line" | "web";
+
 /** The part of the screen that names what each action costs. Always before the entry table. */
-export function renderPrices(h: ContractHealth): string[] {
+export function renderPrices(h: ContractHealth, surface: Surface = "command-line"): string[] {
   const out = ["Prices (from simulation; nothing is sent by this screen):"];
   const ext = h.extend;
   if (ext.error !== undefined) {
@@ -40,7 +43,9 @@ export function renderPrices(h: ContractHealth): string[] {
       out.push(
         `  Extend to ${h.horizonDays} days: ${entriesIn(p.entries.length)} in ${txCount(p.txs.length)}, ${priceText(p.total)} (each entry's own price is on its line below; the plan shares the fixed part)`,
         ...txLines(p.txs),
-        `      carried extend ${h.subject} --days ${h.horizonDays} --key NAME   (anyone can extend; the payer only pays the rent)`,
+        surface === "web"
+          ? `      On this page: Extend or restore rent, below (anyone can extend; the page's key only pays the rent). Or on the command line: carried extend ${h.subject} --days ${h.horizonDays} --key NAME`
+          : `      carried extend ${h.subject} --days ${h.horizonDays} --key NAME   (anyone can extend; the payer only pays the rent)`,
       );
     }
   }
@@ -55,7 +60,9 @@ export function renderPrices(h: ContractHealth): string[] {
       out.push(
         `  Restore: ${entriesIn(p.entries.length)} in ${txCount(p.txs.length)}, ${priceText(p.total)}`,
         ...txLines(p.txs),
-        `      carried restore ${h.subject} --key NAME`,
+        surface === "web"
+          ? `      On this page: Extend or restore rent, below. Or on the command line: carried restore ${h.subject} --key NAME`
+          : `      carried restore ${h.subject} --key NAME`,
       );
     }
   }
@@ -89,13 +96,21 @@ function entryLine(e: EntryHealth, h: ContractHealth): string {
 }
 
 /** The whole screen for a contract or treasury. */
-export function renderHealth(h: ContractHealth): string {
+export function renderHealth(h: ContractHealth, surface: Surface = "command-line"): string {
+  // A page says its own control before the command: the verdict names the command only for the line's own reader.
+  const verdict =
+    surface === "web"
+      ? h.verdict.line.replace(
+          /\(carried restore (\S+) --key NAME\)/,
+          "(on this page: Extend or restore rent; or on the command line: carried restore $1 --key NAME)",
+        )
+      : h.verdict.line;
   const l: string[] = [
-    h.verdict.line,
+    verdict,
     "",
     `${h.smart ? "Treasury" : "Contract"} ${h.subject} on the ${h.network}, read at ledger ${group(h.ledger)} (a day is ${group(LEDGERS_PER_DAY)} ledgers). An entry's rent runs out when its time to live does; then it is archived until someone restores it.`,
     "",
-    ...renderPrices(h),
+    ...renderPrices(h, surface),
     "",
     `Entries (${h.entries.length}):`,
     ...h.entries.map((e) => entryLine(e, h)),

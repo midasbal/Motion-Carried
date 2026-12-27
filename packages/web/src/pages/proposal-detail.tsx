@@ -111,6 +111,7 @@ export function ProposalDetail({
             revision={revision}
             onChanged={signing.onChanged}
             example={example}
+            everyChunkRun={page.everyChunkRun}
           />
           <ExecuteSection
             app={signing.app}

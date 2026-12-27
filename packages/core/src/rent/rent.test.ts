@@ -31,6 +31,7 @@ import {
   verdictOf,
 } from "./health.js";
 import { packTransactions } from "./price.js";
+import { renderPrices } from "./render.js";
 import { planRestore } from "./restore.js";
 import { codeKey, instanceKey, readEntries } from "./ttl.js";
 import { daysText, type EntryHealth, EXPIRING_SOON_LEDGERS } from "./types.js";
@@ -745,4 +746,20 @@ test("drafting a proposal against an archived entry throws the typed error with 
       return true;
     },
   );
+});
+
+test("on a page the rent prices name the page's own control before the command, and the command line keeps its command", () => {
+  const h = {
+    subject: ACCOUNT,
+    horizonDays: 90,
+    extend: { plan: { entries: [1], txs: [{ keys: [1], total: 5n }], total: 5n } },
+    restore: { plan: { entries: [1], txs: [{ keys: [1], total: 5n }], total: 5n } },
+  } as unknown as Parameters<typeof renderPrices>[0];
+  const web = renderPrices(h, "web").join("\n");
+  assert.ok(web.indexOf("Extend or restore rent") < web.indexOf("carried extend"));
+  assert.match(web, /Or on the command line: carried extend /);
+  assert.match(web, /Or on the command line: carried restore /);
+  const cli = renderPrices(h).join("\n");
+  assert.match(cli, /^ {6}carried extend .*--key NAME {3}\(anyone can extend/m);
+  assert.doesNotMatch(cli, /Extend or restore rent/);
 });

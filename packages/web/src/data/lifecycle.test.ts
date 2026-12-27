@@ -11,7 +11,10 @@ import {
 } from "@motion-carried/core";
 import {
   type Actor,
+  defaultActor,
   type LifecycleView,
+  NO_SIGNER_HERE,
+  offersFor,
   prepareAction,
   proveAction,
   sendAction,
@@ -34,6 +37,7 @@ function setup() {
     label: "alice",
     approval: alice?.publicKey() as string,
     why: "signer",
+    heldHere: false,
   };
   const view: LifecycleView = { proposal, actors: [actor], plan, facts: [] };
   return { proposal, alice: alice as NonNullable<typeof alice>, actor, view };
@@ -183,4 +187,26 @@ test("which approval is a G key's own is read from the stored approvals, as the 
   const { proposal } = classicTreasury();
   const empty: Proposal = { ...proposal, approvals: [] };
   assert.equal(ownApprovalOf(empty, { kind: "g-key", address: proposal.creator }), undefined);
+});
+
+test("the section starts on a signer this browser holds, never on a key it cannot act for, and says plainly when it holds none", () => {
+  const base = setup().actor;
+  const gKey: Actor = { ...base, label: "setup key", heldHere: false, why: "creator" };
+  const here: Actor = {
+    ...base,
+    label: "passkey 38a4cc2d",
+    signer: { kind: "passkey", passkey: { verifier: "C", keyDataHex: "00" } as never },
+    heldHere: true,
+  };
+  const away: Actor = { ...here, label: "passkey 11111111", heldHere: false };
+  // the setup key is listed first and is not the default
+  assert.equal(defaultActor([gKey, away, here]), 2);
+  assert.equal(defaultActor([gKey, away]), -1);
+  assert.deepEqual(offersFor(here), { passkey: true, elsewhere: false, why: "" });
+  const notHere = offersFor(away);
+  assert.equal(notHere.passkey, false);
+  assert.equal(notHere.elsewhere, false);
+  assert.match(notHere.why, /does not hold passkey 11111111, so it cannot sign for it/);
+  assert.equal(offersFor(gKey).passkey, false);
+  assert.match(NO_SIGNER_HERE, /holds no signer of this treasury/);
 });

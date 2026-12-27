@@ -15,6 +15,7 @@ import {
   type CreateForm,
   createRefusal,
   draftRemoval,
+  FUND_NOTE,
   fundTreasury,
   newCreator,
   noCreation,
@@ -269,8 +270,7 @@ export function CreatePage({ app }: PageProps) {
     setMessage("");
     setFunding(true);
     try {
-      await fundTreasury(app, account);
-      setFunded(`The test network's faucet funded ${account}.`);
+      setFunded(await fundTreasury(app, account));
     } catch (e) {
       setMessage(failureLines(e));
     } finally {
@@ -688,6 +688,9 @@ export function CreatePage({ app }: PageProps) {
                     {funded}
                   </p>
                   <p>
+                    <small data-testid="create-fund-note">{FUND_NOTE}</small>
+                  </p>
+                  <p>
                     <Link href={`/propose/${result.account}`} data-testid="create-propose-link">
                       Propose a payout
                     </Link>{" "}
@@ -704,6 +707,7 @@ export function CreatePage({ app }: PageProps) {
                       result.account,
                       result,
                       prepared.plan.input.name,
+                      "web",
                     ).join("\n")}
                   />
                   {proposer ? (

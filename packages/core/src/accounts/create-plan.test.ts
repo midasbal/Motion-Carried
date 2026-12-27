@@ -12,6 +12,7 @@ import {
   deploySalt,
   estimateCreateCost,
   fundsProblem,
+  handoverInstructions,
   memberKeysToSign,
   memberWeight,
   NEW_BATCH_CONTRACT,
@@ -477,4 +478,49 @@ test("the same plan from the same key has the same address salt; any change in t
   );
   const params = createSetupParams(plan, { deployer: Keypair.random(), keys: new Map() });
   assert.deepEqual(params.salt, deploySalt(plan));
+});
+
+test("the plan does not call an estimate usually lower than the charge: it says it can be either, quotes what one real creation was charged, and the amount to start covers it", () => {
+  const plan = buildCreatePlan(input({ governanceThreshold: 2, extendDays: 90 }));
+  const entries = ownEntryEstimate(plan);
+  // A rate that makes the extension line the size the real creation was charged, estimated a third above it.
+  const perEntryPerDay = (4_145_085n - 100_000n) / (entries * 83n);
+  const cost = estimateCreateCost(plan, {
+    deploy: 1_000_000n,
+    extendRate: { perEntryPerDay, fixed: 100_000n },
+  });
+  const text = renderCreatePlan(plan, cost, 10n ** 10n);
+  assert.doesNotMatch(text, /usually lower/);
+  assert.match(text, /costs after deployment cannot be simulated/);
+  assert.match(text, /can be\s+lower or higher than an estimated line\./);
+  assert.match(text, /carries a margin over each step's estimate/);
+  assert.doesNotMatch(text, /0\.3884847|0\.3108814/);
+  const extension = cost.steps.find((s) => /extend the treasury's own entries/.test(s.text));
+  assert.ok(
+    (extension?.bid ?? 0n) >= 3_884_847n,
+    "the offer for the extension covers what was charged",
+  );
+  assert.ok(cost.needed >= (extension?.bid ?? 0n));
+});
+
+test("on a page the fourth-signer advice and the handover steps put the page's own control first, and the command line keeps its commands", () => {
+  const cli = buildCreatePlan(input());
+  const cliNote = cli.findings.find((f) => f.code === "three-signers")?.message ?? "";
+  assert.match(cliNote, /carried key new backup/);
+  const web = buildCreatePlan(input({ deployer: { address: gAddress(9), disposable: true } }));
+  const webNote = web.findings.find((f) => f.code === "three-signers")?.message ?? "";
+  assert.match(webNote, /Register one more passkey on another device or browser/);
+  assert.match(webNote, /Govern page/);
+  assert.doesNotMatch(webNote, /carried /);
+  const result = { governanceRuleId: 1 } as unknown as Parameters<typeof handoverInstructions>[1];
+  const page = handoverInstructions("CACC", result, "grants", "web").join("\n");
+  assert.ok(
+    page.indexOf("Propose removing rule 0 as the passkey held here") <
+      page.indexOf("carried govern remove-rule"),
+  );
+  assert.match(page, /Or on the command line:/);
+  assert.match(
+    handoverInstructions("CACC", result, "grants").join("\n"),
+    /^HANDOVER[\s\S]*carried govern remove-rule CACC --rule 0 --key NAME/,
+  );
 });

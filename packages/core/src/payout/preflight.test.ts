@@ -11,7 +11,7 @@ import {
   trustKey,
 } from "./facts.js";
 import { type PayeeLine, parsePayeeCsv } from "./list.js";
-import { evaluatePreflight, MIN_NEW_ACCOUNT } from "./preflight.js";
+import { ADVISORY, evaluatePreflight, MIN_NEW_ACCOUNT, renderPreflight } from "./preflight.js";
 
 const PASS = "Test SDF Network ; September 2015";
 const G = (): string => Keypair.random().publicKey();
@@ -652,4 +652,19 @@ test("a payment read from a proposal names the asset its token wraps on every li
     run(other, []).treasury[0]?.message,
     `The treasury holds 10000 ${unnamed}; this pays 1 ${unnamed}.`,
   );
+});
+
+test("a page's check says it runs again before Execute sends anything, and the command line still says carried execute", () => {
+  const report = {
+    lines: [],
+    treasury: [],
+    payees: [],
+    failures: 0,
+    needsConfirmation: false,
+    advisory: ADVISORY,
+  } as unknown as Parameters<typeof renderPreflight>[0];
+  assert.match(renderPreflight(report), /runs again before carried execute sends anything/);
+  const page = renderPreflight(report, { surface: "web" });
+  assert.match(page, /runs again before Execute sends anything/);
+  assert.doesNotMatch(page, /carried execute/);
 });

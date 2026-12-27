@@ -1,5 +1,6 @@
 import {
   assetTitle,
+  bootstrapHeldOutside,
   buildAuditPack,
   buildAuthorityMap,
   bundlesOf,
@@ -94,6 +95,35 @@ export async function loadOpenProposals(
   };
 }
 
+/** Why the faucet button is off while a key outside the team still holds the setup rule 0. */
+export function bootstrapFundReason(holder: string): string {
+  return `Off until setup rule 0 is removed: ${holder} still holds it, outside the rules of your team, and alone can authorize anything this treasury can do. Test lumens sent here would sit under that one key. Your governance signers remove rule 0 with a proposal (the Govern page, or the create page's "Propose removing rule 0"); then funding is on.`;
+}
+
+/** The one line beside the payout link while that rule 0 is in place. */
+export function bootstrapPayoutWarning(holder: string): string {
+  return `Warning: setup rule 0 is still in place, held by ${holder} outside your team's rules; do not fund this treasury or rely on a payout from it until it is removed.`;
+}
+
+/**
+ * Who still holds the setup rule 0 outside the team's rules, in the words the authority map uses
+ * for a signer, or undefined when nobody does or the rules could not be read (the attention
+ * section says when they cannot).
+ */
+export async function loadBootstrapHolder(
+  app: AppEnv,
+  reads: TreasuryReads,
+): Promise<string | undefined> {
+  try {
+    const held = bootstrapHeldOutside(await reads.rules());
+    if (!held) return undefined;
+    const names = app.signerNames();
+    return held.holders.map((h) => signerLabel(h, names)).join(", ");
+  } catch {
+    return undefined;
+  }
+}
+
 /** The authority map in the words of `carried authority`. */
 export async function loadAttention(
   app: AppEnv,
@@ -120,7 +150,7 @@ export async function loadAuthority(app: AppEnv, reads: TreasuryReads): Promise<
 
 /** The rent screen in the words of `carried health`. */
 export async function loadHealth(reads: TreasuryReads): Promise<string> {
-  return renderTreasuryHealth(await reads.health());
+  return renderTreasuryHealth(await reads.health(), "web");
 }
 
 /** How long the chain is read directly (mainnet, or a treasury the pool has not read) before the read stops and says how far it got. */

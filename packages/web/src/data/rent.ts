@@ -75,7 +75,7 @@ export async function loadRent(app: AppEnv, address: string): Promise<RentView> 
   const refusal = app.network.name === "testnet" ? pageKeyRefusal(app) : COMMAND_NOTE;
   return {
     address,
-    health: plain(rentCore.renderTreasuryHealth(health)),
+    health: plain(rentCore.renderTreasuryHealth(health, "web")),
     archived: subject.entries.filter((e) => e.state === "archived").length,
     readOnly: refusal === undefined ? undefined : plain(refusal),
     command: `carried extend ${address} --key NAME`,

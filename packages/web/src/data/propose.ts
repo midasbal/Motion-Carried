@@ -41,6 +41,7 @@ import type { AppEnv } from "./env.js";
 import { type IndependentResult, withCoverage } from "./independent.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { passkeyHostSentence, signingRefusal } from "./signing.js";
+import { plainBlock } from "./text.js";
 
 /** The treasury a proposer is for: who can sign a message for it, and the rules a payout can be approved under. */
 export interface ProposeTarget {
@@ -180,6 +181,10 @@ export function readList(
   return { lines: parsed.lines, warnings: parsed.warnings.map((w) => w.message) };
 }
 
+/** One plain example line of the payee list: the all-zero key, a made-up amount and the asset (a memo is only for a classic treasury). It reads as a line; it pays nobody real. */
+export const PAYEE_EXAMPLE_LINE =
+  "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF,12.5,XLM";
+
 /** What core's payout functions need from this page: the chain readers, the pool, the clock. A browser keeps no payee book. */
 export function payoutEnvOf(app: AppEnv, progress?: () => void): PayoutEnv {
   return {
@@ -187,6 +192,7 @@ export function payoutEnvOf(app: AppEnv, progress?: () => void): PayoutEnv {
     readers: app.readers,
     client: () => app.client(false),
     now: app.now,
+    surface: "web",
     ...(progress ? { progress } : {}),
   };
 }
@@ -319,7 +325,7 @@ export async function draftPayout(
       creator: creatorOf(input.signer),
       signer: input.signer,
       preflight,
-      notes: prepared.notes.map((n) => plain(n)),
+      notes: prepared.notes.map((n) => plainBlock(n)),
       balanceLines: prepared.balanceLines.map((l) => plain(l)),
       totals: prepared.totals,
       ends: first && last ? [`First payee: ${show(first)}`, `Last payee: ${show(last)}`] : [],

@@ -12,7 +12,7 @@ import {
   contractHealth,
   type HealthOptions,
 } from "./health.js";
-import { renderClassicHealth, renderHealth } from "./render.js";
+import { renderClassicHealth, renderHealth, type Surface } from "./render.js";
 
 /**
  * How long a treasury's chain entries will live, from the reader that fits it: Horizon's reserve
@@ -47,8 +47,10 @@ export async function readTreasuryHealth(
 }
 
 /** The health screen in words, for either kind of treasury. */
-export const renderTreasuryHealth = (h: ContractHealth | ClassicHealth): string =>
-  h.kind === "classic" ? renderClassicHealth(h) : renderHealth(h);
+export const renderTreasuryHealth = (
+  h: ContractHealth | ClassicHealth,
+  surface: Surface = "command-line",
+): string => (h.kind === "classic" ? renderClassicHealth(h) : renderHealth(h, surface));
 
 /** The token contracts behind assets given as a contract address or CODE:ISSUER; anything else is refused. */
 export function tokenContracts(assets: readonly string[], passphrase: string): string[] {

@@ -226,6 +226,12 @@ export function ExecuteSection({
               </>
             )}
           </p>
+          <p data-testid="execute-wallet-note">
+            <small>
+              The wallet button uses the Varial extension and has not been tried with a real one:
+              tests sign with a local key standing in for the wallet.
+            </small>
+          </p>
           {keyRefusal === undefined && (
             <p data-testid="execute-page-key-note">{PAGE_KEY_SENTENCE}</p>
           )}
@@ -233,7 +239,7 @@ export function ExecuteSection({
             <p data-testid="execute-progress">{progress}</p>
           )}
           <StillWaiting
-            active={phase === "working"}
+            active={phase === "working" && !outcome?.done}
             what={
               preparing
                 ? "the chain to prepare the transaction"

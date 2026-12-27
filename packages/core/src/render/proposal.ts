@@ -1,6 +1,7 @@
 import { type AddressNames, approverName } from "../accounts/approver.js";
 import type { DecodedProposal } from "../accounts/decode.js";
 import type { DecodedLine } from "../accounts/decode-support.js";
+import { type SignerNames, storedSignerLabel } from "../accounts/signer-label.js";
 import type { DecodedClassic } from "../classic/decode.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "../proposals/model.js";
 import type { ProposalView } from "../proposals/view.js";
@@ -82,6 +83,8 @@ export interface RenderOptions {
   readonly independent?: IndependentReport;
   /** Names of keys this machine knows, shown beside an approver's address. */
   readonly names?: AddressNames;
+  /** The names this screen knows signers by (a browser's remembered passkeys): the creator and the approvers are written as every other screen writes a signer. */
+  readonly signerNames?: SignerNames;
 }
 
 /**
@@ -98,6 +101,8 @@ export function heldReasons(view: Pick<ProposalView, "holds">): string[] {
 export function renderView(view: ProposalView, opts: RenderOptions = {}): string {
   const l: string[] = [];
   const full = opts.full === true;
+  const who = (id: string): string =>
+    opts.signerNames ? storedSignerLabel(id, opts.signerNames) : approverName(id, opts.names);
   l.push(rule);
   l.push(`Proposal ${view.id}`);
   l.push(`  short id   ${view.shortId}`);
@@ -106,7 +111,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     `  network    ${t(view.network)}   kind ${view.kind}   chunks ${view.chunks.length} (${view.executed} executed)`,
   );
   l.push(`  treasury   ${t(view.treasury)}`);
-  l.push(`  created by ${t(view.creator)}`);
+  l.push(`  created by ${t(who(view.creator))}`);
   for (const c of view.chunks) {
     l.push("");
     l.push(
@@ -146,7 +151,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
     l.push(`Approvals (${view.signers.length}):`);
     for (const s of view.signers)
       l.push(
-        `  ${t(approverName(s.signer, opts.names))}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.ran ? `, ${t(s.ran)}` : ""}${s.revived ? " (revived)" : ""}`,
+        `  ${t(who(s.signer))}  ${s.chunks} chunk(s)${s.counts ? `, counts: ${t(s.counts)}` : ""}${s.ran ? `, ${t(s.ran)}` : ""}${s.revived ? " (revived)" : ""}`,
       );
   }
   if (view.revalidation) {

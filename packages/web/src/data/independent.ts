@@ -334,11 +334,12 @@ export function independentText(
   const unread = r.checks.filter((c) => c.unread);
   if (r.failed === 0) {
     const agreed = r.checks.filter((c) => c.ok);
-    const what = [...new Set(agreed.map((c) => c.what))].join(", ");
+    // What was recomputed and what was not read, chunk by chunk, is in the coverage lines under this
+    // sentence; saying it here too would print the same facts twice.
     if (unread.length === 0) {
-      return `Independent check in this browser (${by}): ${n} of ${n} comparisons agree. It recomputed ${what}.`;
+      return `Independent check in this browser (${by}): ${n} of ${n} comparisons agree.`;
     }
-    return `Independent check in this browser (${by}): ${agreed.length} of ${n} comparisons agree and ${unread.length} could not be made because the checker did not read that part. ${unread.map(rowText).join("; ")}. Nothing disagreed.`;
+    return `Independent check in this browser (${by}): ${agreed.length} of ${n} comparisons agree and ${unread.length} could not be made because the checker did not read that part. Nothing disagreed.`;
   }
   const wrong = r.checks.filter((c) => !c.ok && !c.unread);
   return `Independent check in this browser (${by}): ${r.failed} of ${n} comparisons DISAGREE. Do not approve this proposal. ${wrong.map(rowText).join("; ")}.`;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TESTNET } from "@motion-carried/core";
 import {
+  executeNotes,
   executeWithPageKey,
   executeWithWallet,
   finishExecutorPaste,
@@ -12,6 +13,7 @@ import {
   pageKeyRefusal,
   prepareExecutorPaste,
   requireTypedId,
+  whatExecuteDoes,
 } from "./execute.js";
 import { walletTxSigner } from "./signers.js";
 import { fakePool, ID, testApp } from "./test-support.js";
@@ -144,4 +146,31 @@ test("two calls at once fund the page key once, and a key whose account already 
   assert.equal(asked.length, 1, "the account exists, so the faucet was not asked again");
   assert.equal(key.publicKey(), asked[0]);
   forgetPageKey();
+});
+
+test("a note of a run that has lines keeps its line breaks and never shows the escape of one, while other control characters are still escaped", () => {
+  const [note] = executeNotes([
+    "The payee is new, so this counts as a first payment.\nOK Treasury is paid once \u001b[31m",
+  ]);
+  assert.equal(
+    note,
+    "The payee is new, so this counts as a first payment.\nOK Treasury is paid once \\u{1b}[31m",
+  );
+  assert.doesNotMatch(note ?? "", /\\u\{a\}/);
+});
+
+test("the execute section says what the proposal does: a rule removal moves no funds, a payout does, both are said", () => {
+  const of = (...kinds: string[]) =>
+    [{ lines: kinds.map((kind) => ({ kind, text: "" })) }] as unknown as Parameters<
+      typeof whatExecuteDoes
+    >[0];
+  assert.match(
+    whatExecuteDoes(of("governance")),
+    /change rules, signers or policies and move no funds/,
+  );
+  assert.doesNotMatch(whatExecuteDoes(of("governance")), /move funds$/);
+  assert.equal(whatExecuteDoes(of("payout")), "execute sends transactions that move funds");
+  assert.match(whatExecuteDoes(of("payout", "governance")), /move funds and change rules/);
+  assert.match(whatExecuteDoes(of("governance", "power")), /move any amount or replace code/);
+  assert.match(whatExecuteDoes(of("other")), /does not read as a payment or a rule change/);
 });

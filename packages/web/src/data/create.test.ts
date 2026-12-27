@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { passkeySignerText } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
-import { type CreateForm, inputOf, parseSigners, readPriceWarning } from "./create.js";
+import {
+  type CreateForm,
+  inputOf,
+  parseSigners,
+  readPriceWarning,
+  unreadableSignerLine,
+} from "./create.js";
 import type { AppEnv } from "./env.js";
 import type { RegisteredLine } from "./passkey.js";
 
@@ -45,6 +51,24 @@ test("a wallet address and a wrong line are read as the command line reads them"
   assert.throws(() => parseSigners(g, []), /Signer 1: .*bare address/);
   assert.throws(() => parseSigners("alice", []), /Signer 1: .*keystore/);
   assert.throws(() => parseSigners("passkey:00ff-00000000", []), /Signer 1:/);
+});
+
+test("a signer line that was cut short or lost its start is called incomplete and shows a complete shape; only a plain word is called a key name", () => {
+  const cut =
+    "043930bc7f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70";
+  assert.throws(
+    () => parseSigners(cut, []),
+    (e: unknown) =>
+      e instanceof Error &&
+      /Signer 1: "043930bc.*" looks like an incomplete passkey line/.test(e.message) &&
+      /passkey:04\.\.\.-8 characters/.test(e.message) &&
+      !/key name/.test(e.message),
+  );
+  assert.throws(() => parseSigners("passkey:04ab", []), /Signer 1:/);
+  assert.match(unreadableSignerLine("passkey04ab"), /incomplete passkey line/);
+  assert.match(unreadableSignerLine("backup"), /key name belongs to the command line's keystore/);
+  assert.doesNotMatch(unreadableSignerLine("?? what"), /key name|incomplete/);
+  assert.match(unreadableSignerLine("?? what"), /passkey:04\.\.\.-8 characters/);
 });
 
 test("an ed25519 key line is refused with one sentence that names the command line", () => {

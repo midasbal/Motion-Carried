@@ -522,3 +522,20 @@ async function readRulesOnce(
 }
 
 export { signerId };
+
+/**
+ * The setup rule 0 of a treasury made in handover mode while it is still held by a key outside the
+ * team's rules: rule 0 is a Default rule, and one of its signers signs for no other rule. Until the
+ * governance signers remove it, that key alone can authorize anything the treasury can do, so a
+ * page must not invite anyone to fund the treasury. Undefined when there is no rule 0, or when it
+ * is held only by signers the team's own rules also list.
+ */
+export function bootstrapHeldOutside(
+  rules: readonly RuleView[],
+): { readonly rule: RuleView; readonly holders: readonly SignerRef[] } | undefined {
+  const zero = rules.find((r) => r.id === 0 && r.scope.kind === "default");
+  if (!zero) return undefined;
+  const team = new Set(rules.filter((r) => r.id !== 0).flatMap((r) => r.signers.map(signerId)));
+  const holders = zero.signers.filter((s) => !team.has(signerId(s)));
+  return holders.length === 0 ? undefined : { rule: zero, holders };
+}

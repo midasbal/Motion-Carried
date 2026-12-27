@@ -92,6 +92,8 @@ export async function readKnownPayees(
   kind: "classic" | "smart",
   /** Another source the caller adds to the list (the person's own book), named in the note about how far back the list reaches. */
   alsoRead?: string,
+  /** The ledger the treasury was created at, when it is known from its creation transaction: a read that reaches it has read every payment. */
+  createdAt?: number,
 ): Promise<KnownPayeeRead> {
   const out: KnownPayee[] = [];
   const notes: string[] = [];
@@ -115,6 +117,11 @@ export async function readKnownPayees(
       if (scan.oldestCovered > scan.latest) {
         notes.push(
           `Known payees could not be based on any of the node's ledgers: the read stopped at its time or page limit first${alsoRead ? `, and ${alsoRead}` : ""}. An address paid before counts as a first payment.`,
+        );
+      } else if (createdAt !== undefined && scan.oldestCovered <= createdAt) {
+        // Nothing can have been paid before the treasury existed: the read is the whole history.
+        notes.push(
+          `Known payees: every payment out of this treasury since it was created (ledger ${createdAt}) was read, in ledgers ${scan.oldestCovered} to ${scan.latest}${alsoRead ? `, and ${alsoRead}` : ""}.`,
         );
       } else if (scan.oldestCovered > 1) {
         notes.push(

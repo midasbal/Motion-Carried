@@ -28,6 +28,7 @@ import {
   renderPreflight,
 } from "./preflight.js";
 import {
+  createdLedgerOf,
   dustCheck,
   knownPayeesRead,
   type PayeeBook,
@@ -50,6 +51,8 @@ export interface PayoutEnv {
   readonly book?: PayeeBook;
   /** Called as the reads go on (each batch of the list, each proposal), so a caller with a time limit sees them move. */
   readonly progress?: () => void;
+  /** Where the text is read: a page says Execute, the command line says carried execute. */
+  readonly surface?: "command-line" | "web";
 }
 
 const needRpc = (env: PayoutEnv): rpc.Server => {
@@ -98,12 +101,19 @@ export interface PreflightParams {
 }
 
 /** The addresses this treasury has paid, read from the chain, joined with the machine's book when it has one. */
-export function knownPayeesOf(
+export async function knownPayeesOf(
   env: PayoutEnv,
   treasury: string,
   kind: "classic" | "smart",
 ): Promise<KnownPayeeRead> {
-  return knownPayeesRead(env.readers, env.network, treasury, kind, env.book);
+  return knownPayeesRead(
+    env.readers,
+    env.network,
+    treasury,
+    kind,
+    env.book,
+    await createdLedgerOf(env.client, treasury),
+  );
 }
 
 /**
@@ -193,7 +203,10 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
     },
     facts,
   );
-  const body = renderPreflight(report, p.label ? { label: p.label } : {});
+  const body = renderPreflight(report, {
+    ...(p.label ? { label: p.label } : {}),
+    ...(env.surface ? { surface: env.surface } : {}),
+  });
   return {
     report,
     facts,

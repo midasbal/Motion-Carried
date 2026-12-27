@@ -13,6 +13,7 @@ import {
 import type { AppEnv } from "./env.js";
 import { withCoverage } from "./independent.js";
 import { explorerTx } from "./links.js";
+import { plainBlock } from "./text.js";
 
 export interface ChunkRow {
   readonly number: number;
@@ -45,6 +46,8 @@ export interface ProposalPage {
   /** Exactly the block `carried verify ID --full` prints for the proposal. */
   readonly decode: string;
   readonly status: string;
+  /** Every chunk has landed: what a page said earlier about the next chunk running is no longer true. */
+  readonly everyChunkRun: boolean;
   readonly chunks: readonly ChunkRow[];
   readonly approvals: readonly ApprovalRow[];
   /** What could not be read or checked. */
@@ -100,8 +103,9 @@ export async function pageOfProposal(
     shortId: screen.view.shortId,
     treasury: plain(p.treasury),
     source: plain(`${source}${number}`),
-    decode: renderView(screen.view, { full: true }),
+    decode: renderView(screen.view, { full: true, signerNames: app.signerNames() }),
     status: plain(statusWords(p)),
+    everyChunkRun: p.chunks.length > 0 && p.chunks.every((c) => c.state === "executed"),
     chunks: screen.view.chunks.map((c): ChunkRow => {
       const base = STATE_TEXT[c.state];
       const state = plain(c.state === "failed" && c.failure ? `${base} (${c.failure})` : base);
@@ -123,7 +127,7 @@ export async function pageOfProposal(
     })),
     held: heldReasons(screen.view),
     notes: [
-      ...screen.notes.map((n) => plain(n)),
+      ...screen.notes.map((n) => plainBlock(n)),
       ...(verified.unverified ?? []).map((u) => plain(`Chunk ${u.chunk + 1}: ${u.reason}`)),
     ],
     independent: independent.text,

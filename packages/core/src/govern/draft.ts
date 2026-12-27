@@ -113,8 +113,12 @@ export async function planGovernanceChange(
 }
 
 /** The preview a person reads before anything is created: the rules now and after, every call, the findings, the impact on open proposals. */
-export function governPreviewLines(p: PlannedGovernance): string[] {
+export function governPreviewLines(
+  p: PlannedGovernance,
+  surface: "command-line" | "web" = "command-line",
+): string[] {
   return smartPlanText(p.plan, {
+    surface,
     label: p.label,
     units: NATIVE_UNITS,
     ledger: p.state.ledger,

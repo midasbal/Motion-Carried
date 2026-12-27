@@ -15,6 +15,7 @@ import {
   type Drafted,
   draftPayout,
   loadPropose,
+  PAYEE_EXAMPLE_LINE,
   type ProposeTarget,
   type Proving,
   postProposal,
@@ -208,6 +209,11 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
           <p>
             <label>
               Payees, one per line: address,amount[,asset[,memo]]
+              <br />
+              <small data-testid="propose-list-example">
+                For example: <code>{PAYEE_EXAMPLE_LINE}</code> (a made-up line: replace it with a
+                real address)
+              </small>
               <br />
               <textarea
                 name="payees"

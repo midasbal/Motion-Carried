@@ -7,6 +7,7 @@ import type { Effect } from "../accounts/decode-support.js";
 import { lintRules } from "../accounts/linter.js";
 import { assembleProposal, type SmartCall, type SmartProposal } from "../accounts/proposal.js";
 import type { PolicyView, RuleView } from "../accounts/rules.js";
+import { signerLabel } from "../accounts/signer-label.js";
 import {
   delegatedSigner,
   ed25519Signer,
@@ -667,6 +668,17 @@ test("proposals that are not read are said not to be checked, never reported as 
   assert.match(impactLines(p).join("\n"), /not checked \(the pool did not answer\)/);
 });
 
+test("on a page the unread open proposals point to the treasury page's section, on the command line to its command", () => {
+  const p = plan([gov(), pay()], [{ kind: "set-limit", ruleId: 2, limit: 1_000_000_000n }], {
+    proposalsUnavailable: "the pool did not answer",
+  });
+  const web = impactLines(p, "web").join("\n");
+  assert.match(web, /look at this treasury's Open proposals on its page first/);
+  assert.doesNotMatch(web, /carried slots/);
+  assert.match(impactLines(p).join("\n"), /run carried slots or look in the pool first/);
+  assert.match(smartPlanText(p, { surface: "web" }).join("\n"), /Open proposals on its page/);
+});
+
 // ---------------------------------------------------------------- the text and the linter
 
 test("the preview names every call, the rules before and after, the state after the first call and the findings", () => {
@@ -996,4 +1008,33 @@ test("a chunk is never sent before the chunks that come first, whoever asks", ()
     () => beginChunk(ready, 1, { txHash: "ab".repeat(32), at: NOW, validUntil: NOW + 60 }),
     /Chunks run in order/,
   );
+});
+
+test("the preview writes every signer as the authority map does: a passkey by its fingerprint (and the name this browser gave it), a delegated signer by its account, never the stored string", () => {
+  const key = new Uint8Array(65 + 16).fill(7);
+  key[0] = 0x04;
+  const passkey: SignerRef = { kind: "external", verifier: C.webauthnVerifier, keyData: key };
+  const delegated: SignerRef = { kind: "delegated", address: keyOf(5).publicKey() };
+  const team: RuleView = {
+    ...gov([1, 2, 3], 2),
+    signers: [passkey, delegated, person(1)],
+    signerIds: [0, 1, 2],
+  };
+  const p = planSmartGovernance(
+    {
+      account: ACCOUNT,
+      state: state([team, pay()]),
+      ops: [{ kind: "set-expiry", ruleId: 2, ledger: LEDGER + 5000 }],
+    },
+    (s) => signerLabel(s),
+  );
+  const plain = smartPlanText(p).join("\n");
+  assert.match(plain, /passkey [0-9a-f]{8}/);
+  assert.ok(plain.includes(`account ${keyOf(5).publicKey()}`), "a delegated signer is its account");
+  assert.doesNotMatch(plain, /external:|delegated:/, "no stored string reaches the screen");
+  const fingerprint = /passkey ([0-9a-f]{8})/.exec(plain)?.[1] as string;
+  const named = smartPlanText(p, {
+    label: (s) => signerLabel(s, { byFingerprint: new Map([[fingerprint, "my laptop"]]) }),
+  }).join("\n");
+  assert.match(named, new RegExp(`my laptop \\(passkey ${fingerprint}\\)`));
 });

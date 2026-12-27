@@ -1,11 +1,13 @@
 import { useState } from "react";
 import {
   type ApproveView,
+  approvalResultNow,
   approveWithPasskey,
   approveWithPaste,
   approveWithWallet,
   confirmed,
   loadApprove,
+  type PostedApprovals,
   postApprovals,
   signingExport,
   type Taken,
@@ -29,6 +31,7 @@ export function ApproveSection({
   revision,
   onChanged,
   example = false,
+  everyChunkRun = false,
 }: {
   app: AppEnv;
   id: string;
@@ -37,10 +40,13 @@ export function ApproveSection({
   onChanged: () => void;
   /** The reference treasury: what is signed is shown, and no way to approve is on. */
   example?: boolean;
+  /** Every chunk of the proposal has run: what the box said about the next chunk is no longer true. */
+  everyChunkRun?: boolean;
 }) {
   const load = useAsync(`approve:${id}:${revision}`, () => loadApprove(app, id));
   const [phase, setPhase] = useState<Phase>("idle");
-  const [result, setResult] = useState("");
+  const [posted, setPosted] = useState<PostedApprovals | undefined>();
+  const [problem, setProblem] = useState("");
   const [typed, setTyped] = useState<Typed>({ id: "", tails: [], yes: false });
   const [pasting, setPasting] = useState(false);
   const [address, setAddress] = useState("");
@@ -57,13 +63,14 @@ export function ApproveSection({
 
   async function run(view: ApproveView, make: () => Promise<Taken>): Promise<void> {
     setPhase("working");
-    setResult("");
+    setPosted(undefined);
+    setProblem("");
     try {
-      setResult(await postApprovals(app, view, await make()));
+      setPosted(await postApprovals(app, view, await make()));
       setPhase("done");
       onChanged();
     } catch (e) {
-      setResult(failureText(e));
+      setProblem(failureText(e));
       setPhase("error");
     }
   }
@@ -135,7 +142,9 @@ export function ApproveSection({
           }
         />
       )}
-      <p data-testid="approve-result">{result}</p>
+      <p data-testid="approve-result">
+        {posted ? approvalResultNow(posted, everyChunkRun) : problem}
+      </p>
     </section>
   );
 }
@@ -207,8 +216,11 @@ function ApproveBody(props: {
         </button>
       </p>
       <p>
-        The wallet button talks to the Varial extension. Any other wallet or tool works through the
-        pasted result: sign exactly what is shown and paste what it gives back.
+        The wallet button talks to the Varial extension through its published SDK. It has not been
+        tried with a real extension: every test signs with a local key standing in for the wallet,
+        through the same entry point, so a real wallet's own screen and behaviour are unverified.
+        Any other wallet or tool works through the pasted result (tested the same way, with a local
+        key): sign exactly what is shown and paste what it gives back.
         {smart &&
           " A wallet or a pasted result approves a smart treasury as a delegated G signer of its rules."}
       </p>

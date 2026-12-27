@@ -411,8 +411,6 @@ try {
       saysNoChange("proposal page's decode", await reader.text(tid("decode")));
       if (!/(\d+) of \1 comparisons agree\./.test(independent))
         throw new Error(`the second check did not agree: ${independent.slice(0, 500)}`);
-      if (!/It recomputed .*changes to the treasury/.test(independent))
-        throw new Error(`the governance change is not among what was recomputed: ${independent}`);
       if (!/it recomputed and compared .*changes to the treasury/.test(coverage))
         throw new Error(`the coverage line does not say the changes were compared: ${coverage}`);
       if (

@@ -47,6 +47,22 @@ export async function dustCheck(client: () => PoolClient, treasury: string): Pro
   }
 }
 
+/**
+ * The ledger a treasury was created at, when the pool read its creation transaction and it checked
+ * out (the books begin there). Undefined when the pool does not know it, or cannot be asked.
+ */
+export async function createdLedgerOf(
+  client: () => PoolClient,
+  treasury: string,
+): Promise<number | undefined> {
+  try {
+    const status = await client().bookStatus(treasury);
+    return status.atCreation ? status.fromLedger : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Addresses a person keeps themselves (the CLI's payee book on disk, a browser's own list), added to what the pool and the chain show. */
 export interface PayeeBook {
   /** How the person calls it in the note about how far back the known payees reach. */
@@ -67,8 +83,9 @@ export async function knownPayeesRead(
   treasury: string,
   kind: "classic" | "smart",
   book?: PayeeBook,
+  createdAt?: number,
 ): Promise<KnownPayeeRead> {
-  const read = await readKnownPayees(readers, network, treasury, kind, book?.label);
+  const read = await readKnownPayees(readers, network, treasury, kind, book?.label, createdAt);
   if (!book) return read;
   return {
     known: uniquePayees([...read.known, ...book.known]),
@@ -170,6 +187,7 @@ export async function checkProposalPayees(
     p.treasury,
     p.kind,
     opts.book,
+    await createdLedgerOf(client, p.treasury),
   );
   const dust = await dustCheck(client, p.treasury);
   const dustMap = new Map(dust.suspects.map((d) => [d.address, d.reason] as const));

@@ -15,6 +15,7 @@ import {
 import { Address, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import {
   type ApproveView,
+  approvalResultNow,
   approveWithPasskey,
   approveWithPaste,
   approveWithWallet,
@@ -25,7 +26,7 @@ import {
   passkeyNoteOf,
   signingExport,
 } from "./approve.js";
-import { goOnWithout, runIndependent } from "./independent.js";
+import { goOnWithout, runIndependent, withCoverage } from "./independent.js";
 import { checkerBytes, testChecker } from "./test-checker.js";
 import { classicTreasury, fakePool, ID, testApp } from "./test-support.js";
 
@@ -250,4 +251,30 @@ test("a payment of a token that is not a Stellar asset keeps its payee and amoun
     kept.some((l) => l.text.includes(payee) && /1234567000|123\.4567|base units/.test(l.text)),
     "its amount is on the same line",
   );
+});
+
+test("the sentence about the next chunk is replaced once every chunk has run, and kept while one is still to run", () => {
+  const posted = {
+    text: "Approved. The proposal is ready; 2 signers have approved. Chunk 1 can run now: the Execute section below runs it. Took in 2 approvals from signed transactions.",
+    standing: "Chunk 1 can run now: the Execute section below runs it.",
+  };
+  assert.equal(approvalResultNow(posted, false), posted.text);
+  const later = approvalResultNow(posted, true);
+  assert.doesNotMatch(later, /can run now/);
+  assert.match(
+    later,
+    /2 signers have approved\. Every chunk of this proposal has run\. Took in 2 approvals/,
+  );
+});
+
+test("what the independent check recomputed is said once in the facts a signer confirms on, not twice", async () => {
+  const { proposal } = classicTreasury();
+  const screen = await confirmScreen(undefined, () => fakePool({}) as never, TESTNET, proposal, {
+    notRead: "this test reads nothing",
+  });
+  const independent = withCoverage(await runIndependent(testChecker(), proposal), proposal);
+  const facts = confirmFacts(screen, independent);
+  assert.equal(facts.filter((f) => /recomputed/i.test(f)).length, proposal.chunks.length);
+  assert.equal(facts.filter((f) => /^Independent check in this browser/.test(f)).length, 1);
+  assert.ok(facts.some((f) => /it recomputed and compared .*; it did not read/.test(f)));
 });

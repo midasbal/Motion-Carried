@@ -371,8 +371,12 @@ export function buildCreatePlan(input: CreateInput): CreatePlan {
       message: threeSignerNote(
         payoutThreshold,
         governanceThreshold,
-        "Make one with `carried key new backup`, add `--signer backup` to this command and leave out the threshold flags.",
-        "`carried govern add-signer TREASURY --signer backup --key NAME`.",
+        input.deployer.disposable === true
+          ? "Register one more passkey on another device or browser (the Passkey page), add its signer line here as a fourth signer and leave the approval fields empty, so the defaults for four signers apply."
+          : "Make one with `carried key new backup`, add `--signer backup` to this command and leave out the threshold flags.",
+        input.deployer.disposable === true
+          ? "propose adding it as a signer on the treasury's Govern page."
+          : "`carried govern add-signer TREASURY --signer backup --key NAME`.",
       ),
     });
   }
@@ -856,8 +860,10 @@ export function renderCreatePlan(
             `  ${lumens(cost.needed).padStart(14)}  needed in the account to start (a step must offer more than it is finally charged)`,
           ]
         : []),
-      "  The deployments are read from a simulation; the later calls cannot be simulated before the",
-      "  account exists, so they are ESTIMATED from fees measured on testnet. The charge is usually lower.",
+      "  The deployments are read from a simulation; the costs after deployment cannot be simulated",
+      "  before the account exists, so they are ESTIMATED from fees measured on testnet. The real",
+      "  charge can be lower or higher than an estimated line. What the paying account must hold to",
+      "  start carries a margin over each step's estimate.",
     );
     if (prices && pricesElevated(prices)) lines.push(`  ${priceNotice(prices)}`);
     if (spendable !== undefined) {
@@ -1016,21 +1022,41 @@ export function createSetupParams(
   };
 }
 
-/** Where a handover stands, in words the creator can pass to the team. */
+/**
+ * Where a handover stands, in words the creator can pass to the team. A page says its own control
+ * first and the command line as the other way; the command line prints the commands.
+ */
 export function handoverInstructions(
   account: string,
   result: SetupResult,
   name?: string,
+  surface: "command-line" | "web" = "command-line",
 ): string[] {
-  return [
+  const head = [
     "HANDOVER: THE TREASURY IS NOT SAFE TO FUND YET.",
     `  ${name ? `${name}: ` : ""}${account}`,
     "  The team's rules are in place and match the plan, but bootstrap rule 0 is still there and the",
     "  creator's key alone can change the treasury through it. The governance rule has not yet",
     "  authorized anything. Do not fund the treasury until rule 0 is gone.",
+  ];
+  const fails = `  (the governance rule is rule ${result.governanceRuleId}; if it cannot authorize the removal, the removal fails and rule 0 stays: nothing locks.)`;
+  if (surface === "web") {
+    return [
+      ...head,
+      "  The team's governance signers finish it with one governance proposal under their own rule.",
+      '  On this page: press "Propose removing rule 0 as the passkey held here" below, and the other',
+      "  signers approve it on its page. Or on the command line:",
+      `    carried govern remove-rule ${account} --rule 0 --key NAME`,
+      fails,
+      "  After it runs, this treasury's page says it is finished (or on the command line: carried check",
+      `  ${account}). Until then its page offers no faucet funding.`,
+    ];
+  }
+  return [
+    ...head,
     "  The team's governance signers finish it with one governance proposal under their own rule:",
     `    carried govern remove-rule ${account} --rule 0 --key NAME`,
-    `  (the governance rule is rule ${result.governanceRuleId}; if it cannot authorize the removal, the removal fails and rule 0 stays: nothing locks.)`,
+    fails,
     `  After it runs, check the result with: carried check ${account}`,
     "  Until then carried treasury list marks this treasury NOT SAFE TO FUND.",
   ];

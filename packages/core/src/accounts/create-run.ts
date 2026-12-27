@@ -177,9 +177,11 @@ export async function prepareCreate(
     batchDeploy?: bigint;
     extendRate?: NonNullable<Awaited<ReturnType<typeof measureExtendRate>>>;
   } = {
-    // The entry measured is a small one: the treasury's own entries run larger, which cost about half again as much (measured 22 December 2026).
+    // The entry measured is a small one: the treasury's own entries run larger. Half again as much
+    // was measured on 22 December 2026; a real creation on 27 December was charged a quarter more
+    // than that estimated, so the factor is two.
     ...(extendRate
-      ? { extendRate: { ...extendRate, perEntryPerDay: (extendRate.perEntryPerDay * 3n) / 2n } }
+      ? { extendRate: { ...extendRate, perEntryPerDay: extendRate.perEntryPerDay * 2n } }
       : {}),
     deploy: await estimateSmartAccountDeploy(env.rpc, env.network, simulateFrom, {
       wasmHash: TESTNET_CONTRACTS.accountWasmHash,

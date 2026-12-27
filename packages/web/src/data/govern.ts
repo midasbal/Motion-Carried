@@ -242,7 +242,7 @@ export async function draftGovernance(
       signer,
       changeId,
       shortId: screenOf.view.shortId,
-      preview: plain(governPreviewLines(planned).join("\n"), { keep: "\n " }),
+      preview: plain(governPreviewLines(planned, "web").join("\n"), { keep: "\n " }),
       facts: confirmFacts(screenOf, independent),
       plan: confirm,
       independent,

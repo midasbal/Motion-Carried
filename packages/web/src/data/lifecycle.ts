@@ -36,7 +36,42 @@ export interface Actor {
   readonly approval?: string;
   /** Why this signer is offered: a current signer of the treasury, or the proposal's creator. */
   readonly why: "signer" | "creator";
+  /**
+   * This browser holds the signer: a passkey it registered. A page never holds a key, so a G key is
+   * never held here; it can only sign through a wallet or elsewhere.
+   */
+  readonly heldHere: boolean;
 }
+
+/** The signer the section starts on: the first one this browser holds, and none when it holds none. */
+export const defaultActor = (actors: readonly Actor[]): number =>
+  actors.findIndex((a) => a.heldHere);
+
+/** What this browser can do for a signer, and when it cannot, why in one sentence. */
+export function offersFor(actor: Actor): {
+  readonly passkey: boolean;
+  readonly elsewhere: boolean;
+  readonly why: string;
+} {
+  if (actor.signer.kind === "passkey") {
+    return actor.heldHere
+      ? { passkey: true, elsewhere: false, why: "" }
+      : {
+          passkey: false,
+          elsewhere: false,
+          why: `This browser does not hold ${actor.label}, so it cannot sign for it. Open this page on the device that registered that passkey.`,
+        };
+  }
+  return {
+    passkey: false,
+    elsewhere: true,
+    why: "This is a key held outside this page: it signs with a wallet, or elsewhere with the signature pasted back.",
+  };
+}
+
+/** Said when the browser holds no signer of the treasury at all. */
+export const NO_SIGNER_HERE =
+  "This browser holds no signer of this treasury: none of the passkeys registered here is one of its signers. Cancelling or withdrawing is done from a browser that holds one, or by a signer's key held outside this page.";
 
 /** What the cancel and withdraw section shows before anything is signed. */
 export interface LifecycleView {
@@ -53,6 +88,17 @@ export type LifecycleLoad =
   | { readonly kind: "ready"; readonly view: LifecycleView };
 
 const unavailable = (why: string): LifecycleLoad => ({ kind: "unavailable", why: plain(why) });
+
+/** A passkey this browser registered, by its fingerprint. */
+function heldHere(
+  signer: Extract<MessageSigner, { kind: "passkey" }>,
+  names: ReturnType<AppEnv["signerNames"]>,
+): boolean {
+  const fingerprint = /passkey ([0-9a-f]{8})/.exec(
+    messageSignerLabel(signer, { byFingerprint: new Map() }),
+  )?.[1];
+  return fingerprint !== undefined && (names.byFingerprint?.has(fingerprint) ?? false);
+}
 
 const actingOf = (s: MessageSigner): ActingSigner =>
   s.kind === "g-key"
@@ -88,6 +134,7 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
   const actors: Actor[] = signers.map((signer) => {
     const approval = ownApprovalOf(p, actingOf(signer));
     return {
+      heldHere: signer.kind === "passkey" && heldHere(signer, names),
       signer,
       label: plain(messageSignerLabel(signer, names)),
       ...(approval === undefined ? {} : { approval }),
@@ -106,6 +153,7 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
         ? {}
         : { approval: ownApprovalOf(p, actingOf(signer)) as string }),
       why: "creator",
+      heldHere: false,
     });
   }
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {

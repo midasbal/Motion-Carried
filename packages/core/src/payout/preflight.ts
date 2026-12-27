@@ -106,6 +106,9 @@ export interface PreflightReport {
 export const ADVISORY =
   "This is what the chain says now. It is advisory until the transaction runs: an account can be created, funded, frozen or closed in between. The check runs again before carried execute sends anything.";
 
+/** The same sentence for a page, which says what it sends with: Execute. */
+export const ADVISORY_WEB = ADVISORY.replace("carried execute", "Execute");
+
 /** The smallest balance a new account can start with: two base reserves. */
 export const MIN_NEW_ACCOUNT = 2n * BASE_RESERVE;
 
@@ -773,7 +776,10 @@ function treasuryFindings(
 }
 
 /** Plain text of a report, one block per failing or noteworthy line. Quiet lines are summarized. */
-export function renderPreflight(r: PreflightReport, opts: { label?: string } = {}): string {
+export function renderPreflight(
+  r: PreflightReport,
+  opts: { label?: string; surface?: "command-line" | "web" } = {},
+): string {
   const label = opts.label ?? "Line";
   const out: string[] = [];
   const bad = r.lines.filter((v) => v.status !== "ok");
@@ -800,7 +806,7 @@ export function renderPreflight(r: PreflightReport, opts: { label?: string } = {
   const firsts = r.payees.filter((p) => p.code === "first-payment").length;
   const okCount = r.lines.filter((v) => v.status === "ok").length;
   out.push(
-    `${r.lines.length} line${r.lines.length === 1 ? "" : "s"}: ${okCount} ready, ${r.failures} blocked${firsts ? `, ${firsts} first-time payee${firsts === 1 ? "" : "s"}` : ""}.${r.needsConfirmation ? " A look-alike or dust-sender payee needs your confirmation." : ""} ${r.advisory}`,
+    `${r.lines.length} line${r.lines.length === 1 ? "" : "s"}: ${okCount} ready, ${r.failures} blocked${firsts ? `, ${firsts} first-time payee${firsts === 1 ? "" : "s"}` : ""}.${r.needsConfirmation ? " A look-alike or dust-sender payee needs your confirmation." : ""} ${opts.surface === "web" && r.advisory === ADVISORY ? ADVISORY_WEB : r.advisory}`,
   );
   return out.join("\n");
 }

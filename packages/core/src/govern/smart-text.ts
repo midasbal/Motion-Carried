@@ -4,6 +4,7 @@
 import { describeActAlone } from "../accounts/act-alone.js";
 import { formatUnits, type UnitFormat } from "../accounts/headroom.js";
 import { isGovernanceScope, type RuleView, requirementText, ruleLabel } from "../accounts/rules.js";
+import { signerLabel } from "../accounts/signer-label.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import { approxTime } from "../format.js";
 import { ordersOf, stateText } from "../orders/describe.js";
@@ -17,6 +18,8 @@ export interface PlanTextOptions {
   readonly units?: Readonly<Record<string, UnitFormat>>;
   /** The current ledger, to say how long a rule's end is away. */
   readonly ledger?: number;
+  /** Where the text is read: a page points to its own sections, the command line to its commands. */
+  readonly surface?: "command-line" | "web";
 }
 
 const limitText = (r: RuleView, opts: PlanTextOptions): string => {
@@ -40,7 +43,7 @@ const endText = (r: RuleView, opts: PlanTextOptions): string => {
 
 /** One rule in a line. */
 export function ruleText(r: RuleView, opts: PlanTextOptions = {}): string {
-  const label = opts.label ?? signerId;
+  const label = opts.label ?? ((s: SignerRef): string => signerLabel(s));
   const lim = limitText(r, opts);
   return `${ruleLabel(r)}: ${r.signers.length} signer${r.signers.length === 1 ? "" : "s"} (${r.signers.map(label).join(", ") || "none"}); needs ${requirementText(r)}${lim ? `; spending limit ${lim}` : ""}; ${endText(r, opts)}`;
 }
@@ -51,7 +54,7 @@ export function ruleChanges(
   after: readonly RuleView[],
   opts: PlanTextOptions = {},
 ): string[] {
-  const label = opts.label ?? signerId;
+  const label = opts.label ?? ((s: SignerRef): string => signerLabel(s));
   const out: string[] = [];
   const ids = [...new Set([...before.map((r) => r.id), ...after.map((r) => r.id)])].sort(
     (a, b) => a - b,
@@ -119,11 +122,18 @@ const EFFECT_WORDS: Record<ImpactItem["effect"], string> = {
 };
 
 /** The impact report as lines: what changes for each open proposal, then how many do not change. */
-export function impactLines(plan: SmartGovernPlan): string[] {
+export function impactLines(
+  plan: SmartGovernPlan,
+  surface: "command-line" | "web" = "command-line",
+): string[] {
   const { impact } = plan;
   if (impact.unavailable) {
+    const where =
+      surface === "web"
+        ? "look at this treasury's Open proposals on its page first"
+        : "run carried slots or look in the pool first";
     return [
-      `Open proposals: not checked (${impact.unavailable}). A change to the rules can end or hold a proposal that is waiting for approvals; run carried slots or look in the pool first.`,
+      `Open proposals: not checked (${impact.unavailable}). A change to the rules can end or hold a proposal that is waiting for approvals; ${where}.`,
     ];
   }
   const affected = impact.items.filter((i) => i.effect !== "unaffected");
@@ -151,7 +161,7 @@ export function impactLines(plan: SmartGovernPlan): string[] {
 
 /** The whole preview, in the order a person reads it. */
 export function smartPlanText(plan: SmartGovernPlan, opts: PlanTextOptions = {}): string[] {
-  const label = opts.label ?? signerId;
+  const label = opts.label ?? ((s: SignerRef): string => signerLabel(s));
   const via = plan.before.find((r) => r.id === plan.via);
   const out: string[] = [];
   out.push(`Change to the treasury ${plan.account}`, "");
@@ -204,6 +214,6 @@ export function smartPlanText(plan: SmartGovernPlan, opts: PlanTextOptions = {})
   );
   out.push("", findings.length === 0 ? "Findings: none." : "Findings:");
   for (const f of findings) out.push(`  ${findingLine(f)}`);
-  out.push("", ...impactLines(plan));
+  out.push("", ...impactLines(plan, opts.surface));
   return out;
 }

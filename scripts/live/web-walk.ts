@@ -510,7 +510,8 @@ try {
         `fresh treasury page: every section but the books ready ${usable}, all sections settled ${seconds(started)}`,
       );
       const asked = faucetRequests(t);
-      noteFaucetCall();
+      // The treasury, and the key the page makes to pay for keeping its balance entry alive.
+      noteFaucetCall(2);
       await t.click(tid("treasury-fund"));
       await t.waitFor<boolean>(
         `/funded/.test(document.querySelector(${json(tid("treasury-fund-result"))})?.textContent ?? '')`,
@@ -521,11 +522,14 @@ try {
       // The request is counted from the browser's own network events, which a page cannot lose; the
       // page's resource timing buffer holds 250 entries and drops later ones once it is full, which
       // a treasury page that reads the chain for its books can reach.
-      if (faucetRequests(t) - asked < 1) throw new Error("no faucet request was seen");
+      if (faucetRequests(t) - asked < 2)
+        throw new Error("the faucet was not asked twice (the treasury, and the page's fee key)");
+      if (!/Its balance entry was extended to 90 days/.test(said))
+        throw new Error(`the funding did not say its balance entry was extended: ${said}`);
       const timing = await t.evaluate<string>(
         "(() => { const r = performance.getEntriesByType('resource'); return r.length + ' resource timing entries, ' + r.filter((e) => e.name.includes('friendbot')).length + ' for the faucet'; })()",
       );
-      return `${said.slice(0, 120)}; treasury page ready in ${seconds(started)}; ${timing}`;
+      return `${said.slice(0, 260)}; treasury page ready in ${seconds(started)}; ${timing}`;
     },
   );
 

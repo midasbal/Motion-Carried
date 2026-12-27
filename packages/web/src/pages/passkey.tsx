@@ -9,6 +9,7 @@ import {
 } from "../data/passkey.js";
 import { signingRefusal } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { Link } from "../router.js";
 import type { PageProps } from "./props.js";
 
 function browserStore(): Storage | undefined {
@@ -30,8 +31,10 @@ function Line({ made }: { made: RegisteredLine }) {
         {made.name}: {passkeyLabel(made.fingerprint)}
       </h2>
       <p>
-        Your signer line. It holds only public data. Whoever runs the command line needs all of it,
-        and should check that it says {made.fingerprint} for you too.
+        Your signer line. It holds only public data. Paste all of it as a signer line into{" "}
+        <Link href="/create">Create a treasury</Link> (a line each for the other signers), or into a
+        governance proposal on the Govern page of a treasury you already have, to add this signer.
+        Whoever else uses it should check that it says {made.fingerprint} for them too.
       </p>
       <p>
         <textarea data-testid="signer-line" readOnly rows={4} cols={70} value={made.line} />
@@ -50,9 +53,9 @@ function Line({ made }: { made: RegisteredLine }) {
         </button>{" "}
         {copied && "Copied."}
       </p>
-      <p>To create a treasury with it and two keys on the command line:</p>
+      <p>Or on the command line, to create a treasury with it and two keys:</p>
       <pre>{commands.create}</pre>
-      <p>To add it to a treasury you already have:</p>
+      <p>Or on the command line, to add it to a treasury you already have:</p>
       <pre>{commands.add}</pre>
     </section>
   );
@@ -98,11 +101,18 @@ export function PasskeyPage({ app }: PageProps) {
         <form onSubmit={(e) => void register(e)}>
           <p>
             <label>
-              Your name, shown by your device <input name="name" type="text" autoComplete="off" />
+              A label for this passkey <input name="name" type="text" autoComplete="off" />
             </label>{" "}
             <button type="submit" data-testid="passkey-register" disabled={state === "working"}>
               Register a passkey on this site
             </button>
+          </p>
+          <p>
+            <small data-testid="passkey-name-note">
+              The label only tells your passkeys apart. This device's passkey list shows it, and
+              this browser shows it beside that passkey on these pages. It is never sent to the
+              chain or to the pool, and no signer line or treasury holds it.
+            </small>
           </p>
         </form>
       )}

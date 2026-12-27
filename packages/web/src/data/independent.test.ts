@@ -214,7 +214,12 @@ test("a governance change the checker reads and agrees on lets approval go on, w
   assert.equal(result.report.unread, undefined);
   assert.equal(result.blocked, undefined);
   assert.equal(result.overridable, false);
-  assert.match(result.text, /comparisons agree\. It recomputed .*changes to the treasury/);
+  assert.match(result.text, /comparisons agree\.$/);
+  assert.doesNotMatch(
+    result.text,
+    /recomputed/,
+    "what was recomputed is said once, in the coverage line",
+  );
   assert.match(result.coverage[0] ?? "", /it recomputed and compared .*changes to the treasury/);
   assert.doesNotMatch(result.coverage[0] ?? "", /no governance change was found/);
 });

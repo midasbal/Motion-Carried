@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Keypair, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
 import { MAINNET, TESTNET } from "../network.js";
 import { renderView } from "../render/proposal.js";
+import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { createClassicPayout } from "./create.js";
 import type { Proposal } from "./model.js";
 import { NATIVE_UNITS, screenOfProposal, viewOfProposal } from "./screen.js";
@@ -89,4 +90,22 @@ test("an executed proposal says it ran and which approvals the transaction carri
 
   const unread = renderView((await screenOfProposal(undefined, TESTNET, p)).view);
   assert.match(unread, /1 chunk\(s\), given before it ran/);
+});
+
+test("the creator of a proposal is written as every other signer is: a passkey by its fingerprint and the name this browser gave it, not as the stored string", async () => {
+  const key = new Uint8Array(65 + 16).fill(9);
+  key[0] = 0x04;
+  const hex = Array.from(key, (b) => b.toString(16).padStart(2, "0")).join("");
+  const creator = `external:${TESTNET_CONTRACTS.webauthnVerifier}:${hex}`;
+  const p = { ...proposal(), creator };
+  const view = (await screenOfProposal(undefined, TESTNET, p)).view;
+  const bare = renderView(view, { signerNames: {} });
+  const line = /created by (.*)/.exec(bare)?.[1] ?? "";
+  assert.match(line, /^passkey [0-9a-f]{8}$/);
+  assert.doesNotMatch(bare, /external:/);
+  const fingerprint = line.slice("passkey ".length);
+  const named = renderView(view, {
+    signerNames: { byFingerprint: new Map([[fingerprint, "my laptop"]]) },
+  });
+  assert.match(named, new RegExp(`created by my laptop \\(passkey ${fingerprint}\\)`));
 });

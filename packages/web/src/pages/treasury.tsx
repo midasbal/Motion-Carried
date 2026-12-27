@@ -1,6 +1,7 @@
 import { recognise } from "@motion-carried/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createRefusal, fundTreasury } from "../data/create.js";
+import { createRefusal, FUND_NOTE, fundTreasury } from "../data/create.js";
+import { recordFollowingChain } from "../data/create-resume.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
 import {
@@ -9,14 +10,18 @@ import {
   type SendResult,
   sendOrderPayment,
 } from "../data/orders.js";
+import { rememberedPasskeys } from "../data/passkey.js";
 import { EXAMPLE_FUND_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines, failureText } from "../data/text.js";
 import {
   type AuditPackFile,
+  bootstrapFundReason,
+  bootstrapPayoutWarning,
   isClassic,
   loadAttention,
   loadAuthority,
   loadBooksSection,
+  loadBootstrapHolder,
   loadEvents,
   loadHealth,
   loadOpenProposals,
@@ -301,9 +306,19 @@ function NewOrder({ app, address }: { app: PageProps["app"]; address: string }) 
 }
 
 /** On the test network, a button that asks the faucet for test lumens for this treasury. It signs nothing. */
-function FundTreasury({ app, address }: { app: PageProps["app"]; address: string }) {
+function FundTreasury({
+  app,
+  address,
+  bootstrapHolder,
+}: {
+  app: PageProps["app"];
+  address: string;
+  /** Who still holds the setup rule 0 outside the team's rules; funding is off while somebody does. */
+  bootstrapHolder?: string | undefined;
+}) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
   if (createRefusal(app) !== undefined || isClassic(address)) return null;
   if (isReferenceTreasury(address)) {
     return (
@@ -316,24 +331,47 @@ function FundTreasury({ app, address }: { app: PageProps["app"]; address: string
       </p>
     );
   }
+  if (bootstrapHolder !== undefined) {
+    return (
+      <p>
+        <ExampleOff
+          testid="treasury-fund"
+          label="Fund it from the test network's faucet"
+          reason={bootstrapFundReason(bootstrapHolder)}
+        />
+      </p>
+    );
+  }
   async function fund(): Promise<void> {
     setBusy(true);
     setText("");
+    setProgress("");
     try {
-      await fundTreasury(app, address);
-      setText(`The test network's faucet funded ${address}.`);
+      setText(await fundTreasury(app, address, setProgress));
     } catch (e) {
       setText(failureLines(e));
     }
+    setProgress("");
     setBusy(false);
   }
   return (
-    <p>
-      <button type="button" data-testid="treasury-fund" disabled={busy} onClick={() => void fund()}>
-        Fund it from the test network's faucet
-      </button>{" "}
-      <span data-testid="treasury-fund-result">{text}</span>
-    </p>
+    <>
+      <p>
+        <button
+          type="button"
+          data-testid="treasury-fund"
+          disabled={busy}
+          onClick={() => void fund()}
+        >
+          Fund it from the test network's faucet
+        </button>{" "}
+        <span data-testid="treasury-fund-result">{text}</span>
+      </p>
+      {busy && progress !== "" && <p data-testid="treasury-fund-progress">{progress}</p>}
+      <p>
+        <small data-testid="treasury-fund-note">{FUND_NOTE}</small>
+      </p>
+    </>
   );
 }
 
@@ -344,6 +382,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   const open = useAsync(`open:${address}`, (control) => loadOpenProposals(app, address, control));
   const authority = useAsync(`authority:${address}`, () => loadAuthority(app, reads));
   const health = useAsync(`health:${address}`, () => loadHealth(reads));
+  const bootstrapHolder = useAsync(`bootstrap:${address}`, () => loadBootstrapHolder(app, reads));
   const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
   // Standing orders are a smart account's: a classic multisig has none.
@@ -377,12 +416,32 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   }, [ordersNow, reads]);
   const example = isReferenceTreasury(address);
   const keptStore = browserListStore();
-  const made = keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined;
+  const [made, setMade] = useState(() =>
+    keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined,
+  );
+  // The record this browser kept of a creation follows the chain: a handover that was finished by a
+  // governance proposal (approved and run anywhere) is marked finished, and the warning goes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the chain is asked once per treasury shown.
+  useEffect(() => {
+    if (!keptStore || made === undefined || made.stage === "finished") return;
+    let live = true;
+    void recordFollowingChain(
+      app,
+      keptStore,
+      rememberedPasskeys(keptStore, window.location.hostname),
+      address,
+    ).then((r) => {
+      if (live && r !== undefined) setMade(r);
+    });
+    return () => {
+      live = false;
+    };
+  }, [address]);
   // The page is usable when every section but the books has answered; a section that could not be
   // read says so itself. The books read the whole history of the treasury and prove it against the
   // chain, which takes much longer on a treasury the pool has only just started to keep, so they
   // settle on their own (`data-books`) and show their own syncing line until they do.
-  const settled = [attention, open, authority, health, events, orders].every(
+  const settled = [attention, open, authority, health, events, orders, bootstrapHolder].every(
     (s) => s.phase !== "loading",
   );
   return (
@@ -402,8 +461,20 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             Propose a payout
           </Link>
         )}
+        {bootstrapHolder.phase === "ready" && bootstrapHolder.value !== undefined && (
+          <>
+            {" "}
+            <small data-testid="propose-bootstrap-warning">
+              {bootstrapPayoutWarning(bootstrapHolder.value)}
+            </small>
+          </>
+        )}
       </p>
-      <FundTreasury app={app} address={address} />
+      <FundTreasury
+        app={app}
+        address={address}
+        bootstrapHolder={bootstrapHolder.phase === "ready" ? bootstrapHolder.value : undefined}
+      />
       <Section title="Needs attention" testid="attention" load={attention}>
         {(text) => <Screen text={text} />}
       </Section>

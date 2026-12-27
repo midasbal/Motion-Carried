@@ -4,6 +4,8 @@ import {
   checkTypedId,
   confirmScreen,
   DEFAULT_LOOKUP,
+  type Decoded,
+  decodesOf,
   describeBalanceCheck,
   describeFeeBump,
   type ExecutionReporter,
@@ -40,7 +42,7 @@ import type { AppEnv } from "./env.js";
 import { explorerTx } from "./links.js";
 import { STATE_TEXT } from "./proposal.js";
 import { signingRefusal } from "./signing.js";
-import { failureText, utcMinute } from "./text.js";
+import { failureText, plainBlock, utcMinute } from "./text.js";
 
 /** Proposals a chunk of which may run: approved and ready, or with a chunk to settle. */
 const RUNNING = new Set(["ready", "executing", "partially-executed"]);
@@ -49,15 +51,41 @@ export type ExecuteLoad =
   | { readonly kind: "unavailable"; readonly why: string }
   | { readonly kind: "ready"; readonly proposal: Proposal; readonly plan: ConfirmationPlan };
 
-/** Every execute types the short id, as the command line asks: it sends transactions that move funds. */
-const MOVES_FUNDS = "execute sends transactions that move funds";
+/**
+ * What running the proposal does, from its decode: a payout moves funds, a rule or signer change
+ * does not, and a call that can do anything the treasury can is said so. Never "moves funds" for a
+ * proposal that only changes rules.
+ */
+export function whatExecuteDoes(decodes: readonly Decoded[]): string {
+  const lines = decodes.flatMap((d) => d.lines);
+  const moves = lines.some((l) => l.kind === "payout" || l.pays !== undefined);
+  const changes = lines.some((l) => l.kind === "governance");
+  if (lines.some((l) => l.kind === "power")) {
+    return "execute sends transactions that can move any amount or replace code";
+  }
+  if (moves && changes) {
+    return "execute sends transactions that move funds and change rules, signers or policies";
+  }
+  if (moves) return "execute sends transactions that move funds";
+  if (changes)
+    return "execute sends transactions that change rules, signers or policies and move no funds";
+  return "execute sends the transactions this proposal carries, which this app does not read as a payment or a rule change";
+}
 
 async function executePlan(app: AppEnv, p: Proposal): Promise<ConfirmationPlan> {
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
     alwaysTyped: true,
-    reasons: [MOVES_FUNDS],
   });
-  return screen.plan;
+  const says = whatExecuteDoes(decodesOf(screen.view));
+  // The decode already gives "it changes rules, signers or policies": the sentence about execute is not repeated for it.
+  const own = screen.plan.reasons.filter(
+    (r) =>
+      !(
+        says.includes("change rules, signers or policies") &&
+        r === "it changes rules, signers or policies"
+      ),
+  );
+  return { ...screen.plan, reasons: [...own, says] };
 }
 
 /** Refuses, in a sentence, unless the typed text is the plan's short id. */
@@ -202,7 +230,7 @@ async function begin(app: AppEnv, id: string, typed: string | undefined): Promis
     app.network,
     p,
     // A classic transaction is sent inside a fee-bump of the executor: the treasury pays nothing.
-    p.kind === "classic" ? { treasuryFee: 0n } : {},
+    p.kind === "classic" ? { treasuryFee: 0n, surface: "web" } : { surface: "web" },
   );
   if (pre) {
     notes.push(pre.text);
@@ -233,6 +261,9 @@ async function begin(app: AppEnv, id: string, typed: string | undefined): Promis
   return run;
 }
 
+/** The notes of a run for the page: a note laid out in lines keeps its line breaks, and any other control character is escaped. */
+export const executeNotes = (notes: readonly string[]): string[] => notes.map((n) => plainBlock(n));
+
 /** Say how the run ended: the pool's view and each chunk, or what stopped it. */
 async function conclude(
   app: AppEnv,
@@ -252,9 +283,9 @@ async function conclude(
   }
   if (told.errors.length > 0) parts.push(`The pool could not be told: ${told.errors.join("; ")}.`);
   return {
-    summary: plain(parts.join(" ")),
+    summary: plainBlock(parts.join(" ")),
     chunks: final.chunks.map((c) => outcomeOf(app, c)),
-    notes: run.notes.map((n) => plain(n)),
+    notes: executeNotes(run.notes),
     done: final.status === "executed",
     stopped: stopped !== undefined,
   };
@@ -472,7 +503,7 @@ export async function prepareExecutorPaste(
       prepared: { kind: "classic", prepared },
       export: prepared.unsignedFeeBumpXdr,
       passphrase: prepared.networkPassphrase,
-      notes: run.notes.map((n) => plain(n)),
+      notes: executeNotes(run.notes),
     };
   }
   const prepared = await prepareSmartExecution(run.p, smartContext(app), address, run.options);
@@ -484,7 +515,7 @@ export async function prepareExecutorPaste(
     prepared: { kind: "smart", prepared },
     export: prepared.unsignedXdr,
     passphrase: prepared.networkPassphrase,
-    notes: run.notes.map((n) => plain(n)),
+    notes: executeNotes(run.notes),
   };
 }
 

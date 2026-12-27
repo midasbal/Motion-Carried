@@ -177,3 +177,19 @@ test("a smart treasury's known payees are read from the newest ledgers back, so 
   assert.ok((asked[1] ?? 0) < latest, "then the next older one");
   assert.match(read.notes.join(" "), /not on the ledgers back to 54400 that the node still holds/);
 });
+
+test("a treasury created inside what the node holds says every payment since creation was read, with no warning about older ledgers; one created earlier keeps the warning", async (t) => {
+  t.mock.method(globalThis, "fetch", nodeWith([transfer(PAID, 1)]));
+  const young = await readKnownPayees({}, TESTNET, SMART, "smart", undefined, 800);
+  const said = young.notes.join(" ");
+  assert.match(
+    said,
+    /every payment out of this treasury since it was created \(ledger 800\) was read/,
+  );
+  assert.doesNotMatch(said, /not on anything older|first payment/);
+  const unknown = await readKnownPayees({}, TESTNET, SMART, "smart");
+  assert.match(unknown.notes.join(" "), /not on anything older/);
+  // Created before the node's oldest ledger: payments older than that cannot have been read.
+  const old = await readKnownPayees({}, TESTNET, SMART, "smart", undefined, 500);
+  assert.match(old.notes.join(" "), /not on anything older/);
+});

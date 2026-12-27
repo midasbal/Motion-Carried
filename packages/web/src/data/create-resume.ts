@@ -13,7 +13,7 @@ import {
   resumeText,
   runCreate,
 } from "@motion-carried/core";
-import type { Keypair } from "@stellar/stellar-sdk";
+import { Keypair } from "@stellar/stellar-sdk";
 import {
   type CreateEnded,
   type CreateForm,
@@ -27,7 +27,12 @@ import {
   type ShownStep,
   secondTokenOf,
 } from "./create.js";
-import { type CreationRecord, creationsOf, noteCreationOf } from "./creation-record.js";
+import {
+  type CreationRecord,
+  creationOfAccount,
+  creationsOf,
+  noteCreationOf,
+} from "./creation-record.js";
 import type { AppEnv } from "./env.js";
 import type { ListStore, RegisteredLine } from "./passkey.js";
 import type { PasskeyKit } from "./signers.js";
@@ -211,4 +216,32 @@ export async function runResume(
       error: plain(e instanceof Error ? e.message : String(e), { keep: "\n" }),
     };
   }
+}
+
+/**
+ * The record this browser kept of a treasury it made, brought in line with the chain. A handover is
+ * finished from a governance proposal that may be approved and run anywhere, so the record cannot
+ * know; the chain does. When the rules on it are the plan's and no setup rule 0 is left, the record
+ * is marked finished (once) and the page stops saying it is not. A chain that cannot be read leaves
+ * the record as it was.
+ */
+export async function recordFollowingChain(
+  app: AppEnv,
+  store: ListStore,
+  held: readonly RegisteredLine[],
+  account: string,
+  look: typeof lookForCreation = lookForCreation,
+): Promise<CreationRecord | undefined> {
+  const record = creationOfAccount(store, app.network.name, account);
+  if (record === undefined || record.stage === "finished") return record;
+  try {
+    const seen = await look(app, store, held, Keypair.random(), { record });
+    if (seen.kind === "finished") {
+      noteCreationOf(store, record.network, record.token, { stage: "finished" }, app.now());
+      return creationOfAccount(store, app.network.name, account);
+    }
+  } catch {
+    // The record stays as it was; the page does not claim more than it knows.
+  }
+  return record;
 }

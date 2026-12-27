@@ -18,7 +18,13 @@ import {
   type PreflightReport,
   renderPreflight,
 } from "./preflight.js";
-import { dustCheck, knownPayeesRead, openPayments, type PayeeBook } from "./proposal-check.js";
+import {
+  createdLedgerOf,
+  dustCheck,
+  knownPayeesRead,
+  openPayments,
+  type PayeeBook,
+} from "./proposal-check.js";
 
 /** What the check of a proposal's payments against the chain found. */
 export interface ProposalPreflight {
@@ -44,6 +50,7 @@ export async function preflightProposal(
   opts: {
     readonly treasuryFee?: bigint;
     readonly book?: PayeeBook;
+    readonly surface?: "command-line" | "web";
     readonly lookalike?: LookalikeWindow;
     /** The rule of a smart treasury whose spending limit the payments count against. */
     readonly rule?: number;
@@ -60,7 +67,14 @@ export async function preflightProposal(
     network,
     source: TESTNET_READ_SOURCE,
   });
-  const known = await knownPayeesRead(readers, network, p.treasury, p.kind, opts.book);
+  const known = await knownPayeesRead(
+    readers,
+    network,
+    p.treasury,
+    p.kind,
+    opts.book,
+    await createdLedgerOf(client, p.treasury),
+  );
   const dust = await dustCheck(client, p.treasury);
   const notes = [...known.notes];
   for (const u of known.unavailable) {
@@ -114,8 +128,12 @@ export async function preflightProposal(
     report,
     facts,
     notes,
-    text: [...notes.map((n) => `NOTE  ${n}`), renderPreflight(report, { label: "Payment" })].join(
-      "\n",
-    ),
+    text: [
+      ...notes.map((n) => `NOTE  ${n}`),
+      renderPreflight(report, {
+        label: "Payment",
+        ...(opts.surface ? { surface: opts.surface } : {}),
+      }),
+    ].join("\n"),
   };
 }

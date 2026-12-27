@@ -41,8 +41,10 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { type CreationForm, noteCreation, startCreation } from "./creation-record.js";
 import type { AppEnv } from "./env.js";
 import type { ListStore, RegisteredLine } from "./passkey.js";
+import { planRentExtend, sendRent } from "./rent.js";
 import type { PasskeyKit } from "./signers.js";
 import { linesOf, passkeyHostSentence, signingRefusal } from "./signing.js";
+import { failureText } from "./text.js";
 
 /** What a person fills in: everything else is the plan's own defaults, as the command line has them. */
 export interface CreateForm {
@@ -93,6 +95,29 @@ const credentialOf = (keyData: Uint8Array): PasskeyCredential => ({
   credentialId: keyData.slice(65),
 });
 
+/** The shape of a complete passkey line, for the sentence that explains a line that is not one. */
+const COMPLETE_PASSKEY_SHAPE =
+  "passkey:04...-8 characters (passkey:, the key in hex, a dash, then an 8 character check)";
+
+/**
+ * Why a line is not a signer, in the words that fit what was typed: a long run of hex or a start
+ * of "passkey" is a passkey line that was cut short or lost its start; a short plain word is a key
+ * name, which belongs to the command line's keystore and means nothing on a page.
+ */
+export function unreadableSignerLine(line: string): string {
+  const shown = `"${plain(line.trim().slice(0, 40))}"`;
+  const t = line.trim();
+  const incomplete =
+    /^passkey/i.test(t) || /^(04)?[0-9a-f]{24,}/i.test(t) || /[0-9a-f]{40,}/i.test(t);
+  if (incomplete) {
+    return `${shown} looks like an incomplete passkey line. A complete line looks like ${COMPLETE_PASSKEY_SHAPE}. Copy all of it from the Passkey page that registered the passkey.`;
+  }
+  if (/^[A-Za-z][\w.-]{0,31}$/.test(t)) {
+    return `${shown} is not a passkey line or delegated:G.... A key name belongs to the command line's keystore, which a page has none of.`;
+  }
+  return `${shown} is not a passkey line (${COMPLETE_PASSKEY_SHAPE}) or delegated:G....`;
+}
+
 /**
  * The signers as typed, one per line, the way the command line reads them; a passkey registered in
  * this browser is marked as held here, so the page can ask it for approvals. A name from a keystore
@@ -108,11 +133,7 @@ export function parseSigners(text: string, held: readonly RegisteredLine[]): Pla
     } catch (e) {
       throw new Error(`Signer ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    if (!parsed) {
-      throw new Error(
-        `Signer ${i + 1}: "${plain(line.slice(0, 40))}" is not a passkey line or delegated:G.... A key name belongs to the command line's keystore, which a page has none of.`,
-      );
-    }
+    if (!parsed) throw new Error(`Signer ${i + 1}: ${unreadableSignerLine(line)}`);
     if (
       parsed.ref.kind === "external" &&
       parsed.ref.verifier === TESTNET_CONTRACTS.ed25519Verifier
@@ -399,11 +420,57 @@ export async function runPlan(
   }
 }
 
-/** A hundred test lumens for a treasury that was just made (the faucet gives it one request). */
-export async function fundTreasury(app: AppEnv, account: string): Promise<void> {
+/** How long the new balance entry is kept alive by the funding flow. */
+export const FUND_KEEP_DAYS = 90;
+
+/** What the funding button says it does beside it, before it is pressed. */
+export const FUND_NOTE = `Funding asks the test network's faucet to pay the treasury, then keeps the balance entry it creates alive for ${FUND_KEEP_DAYS} days (a new entry has only a short life). That extension is paid by a key this page makes for fees: the faucet funds it too (a second request, once for each page load), it holds nothing of the treasury's, signs nothing for it and is not saved.`;
+
+/** The pieces of the funding flow, so a test can hand each one a canned answer. Nothing else changes them. */
+export const fundSteps = {
+  fund: fundFromFriendbot,
+  plan: planRentExtend,
+  send: sendRent,
+  /** Waits between looks for the new entry: the node may not show it for a ledger or two. */
+  pause: (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms)),
+};
+
+const FIND_ENTRY_TRIES = 6;
+
+/**
+ * Test lumens for a treasury, then the new balance entry kept alive for `FUND_KEEP_DAYS` days in
+ * the same flow, paid by the key the page already uses for fees (the one the Rent page and Execute
+ * use). Funding is the person's one press; the extension only keeps what the faucet made from
+ * running out. If the extension cannot be made, the funding stands and the sentence says where the
+ * page's own Extend or restore rent control is.
+ */
+export async function fundTreasury(
+  app: AppEnv,
+  account: string,
+  note: (line: string) => void = () => undefined,
+): Promise<string> {
   const refused = createRefusal(app);
   if (refused) throw new Error(refused);
-  await fundFromFriendbot(app.network, account);
+  await fundSteps.fund(app.network, account);
+  const funded = `The test network's faucet funded ${account}.`;
+  try {
+    let plan = await fundSteps.plan(app, account, FUND_KEEP_DAYS);
+    for (let i = 1; i < FIND_ENTRY_TRIES && plan.nothing !== undefined; i++) {
+      await fundSteps.pause(2000);
+      plan = await fundSteps.plan(app, account, FUND_KEEP_DAYS);
+    }
+    if (plan.nothing !== undefined) {
+      return `${funded} Its balance entry was not shown by the node yet: open the Rent section of this page and use Extend or restore rent to keep it alive for ${FUND_KEEP_DAYS} days.`;
+    }
+    const done = await fundSteps.send(app, plan, plan.code, note);
+    const after =
+      done.daysAfter === undefined
+        ? ""
+        : ` (the chain now shows ${Math.floor(done.daysAfter)} days left)`;
+    return `${funded} Its balance entry was extended to ${FUND_KEEP_DAYS} days${after}, paid by the key this page uses for fees: made for this load, funded by the faucet, never a signer and not saved.`;
+  } catch (e) {
+    return `${funded} Its balance entry could not be extended from here (${failureText(e)}): use Extend or restore rent in the Rent section of this page to keep it alive for ${FUND_KEEP_DAYS} days.`;
+  }
 }
 
 // ------------------------------------------------------------------ finishing a handover
@@ -428,6 +495,9 @@ export async function draftRemoval(
     account,
     creator: signerId(proposer.ref),
     now: app.now(),
+    names: app.signerNames(),
+    client: () => app.client(false),
+    surface: "web",
   });
   return { removal, message: proposerMessage(removal.proposal) };
 }
