@@ -2,6 +2,7 @@ import {
   addressCredentials,
   type ChunkConfirmation,
   type ChunkRecord,
+  ContractReadError,
   confirmChunk,
   createHorizon,
   createRpc,
@@ -37,6 +38,8 @@ export interface PoolChain {
   oldestLedger(): Promise<number>;
   /** Rules (smart) or signers and thresholds (classic) of the treasury, as of now. */
   state(kind: ProposalKind, treasury: string): Promise<TreasuryState>;
+  /** Whether `state` would answer from what is already held, with no read of the network. A chain that does not say is taken to read every time. */
+  cached?(kind: ProposalKind, treasury: string): boolean;
   /**
    * Whether the account's own key can still sign for it now: the account exists and lists its own
    * key as a signer with a weight above zero. A wallet signer of a smart treasury is that account.
@@ -79,6 +82,55 @@ export async function retried<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Whether a failed state read is the contract's own refusal of the first question every smart
+ * account answers (how many rules it has): the address is a contract that is not a smart account,
+ * which does not change, unlike a node that failed or a call that ran out of budget.
+ */
+export function notASmartAccount(e: unknown): e is ContractReadError {
+  return e instanceof ContractReadError && e.fn === "get_context_rules_count";
+}
+
+/** How long the answer "this contract does not answer as a smart account" is kept, in milliseconds. */
+export const NOT_AN_ACCOUNT_KEEP_MS = 60_000;
+
+/**
+ * Readings of a treasury's state, reused briefly. A reading the pool holds costs the network nothing
+ * (`cached` says so, so the pool wide budget is not spent on it). A contract that is not a smart
+ * account does not become one, and the host's refusal of a call is the contract's own answer, not a
+ * network that failed: that answer is kept for a minute, so asking again about it costs the
+ * network nothing either. Any other failed read is forgotten at once.
+ */
+export function stateCache(
+  read: (kind: ProposalKind, treasury: string) => Promise<TreasuryState>,
+  opts: { readonly ttlMs: number; readonly clock?: () => number },
+): Pick<PoolChain, "state" | "cached"> & { cached: NonNullable<PoolChain["cached"]> } {
+  const clock = opts.clock ?? (() => Date.now());
+  const cache = new Map<string, { at: number; keep: number; value: Promise<TreasuryState> }>();
+  const fresh = (key: string): { value: Promise<TreasuryState> } | undefined => {
+    const hit = cache.get(key);
+    return hit && clock() - hit.at < hit.keep ? hit : undefined;
+  };
+  return {
+    cached: (kind, treasury) => fresh(`${kind}:${treasury}`) !== undefined,
+    state(kind, treasury) {
+      const key = `${kind}:${treasury}`;
+      const hit = fresh(key);
+      if (hit) return hit.value;
+      const value = read(kind, treasury);
+      const entry = { at: clock(), keep: opts.ttlMs, value };
+      cache.set(key, entry);
+      value.catch((e: unknown) => {
+        if (notASmartAccount(e)) entry.keep = NOT_AN_ACCOUNT_KEEP_MS;
+        else cache.delete(key);
+      });
+      if (cache.size > 500)
+        for (const [k, v] of cache) if (clock() - v.at >= v.keep) cache.delete(k);
+      return value;
+    },
+  };
+}
+
 /** The real chain, through public Soroban RPC and Horizon. Readings are cached briefly per treasury. */
 export function rpcChain(opts: RpcChainOptions): PoolChain {
   const { network } = opts;
@@ -88,26 +140,21 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
   const source = opts.source ?? TESTNET_READ_SOURCE;
   const ttl = (opts.cacheSeconds ?? 5) * 1000;
   const clock = opts.clock ?? (() => Date.now());
-  const cache = new Map<string, { at: number; value: Promise<TreasuryState> }>();
+  const states = stateCache(
+    (kind, treasury) =>
+      kind === "smart"
+        ? retried(() => readSmartState(rpc, network, treasury, source, directory, { horizon }))
+        : retried(() => readClassicState(horizon, treasury, Math.floor(clock() / 1000))),
+    { ttlMs: ttl, clock },
+  );
   return {
     network,
     ed25519Verifiers: [TESTNET_CONTRACTS.ed25519Verifier],
     webauthnVerifiers: [TESTNET_CONTRACTS.webauthnVerifier],
     ledger: async () => (await retried(() => rpc.getLatestLedger())).sequence,
     oldestLedger: async () => (await retried(() => rpc.getHealth())).oldestLedger ?? 1,
-    state(kind, treasury) {
-      const key = `${kind}:${treasury}`;
-      const hit = cache.get(key);
-      if (hit && clock() - hit.at < ttl) return hit.value;
-      const value: Promise<TreasuryState> =
-        kind === "smart"
-          ? retried(() => readSmartState(rpc, network, treasury, source, directory, { horizon }))
-          : retried(() => readClassicState(horizon, treasury, Math.floor(clock() / 1000)));
-      cache.set(key, { at: clock(), value });
-      value.catch(() => cache.delete(key));
-      if (cache.size > 500) for (const [k, v] of cache) if (clock() - v.at >= ttl) cache.delete(k);
-      return value;
-    },
+    cached: states.cached,
+    state: states.state,
     async masterKeyCanSign(account) {
       try {
         const found = await retried(() => horizon.loadAccount(account));

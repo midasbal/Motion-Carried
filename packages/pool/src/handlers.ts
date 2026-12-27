@@ -8,7 +8,7 @@ import {
 } from "./context.js";
 import { type DeliverResult, makeDeliverer } from "./deliver.js";
 import { type IndexResult, makeIndexer } from "./index-books.js";
-import { clientAddress, fail, reply, withCors } from "./respond.js";
+import { clientAddress, fail, reply, strangerKey, withCors } from "./respond.js";
 import { routesAt } from "./routes/table.js";
 import { StoreConflict } from "./store.js";
 import { makeSweep, type SweepResult } from "./sweep.js";
@@ -66,27 +66,31 @@ export function createPool(opts: PoolOptions): Pool {
     const id = at[0]?.params.id;
     if (id !== undefined && !PROPOSAL_ID_PATTERN.test(id))
       return fail("bad_request", "A proposal id is 64 hexadecimal characters.");
-    const found = at.find((x) => x.route.method === req.method);
+    // A monitor that probes with HEAD gets the health route's answer without its body.
+    const head = req.method === "HEAD" && url.pathname.replace(/\/+$/, "") === "/v1/health";
+    const found = at.find((x) => x.route.method === (head ? "GET" : req.method));
     if (!found) return fail("not_found", "There is nothing at this address.");
     // A signed change that names a treasury makes the pool read it from the network before it can
     // tell whether the key is a signer. An address that keeps sending keys that are not is
     // stopped here for the rest of the minute, before another read is spent on it.
-    if (write && ctx.limiters.strangerProofs.blocked(ip)) {
+    if (write && ctx.limiters.strangerProofs.blocked(strangerKey(ip))) {
       limited(
-        { ok: false, retryAfter: ctx.limiters.strangerProofs.wait(ip) },
+        { ok: false, retryAfter: ctx.limiters.strangerProofs.wait(strangerKey(ip)) },
         "requests from keys that are not signers from this address",
       );
     }
     try {
-      return await found.route.run({
+      const answer = await found.route.run({
         ctx,
         req,
         url,
         ip,
         param: (name) => found.params[name] ?? "",
       });
+      return head ? new Response(null, { status: answer.status, headers: answer.headers }) : answer;
     } catch (e) {
-      if (e instanceof PoolError && e.code === "not_a_signer") ctx.limiters.strangerProofs.hit(ip);
+      if (e instanceof PoolError && e.code === "not_a_signer")
+        ctx.limiters.strangerProofs.hit(strangerKey(ip));
       throw e;
     }
   }

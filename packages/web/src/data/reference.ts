@@ -23,6 +23,10 @@ export const EXAMPLE_LINE =
 export const EXAMPLE_REASON =
   "Off on the read-only example: its passkeys were discarded, so nothing that needs a signer can be completed.";
 
+/** Why the faucet button is off on the reference treasury: funding needs no signer, paying out of it does. */
+export const EXAMPLE_FUND_REASON =
+  "Off on the read-only example: funding it needs no signer, but nobody can pay out of it, so more test XLM sent here would only be locked up. Make your own treasury to fund one you can use.";
+
 /** The two packs kept with the app, as static files. */
 export const REFERENCE_PACKS = {
   honest: {

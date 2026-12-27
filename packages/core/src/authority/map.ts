@@ -27,6 +27,5 @@ export const AUTHORITY_LIMITS: readonly string[] = [
   "A delegated signer is another account. How that account itself approves or recovers is not inspected.",
   "A policy this product does not know is shown as unknown. Its signers are never counted, and what it could grant is marked incomplete.",
   "A rule scoped to a contract covers every function of it: the account's rules do not restrict function names.",
-  "A spending limit is shown as set. What a period has already spent is not part of the map.",
   "A drill is arithmetic on the rules and weights as they stand now. Its draft is a dry run of the govern planner: nothing is signed, proposed or sent.",
 ];

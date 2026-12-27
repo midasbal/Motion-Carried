@@ -6,7 +6,7 @@ import {
   TX_HASH_PATTERN,
 } from "@motion-carried/core";
 import { readAccess } from "../auth.js";
-import { chainCall, limited, mutate, type PoolContext, viewOf } from "../context.js";
+import { chainCall, limited, mutate, type PoolContext, treasuryKnown, viewOf } from "../context.js";
 import { etagOf, fail, readBody, reply } from "../respond.js";
 
 /**
@@ -69,6 +69,14 @@ export async function executions(ctx: PoolContext, req: Request, ip: string, id:
     limited(
       ctx.limiters.hintsByProposal.hit(`${id}:${ip}`),
       "new transaction hints for this proposal from this address",
+    );
+    // Every new hint costs the pool's public node a read whoever sends it, so all addresses together
+    // have one budget too, with a reserved lane for treasuries the pool keeps.
+    limited(
+      ctx.limiters.hintsGlobal.hit(
+        await treasuryKnown(ctx, first.proposal.network, first.proposal.treasury),
+      ),
+      "new transaction hints from everyone",
     );
     ctx.hinted.set(asked, ctx.now());
   }

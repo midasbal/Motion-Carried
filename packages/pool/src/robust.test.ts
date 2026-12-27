@@ -30,7 +30,7 @@ import { call, setup, signed } from "./test-support/testkit.js";
 
 test("a full limiter forgets the windows that began longest ago and does not sweep the map", () => {
   let t = 0;
-  const l = new RateLimiter(1, 3600, () => t, 3);
+  const l = new RateLimiter(2, 3600, () => t, 3);
   let swept = 0;
   const sweep = l.sweep.bind(l);
   l.sweep = () => {
@@ -43,10 +43,32 @@ test("a full limiter forgets the windows that began longest ago and does not swe
   }
   t += 1;
   assert.ok(l.hit("d").ok, "a new key fits by forgetting the oldest, a");
+  assert.ok(l.hit("c").ok);
   assert.equal(l.hit("c").ok, false, "c is still counted");
+  assert.ok(l.hit("d").ok);
   assert.equal(l.hit("d").ok, false, "d is still counted");
   assert.ok(l.hit("a").ok, "a was forgotten and starts again");
   assert.equal(swept, 0, "no pass over the whole map was made");
+});
+
+test("a full limiter never lifts a block that is still running to make room for a new key", () => {
+  let t = 0;
+  const l = new RateLimiter(1, 3600, () => t, 3);
+  for (const key of ["a", "b", "c"]) {
+    t += 1;
+    assert.ok(l.hit(key).ok);
+    assert.equal(l.hit(key).ok, false, `${key} is stopped`);
+  }
+  // Every place holds a stopped key. A flood of new keys does not lift any of them.
+  for (let i = 0; i < 50; i++) {
+    t += 1;
+    l.hit(`flood${i}`);
+  }
+  for (const key of ["a", "b", "c"]) assert.ok(l.blocked(key), `${key} is still stopped`);
+  // Once their window ends the places are free again.
+  t += 3600;
+  assert.equal(l.blocked("a"), false);
+  assert.ok(l.hit("late").ok);
 });
 
 test("signed changes from everyone together have one budget of chain reads, spent before the read", async () => {

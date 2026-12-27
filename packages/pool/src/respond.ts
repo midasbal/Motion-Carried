@@ -178,6 +178,16 @@ export function limiterKey(address: string): string {
     .join(":")}::/64`;
 }
 
+/**
+ * What the stranger brake counts as one client. A person with an IPv6 allocation of a /48 owns
+ * 65,536 /64 ranges and can spread keys that are not signers over all of them, so for this brake an
+ * IPv6 address is its whole /48. IPv4 and the other limiters are unchanged.
+ */
+export function strangerKey(key: string): string {
+  const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/i.exec(key);
+  return m ? `${m[1]}:${m[2]}:${m[3]}::/48` : key;
+}
+
 export function clientAddress(
   req: Request,
   peer: string | undefined,

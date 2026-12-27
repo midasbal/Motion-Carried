@@ -3,10 +3,14 @@ import { join } from "node:path";
 import {
   buildAuditPack,
   DEFAULT_ALLOWED_ORIGINS,
+  formatUnits,
   PoolClient,
   parsePasskeySignerText,
   passkeyOriginsWith,
   readRentSubject,
+  readSmartState,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { Keypair, Networks, type Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
@@ -1592,6 +1596,49 @@ try {
         throw new Error(`the page shows no attestation section: ${page.text.slice(0, 500)}`);
       if (!page.attestOff) throw new Error("the attest control is not off for the reference pack");
       return `the reference pack: ${page.text.replace(/\s+/g, " ").slice(0, 200)}; the attest control is off`;
+    },
+  );
+  await step(
+    "the treasury page's authority section says what the payout limit of 10 XLM has already spent this period and what is left, the same figures the policy reports on the chain, and the page is usable within its time budget",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const rule = need(payoutRule, "the payout rule");
+      const started = Date.now();
+      const t = await open(`/treasury/${treasury}`);
+      await t.waitReady("main[data-state]", 180_000);
+      const usable = (Date.now() - started) / 1000;
+      const shown = await t.waitFor<boolean>(
+        `/spent this period|could not be read just now/.test(document.querySelector(${json(tid("authority"))})?.textContent ?? '')`,
+        "the authority section to say what the limit has spent",
+        60_000,
+      );
+      const words = (await t.text(tid("authority"))).replace(/\s+/g, " ");
+      if (!shown)
+        throw new Error(`the section never says what the limit spent: ${words.slice(0, 500)}`);
+      const said = /10 XLM per about [^:]+: ([\d.]+) spent this period, ([\d.]+) left/.exec(words);
+      if (!said) throw new Error(`the limit line is not there: ${words.slice(0, 600)}`);
+      const state = await readSmartState(
+        server,
+        network,
+        treasury,
+        TESTNET_READ_SOURCE,
+        TESTNET_POLICIES,
+        {},
+      );
+      const room = state.headroom?.[rule];
+      if (!room) throw new Error("the chain reports no headroom for the payout rule");
+      const spent = formatUnits(room.spent, { decimals: 7 });
+      const left = formatUnits(room.remaining < 0n ? 0n : room.remaining, { decimals: 7 });
+      if (said[1] !== spent || said[2] !== left)
+        throw new Error(
+          `the page says ${said[1]} spent and ${said[2]} left, the chain ${spent} and ${left}`,
+        );
+      if (room.spent === 0n)
+        throw new Error("the walk paid out, yet the policy reports nothing spent");
+      if (/not part of the map|as set, not what is spent/.test(words))
+        throw new Error("the old caveat is still on the page");
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `page usable in ${usable.toFixed(1)} s; "${said[0]}" equals the policy's own figures (${spent} spent, ${left} left, as of ledger ${room.ledger})`;
     },
   );
 } finally {

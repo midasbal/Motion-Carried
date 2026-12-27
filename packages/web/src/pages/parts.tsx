@@ -195,13 +195,22 @@ export function ExampleBanner() {
 }
 
 /** A control that needs a signer, off on the reference treasury, with the reason beside it. */
-export function ExampleOff({ testid, label }: { testid: string; label: string }) {
+export function ExampleOff({
+  testid,
+  label,
+  reason = EXAMPLE_REASON,
+}: {
+  testid: string;
+  label: string;
+  /** Its own reason, for a control that is off for another cause than needing a signer. */
+  reason?: string;
+}) {
   return (
     <>
-      <button type="button" data-testid={testid} disabled title={EXAMPLE_REASON}>
+      <button type="button" data-testid={testid} disabled title={reason}>
         {label}
       </button>{" "}
-      <small data-testid={`${testid}-reason`}>{EXAMPLE_REASON}</small>
+      <small data-testid={`${testid}-reason`}>{reason}</small>
     </>
   );
 }

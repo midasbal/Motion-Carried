@@ -149,12 +149,16 @@ function withChangedAmount(events: Parameters<typeof replayRpc>[0]): typeof even
   });
 }
 
-async function secondRpcVerdict(rpc2: ReturnType<typeof replayRpc>, balance = 500n) {
+async function secondRpcVerdict(
+  rpc2: ReturnType<typeof replayRpc>,
+  balance = 500n,
+  from = 6319900,
+) {
   const store = new MemoryBooks();
   const id = idOf("A");
   const acct = rec.accounts[id];
   assert.ok(acct);
-  const { state } = await store.registerBook(reg(id, "smart", 6319900, true));
+  const { state } = await store.registerBook(reg(id, "smart", from, true));
   const synced = await syncBook(
     envOf({ rpc: rpcWithBalance(acct.events, balance), rpc2 }),
     store,
@@ -345,4 +349,74 @@ test("a token the treasury has a rule for is read for its decimals, and one that
   const noRule = await statement(xdr.ScVal.scvU32(6), new Set());
   assert.equal(noRule.decimals, 7);
   assert.ok(noRule.notes.some((n) => n.startsWith("Decimals not read, shown as 7:")));
+});
+
+/** An RPC that refuses to look at more than `most` ledgers at once, as a busy public node does. */
+function narrowRpc(
+  inner: ReturnType<typeof replayRpc>,
+  most: number,
+  health = { latestLedger: 6320065, oldestLedger: 6319000 },
+  asked: number[] = [],
+): ReturnType<typeof replayRpc> {
+  return {
+    url: inner.url,
+    call: <T>(method: string, params?: unknown): Promise<T> => {
+      if (method === "getHealth") return Promise.resolve({ status: "healthy", ...health } as T);
+      if (method === "getEvents") {
+        const p = params as { startLedger?: number; endLedger?: number };
+        if (p.startLedger !== undefined) {
+          const span = (p.endLedger ?? health.latestLedger + 1) - p.startLedger;
+          asked.push(span);
+          if (span > most) {
+            return Promise.reject(
+              new Error("RPC getEvents: [-32001] request exceeded processing limit threshold"),
+            );
+          }
+        }
+      }
+      return inner.call<T>(method, params);
+    },
+  };
+}
+
+test("a second RPC that refuses wide spans is asked in spans it accepts, and every ledger is still compared", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const asked: number[] = [];
+  const { check } = await secondRpcVerdict(
+    narrowRpc(rpcWithBalance(acct.events, 500n), 300, undefined, asked),
+    500n,
+    6319100,
+  );
+  assert.equal(check.ok, true, check.text);
+  assert.doesNotMatch(check.text, /could not be read/);
+  assert.doesNotMatch(check.text, /Not compared/, "all the ledgers wanted were answered");
+  assert.ok(
+    asked.some((n) => n <= 300),
+    "a span the node accepts was asked",
+  );
+  assert.ok(asked.length > 1, "the ledgers were asked in more than one span");
+});
+
+test("a second RPC that does not keep the older ledgers is compared where it does, and the sentence names the ledgers left out", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const health = { latestLedger: 6320065, oldestLedger: 6319990 };
+  const { check } = await secondRpcVerdict(
+    narrowRpc(rpcWithBalance(acct.events, 500n), 100_000, health),
+  );
+  assert.equal(check.ok, true, check.text);
+  assert.match(check.text, /for ledgers 6319990 to \d+/);
+  assert.match(
+    check.text,
+    /Not compared: ledgers 6319900 to 6319989 \(the second RPC keeps no older ledgers\)/,
+  );
+});
+
+test("a second RPC that answers no span at all is still said to be unreadable, with the node's own words", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const { check } = await secondRpcVerdict(narrowRpc(rpcWithBalance(acct.events, 500n), 0));
+  assert.equal(check.ok, false);
+  assert.match(check.text, /The second RPC could not be read \(.*processing limit/);
 });

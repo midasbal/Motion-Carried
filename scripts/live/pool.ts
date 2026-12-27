@@ -1143,6 +1143,23 @@ await step(
   },
 );
 
+await step(
+  "a monitor that probes the pool with HEAD on its health route gets the same status and headers as GET and no body, and HEAD on any other route is still refused",
+  async () => {
+    const get = await fetch(`${pool.url}/v1/health`);
+    const head = await fetch(`${pool.url}/v1/health`, { method: "HEAD" });
+    const body = await head.text();
+    if (head.status !== get.status || head.status !== 200)
+      throw new Error(`HEAD answered ${head.status}, GET ${get.status}`);
+    if (body !== "") throw new Error(`HEAD carried a body of ${body.length} characters`);
+    if (head.headers.get("content-type") !== get.headers.get("content-type"))
+      throw new Error("HEAD and GET differ in content type");
+    const other = await fetch(`${pool.url}/v1/proposals`, { method: "HEAD" });
+    if (other.status === 200) throw new Error("HEAD on another route answered 200");
+    return `HEAD ${head.status} with no body, content type ${head.headers.get("content-type")}; HEAD /v1/proposals answered ${other.status}`;
+  },
+);
+
 receiver.close();
 
 // ------------------------------------------------------------------ done

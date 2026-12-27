@@ -595,3 +595,41 @@ test("a pack with an asset but no movement on either side is not a match for the
   const balance = v.checks.find((c) => c.id === "balance-now");
   assert.notEqual(balance?.status, "holds", `nothing was compared: ${balance?.text}`);
 });
+
+test("an honest pack still verifies when the chain moves on between reading the movements and reading the balance", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  // Find which read of the tip is the balance read's: the one right before the bare account read.
+  const log: string[] = [];
+  const watch: typeof w.deps.horizon = {
+    url: w.deps.horizon.url,
+    get: (path) => {
+      log.push(path);
+      return w.deps.horizon.get(path);
+    },
+  };
+  await verifyAuditPack(pack, { ...w.deps, horizon: watch });
+  const bare = `/accounts/${w.account}`;
+  const at = log.findIndex((p, i) => p === bare && log[i - 1] === "/");
+  assert.ok(at > 0, "the balance read was found in the log");
+  const tipsBefore = log.slice(0, at - 1).filter((p) => p === "/").length;
+  // From the balance read on, the chain is one ledger ahead of everything read before it.
+  let tips = 0;
+  const moving: typeof w.deps.horizon = {
+    url: w.deps.horizon.url,
+    get: (path) => {
+      if (path === "/") {
+        const ledger = tips++ < tipsBefore ? w.rec.tip.latest : w.rec.tip.latest + 1;
+        return Promise.resolve({
+          history_latest_ledger: ledger,
+          history_elder_ledger: w.rec.tip.elder,
+        } as never);
+      }
+      return w.deps.horizon.get(path);
+    },
+  };
+  const v = await verifyAuditPack(pack, { ...w.deps, horizon: moving });
+  assert.equal(by(v, "balance-now"), "holds", JSON.stringify(v.checks));
+  assert.equal(v.ok, true, JSON.stringify(v.checks));
+});

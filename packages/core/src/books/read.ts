@@ -137,9 +137,10 @@ async function getEventsPatiently(
   rpc: JsonRpc,
   params: () => unknown,
   moved: (oldest: number) => void,
+  attempts = 6,
 ): Promise<{ events: RpcEvent[]; cursor: string; latestLedger: number }> {
   let last: unknown;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await rpc.call("getEvents", params());
     } catch (e) {
@@ -172,6 +173,11 @@ export interface ScanBudget {
   readonly outgoingOnly?: boolean;
   /** Stop at this ledger (inclusive) instead of the RPC's latest: a read of one window of the history. */
   readonly to?: number;
+  /**
+   * How many times one request is tried when the node says it is asked too much at once (default 6,
+   * with growing pauses). A caller that answers by asking for less passes 1 and does that itself.
+   */
+  readonly attempts?: number;
 }
 
 /**
@@ -234,17 +240,22 @@ export async function scanTreasuryEvents(
             filters,
             pagination: { limit: PAGE },
           };
-    const res = await getEventsPatiently(rpc, params, (oldest) => {
-      // The RPC's oldest ledger moved past where this read is: what fell off is a gap, and the read
-      // goes on from the new oldest ledger.
-      const at = cursor ? ledgerOfCursor(cursor) : start;
-      if (oldest > at) {
-        gaps.push({ from: at, to: oldest - 1, reason: kept(oldest) });
-        start = Math.max(start, oldest);
-        cursor = undefined;
-        covered = Math.max(covered, oldest - 1);
-      }
-    });
+    const res = await getEventsPatiently(
+      rpc,
+      params,
+      (oldest) => {
+        // The RPC's oldest ledger moved past where this read is: what fell off is a gap, and the read
+        // goes on from the new oldest ledger.
+        const at = cursor ? ledgerOfCursor(cursor) : start;
+        if (oldest > at) {
+          gaps.push({ from: at, to: oldest - 1, reason: kept(oldest) });
+          start = Math.max(start, oldest);
+          cursor = undefined;
+          covered = Math.max(covered, oldest - 1);
+        }
+      },
+      opts.attempts,
+    );
     if (page === 0) target = Math.min(res.latestLedger, ceiling);
     latest = res.latestLedger;
     pagesRead = page + 1;

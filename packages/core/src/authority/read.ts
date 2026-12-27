@@ -100,6 +100,7 @@ export async function readAuthorityInput(
     TESTNET_POLICIES,
     {
       units: NATIVE_UNITS,
+      headroomMayFail: true,
       ...(readers.horizon ? { horizon: readers.horizon } : {}),
       ...(shared.rules ? { rules: shared.rules } : {}),
     },

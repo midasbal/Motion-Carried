@@ -9,7 +9,7 @@ import {
   type SendResult,
   sendOrderPayment,
 } from "../data/orders.js";
-import { isReferenceTreasury } from "../data/reference.js";
+import { EXAMPLE_FUND_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines, failureText } from "../data/text.js";
 import {
   type AuditPackFile,
@@ -308,7 +308,11 @@ function FundTreasury({ app, address }: { app: PageProps["app"]; address: string
   if (isReferenceTreasury(address)) {
     return (
       <p>
-        <ExampleOff testid="treasury-fund" label="Fund it from the test network's faucet" />
+        <ExampleOff
+          testid="treasury-fund"
+          label="Fund it from the test network's faucet"
+          reason={EXAMPLE_FUND_REASON}
+        />
       </p>
     );
   }

@@ -11,6 +11,7 @@ import type {
   Drill,
   EachKeyDrill,
   RecoveryDraft,
+  RouteSpendLimit,
 } from "./types.js";
 
 const MARK: Record<"critical" | "warning" | "info", string> = {
@@ -52,6 +53,15 @@ function signerLines(map: AuthorityMap, handle: (id: string) => string): string[
   ];
 }
 
+/** A limit as set, with what the period has spent so far, or why that is not known. */
+export function limitLine(limit: RouteSpendLimit): string {
+  const set = `${limit.display} per ${limit.period}`;
+  if (limit.spent) {
+    return `${set}: ${limit.spent.display} spent this period, ${limit.spent.leftDisplay} left`;
+  }
+  return `${set} (${limit.spentWhy ?? "what this period has spent is not shown"})`;
+}
+
 function ruleLines(
   map: AuthorityMap,
   handle: (id: string) => string,
@@ -66,11 +76,7 @@ function ruleLines(
     `    valid until:  ${endText(route, map.ledger)}`,
     `    needs:        ${route.status === "unknown" ? "unknown" : route.order ? `no signature: ${route.requirement}` : route.requirement}`,
     `    signers:      ${list(members, "none")}`,
-    ...(route.limit
-      ? [
-          `    limit:        ${route.limit.display} per ${route.limit.period} (as set, not what is spent)`,
-        ]
-      : []),
+    ...(route.limit ? [`    limit:        ${limitLine(route.limit)}`] : []),
     ...(route.status === "unknown" ? [`    UNKNOWN:      ${route.why ?? ""}`] : []),
     ...(route.status === "unusable" ? [`    UNUSABLE:     ${route.why ?? ""}`] : []),
     ...route.notes.map((n) => `    note:         ${n}`),
@@ -105,7 +111,7 @@ function limitText(cap: AuthorityCapability, routes: Map<string, AuthorityRoute>
     .filter((r): r is AuthorityRoute => r?.status === "usable");
   const limited = usable.filter((r) => r.limit);
   return [
-    ...limited.map((r) => `  Limit: up to ${r.limit?.display} per ${r.limit?.period} (${r.title})`),
+    ...limited.map((r) => `  Limit: up to ${r.limit ? limitLine(r.limit) : ""} (${r.title})`),
     ...usable
       .filter((r) => !r.limit)
       .map((r) => `  Limit: none. ${r.title} has no spending limit.`),

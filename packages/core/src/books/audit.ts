@@ -769,15 +769,43 @@ function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): vo
   }
 }
 
-/** The balance now follows from the pack's closing balance plus what happened after it. */
+/** Where a smart treasury's balances were read and the movements those balances rest on. */
+interface BalancesNow {
+  readonly balances: readonly ChainBalance[];
+  readonly ledger: number;
+}
+
+async function readBalancesNow(
+  st: Statement,
+  deps: AuditDeps,
+  assets: readonly string[],
+): Promise<BalancesNow | undefined> {
+  if (st.kind === "classic") return readClassicBalances(deps.horizon, st.treasury);
+  if (!deps.rpc) return undefined;
+  const r = await readSmartBalances(deps.rpc, deps.passphrase, st.treasury, assets);
+  return { balances: r.balances, ledger: Math.max(...r.balances.map((b) => b.ledger)) };
+}
+
+/**
+ * The balance now follows from the pack's closing balance plus what happened after it. The
+ * balances are read at one ledger and the movements at another, a moment apart, and the chain moves
+ * in between: when the movements end before the balances' ledger, the movements are read again
+ * once, after the balances, so they cover their ledger.
+ */
 async function checkBalanceNow(
   st: Statement,
-  fresh: Fresh,
+  first: Fresh,
   asOf: number,
   deps: AuditDeps,
   add: Add,
 ): Promise<void> {
-  if (fresh.from > asOf + 1) {
+  let fresh = first;
+  const closing = new Map(st.assets.map((a) => [a.asset, BigInt(a.closing)]));
+  const assetsOf = (f: Fresh): string[] => [
+    ...new Set([...closing.keys(), ...sumMap(f.movements.filter((m) => m.ledger > asOf)).keys()]),
+  ];
+  const tooOld = (f: Fresh): boolean => f.from > asOf + 1;
+  if (tooOld(fresh)) {
     add(
       "balance-now",
       "cannot-check",
@@ -785,27 +813,27 @@ async function checkBalanceNow(
     );
     return;
   }
-  const closing = new Map(st.assets.map((a) => [a.asset, BigInt(a.closing)]));
-  const delta = sumMap(fresh.movements.filter((m) => m.ledger > asOf));
-  const assets = [...new Set([...closing.keys(), ...delta.keys()])];
-  let now: { balances: readonly ChainBalance[]; ledger: number } | undefined;
-  if (st.kind === "classic") now = await readClassicBalances(deps.horizon, st.treasury);
-  else if (deps.rpc) {
-    const r = await readSmartBalances(deps.rpc, deps.passphrase, st.treasury, assets);
-    now = { balances: r.balances, ledger: Math.max(...r.balances.map((b) => b.ledger)) };
-  }
+  const now = await readBalancesNow(st, deps, assetsOf(fresh));
   if (!now) {
     add("balance-now", "cannot-check", "The balance now could not be read.");
     return;
   }
   if (fresh.through < now.ledger) {
+    // The chain moved on between the two reads. The balances are kept and the movements are read
+    // again now, which starts after the balances' ledger and so ends at or past it.
+    const again = await readFresh(st, deps);
+    if (again && !tooOld(again)) fresh = again;
+  }
+  if (fresh.through < now.ledger) {
     add(
       "balance-now",
       "cannot-check",
-      `The chain's balance was read at ledger ${now.ledger} but movements are known through ${fresh.through}; try again.`,
+      `The chain's balance was read at ledger ${now.ledger} but movements are known through ${fresh.through}, even after reading them again; the node answering is behind. Run the check again.`,
     );
     return;
   }
+  const delta = sumMap(fresh.movements.filter((m) => m.ledger > asOf));
+  const assets = [...new Set([...closing.keys(), ...delta.keys()])];
   const bad: string[] = [];
   const skipped: string[] = [];
   let compared = 0;

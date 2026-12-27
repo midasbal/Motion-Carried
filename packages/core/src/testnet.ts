@@ -65,8 +65,33 @@ export async function newFundedKeypair(
   return kp;
 }
 
+/** The longest one Horizon request may take, in milliseconds. The SDK's own default is no limit at all. */
+export const HORIZON_TIMEOUT_MS = 30_000;
+
 export function createHorizon(network: NetworkConfig): Horizon.Server {
-  return holdHorizonReads(new Horizon.Server(network.horizonUrl));
+  const server = new Horizon.Server(network.horizonUrl);
+  server.httpClient.defaults.timeout = HORIZON_TIMEOUT_MS;
+  // A request that ran past the limit fails with one sentence, in words every caller already treats
+  // as "the network did not answer" (a read fails closed; a send is never repeated by this).
+  server.httpClient.interceptors.response.use(
+    (answer) => answer,
+    (e: unknown) => {
+      const { code, message } = (e ?? {}) as { code?: unknown; message?: unknown };
+      if (
+        code === "ECONNABORTED" ||
+        (typeof message === "string" && /timeout of \d+ms/.test(message))
+      ) {
+        throw Object.assign(
+          new Error(
+            `The network's Horizon service did not answer within ${HORIZON_TIMEOUT_MS / 1000} seconds (timeout of ${HORIZON_TIMEOUT_MS}ms exceeded), so nothing was read from it.`,
+          ),
+          { code: "ECONNABORTED", cause: e },
+        );
+      }
+      throw e;
+    },
+  );
+  return holdHorizonReads(server);
 }
 
 /**

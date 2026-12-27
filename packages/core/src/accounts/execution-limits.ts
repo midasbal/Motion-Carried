@@ -30,6 +30,7 @@ const settingKey = (id: xdr.ConfigSettingId): xdr.LedgerKey =>
  */
 export async function readExecutionLimits(
   server: Pick<rpc.Server, "getLedgerEntries">,
+  log: (line: string) => void = (line) => console.error(line),
 ): Promise<{ limits: ExecutionLimits; fromNetwork: boolean }> {
   try {
     const res = await server.getLedgerEntries(
@@ -53,17 +54,38 @@ export async function readExecutionLimits(
         eventBytes = Number(s.contractEvents.txMaxContractEventsSizeBytes);
       }
     }
-    const usable = (n: number | undefined): n is number =>
-      n !== undefined && Number.isSafeInteger(n) && n > 0;
-    const fromNetwork =
-      usable(instructions) && usable(readBytes) && usable(writeBytes) && usable(eventBytes);
+    // A value far from what the network has ever had (outside one eighth to eight times the
+    // fallback) is not believed: one too big would let a transaction pass the check that the network
+    // then refuses, one too small would refuse every batch. The fallback is used for that part, and
+    // the line says so.
+    const checked = (
+      name: keyof ExecutionLimits,
+      n: number | undefined,
+    ): { value: number; ok: boolean } => {
+      const fallback = FALLBACK_EXECUTION_LIMITS[name];
+      if (n === undefined || !Number.isSafeInteger(n) || n <= 0)
+        return { value: fallback, ok: false };
+      if (n < fallback / 8 || n > fallback * 8) {
+        log(
+          `The network reports ${n} for its ${name} limit, which is outside one eighth to eight times ${fallback}; ${fallback} is used instead.`,
+        );
+        return { value: fallback, ok: false };
+      }
+      return { value: n, ok: true };
+    };
+    const parts = {
+      instructions: checked("instructions", instructions),
+      readBytes: checked("readBytes", readBytes),
+      writeBytes: checked("writeBytes", writeBytes),
+      eventBytes: checked("eventBytes", eventBytes),
+    };
     return {
-      fromNetwork,
+      fromNetwork: Object.values(parts).every((p) => p.ok),
       limits: {
-        instructions: usable(instructions) ? instructions : FALLBACK_EXECUTION_LIMITS.instructions,
-        readBytes: usable(readBytes) ? readBytes : FALLBACK_EXECUTION_LIMITS.readBytes,
-        writeBytes: usable(writeBytes) ? writeBytes : FALLBACK_EXECUTION_LIMITS.writeBytes,
-        eventBytes: usable(eventBytes) ? eventBytes : FALLBACK_EXECUTION_LIMITS.eventBytes,
+        instructions: parts.instructions.value,
+        readBytes: parts.readBytes.value,
+        writeBytes: parts.writeBytes.value,
+        eventBytes: parts.eventBytes.value,
       },
     };
   } catch {

@@ -5,19 +5,21 @@ import {
   canonicalJson,
   DEFAULT_ALLOWED_ORIGINS,
   isTransient,
+  type NetworkName,
   PoolError,
   type PoolProposal,
   type Proposal,
 } from "@motion-carried/core";
 import { BodyCache } from "./body-cache.js";
 import type { PoolBooks } from "./books.js";
-import type { PoolChain } from "./chain.js";
+import { notASmartAccount, type PoolChain } from "./chain.js";
 import type { EventInfo } from "./events.js";
 import {
   DEFAULT_IDLE_BOOK_SECONDS,
   DEFAULT_LIMITS,
   DEFAULT_RETENTION_SECONDS,
   FIXED,
+  LanedBudget,
   RateLimiter,
   type RuntimeLimits,
 } from "./limits.js";
@@ -128,12 +130,14 @@ export interface PoolContext {
     readonly createsByTreasury: RateLimiter;
     readonly createsByCreator: RateLimiter;
     readonly createsByIp: RateLimiter;
-    readonly createsGlobal: RateLimiter;
+    readonly createsGlobal: LanedBudget;
     readonly hintsByIp: RateLimiter;
+    readonly hintsGlobal: LanedBudget;
+    readonly registrationsGlobal: RateLimiter;
     readonly hintsByProposal: RateLimiter;
     readonly webhookChanges: RateLimiter;
     readonly registrations: RateLimiter;
-    readonly writeChainReads: RateLimiter;
+    readonly writeChainReads: LanedBudget;
     readonly expensiveReads: RateLimiter;
     readonly publicChainReads: RateLimiter;
     readonly strangerProofs: RateLimiter;
@@ -188,12 +192,14 @@ export function makeContext(opts: PoolOptions): PoolContext {
       createsByTreasury: new RateLimiter(lim.createsPerTreasuryPerHour, 3600, now),
       createsByCreator: new RateLimiter(lim.createsPerCreatorPerHour, 3600, now),
       createsByIp: new RateLimiter(lim.createsPerIpPerHour, 3600, now),
-      createsGlobal: new RateLimiter(lim.createsGlobalPerHour, 3600, now),
+      createsGlobal: new LanedBudget(lim.createsGlobalPerHour, 3600, now, lim.knownLaneShare),
       hintsByIp: new RateLimiter(lim.hintsPerIpPerMinute, 60, now),
+      hintsGlobal: new LanedBudget(lim.hintsGlobalPerMinute, 60, now, lim.knownLaneShare),
+      registrationsGlobal: new RateLimiter(lim.registrationsGlobalPerHour, 3600, now),
       hintsByProposal: new RateLimiter(lim.hintsPerProposalPerHour, 3600, now),
       webhookChanges: new RateLimiter(lim.webhookChangesPerTreasuryPerHour, 3600, now),
       registrations: new RateLimiter(lim.registrationsPerIpPerHour, 3600, now),
-      writeChainReads: new RateLimiter(lim.writeChainReadsPerMinute, 60, now),
+      writeChainReads: new LanedBudget(lim.writeChainReadsPerMinute, 60, now, lim.knownLaneShare),
       expensiveReads: new RateLimiter(lim.expensiveReadsPerIpPerMinute, 60, now),
       publicChainReads: new RateLimiter(lim.publicChainReadsPerMinute, 60, now),
       strangerProofs: new RateLimiter(lim.strangerProofsPerIpPerMinute, 60, now),
@@ -208,19 +214,39 @@ export function makeContext(opts: PoolOptions): PoolContext {
   };
 }
 
-/** Count one hit against a limiter and refuse with a plain message when it is over. */
 /**
- * The treasury's state as a signed change needs it. Each of these reads costs the pool's public
- * node a call, and an address-by-address limit is easy to spread over many addresses, so one budget
- * for everyone together is spent first. When it is gone the change is asked to wait; reads of what
- * the pool already stores are not touched.
+ * Whether the pool already has a reason to keep a treasury: it has paid something through a
+ * proposal here, or it has books here. Such a treasury may also spend the reserved lane of each
+ * pool wide budget. Two small reads of the pool's own store, never of the network.
  */
-export function stateForWrite(
+export async function treasuryKnown(
+  ctx: PoolContext,
+  network: NetworkName,
+  treasury: string,
+): Promise<boolean> {
+  return (
+    (await ctx.store.countPaid(network, treasury)) > 0 ||
+    (await ctx.store.getBook(network, treasury)) !== undefined
+  );
+}
+
+/**
+ * The treasury's state as a signed change needs it. A reading the pool already holds costs the
+ * network nothing and spends nothing. A new reading costs the pool's public node a call, and an
+ * address by address limit is easy to spread over many addresses, so one budget for everyone
+ * together is spent first, in two lanes: treasuries the pool already keeps may spend the reserved
+ * lane too, so strangers who use up the shared one cannot lock them out. When it is gone the change
+ * is asked to wait; reads of what the pool already stores are not touched.
+ */
+export async function stateForWrite(
   ctx: PoolContext,
   kind: Parameters<PoolContext["chain"]["state"]>[0],
   treasury: string,
 ): ReturnType<PoolContext["chain"]["state"]> {
-  limited(ctx.limiters.writeChainReads.hit("all"), "signed changes to treasuries from everyone");
+  if (!ctx.chain.cached?.(kind, treasury)) {
+    const known = await treasuryKnown(ctx, ctx.chain.network.name, treasury);
+    limited(ctx.limiters.writeChainReads.hit(known), "signed changes to treasuries from everyone");
+  }
   return chainCall(() => ctx.chain.state(kind, treasury));
 }
 
@@ -244,6 +270,13 @@ export async function chainCall<T>(fn: () => Promise<T>): Promise<T> {
   } catch (e) {
     if (e instanceof PoolError) throw e;
     if (e instanceof AccountNotFound) throw new PoolError("not_found", e.message);
+    // A contract that does not answer as a smart account has no rules to read: the address is wrong, not the pool.
+    if (notASmartAccount(e)) {
+      throw new PoolError(
+        "not_found",
+        `This address is a contract, but it does not answer as a smart account this pool can read (${e.fn} was refused), so nothing was changed.`,
+      );
+    }
     if (e instanceof ArchivedEntryError) {
       throw new PoolError("wrong_state", e.message, {
         restoreFee: e.restoreFee,

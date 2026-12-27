@@ -8,6 +8,7 @@ import {
   horizonTip,
   type JsonGet,
   type JsonRpc,
+  type Movement,
   type MovementJson,
   movementFromJson,
   movementToJson,
@@ -406,6 +407,87 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 /** The most differences a verdict spells out; the rest are counted. */
 const MOST_DIFFERENCES_SAID = 3;
 
+/** The widest span of ledgers asked of the second RPC at once; a node that refuses it is asked for half. */
+const SECOND_RPC_WINDOW = 1500;
+/** The narrowest span worth asking for. */
+const SECOND_RPC_MIN_WINDOW = 200;
+/** How long the second RPC may be asked in all, in seconds. */
+const SECOND_RPC_SECONDS = 20;
+
+/** What the second RPC answered, newest ledgers first, in spans it accepts. */
+interface WindowedScan {
+  readonly movements: Movement[];
+  /** The ledgers answered completely: one run that ends at `through`. */
+  readonly from: number;
+  readonly through: number;
+  /** The RPC's own latest ledger, which the span asked for ends at. */
+  readonly latest: number;
+  /** Why the read stopped before the first ledger wanted, when it did. */
+  readonly stoppedBecause?: string;
+}
+
+/**
+ * Read the events of a treasury from a node that refuses wide spans ("request exceeded processing
+ * limit threshold"): the span is asked in windows from the newest ledger backwards, each window
+ * halved when the node refuses it, under one time budget. The ledgers answered are one run ending at
+ * the node's latest ledger, so the caller compares exactly those and says which they were. A node
+ * that answers none of the spans is an error, the same as one that cannot be reached.
+ */
+async function scanInWindows(
+  rpc: JsonRpc,
+  treasury: string,
+  passphrase: string,
+  wanted: number,
+): Promise<WindowedScan> {
+  const health = await rpc.call<{ latestLedger: number; oldestLedger: number }>("getHealth");
+  const floor = Math.max(1, wanted, health.oldestLedger);
+  const deadline = Date.now() + SECOND_RPC_SECONDS * 1000;
+  const movements: Movement[] = [];
+  let high = health.latestLedger;
+  let size = SECOND_RPC_WINDOW;
+  let stoppedBecause: string | undefined;
+  let lowest = health.latestLedger + 1;
+  let refused: unknown;
+  while (high >= floor) {
+    if (Date.now() > deadline) {
+      stoppedBecause = `the time allowed for it (${SECOND_RPC_SECONDS} seconds) ran out`;
+      break;
+    }
+    const low = Math.max(floor, high - size + 1);
+    try {
+      const scan = await scanTreasuryEvents(rpc, treasury, passphrase, low, {
+        to: high,
+        attempts: 1,
+        deadline,
+      });
+      if (scan.throughLedger < high || scan.gaps.length > 0) {
+        stoppedBecause = "the RPC did not answer a whole span";
+        break;
+      }
+      movements.push(...scan.movements);
+      lowest = low;
+      high = low - 1;
+    } catch (e) {
+      refused = e;
+      const text = e instanceof Error ? e.message : String(e);
+      if (/processing limit|-32001/.test(text) && size > SECOND_RPC_MIN_WINDOW) {
+        size = Math.max(SECOND_RPC_MIN_WINDOW, Math.floor(size / 2));
+        continue;
+      }
+      stoppedBecause = publicMessage(e);
+      break;
+    }
+  }
+  if (lowest > health.latestLedger) throw refused ?? new Error("the RPC answered no span");
+  return {
+    movements,
+    from: lowest,
+    through: health.latestLedger,
+    latest: health.latestLedger,
+    ...(stoppedBecause === undefined ? {} : { stoppedBecause }),
+  };
+}
+
 /**
  * Ask a second RPC for the same events and compare them with what is stored, over the last day or
  * so: the same movements by id, and for each of them the amount, asset, kind and counterparty; and
@@ -425,9 +507,9 @@ async function crossCheckSecondRpc(
   const start = Math.max(reg.fromLedger, state.throughLedger - WINDOW_CHECK);
   let check: CrossCheck;
   try {
-    const scan = await scanTreasuryEvents(env.rpc2, reg.treasury, env.network.passphrase, start);
-    const lo = scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : start;
-    const hi = Math.min(scan.throughLedger, state.throughLedger);
+    const scan = await scanInWindows(env.rpc2, reg.treasury, env.network.passphrase, start);
+    const lo = scan.from;
+    const hi = Math.min(scan.through, state.throughLedger);
     if (lo > hi) return state; // the second RPC holds nothing inside the range the books cover
     const stored = await store.movementsOf(reg.network, reg.treasury, {
       limit: MAX_MOVEMENTS_PER_BOOK,
@@ -459,7 +541,7 @@ async function crossCheckSecondRpc(
       ].filter((a) => provableAsset(env, a));
       try {
         // Nothing moved between two ledgers when both RPCs' records cover them and show no movement of the asset.
-        const covered = Math.max(state.throughLedger, scan.throughLedger);
+        const covered = Math.max(state.throughLedger, scan.through);
         const known = [...stored, ...scan.movements.map(movementToJson)];
         const quiet = (asset: AssetKey, after: number, through: number): boolean =>
           through <= covered &&
@@ -482,6 +564,19 @@ async function crossCheckSecondRpc(
       ...balances.differing,
     ];
     const ok = problems.length === 0;
+    // Say which ledgers were not compared when the second RPC did not answer all that was wanted.
+    const notCompared: string[] = [];
+    if (lo > start) {
+      notCompared.push(
+        `ledgers ${start} to ${lo - 1} (${scan.stoppedBecause ?? "the second RPC keeps no older ledgers"})`,
+      );
+    }
+    if (hi < state.throughLedger) {
+      notCompared.push(
+        `ledgers ${hi + 1} to ${state.throughLedger} (the second RPC had not reached them)`,
+      );
+    }
+    const partial = notCompared.length > 0 ? ` Not compared: ${notCompared.join(" and ")}.` : "";
     const balanceSaid =
       balances.compared > 0
         ? `the same closing balance of ${plural(balances.compared, "asset", "assets")} at ${balances.where}`
@@ -494,8 +589,8 @@ async function crossCheckSecondRpc(
       id: "second-rpc",
       ok,
       text: ok
-        ? `A second RPC (${env.rpc2.url}) returned exactly the same ${plural(theirs.size, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}`
-        : `A second RPC (${env.rpc2.url}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.`,
+        ? `A second RPC (${env.rpc2.url}) returned exactly the same ${plural(theirs.size, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}${partial}`
+        : `A second RPC (${env.rpc2.url}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.${partial}`,
       checkedAt: env.now(),
       fromLedger: lo,
       toLedger: hi,

@@ -48,6 +48,8 @@ export class FixedChain implements PoolChain {
   /** Hashes the pool was asked to look up, in order. */
   readonly lookups: string[] = [];
   failReads = false;
+  /** Set by a test to say the chain would answer `state` from what it holds. */
+  cached?: (kind: ProposalKind, treasury: string) => boolean;
   /** Accounts whose own key no longer signs for them (a wallet signer that dropped its master key). */
   readonly droppedMasterKeys = new Set<string>();
 

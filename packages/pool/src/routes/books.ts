@@ -132,6 +132,9 @@ export async function registerBook(ctx: PoolContext, req: Request, ip: string): 
   // Every registration and every attempt to change one costs the pool reads of the chain.
   limited(ctx.limiters.registrations.hit(ip), "registrations from this address");
   const known = await ctx.store.getBook(network, t.address);
+  // A new book also spends the pool wide budget of registrations: addresses are easy to multiply.
+  if (!known)
+    limited(ctx.limiters.registrationsGlobal.hit("all"), "new registrations to this pool");
   const caps = {
     pool: ctx.lim.maxTreasuries,
     perRegistrant: ctx.lim.booksPerAddress,

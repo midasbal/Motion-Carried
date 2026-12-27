@@ -1048,7 +1048,7 @@ try {
   );
 
   await step(
-    "the reference treasury's page says in one line near the top that it is a read-only example whose passkeys were discarded and points to Make your own; every action that needs a signer is off with that reason (propose a payout, the faucet button, propose a standing order, change approvals, cancel an order), and the reads, the drill and the rent link stay on",
+    "the reference treasury's page says in one line near the top that it is a read-only example whose passkeys were discarded and points to Make your own; every action that needs a signer is off with that reason (propose a payout, propose a standing order, change approvals, cancel an order), the faucet button is off with its own reason (funding needs no signer, but nobody can pay out of the example, so more test XLM would only be locked up), and the reads, the drill and the rent link stay on",
     async () => {
       const source = readFileSync(
         repoPath("packages", "web", "src", "data", "reference.ts"),
@@ -1079,8 +1079,16 @@ try {
         );
         if (state !== "off") throw new Error(`${id} is ${state} on the reference treasury`);
         const why = await t.text(tid(`${id}-reason`));
-        if (!/read-only example/.test(why) || !/passkeys were discarded/.test(why))
+        const funding = id === "treasury-fund";
+        if (!/read-only example/.test(why)) throw new Error(`${id} gives no reason: ${why}`);
+        if (funding) {
+          if (!/funding it needs no signer/.test(why) || !/locked up/.test(why))
+            throw new Error(`the faucet button's reason is not its own: ${why}`);
+          if (/passkeys were discarded|nothing that needs a signer/.test(why))
+            throw new Error(`the faucet button gives the wrong reason: ${why}`);
+        } else if (!/passkeys were discarded/.test(why)) {
           throw new Error(`${id} gives no reason: ${why}`);
+        }
         said.push(id);
       }
       const cancels = await t.evaluate<string>(

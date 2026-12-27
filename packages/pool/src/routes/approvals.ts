@@ -11,7 +11,8 @@ import {
 import { readAccess } from "../auth.js";
 import { mutate, type PoolContext, stateForWrite, viewOf } from "../context.js";
 import { infoFor } from "../events.js";
-import { etagOf, fail, readBody, reply } from "../respond.js";
+import { etagOf, fail, readBody, reply, strangerKey } from "../respond.js";
+import { delegateStillSigns } from "./delegate.js";
 import { sessionOf } from "./session.js";
 
 /** An earlier approval stops a signer approving again, unless it is a delegate's signed entry, which lapses. */
@@ -69,7 +70,7 @@ export async function approvals(
         ...(ledger === undefined ? {} : { ledger }),
       });
     } catch (e) {
-      if (renewing) ctx.limiters.strangerProofs.hit(ip);
+      if (renewing) ctx.limiters.strangerProofs.hit(strangerKey(ip));
       fail(
         "invalid_approval",
         `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
@@ -95,6 +96,9 @@ export async function approvals(
       "This signer is not a current signer for every rule the chunks still to run use, so the approval is refused.",
     );
   }
+  // A wallet signer counts only while its key can still sign for its own account, as for every
+  // other signed change here.
+  await delegateStillSigns(ctx, session.signer);
   const t = ctx.now();
   const saved = await mutate(
     ctx,

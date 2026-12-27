@@ -242,6 +242,7 @@ export async function withdraw(ctx: PoolContext, req: Request, id: string): Prom
   if (!p0.approvals.some((a) => a.signer === signer)) {
     return fail("not_found", "This signer has no approval on the proposal.");
   }
+  await delegateStillSigns(ctx, signer);
   const state = await stateForWrite(ctx, p0.kind, p0.treasury);
   await spendProof(ctx, "withdraw", p0, signer, at);
   const saved = await mutate(ctx, id, async (s) => {

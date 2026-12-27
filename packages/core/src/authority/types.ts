@@ -54,6 +54,21 @@ export interface RouteSpendLimit {
   readonly periodLedgers: number;
   /** The period in words, about five seconds a ledger. */
   readonly period: string;
+  /**
+   * What the period has already spent under this limit, read from the policy by the code the payout
+   * preflight uses. Absent when it could not be read; `spentWhy` then says so.
+   */
+  readonly spent?: {
+    /** Base units, as text. */
+    readonly amount: string;
+    /** In token units with the symbol when known. */
+    readonly display: string;
+    /** What is left under the limit now, never below zero. */
+    readonly leftDisplay: string;
+    /** The ledger the figure is as of. */
+    readonly ledger: number;
+  };
+  readonly spentWhy?: string;
 }
 
 /** What a standing order's rule lets anyone send, as the policy reports it. */

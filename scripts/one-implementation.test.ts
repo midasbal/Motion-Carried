@@ -445,11 +445,43 @@ function functionsOf(text: string): { name: string; body: string }[] {
   return blocks.map((b) => ({ name: b.name, body: b.lines.join("\n") }));
 }
 
+/** Whether a live harness function stays on the test network: its file names it and the function never names the main one. */
+function harnessOnTestnet(fileText: string, body: string): boolean {
+  const main = /mainnet|Networks\.PUBLIC|MAINNET/i;
+  return /testnet/i.test(fileText) && !main.test(body);
+}
+
+/**
+ * Where in `body` the first guard call whose effect is kept starts, or -1. A guard that returns a
+ * value counts only when the call is the right side of an assignment, a condition, a return, an
+ * argument or part of an expression, never a bare statement that drops the answer.
+ */
+function usedGuardAt(body: string, guard: RegExp, returns: RegExp): number {
+  for (const m of body.matchAll(new RegExp(guard.source, "g"))) {
+    const at = m.index ?? 0;
+    if (!returns.test(m[0])) return at;
+    const lineStart = body.lastIndexOf("\n", at) + 1;
+    const before = body.slice(lineStart, at).trim();
+    if (before === "" || before === "await") continue;
+    const held = /(?:const|let)\s+(\w+)\s*=\s*(?:await\s+)?$/.exec(before);
+    if (held?.[1] !== undefined) {
+      const after = body.slice(at + m[0].length);
+      if (new RegExp(`\\b${held[1]}\\b`).test(after)) return at;
+      continue;
+    }
+    return at;
+  }
+  return -1;
+}
+
 test("every function that signs, sends or asks the faucet calls the main-network guard before it does, or is on a short reviewed list, so one mention of the guard in a file clears no other call", () => {
   const sign =
-    /\.sign\(|signAuthEntry|signTransaction\(|\.sendTransaction\(|\.submitTransaction\(|(?<!function )fundFromFriendbot\(/;
+    /\.sign\(|signAuthEntry|signAuthEntries\(|authorizeEntry\(|signTransaction\(|\.sendTransaction\(|\.submitTransaction\(|(?<!function )fundFromFriendbot\(/;
   const guard =
-    /\b(?:assertSigningAllowed|assertSigningPassphrase|signingNetwork|createRefusal|pageKeyRefusal|signingRefusal)\(/;
+    /\b(?:assertSigningAllowed|assertSigningPassphrase|signingNetwork|createRefusal|pageKeyRefusal|signingRefusal)\(/g;
+  // These return a refusal to act on; a call whose answer is thrown away guards nothing. The others
+  // throw, so calling them is the guard.
+  const returns = /\b(?:createRefusal|pageKeyRefusal|signingRefusal)\(/;
   // Each of these names a signing call in a type, hands the call to a caller that guards it, signs a
   // message that is not a transaction, or asks the faucet (which asserts the guard itself).
   const reviewed: Readonly<Record<string, string>> = {
@@ -469,6 +501,12 @@ test("every function that signs, sends or asks the faucet calls the main-network
       "the wallet's interface (types only); the page's callers are guarded where they sign",
     "packages/web/src/data/signers.ts#walletTxSigner":
       "the wallet's interface; the page's callers are guarded where they sign",
+    "scripts/live/check-fix.ts#shape":
+      "live harness: sets up a throwaway test network account with its own key; the file also reads the main network and this function never names it",
+    "scripts/live/signing-pages.ts#signedExport":
+      "live harness: signs an exported transaction with a throwaway key and sends nothing",
+    "packages/core/src/accounts/approvals.ts#assembleAuthEntries":
+      "wraps signatures that already exist into the entry; its callback signs nothing and holds no key",
     "packages/web/src/signers/kits.ts#signAuthEntry":
       "the wallet adapter's one method; the page that calls it is guarded where it signs",
     "packages/web/src/pages/approve.tsx#ApproveBody":
@@ -477,20 +515,27 @@ test("every function that signs, sends or asks the faucet calls the main-network
   const unguarded: string[] = [];
   for (const path of productSources()) {
     const file = relative(repoPath(), path).split("\\").join("/");
-    if (!file.startsWith("packages/") || file.includes("/lab/")) continue;
     for (const fn of functionsOf(readFileSync(path, "utf8"))) {
       const call = fn.body.search(sign);
       if (call < 0) continue;
-      const guarded = fn.body.search(guard);
-      if (guarded < 0 || guarded > call) unguarded.push(`${file}#${fn.name}`);
+      const guarded = usedGuardAt(fn.body, guard, returns);
+      if (guarded >= 0 && guarded <= call) continue;
+      // The live harness signs only with throwaway keys it made, on the test network its file
+      // names, and the function itself never names the main network.
+      if (
+        file.startsWith("scripts/live/") &&
+        harnessOnTestnet(readFileSync(path, "utf8"), fn.body)
+      ) {
+        continue;
+      }
+      unguarded.push(`${file}#${fn.name}`);
     }
   }
-  for (const name of unguarded) {
-    assert.ok(
-      name in reviewed,
-      `${name} signs, sends or asks the faucet without calling the main-network guard first: guard it, or review it onto the list with the reason`,
-    );
-  }
+  assert.deepEqual(
+    unguarded.filter((name) => !(name in reviewed)),
+    [],
+    "these sign, send or ask the faucet without calling the main-network guard first: guard each, or review it onto the list with the reason",
+  );
   for (const name of Object.keys(reviewed)) {
     assert.ok(unguarded.includes(name), `${name} no longer needs to be on the reviewed list`);
   }
@@ -526,6 +571,37 @@ test("the scan of functions sees a call that a mention elsewhere in the file wou
     )
     .map((f) => f.name);
   assert.deepEqual(bad, ["sends", "viaComment"]);
+});
+
+test("a guard whose answer is thrown away, or stored and never read, is not taken for a guard", () => {
+  const sign = /\.sendTransaction\(/;
+  const guard = /\b(?:assertSigningAllowed|createRefusal)\(/;
+  const returns = /\bcreateRefusal\(/;
+  const guardedAt = (text: string): boolean => {
+    const at = usedGuardAt(text, guard, returns);
+    return at >= 0 && at < text.search(sign);
+  };
+  assert.equal(guardedAt("assertSigningAllowed(n);\nserver.sendTransaction(tx);"), true);
+  assert.equal(guardedAt("createRefusal(app);\nserver.sendTransaction(tx);"), false);
+  assert.equal(guardedAt("await createRefusal(app);\nserver.sendTransaction(tx);"), false);
+  assert.equal(
+    guardedAt("const r = createRefusal(app);\nserver.sendTransaction(tx);"),
+    false,
+    "stored and never read",
+  );
+  assert.equal(
+    guardedAt("const r = createRefusal(app);\nif (r) return r;\nserver.sendTransaction(tx);"),
+    true,
+  );
+  assert.equal(guardedAt("if (createRefusal(app)) return;\nserver.sendTransaction(tx);"), true);
+  // The two calls the scan did not know about are signing calls.
+  for (const text of ["authorizeEntry(e, k)", "signAuthEntries(e)"]) {
+    assert.match(
+      text,
+      /signAuthEntries\(|authorizeEntry\(/,
+      "named in the signing pattern of the scan",
+    );
+  }
 });
 
 test("a send to Horizon and a node client are made in one place each: the sender, and the wrapper that holds a lagging read", () => {

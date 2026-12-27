@@ -53,3 +53,64 @@ test("a failure of the ledger read itself is not mistaken for a missing contract
     (e: unknown) => !(e instanceof AccountNotFound),
   );
 });
+
+test("a read that only shows the state leaves out the spending of a rule it could not read, and a payout read still fails", async () => {
+  const { xdr } = await import("@stellar/stellar-sdk");
+  const { Contract } = await import("@stellar/stellar-sdk");
+  const wasm = new Uint8Array(32).fill(7);
+  const instance = xdr.LedgerEntryData.contractData(
+    new xdr.ContractDataEntry({
+      ext: xdr.ExtensionPoint.v0(),
+      contract: new Contract(CONTRACT).address().toScAddress(),
+      key: xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: xdr.ContractDataDurability.persistent,
+      val: xdr.ScVal.scvContractInstance(
+        new xdr.ScContractInstance({
+          executable: xdr.ContractExecutable.contractExecutableWasm(Buffer.from(wasm)),
+          storage: null,
+        }),
+      ),
+    }),
+  );
+  const server = {
+    getLedgerEntries: async () => ({ entries: [{ key: "", val: instance }] }),
+    getLatestLedger: async () => ({ sequence: 1000, closeTime: "1800000000" }),
+    getAccount: async () => {
+      throw new TypeError("fetch failed");
+    },
+    simulateTransaction: async () => {
+      throw new TypeError("fetch failed");
+    },
+  };
+  const rule = {
+    id: 2,
+    name: "payout",
+    scope: { kind: "default" as const },
+    validUntil: null,
+    signers: [],
+    signerIds: [],
+    policies: [
+      {
+        address: CONTRACT,
+        kind: "spending-limit" as const,
+        limit: 10n,
+        periodLedgers: 100,
+        policyId: 1,
+      },
+    ],
+  };
+  const opts = { rules: Promise.resolve([rule]) };
+  await assert.rejects(
+    readSmartState(server as never, TESTNET, CONTRACT, TESTNET_READ_SOURCE, TESTNET_POLICIES, opts),
+    /fetch failed/,
+  );
+  const shown = await readSmartState(
+    server as never,
+    TESTNET,
+    CONTRACT,
+    TESTNET_READ_SOURCE,
+    TESTNET_POLICIES,
+    { ...opts, headroomMayFail: true },
+  );
+  assert.deepEqual(shown.headroom, {}, "the rule's spending is left out, not guessed");
+});

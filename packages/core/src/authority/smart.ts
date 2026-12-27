@@ -7,6 +7,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { signerName } from "../accounts/approver.js";
 import { ruleUnusable } from "../accounts/decode-governance.js";
 import { signerConcern, tokenAmount, tokenText } from "../accounts/decode-support.js";
+import { formatUnits } from "../accounts/headroom.js";
 import { addressesBehind, peopleBehind, type SignerSlot } from "../accounts/one-person.js";
 import { isEd25519Verifier, pinnedContract } from "../accounts/registry.js";
 import {
@@ -160,11 +161,41 @@ function limitOf(rule: RuleView, state: SmartState): RouteSpendLimit | undefined
   const p = limits[0];
   if (!p || p.limit === undefined) return undefined;
   const token = rule.scope.kind === "call" ? rule.scope.contract : undefined;
-  return {
+  const units = state.units ?? {};
+  const room = state.headroom?.[rule.id];
+  const shown = {
     amount: p.limit.toString(),
-    display: tokenAmount(token, p.limit, state.units ?? {}),
+    display: tokenAmount(token, p.limit, units),
     periodLedgers: p.periodLedgers ?? 0,
     period: approxTime((p.periodLedgers ?? 0) * 5),
+  };
+  // The policy is read once per rule, for the first limit on it. It is the figure for the limit shown
+  // only when that is the same limit.
+  if (room === undefined) {
+    return { ...shown, spentWhy: "what this period has spent could not be read just now" };
+  }
+  if (room.limit !== p.limit) {
+    return {
+      ...shown,
+      spentWhy: "what this period has spent is not shown, because the rule has more than one limit",
+    };
+  }
+  const left = room.remaining < 0n ? 0n : room.remaining;
+  // The limit already names the token, so the two figures after it are plain numbers when the
+  // token's decimals are known, and stay with their unit when they are not.
+  const unit = token === undefined ? undefined : units[token];
+  const figure = (n: bigint): string =>
+    unit?.decimals === undefined
+      ? tokenAmount(token, n, units)
+      : formatUnits(n, { decimals: unit.decimals });
+  return {
+    ...shown,
+    spent: {
+      amount: room.spent.toString(),
+      display: figure(room.spent),
+      leftDisplay: figure(left),
+      ledger: room.ledger,
+    },
   };
 }
 

@@ -18,7 +18,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { readAccess } from "../auth.js";
-import { limited, type PoolContext, stateForWrite, viewOf } from "../context.js";
+import { limited, type PoolContext, stateForWrite, treasuryKnown, viewOf } from "../context.js";
 import { FIXED } from "../limits.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 import { StoreConflict } from "../store.js";
@@ -204,7 +204,10 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   // A signer of any treasury (on a test network anyone can make one) is still bounded as a whole:
   // by the address the request comes from, by the pool as a whole, and by the rows it keeps.
   limited(ctx.limiters.createsByIp.hit(ip), "new proposals from this address");
-  limited(ctx.limiters.createsGlobal.hit("all"), "new proposals to this pool");
+  limited(
+    ctx.limiters.createsGlobal.hit(await treasuryKnown(ctx, built.network, built.treasury)),
+    "new proposals to this pool",
+  );
   const held = (await ctx.store.stats()).proposals;
   if (held >= ctx.lim.maxProposals) {
     return fail(
@@ -217,10 +220,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   // something, or one with books. A stranger who fills the rest with throwaway treasuries cannot
   // shut those out.
   if (held >= ctx.lim.maxProposals * (1 - ctx.lim.reservedShare)) {
-    const known =
-      (await ctx.store.countPaid(built.network, built.treasury)) > 0 ||
-      (await ctx.store.getBook(built.network, built.treasury)) !== undefined;
-    if (!known) {
+    if (!(await treasuryKnown(ctx, built.network, built.treasury))) {
       return fail(
         "rate_limited",
         "This pool is nearly full and keeps the rest of its room for treasuries that have paid something or have books here. Try again after old proposals are cleared, or run your own pool.",

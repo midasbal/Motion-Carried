@@ -52,6 +52,11 @@ export async function readSmartState(
     readonly alsoCheck?: readonly string[];
     /** The rules, when the caller has already started reading them (a page whose sections share one read): they are not read again. */
     readonly rules?: Promise<readonly RuleView[]>;
+    /**
+     * A read that only shows the state (the authority map) leaves out the headroom of a rule it
+     * could not read instead of failing as a whole; the map then says so. Left off, a payout stops.
+     */
+    readonly headroomMayFail?: boolean;
   },
 ): Promise<SmartState> {
   // A contract with no live instance is either absent or archived. The rules read says which: an
@@ -90,15 +95,16 @@ export async function readSmartState(
     return policy ? [{ rule, policy }] : [];
   });
   const readHeadrooms = Promise.all(
-    limited.map(({ rule, policy }) =>
-      readHeadroom(server, network, {
+    limited.map(({ rule, policy }) => {
+      const read = readHeadroom(server, network, {
         policy: policy.address,
         account,
         ruleId: rule.id,
         source,
         ledger,
-      }),
-    ),
+      });
+      return opts.headroomMayFail ? read.catch(() => undefined) : read;
+    }),
   );
   const readDelegates = async (): Promise<Record<string, ClassicAccountInfo>> => {
     const out: Record<string, ClassicAccountInfo> = {};
@@ -134,8 +140,9 @@ export async function readSmartState(
     readHashes,
   ]);
   const headroom: Record<number, Headroom> = {};
-  for (const [i, h] of headrooms.entries())
-    headroom[(limited[i] as { rule: { id: number } }).rule.id] = h;
+  for (const [i, h] of headrooms.entries()) {
+    if (h !== undefined) headroom[(limited[i] as { rule: { id: number } }).rule.id] = h;
+  }
   return {
     ledger,
     ...(Number.isSafeInteger(closeTime) && closeTime > 0 ? { closeTime } : {}),

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
+  EXAMPLE_FUND_REASON,
   EXAMPLE_LINE,
   EXAMPLE_REASON,
   isReferenceTreasury,
@@ -52,4 +53,14 @@ test("only the reference treasury is the read-only example, and its two sentence
     assert.match(line, /passkeys.*were discarded/);
     assert.doesNotMatch(line, /[\u2013\u2014]/);
   }
+});
+
+test("the faucet button of the example is off for its own reason, which is not that a signer is missing", () => {
+  assert.match(EXAMPLE_FUND_REASON, /read-only example/);
+  assert.match(EXAMPLE_FUND_REASON, /funding it needs no signer/);
+  assert.match(EXAMPLE_FUND_REASON, /nobody can pay out of it/);
+  assert.match(EXAMPLE_FUND_REASON, /locked up/);
+  assert.doesNotMatch(EXAMPLE_FUND_REASON, /nothing that needs a signer|passkeys were discarded/);
+  assert.doesNotMatch(EXAMPLE_FUND_REASON, /[\u2013\u2014]/);
+  assert.notEqual(EXAMPLE_FUND_REASON, EXAMPLE_REASON);
 });

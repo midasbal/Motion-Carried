@@ -81,6 +81,51 @@ test("a smart treasury's map names every rule with what it covers, needs, who si
   assert.match(text, /not inspected/, "the honest limits are printed");
 });
 
+test("a limit says what the period has spent and what is left, or says it could not be read", () => {
+  const read = (headroom?: SmartState["headroom"]): string =>
+    renderAuthorityMap(
+      buildAuthorityMap({
+        kind: "smart",
+        account: ACCOUNT,
+        state: { ...state(safe), ...(headroom ? { headroom } : {}) },
+      }),
+      "testnet",
+    );
+  const room = (spent: bigint, remaining = 2_000_000_000n - spent) => ({
+    2: {
+      limit: 2_000_000_000n,
+      periodLedgers: 17_280,
+      spent,
+      remaining,
+      ledger: LEDGER,
+      releases: [],
+      source: "policy-history" as const,
+    },
+  });
+  const some = read(room(32_345_678n));
+  assert.match(
+    some,
+    /limit: +200 XLM per about 24\.0 hours: 3\.2345678 spent this period, 196\.7654322 left/,
+  );
+  assert.match(
+    some,
+    /Limit: up to 200 XLM per about 24\.0 hours: 3\.2345678 spent this period, 196\.7654322 left/,
+  );
+  assert.match(read(room(0n)), /: 0 spent this period, 200 left/);
+  assert.match(
+    read(room(2_100_000_000n, -100_000_000n)),
+    /210 spent this period, 0 left/,
+    "a limit lowered below what was spent leaves nothing, never a negative figure",
+  );
+  const unread = read();
+  assert.match(
+    unread,
+    /limit: +200 XLM per about 24\.0 hours \(what this period has spent could not be read just now\)/,
+  );
+  assert.doesNotMatch(unread, /spent this period/);
+  assert.doesNotMatch(unread, /not part of the map/);
+});
+
 test("an ended rule is marked expired and an unknown policy is shown as unknown, never as a number", () => {
   const strange: PolicyView = { address: StrKey.encodeContract(raw(9)), kind: "unknown" };
   const text = renderAuthorityMap(

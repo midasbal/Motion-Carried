@@ -85,3 +85,32 @@ test("a network that cannot be read, or leaves a setting out, gives the fallback
   assert.equal(read.limits.eventBytes, 30_000);
   assert.equal(read.limits.instructions, FALLBACK_EXECUTION_LIMITS.instructions);
 });
+
+test("a limit far outside what the network has had is not believed, and the line says which one was replaced", async () => {
+  const lines: string[] = [];
+  const server = {
+    getLedgerEntries: async () => ({
+      entries: [compute(100_000_000_000), cost(250_000, 1), events(20_000)],
+    }),
+  };
+  const read = await readExecutionLimits(server as never, (l) => lines.push(l));
+  assert.equal(read.fromNetwork, false);
+  assert.equal(read.limits.instructions, FALLBACK_EXECUTION_LIMITS.instructions);
+  assert.equal(read.limits.writeBytes, FALLBACK_EXECUTION_LIMITS.writeBytes);
+  assert.equal(read.limits.readBytes, 250_000, "a value inside the range is kept");
+  assert.equal(read.limits.eventBytes, 20_000);
+  assert.equal(lines.length, 2);
+  assert.match(lines.join("\n"), /instructions limit/);
+  assert.match(lines.join("\n"), /writeBytes limit/);
+  // The edges: one eighth and eight times the fallback are still believed.
+  const edge = {
+    getLedgerEntries: async () => ({
+      entries: [
+        compute(FALLBACK_EXECUTION_LIMITS.instructions * 8),
+        cost(FALLBACK_EXECUTION_LIMITS.readBytes / 8, FALLBACK_EXECUTION_LIMITS.writeBytes),
+        events(FALLBACK_EXECUTION_LIMITS.eventBytes),
+      ],
+    }),
+  };
+  assert.equal((await readExecutionLimits(edge as never, () => {})).fromNetwork, true);
+});

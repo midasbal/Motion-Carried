@@ -31,6 +31,12 @@ export interface RuntimeLimits {
   readonly reservedShare: number;
   /** Execution hints one address may send per minute. */
   readonly hintsPerIpPerMinute: number;
+  /** New execution hints (a proposal, chunk and hash not asked about yet) the whole pool answers per minute, each of which costs a read of the network. */
+  readonly hintsGlobalPerMinute: number;
+  /** The share of each pool wide budget (signed changes, new proposals, hints) kept for treasuries the pool already has a reason to keep: one that paid something or has books here. */
+  readonly knownLaneShare: number;
+  /** New book registrations the whole pool accepts per hour. */
+  readonly registrationsGlobalPerHour: number;
   /** New execution hints one address may send for one proposal per hour. */
   readonly hintsPerProposalPerHour: number;
   /** How far a draft's createdAt may differ from the pool's clock, in seconds. */
@@ -95,6 +101,9 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   maxProposals: 50_000,
   reservedShare: 0.2,
   hintsPerIpPerMinute: 20,
+  hintsGlobalPerMinute: 300,
+  knownLaneShare: 0.25,
+  registrationsGlobalPerHour: 300,
   hintsPerProposalPerHour: 60,
   clockSkewSeconds: 600,
   refreshSeconds: 10,
@@ -175,13 +184,11 @@ export class RateLimiter {
     const t = this.now();
     const w = this.windows.get(key);
     if (!w || t - w.start >= this.windowSeconds) {
-      // Full: forget the oldest windows first. A window is put at the end of the map when it
-      // starts, so the front holds the ones that began longest ago, which are the ones that have
-      // ended; nothing scans the whole map on the way in.
-      while (this.windows.size >= this.maxKeys) {
-        const oldest = this.windows.keys().next();
-        if (oldest.done) break;
-        this.windows.delete(oldest.value);
+      this.makeRoom(key);
+      if (this.windows.size >= this.maxKeys) {
+        // Every place is held by a key that is stopped right now. None of them is lifted to make
+        // room: this request goes through uncounted, which is no worse than a pool with no limit.
+        return { ok: true };
       }
       this.windows.delete(key);
       this.windows.set(key, { start: t, count: 1 });
@@ -192,6 +199,27 @@ export class RateLimiter {
     }
     w.count += 1;
     return { ok: true };
+  }
+
+  /**
+   * Forget windows until there is room for one more. Windows that have ended and windows that have
+   * not stopped their key go first (the oldest first); a window that has used up its count and is
+   * still running is never forgotten, so flooding the table with new keys cannot lift a block.
+   */
+  private makeRoom(incoming: string): void {
+    const t = this.now();
+    while (this.windows.size >= this.maxKeys) {
+      let victim: string | undefined;
+      for (const [k, w] of this.windows) {
+        const stopped = t - w.start < this.windowSeconds && w.count >= this.limit;
+        if (!stopped && k !== incoming) {
+          victim = k;
+          break;
+        }
+      }
+      if (victim === undefined) return;
+      this.windows.delete(victim);
+    }
   }
 
   /** True when `key` has used up its count in the current window; counts nothing. */
@@ -211,5 +239,37 @@ export class RateLimiter {
     const t = this.now();
     for (const [k, w] of this.windows)
       if (t - w.start >= this.windowSeconds) this.windows.delete(k);
+  }
+}
+
+/**
+ * One budget for the whole pool in two lanes. Anyone may spend the shared lane; a treasury the pool
+ * already has a reason to keep (it paid something, or it has books here) may also spend the
+ * reserved lane, so a crowd of strangers who use up the shared lane cannot shut those treasuries out.
+ */
+export class LanedBudget {
+  private readonly shared: RateLimiter;
+  private readonly reserved: RateLimiter;
+  private readonly hasReserved: boolean;
+
+  constructor(limit: number, windowSeconds: number, now: () => number, reservedShare: number) {
+    // A budget too small to split has no reserved lane: every request spends the one budget.
+    const reserved = limit >= 8 ? Math.max(1, Math.round(limit * reservedShare)) : 0;
+    this.shared = new RateLimiter(Math.max(1, limit - reserved), windowSeconds, now);
+    this.reserved = new RateLimiter(Math.max(1, reserved), windowSeconds, now);
+    this.hasReserved = reserved > 0;
+  }
+
+  /** Forget windows that have ended. */
+  sweep(): void {
+    this.shared.sweep();
+    this.reserved.sweep();
+  }
+
+  hit(known: boolean): { ok: true } | { ok: false; retryAfter: number } {
+    const first = this.shared.hit("all");
+    if (first.ok || !known || !this.hasReserved) return first;
+    const second = this.reserved.hit("all");
+    return second.ok ? second : first;
   }
 }

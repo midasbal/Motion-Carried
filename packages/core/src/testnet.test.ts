@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TESTNET } from "./network.js";
-import { fundFromFriendbot, newFundedKeypair } from "./testnet.js";
+import { isTransient, TESTNET } from "./network.js";
+import {
+  createHorizon,
+  fundFromFriendbot,
+  HORIZON_TIMEOUT_MS,
+  newFundedKeypair,
+} from "./testnet.js";
 
 const answers = (...steps: (number | Error)[]): { ask: typeof fetch; calls: string[] } => {
   const calls: string[] = [];
@@ -61,4 +66,22 @@ test("each request carries its own time limit", async () => {
   }) as unknown as typeof fetch;
   await fundFromFriendbot(TESTNET, "GABC", { fetch: ask });
   assert.ok(signal);
+});
+
+test("every Horizon request has a 30 second limit and a request past it fails with one sentence that counts as no answer", async () => {
+  const horizon = createHorizon(TESTNET);
+  assert.equal(horizon.httpClient.defaults.timeout, HORIZON_TIMEOUT_MS);
+  assert.equal(HORIZON_TIMEOUT_MS, 30_000);
+  // A server that never answers ends in the client's own timeout error; stand in for that answer.
+  horizon.httpClient.defaults.adapter = () =>
+    Promise.reject(
+      Object.assign(new Error("timeout of 30000ms exceeded"), { code: "ECONNABORTED" }),
+    );
+  const failure = await horizon.loadAccount(`G${"A".repeat(55)}`).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  assert.ok(failure instanceof Error, "the read failed");
+  assert.match(failure.message, /Horizon service did not answer within 30 seconds/);
+  assert.ok(isTransient(failure), "a caller treats it as a network that did not answer");
 });

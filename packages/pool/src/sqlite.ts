@@ -109,7 +109,8 @@ export class SqliteStore implements PoolStore {
 
   /** Make the schema current once, before anything else is read or written. */
   private init(): Promise<void> {
-    this.ready ??= (async () => {
+    if (this.ready) return this.ready;
+    const attempt = (async () => {
       const db: SchemaDb = {
         dialect: "sqlite",
         run: async (sql, ...params) => {
@@ -142,7 +143,12 @@ export class SqliteStore implements PoolStore {
       );
       await this.reseal();
     })();
-    return this.ready;
+    this.ready = attempt;
+    // A migration that was refused is not remembered for the life of the process: the next call tries again.
+    attempt.catch(() => {
+      if (this.ready === attempt) this.ready = undefined;
+    });
+    return attempt;
   }
 
   /**
