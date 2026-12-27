@@ -11,6 +11,18 @@ export const REFERENCE_SITE = "https://motion-carried.vercel.app";
 export const REFERENCE_TREASURY: string | undefined =
   "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H";
 
+/** True for the reference treasury: a real treasury on the test network whose passkeys were discarded. */
+export const isReferenceTreasury = (address: string): boolean =>
+  REFERENCE_TREASURY !== undefined && address === REFERENCE_TREASURY;
+
+/** The line at the top of the reference treasury's pages, and on its proposals. */
+export const EXAMPLE_LINE =
+  "This is a read-only example. The passkeys that approved its history were discarded, so no action that needs a signer can be completed here.";
+
+/** Why a control that needs a signer is off on the reference treasury. */
+export const EXAMPLE_REASON =
+  "Off on the read-only example: its passkeys were discarded, so nothing that needs a signer can be completed.";
+
 /** The two packs kept with the app, as static files. */
 export const REFERENCE_PACKS = {
   honest: {

@@ -1316,6 +1316,12 @@ export function projectRules(rules: readonly RuleView[], effects: readonly Effec
 const nameOf = (r: RuleView): string =>
   r.id >= 0 ? `rule ${r.id} "${r.name}"` : `the new rule "${r.name}"`;
 
+/** Linter warnings the approver is told about when a proposal adds or changes the rule they name. */
+const SAID_AS_WARNING: ReadonlySet<string> = new Set([
+  "unlimited-rule-can-approve",
+  "payout-without-limit",
+]);
+
 /**
  * Findings of the rule linter that the decode does not repeat: the lockouts it already says in its
  * own words, and a payout threshold above governance's, which the planner states as its own
@@ -1420,14 +1426,18 @@ export function finishGovernance(
       batchContracts,
       ...(dctx.ledger === undefined ? {} : { ledger: dctx.ledger }),
       ...(dctx.closeTime === undefined ? {} : { closeTime: dctx.closeTime }),
-    }).filter((f) => f.severity === "error" && !LOCKOUT_CODES.has(f.code));
+    }).filter(
+      (f) =>
+        (f.severity === "error" && !LOCKOUT_CODES.has(f.code)) ||
+        (f.severity === "warning" && SAID_AS_WARNING.has(f.code)),
+    );
   const linted = new Set(lint(before).map((f) => `${f.code}:${f.ruleIds.join(",")}`));
   for (const f of lint(after)) {
     const key = `${f.code}:${f.ruleIds.join(",")}`;
-    const alreadyCritical = into.warnings.some(
-      (w) => w.severity === "critical" && w.code === f.code,
-    );
-    if (!linted.has(key) && !said.has(key) && !alreadyCritical) warn("critical", f.code, f.message);
+    const alreadySaid = into.warnings.some((w) => w.code === f.code);
+    if (!linted.has(key) && !said.has(key) && !alreadySaid) {
+      warn(f.severity === "error" ? "critical" : "warning", f.code, f.message);
+    }
   }
   for (const b of before) {
     const now = afterById.get(b.id);

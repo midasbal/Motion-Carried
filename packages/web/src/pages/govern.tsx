@@ -1,6 +1,7 @@
 import { recognise } from "@motion-carried/core";
 import { useState } from "react";
 import { loadPropose } from "../data/propose.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { Link } from "../router.js";
 import {
   AddSignerForm,
@@ -12,6 +13,7 @@ import {
   RemoveSignerForm,
   ThresholdForm,
 } from "./govern-forms.js";
+import { ExampleBanner } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -50,6 +52,7 @@ function Govern({ app, address }: { app: PageProps["app"]; address: string }) {
   return (
     <main data-state={rules.phase === "loading" ? "loading" : rules.phase}>
       <h1>Change the treasury {address}</h1>
+      {isReferenceTreasury(address) && <ExampleBanner />}
       <p>
         A change is drafted here by the same code the command line uses, checked against the chain
         and the pool, and posted as a proposal. Nothing changes until the signers approve it on its

@@ -9,6 +9,7 @@ import {
   type SendResult,
   sendOrderPayment,
 } from "../data/orders.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { failureLines, failureText } from "../data/text.js";
 import {
   type AuditPackFile,
@@ -25,7 +26,7 @@ import { newTreasuryReads } from "../data/treasury-read.js";
 import { Link } from "../router.js";
 import { DrillSection } from "./drill.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
-import { CommandNote, keyed, Screen, Section } from "./parts.js";
+import { CommandNote, ExampleBanner, ExampleOff, keyed, Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -275,6 +276,15 @@ function OrderItem({
 /** The standing order form, shown when a person asks for it: it reads the treasury's signers again to say who can propose. */
 function NewOrder({ app, address }: { app: PageProps["app"]; address: string }) {
   const [open, setOpen] = useState(false);
+  if (isReferenceTreasury(address)) {
+    return (
+      <div data-testid="new-order">
+        <p>
+          <ExampleOff testid="order-new" label="Propose a standing order" />
+        </p>
+      </div>
+    );
+  }
   return (
     <div data-testid="new-order">
       {!open ? (
@@ -295,6 +305,13 @@ function FundTreasury({ app, address }: { app: PageProps["app"]; address: string
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   if (createRefusal(app) !== undefined || isClassic(address)) return null;
+  if (isReferenceTreasury(address)) {
+    return (
+      <p>
+        <ExampleOff testid="treasury-fund" label="Fund it from the test network's faucet" />
+      </p>
+    );
+  }
   async function fund(): Promise<void> {
     setBusy(true);
     setText("");
@@ -354,6 +371,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
     }, wait);
     return () => clearTimeout(timer);
   }, [ordersNow, reads]);
+  const example = isReferenceTreasury(address);
   const keptStore = browserListStore();
   const made = keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined;
   // The page is usable when every section but the books has answered; a section that could not be
@@ -371,10 +389,15 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           {creationLine(made)} (Kept in this browser as public data only.)
         </p>
       )}
+      {example && <ExampleBanner />}
       <p>
-        <Link href={`/propose/${address}`} data-testid="propose-link">
-          Propose a payout
-        </Link>
+        {example ? (
+          <ExampleOff testid="propose-link" label="Propose a payout" />
+        ) : (
+          <Link href={`/propose/${address}`} data-testid="propose-link">
+            Propose a payout
+          </Link>
+        )}
       </p>
       <FundTreasury app={app} address={address} />
       <Section title="Needs attention" testid="attention" load={attention}>
@@ -436,9 +459,13 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             <Screen text={text} />
             {!isClassic(address) && (
               <p>
-                <Link href={`/govern/${address}`} data-testid="govern-open">
-                  Change how many approvals a rule needs
-                </Link>
+                {example ? (
+                  <ExampleOff testid="govern-open" label="Change how many approvals a rule needs" />
+                ) : (
+                  <Link href={`/govern/${address}`} data-testid="govern-open">
+                    Change how many approvals a rule needs
+                  </Link>
+                )}
               </p>
             )}
           </>

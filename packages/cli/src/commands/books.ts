@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import {
   type AuditPack,
   attestationOf,
@@ -8,6 +8,7 @@ import {
   bundlesOf,
   contentDigest,
   describeAuditPack,
+  MAX_AUDIT_PACK_BYTES,
   type PoolClient,
   PoolError,
   parseAuditPack,
@@ -259,6 +260,12 @@ function readPack(file: string | undefined, ctx: Parameters<Command["run"]>[1]):
   if (!file) throw new UsageError("Give the audit pack file.");
   let text: string;
   try {
+    // A file larger than any real pack is refused before it is read, as the page does.
+    if (statSync(file).size > MAX_AUDIT_PACK_BYTES) {
+      throw new Error(
+        `it is larger than ${MAX_AUDIT_PACK_BYTES / (1024 * 1024)} MB, far more than any audit pack`,
+      );
+    }
     text = readFileSync(file, "utf8");
   } catch (e) {
     throw new UsageError(`Could not read ${file} (${e instanceof Error ? e.message : String(e)}).`);

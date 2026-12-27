@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { AppEnv } from "../data/env.js";
 import type { GovernChange } from "../data/govern.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { GovernPanel } from "./govern-panel.js";
+import { ExampleOff } from "./parts.js";
 
 /** A text field of a form, with its label above the control. */
 function Field({
@@ -154,6 +156,15 @@ export function CancelOrder({
   rule: number;
 }) {
   const [open, setOpen] = useState(false);
+  if (isReferenceTreasury(address)) {
+    return (
+      <div data-testid={`order-cancel-${rule}`}>
+        <p>
+          <ExampleOff testid="order-cancel" label="Propose cancelling this order" />
+        </p>
+      </div>
+    );
+  }
   return (
     <div data-testid={`order-cancel-${rule}`}>
       {!open ? (

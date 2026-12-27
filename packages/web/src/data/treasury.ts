@@ -9,6 +9,7 @@ import {
   poolKey,
   REPORT_PERIODS,
   type ReportPeriod,
+  readAccountRules,
   readAttention,
   readOpenProposals,
   renderAttention,
@@ -21,8 +22,11 @@ import {
   spendingCsv,
   spendingReport,
   statusWords,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
+import { type rpc, StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { failureText, short, utcMinute } from "./text.js";
 import type { TreasuryReads } from "./treasury-read.js";
@@ -196,6 +200,18 @@ export async function loadBooksSection(
     ...(pool ? { pool } : {}),
     seconds: BOOKS_SECONDS,
     lookAlikes: "later",
+    ...(StrKey.isValidContract(treasury) && app.readers.rpc
+      ? {
+          rules: () =>
+            readAccountRules(
+              app.readers.rpc as rpc.Server,
+              app.network,
+              TESTNET_POLICIES,
+              treasury,
+              TESTNET_READ_SOURCE,
+            ),
+        }
+      : {}),
     stoppedAdvice: "Run carried books with a longer --timeout to read further.",
     progress: (through, chain) => {
       if (control.signal.aborted) throw new ReadStopped();

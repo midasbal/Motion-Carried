@@ -38,9 +38,26 @@ import {
   type Statement,
   type StatementLine,
 } from "./statement.js";
-import { type Movement, type MovementJson, movementFromJson } from "./types.js";
+import {
+  assetMeta,
+  type Movement,
+  type MovementJson,
+  movementFromJson,
+  sacContractOf,
+} from "./types.js";
 
 export const AUDIT_FORMAT = "motion-carried-audit";
+
+/** The largest audit pack file a program reads: well above any real pack, so a hostile file cannot fill memory. */
+export const MAX_AUDIT_PACK_BYTES = 8 * 1024 * 1024;
+
+/** Most assets, movements, approver records and proposals a pack may list before it is refused as not a pack. */
+const PACK_CAPS = {
+  assets: 200,
+  movements: 50_000,
+  provenance: 10_000,
+  proposals: 10_000,
+} as const;
 
 /** What a pack says it cannot establish, written into every pack so nobody has to guess. */
 export const AUDIT_LIMITS: readonly string[] = [
@@ -49,6 +66,7 @@ export const AUDIT_LIMITS: readonly string[] = [
   "A proposal's number comes from the pool that held it and is not on the chain; its content and approvals are signed and are checked.",
   "An opening that was stated, not shown from the treasury's creation, is not checked: only what happened after it is.",
   "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements, and the creation transaction of an older smart treasury, are checked against the arithmetic and the signed proposals only.",
+  "Names and labels shown beside the figures are display text and are not checked against the chain: the code an issuer gave an asset is checked by the asset itself, but a token's own name for itself, a passkey's name, a proposal's label and the pool's running number for a proposal are only what they were when the pack was made.",
   "A token that reports false balances or false events is not caught by a balance proof; only the Stellar Asset Contract assets are identified by their own contract.",
   "Incoming transfers the books folded (many tiny ones from one sender in one day) are checked as a count and a total per asset, sender and day, not one by one: the folding depends on how full the book was when it was read, so the check compares what the folding keeps.",
 ];
@@ -99,6 +117,8 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 const isUnits = (v: unknown): v is string => isStr(v) && /^-?\d+$/.test(v);
+/** A transaction hash: 64 hexadecimal characters. */
+const HASH = /^[0-9a-fA-F]{64}$/;
 
 /** What an audit pack holds, said once for the command line and the web app. */
 export function describeAuditPack(facts: {
@@ -126,12 +146,22 @@ function shapeProblem(p: Record<string, unknown>): string | undefined {
     return "its opening is malformed";
   }
   if (!Array.isArray(st.assets)) return "it lists no assets";
+  let moves = 0;
   for (const a of st.assets) {
     if (!isObj(a) || !isStr(a.asset) || !isUnits(a.opening) || !isUnits(a.closing)) {
       return "an asset in it has no usable balances";
     }
     if (!isObj(a.totals) || !isUnits(a.totals.received) || !isUnits(a.totals.sent)) {
       return `the totals of ${String(a.asset)} are malformed`;
+    }
+    if (
+      !isObj(a.meta) ||
+      !isInt(a.meta.decimals) ||
+      a.meta.decimals < 0 ||
+      a.meta.decimals > 38 ||
+      !isStr(a.meta.code)
+    ) {
+      return `the description of ${String(a.asset)} is malformed`;
     }
     if (!isObj(a.dust) || !isInt(a.dust.count) || !isUnits(a.dust.total)) {
       return `the dust of ${String(a.asset)} is malformed`;
@@ -148,14 +178,28 @@ function shapeProblem(p: Record<string, unknown>): string | undefined {
         !isStr(m.id) ||
         !isUnits(m.delta) ||
         !isInt(m.ledger) ||
-        !isStr(m.txHash)
+        !isInt(m.closedAt) ||
+        !isStr(m.txHash) ||
+        !HASH.test(m.txHash)
       ) {
         return `a movement of ${String(a.asset)} is malformed`;
       }
+      moves += 1;
     }
+  }
+  if (st.assets.length > PACK_CAPS.assets || moves > PACK_CAPS.movements) {
+    return "it lists more assets or movements than any real pack does";
   }
   if (!Array.isArray(p.provenance)) return "it has no list of approvers";
   if (!Array.isArray(p.proposals)) return "it has no list of proposals";
+  if (p.provenance.length > PACK_CAPS.provenance || p.proposals.length > PACK_CAPS.proposals) {
+    return "it lists more approver records or proposals than any real pack does";
+  }
+  for (const r of p.provenance) {
+    if (!isObj(r) || !isStr(r.txHash) || !HASH.test(r.txHash) || !Array.isArray(r.approvers)) {
+      return "an approver record is malformed";
+    }
+  }
   return undefined;
 }
 
@@ -188,6 +232,8 @@ export function annotateStatement(
   proposalsLookedUp = true,
   /** Which pool was asked, so the note says what was searched. */
   poolName = "the pool",
+  /** Standing orders the treasury has, by rule id: a payment sent under one is shown as that, not as a payment with no proposal. */
+  orderSentences: ReadonlyMap<number, string> = new Map(),
 ): Statement {
   const prov = new Map(provenance.map((p) => [p.txHash, p]));
   return {
@@ -199,6 +245,10 @@ export function annotateStatement(
         const out = BigInt(m.delta) < 0n && m.kind !== "fee";
         const p = prov.get(m.txHash);
         const link = links.get(m.txHash);
+        const underOrder =
+          out && !link
+            ? p?.ruleIds?.map((id) => orderSentences.get(id)).find((x) => x !== undefined)
+            : undefined;
         const approvers: ApproverSummary[] | undefined = p?.approvers.map((x) => ({
           signer: x.signer,
           kind: x.kind,
@@ -209,9 +259,11 @@ export function annotateStatement(
           ...l,
           ...(approvers && approvers.length > 0 ? { approvers } : {}),
           ...(link ? { proposal: link } : {}),
-          ...(out && !link && proposalsLookedUp
-            ? { approversNote: `no proposal found in ${poolName}` }
-            : {}),
+          ...(underOrder !== undefined
+            ? { approversNote: underOrder }
+            : out && !link && proposalsLookedUp
+              ? { approversNote: `no proposal found in ${poolName}` }
+              : {}),
         };
       }),
     })),
@@ -367,16 +419,15 @@ async function readFresh(st: Statement, deps: AuditDeps): Promise<Fresh | undefi
     };
   }
   if (!deps.rpc) return undefined;
-  const scan = await scanTreasuryEvents(
-    deps.rpc,
-    st.treasury,
-    deps.passphrase,
-    st.coverage.fromLedger,
-  );
+  // Read from the ledger after the opening, whatever coverage the pack claims: the pack's own
+  // account of where its history starts is not a place to start checking it from. What the RPC no
+  // longer keeps comes back as a gap, and the first ledger it does keep is where the comparison begins.
+  const readFrom = Math.max(1, st.opening.ledger + 1);
+  const scan = await scanTreasuryEvents(deps.rpc, st.treasury, deps.passphrase, readFrom);
   return {
     movements: scan.movements,
     through: scan.throughLedger,
-    from: scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : st.coverage.fromLedger,
+    from: scan.gaps.length > 0 ? (scan.gaps[0]?.to ?? 0) + 1 : readFrom,
     authority: [],
     startsAtCreation: false,
   };
@@ -492,6 +543,8 @@ const fullKey = (m: Movement): string =>
     m.id,
     m.asset,
     m.delta,
+    m.ledger,
+    m.closedAt,
     m.kind,
     m.counterparty ?? "",
     m.muxedId ?? "",
@@ -506,6 +559,8 @@ function differences(pack: Movement, chain: Movement): string[] {
     ["kind", pack.kind, chain.kind],
     ["counterparty", pack.counterparty ?? "none", chain.counterparty ?? "none"],
     ["muxed id", pack.muxedId ?? "none", chain.muxedId ?? "none"],
+    ["ledger", String(pack.ledger), String(chain.ledger)],
+    ["closing time", String(pack.closedAt), String(chain.closedAt)],
     ["transaction", pack.txHash, chain.txHash],
     ["token", pack.token ?? "none", chain.token ?? "none"],
   ];
@@ -536,14 +591,17 @@ export function checkFolded(
   const bySender = new Map<string, { sum: bigint; count: number }>();
   const byDay = new Map<string, { sum: bigint; count: number }>();
   // A day that began before the chain read's first ledger is only partly visible: the pack's row
-  // may hold transfers from before it, so neither its total nor the transfers read now can be
-  // compared. It is counted with the older ones (a cannot-check, never a pass), and the chain's
-  // transfers of that asset and day are left out of the comparison.
-  const partial = new Set<string>();
+  // may hold transfers from before it, so its total cannot be compared with what is read now. It is
+  // counted with the older ones (a cannot-check, never a pass). Only the transfers of that very
+  // sender (or, for a row naming none, that asset) and day are set aside, and what the chain shows
+  // of them may not exceed what the pack's row holds: the row cannot hide anything else.
+  const partial = new Map<string, { sum: bigint; count: number }>();
   for (const m of folded) {
     if (foldDay(m) * FOLD_LEDGERS < fromLedger) {
       older += 1;
-      partial.add(`${m.asset}|${foldDay(m)}`);
+      const key = `${m.asset}|${m.counterparty ?? ""}|${foldDay(m)}`;
+      const at = partial.get(key) ?? { sum: 0n, count: 0 };
+      partial.set(key, { sum: at.sum + m.delta, count: at.count + (m.folded ?? 1) });
       continue;
     }
     const table = m.counterparty === undefined ? byDay : bySender;
@@ -551,6 +609,7 @@ export function checkFolded(
     const at = table.get(key) ?? { sum: 0n, count: 0 };
     table.set(key, { sum: at.sum + m.delta, count: at.count + (m.folded ?? 1) });
   }
+  const seenOfPartial = new Map<string, { sum: bigint; count: number }>();
   const rest: Movement[] = [];
   const chainSender = new Map<string, { sum: bigint; count: number }>();
   const chainDay = new Map<string, { sum: bigint; count: number }>();
@@ -563,8 +622,13 @@ export function checkFolded(
       rest.push(m);
       continue;
     }
-    if (partial.has(`${m.asset}|${foldDay(m)}`)) continue;
     const senderKey = `${m.asset}|${m.counterparty ?? ""}|${foldDay(m)}`;
+    const dayKey = `${m.asset}||${foldDay(m)}`;
+    const setAside = partial.has(senderKey) ? senderKey : partial.has(dayKey) ? dayKey : undefined;
+    if (setAside !== undefined) {
+      add(seenOfPartial, setAside, m);
+      continue;
+    }
     if (bySender.has(senderKey)) add(chainSender, senderKey, m);
     else add(chainDay, `${m.asset}||${foldDay(m)}`, m);
   }
@@ -594,6 +658,14 @@ export function checkFolded(
   };
   compare(bySender, chainSender);
   compare(byDay, chainDay);
+  for (const [key, row] of partial) {
+    const seen = seenOfPartial.get(key);
+    if (seen && (seen.sum > row.sum || seen.count > row.count)) {
+      problems.push(
+        `transfers of ${said(key)} are on the chain (${seen.count} adding up to ${seen.sum}) in the part of the day that can be read, more than the pack's folded row holds (${row.count} adding up to ${row.sum})`,
+      );
+    }
+  }
   return { problems, leftover: rest, older };
 }
 
@@ -621,8 +693,11 @@ function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): vo
     );
     return;
   }
-  const plain = checkable.filter((m) => m.folded === undefined);
-  const foldedRows = checkable.filter((m) => m.folded !== undefined);
+  // A row that stands for fewer than two transfers is not a fold: it is compared field by field like any
+  // other, so a folded count of one cannot be used to have a single payment judged only by its total.
+  const isFold = (m: Movement): boolean => m.folded !== undefined && m.folded >= 2;
+  const plain = checkable.filter((m) => !isFold(m));
+  const foldedRows = checkable.filter(isFold);
   const chainByKey = new Map(onChainList.map((m) => [fullKey(m), m]));
   const chainById = new Map(onChainList.map((m) => [`${m.id}|${m.asset}`, m]));
   const used = new Set<string>();
@@ -652,7 +727,15 @@ function checkMovements(st: Statement, fresh: Fresh, asOf: number, add: Add): vo
   const grouped = checkFolded(foldedRows, unmatched, fresh.from);
   const olderFolded = grouped.older;
   const extra = grouped.leftover;
-  if (absent === 0 && extra.length === 0 && grouped.problems.length === 0) {
+  const compared = plain.length + foldedRows.length - olderFolded + onChainList.length;
+  if (compared === 0 && absent === 0 && extra.length === 0 && grouped.problems.length === 0) {
+    // Nothing on either side was compared: that is not a match, it is a check that did not happen.
+    add(
+      "movements",
+      "cannot-check",
+      `No movement of the pack could be compared with the chain: none lies in the ledgers the RPC still shows (from ${fresh.from}), and the chain shows none there either.`,
+    );
+  } else if (absent === 0 && extra.length === 0 && grouped.problems.length === 0) {
     add(
       "movements",
       "holds",
@@ -724,8 +807,14 @@ async function checkBalanceNow(
     return;
   }
   const bad: string[] = [];
+  const skipped: string[] = [];
+  let compared = 0;
   for (const b of now.balances) {
-    if (b.error) continue;
+    if (b.error) {
+      skipped.push(b.asset);
+      continue;
+    }
+    compared += 1;
     const upto = fresh.movements
       .filter((m) => m.ledger > asOf && m.ledger <= b.ledger && m.asset === b.asset)
       .reduce((n, m) => n + m.delta, 0n);
@@ -733,12 +822,34 @@ async function checkBalanceNow(
     if (expected.toString() !== b.balance)
       bad.push(`${b.asset}: expected ${expected}, chain ${b.balance}`);
   }
+  // A classic account lists only what it holds: an asset the pack knows that the chain no longer lists
+  // is a balance of zero there, and the pack's closing plus what moved since has to say zero too.
+  if (st.kind === "classic") {
+    const listed = new Set(now.balances.map((b) => b.asset));
+    for (const asset of assets) {
+      if (listed.has(asset)) continue;
+      compared += 1;
+      const upto = fresh.movements
+        .filter((m) => m.ledger > asOf && m.ledger <= now.ledger && m.asset === asset)
+        .reduce((n, m) => n + m.delta, 0n);
+      const expected = (closing.get(asset) ?? 0n) + upto;
+      if (expected !== 0n) bad.push(`${asset}: expected ${expected}, chain 0 (not listed)`);
+    }
+  }
+  // Only assets that were really compared count. One that could not be read is named, and a check in
+  // which nothing was compared is not a pass.
+  const status: CheckStatus =
+    bad.length > 0 ? "failed" : skipped.length > 0 || compared === 0 ? "cannot-check" : "holds";
   add(
     "balance-now",
-    bad.length === 0 ? "holds" : "failed",
-    bad.length === 0
-      ? `The balance on the chain at ledger ${now.ledger} equals the pack's closing balance (ledger ${asOf}) plus every movement since.`
-      : `The balance now does not follow from the pack: ${bad.join("; ")}.`,
+    status,
+    bad.length > 0
+      ? `The balance now does not follow from the pack: ${bad.join("; ")}.`
+      : compared === 0
+        ? "No balance could be read from the chain, so the balance now was not compared with the pack."
+        : skipped.length > 0
+          ? `${compared} balance${compared === 1 ? "" : "s"} on the chain at ledger ${now.ledger} equal the pack's closing balance (ledger ${asOf}) plus every movement since; ${skipped.length} could not be read and were not compared (${skipped.join(", ")}).`
+          : `The balance on the chain at ledger ${now.ledger} equals the pack's closing balance (ledger ${asOf}) plus every movement since${compared === 1 ? "" : `, for each of ${compared} assets`}.`,
   );
 }
 
@@ -794,8 +905,10 @@ async function checkApprovers(
       const tx = await deps.horizon.get<{ envelope_xdr: string; paging_token: string }>(
         `/transactions/${p.txHash}`,
       );
+      // The way approvers are recovered follows from the kind of treasury the statement is for, never
+      // from the kind the pack's record claims for itself.
       const again =
-        p.kind === "smart"
+        st.kind === "smart"
           ? smartProvenance(tx.envelope_xdr, deps.passphrase, p.txHash, st.treasury, deps.verifiers)
           : classicProvenance(
               tx.envelope_xdr,
@@ -804,7 +917,13 @@ async function checkApprovers(
               signersAtTx(st.treasury, fresh.authority, tx.paging_token),
             );
       recovered += 1;
-      if (names(again.approvers) !== names(p.approvers)) changed += 1;
+      if (
+        again.kind !== p.kind ||
+        approversText(again.approvers) !== approversText(p.approvers) ||
+        names(again.approvers) !== names(p.approvers)
+      ) {
+        changed += 1;
+      }
     } catch {
       // A transaction that cannot be read is counted as not read again, below.
     }
@@ -918,6 +1037,76 @@ async function checkLinks(pack: AuditPack, deps: AuditDeps, add: Add): Promise<v
   }
 }
 
+/**
+ * What each asset is called and how its amounts are scaled comes from the asset itself, never from
+ * the pack: the native asset and every classic asset have seven decimals, a token contract that is
+ * the Stellar Asset Contract of an asset in the pack has seven, and any other token is asked for its
+ * own `decimals`. A token that cannot be asked is said so, not passed.
+ */
+async function checkAssetMeta(st: Statement, deps: AuditDeps, add: Add): Promise<void> {
+  const wrong: string[] = [];
+  const unread: string[] = [];
+  let checked = 0;
+  const sacs = new Set(
+    st.assets.flatMap((a) =>
+      a.asset.startsWith("contract:") ? [] : [sacContractOf(a.asset, deps.passphrase)],
+    ),
+  );
+  for (const a of st.assets) {
+    const want = assetMeta(a.asset);
+    const same = (field: "code" | "issuer" | "contract"): boolean =>
+      (a.meta[field] ?? "") === (want[field] ?? "");
+    if (!same("code") || !same("issuer") || !same("contract")) {
+      wrong.push(`${a.asset}: its name or contract is not the one the asset itself gives`);
+      continue;
+    }
+    if (!a.asset.startsWith("contract:")) {
+      checked += 1;
+      if (a.meta.decimals !== want.decimals) {
+        wrong.push(
+          `${a.asset}: ${a.meta.decimals} decimals in the pack, ${want.decimals} on the network`,
+        );
+      }
+      continue;
+    }
+    const contract = a.asset.slice("contract:".length);
+    let decimals: number | undefined = sacs.has(contract) ? 7 : undefined;
+    if (decimals === undefined && deps.rpc) {
+      decimals = (await readSmartBalances(deps.rpc, deps.passphrase, st.treasury, [a.asset]))
+        .decimals[a.asset];
+    }
+    if (decimals === undefined) {
+      unread.push(contract);
+      continue;
+    }
+    checked += 1;
+    if (a.meta.decimals !== decimals) {
+      wrong.push(
+        `${a.asset}: ${a.meta.decimals} decimals in the pack, ${decimals} read from the token`,
+      );
+    }
+  }
+  if (wrong.length > 0) {
+    add(
+      "asset-meta",
+      "failed",
+      `An asset is described differently from what it is: ${wrong.join("; ")}.`,
+    );
+  } else if (unread.length > 0) {
+    add(
+      "asset-meta",
+      "cannot-check",
+      `${unread.length} token${unread.length === 1 ? "" : "s"} could not be asked for ${unread.length === 1 ? "its" : "their"} decimals (${unread.join(", ")}), so the scale of ${unread.length === 1 ? "its" : "their"} amounts is the pack's word.`,
+    );
+  } else {
+    add(
+      "asset-meta",
+      "holds",
+      `The name and scale of ${checked} asset${checked === 1 ? "" : "s"} are the ones the assets themselves give, not the pack's word.`,
+    );
+  }
+}
+
 /** Checks that need the chain and say something about it when they hold. */
 const CHAIN_CHECKS: readonly string[] = [
   "opening",
@@ -944,10 +1133,39 @@ export async function verifyAuditPack(
     checks.push({ id, status, text });
   };
   const st = pack.statement;
-  checkDigest(pack, add);
-  checkArithmetic(st, add);
-  checkRederived(st, add);
-  await checkProposals(pack, add);
+  // A file made to break a check is a failed check, not a crash: each step answers for itself.
+  const guarded = (id: string, step: () => void): void => {
+    try {
+      step();
+    } catch (e) {
+      add(
+        id,
+        "failed",
+        `The pack could not be checked: ${e instanceof Error ? e.message : String(e)}.`,
+      );
+    }
+  };
+  guarded("pack-unchanged", () => checkDigest(pack, add));
+  guarded("arithmetic", () => checkArithmetic(st, add));
+  guarded("rederived", () => checkRederived(st, add));
+  try {
+    await checkProposals(pack, add);
+  } catch (e) {
+    add(
+      "proposals",
+      "failed",
+      `The proposals could not be checked: ${e instanceof Error ? e.message : String(e)}.`,
+    );
+  }
+  try {
+    await checkAssetMeta(st, deps, add);
+  } catch (e) {
+    add(
+      "asset-meta",
+      "cannot-check",
+      `The assets could not be asked about: ${e instanceof Error ? e.message : String(e)}.`,
+    );
+  }
   const asOf = Math.max(0, ...st.assets.map((a) => a.proof.chain?.ledger ?? 0));
   try {
     const fresh = await readFresh(st, deps);
@@ -1006,7 +1224,11 @@ function rebuild(st: Statement): string[] | undefined {
     const decimals: Record<string, number> = {};
     const threshold = new Map<string, bigint>();
     for (const a of st.assets) {
-      decimals[a.asset] = a.meta.decimals;
+      // An asset that is not a token contract has the scale the network gives it, whatever the pack says;
+      // a token contract's own scale is read from the token and compared in its own check.
+      decimals[a.asset] = a.asset.startsWith("contract:")
+        ? a.meta.decimals
+        : assetMeta(a.asset).decimals;
       threshold.set(a.asset, BigInt(a.dust.threshold));
     }
     const verified = new Set(

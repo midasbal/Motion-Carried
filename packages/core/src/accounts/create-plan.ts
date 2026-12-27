@@ -73,6 +73,8 @@ export interface PlanSigner {
 
 export interface PlanToken extends TokenPayout {
   readonly decimals: number;
+  /** The label is the token's own name for itself (not a Stellar Asset Contract's asset code): nothing verifies it. */
+  readonly ownName?: true;
 }
 
 export type BatchChoice =
@@ -461,6 +463,12 @@ export function ruleLines(plan: Omit<CreatePlan, "token">): string[] {
           ? `calls to ${r.scope.contract}`
           : r.scope.kind;
     out.push(`  ${r.name}: ${scope}`);
+    const named = r.scope.kind === "call" ? tokens.get(r.scope.contract) : undefined;
+    if (named?.ownName) {
+      out.push(
+        `      "${named.label}" is the token's own name for itself and is unverified; the contract above is what identifies the token`,
+      );
+    }
     out.push(
       `      ${threshold?.kind === "threshold" ? `${threshold.threshold} of ${r.signers.length}` : "no threshold"} signers must approve: ${labels}`,
     );

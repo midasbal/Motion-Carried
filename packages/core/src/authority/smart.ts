@@ -301,7 +301,7 @@ function orderCapability(route: AuthorityRoute): AuthorityCapability {
   const possible = route.status === "usable";
   return {
     id: `order:${route.ruleId}`,
-    title: `Send the next payment of the standing order "${route.title}" (${o.display} to ${o.payee}; anyone may send it, no signature is asked)`,
+    title: `Send the next payment of the standing order ${route.title} (${o.display} to ${o.payee}; anyone may send it, no signature is asked)`,
     kind: "standing-order",
     routes: [route.id],
     unlimited: false,

@@ -13,6 +13,7 @@ import {
 } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import { goOnWithout } from "../data/independent.js";
+import { EXAMPLE_REASON } from "../data/reference.js";
 import { failureText } from "../data/text.js";
 import { Confirmation, keyed, SecondCheckGate } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -27,12 +28,15 @@ export function ApproveSection({
   id,
   revision,
   onChanged,
+  example = false,
 }: {
   app: AppEnv;
   id: string;
   /** Names the proposal as it stands, so the section reads it again when it changes. */
   revision: string;
   onChanged: () => void;
+  /** The reference treasury: what is signed is shown, and no way to approve is on. */
+  example?: boolean;
 }) {
   const load = useAsync(`approve:${id}:${revision}`, () => loadApprove(app, id));
   const [phase, setPhase] = useState<Phase>("idle");
@@ -82,6 +86,7 @@ export function ApproveSection({
       {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
       {load.phase === "ready" && load.value.kind === "ready" && (
         <ApproveBody
+          example={example}
           view={load.value.view}
           typed={typed}
           setTyped={setTyped}
@@ -136,6 +141,7 @@ export function ApproveSection({
 }
 
 function ApproveBody(props: {
+  example: boolean;
   view: ApproveView;
   typed: Typed;
   setTyped: (t: Typed) => void;
@@ -157,7 +163,8 @@ function ApproveBody(props: {
     ? { ...props.view, independent: goOnWithout(props.view.independent) }
     : props.view;
   const blocked = view.independent.blocked;
-  const ok = confirmed(view.plan, typed) && phase !== "working" && blocked === undefined;
+  const ok =
+    !props.example && confirmed(view.plan, typed) && phase !== "working" && blocked === undefined;
   const smart = view.proposal.kind === "smart";
   return (
     <div>
@@ -174,6 +181,7 @@ function ApproveBody(props: {
         verb="Approving"
       />
       <Confirmation plan={view.plan} typed={typed} setTyped={props.setTyped} verb="approve" />
+      {props.example && <p data-testid="approve-example">{EXAMPLE_REASON}</p>}
       {view.passkeyNote !== "" && <p data-testid="approve-passkeys">{view.passkeyNote}</p>}
       <p>
         {view.passkeys.length > 0 && (

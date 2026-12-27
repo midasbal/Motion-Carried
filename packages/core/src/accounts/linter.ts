@@ -70,6 +70,11 @@ export interface LintContext {
 const expired = (r: RuleView, ledger: number | undefined): boolean =>
   ledger !== undefined && r.validUntil !== null && r.validUntil < ledger;
 
+/** How many approvals a rule needs, counting a weighted rule by the fewest signers that reach its weight. */
+function approvalsOrFewest(rule: RuleView): number | null {
+  return approvalsRequired(rule) ?? weightedRequirement(rule)?.fewestSigners ?? null;
+}
+
 /**
  * Check a rule set for the shapes that make a treasury unsafe. Pure: it reads
  * nothing from the network. Every finding says what is wrong and what it means.
@@ -410,6 +415,30 @@ export function lintRules(rules: readonly RuleView[], ctx: LintContext): Finding
         );
       }
     }
+  }
+  // A second rule on the account itself, other than the setup rule, that needs fewer approvals than
+  // the strongest rule that changes the account (or that cannot be read): whoever satisfies it can
+  // change rules and signers and, through execute, move any token with no spending limit. The
+  // product's own planner never makes one, so one that appears came from another client.
+  for (const r of active) {
+    if (r.scope.kind !== "call" || r.scope.contract !== ctx.account) continue;
+    const own = approvalsOrFewest(r);
+    const strongest = governance
+      .filter((g) => g.id !== r.id && g.scope.kind === "call")
+      .map(approvalsOrFewest)
+      .filter((n): n is number => n !== null);
+    const top = strongest.length === 0 ? null : Math.max(...strongest);
+    if (own !== null && (top === null || own >= top)) continue;
+    add(
+      "account-rule-weaker-than-governance",
+      "error",
+      [r.id],
+      `CRITICAL: rule ${ruleLabel(r)} is scoped to the treasury itself, so whoever satisfies it can change the treasury's rules and signers and, through the treasury's execute call, move any token with no spending limit, and ${
+        own === null
+          ? "what it needs cannot be read"
+          : `it needs ${own} approval${own === 1 ? "" : "s"}, fewer than the ${top} the strongest rule on the treasury itself needs`
+      }.`,
+    );
   }
   // A governance rule with an end is a clock on the treasury's ability to change: when the last one
   // ends, signers, rules and policies are frozen. Any end is a warning; one that is near or past is critical.

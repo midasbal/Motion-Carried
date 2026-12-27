@@ -2,7 +2,9 @@ import type { AuditPack } from "@motion-carried/core";
 import { useState } from "react";
 import { ATTESTATION_SENTENCE, attestWithPasskey } from "../data/attest.js";
 import type { AppEnv } from "../data/env.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { failureText } from "../data/text.js";
+import { ExampleOff } from "./parts.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -38,6 +40,17 @@ export function AttestSection({ app, pack }: { app: AppEnv; pack: AuditPack }) {
     URL.revokeObjectURL(url);
   };
 
+  if (isReferenceTreasury(pack.statement.treasury)) {
+    return (
+      <section data-testid="attest" data-state="unavailable">
+        <h2>Vouch for this pack</h2>
+        <p>{ATTESTATION_SENTENCE}</p>
+        <p>
+          <ExampleOff testid="attest-off" label="Attest with a passkey" />
+        </p>
+      </section>
+    );
+  }
   return (
     <section data-testid="attest" data-state={phase}>
       <h2>Vouch for this pack</h2>

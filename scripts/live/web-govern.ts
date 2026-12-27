@@ -162,6 +162,12 @@ try {
     return explorer(await createAccounts(funder, [executor], await creationXlm(funder)));
   });
 
+  /** A change the product drafts gives nobody the power to act alone, and the preview says so in its one form. */
+  const saysNoChange = (what: string, text: string): void => {
+    if (!/No change in who can act alone\./.test(text))
+      throw new Error(`the ${what} does not say who can act alone: ${text.slice(0, 500)}`);
+  };
+
   await step(
     "from an empty browser, three passkeys are registered on the creation page, the fourth comes from another device as its signer line, and a four-signer treasury is created in full mode with no Default rule left",
     async () => {
@@ -305,7 +311,9 @@ try {
         throw new Error(`the preview does not show the change: ${preview.slice(0, 600)}`);
       if (!/Change id [0-9a-f]{12}/.test(await x.text(tid("govern-change-id"))))
         throw new Error("no change id is shown");
+      saysNoChange("threshold preview", preview);
       const facts = await x.text(tid("confirm-facts"));
+      saysNoChange("threshold confirmation facts", facts);
       if (
         !/comparisons agree/.test(facts) ||
         !/Change the approvals needed by .*payout XLM.* to 3/.test(facts)
@@ -385,6 +393,7 @@ try {
       await choose(x, "rule", "payout");
       await x.fill('input[name="threshold"]', "2");
       const posted = await postDrafted(x);
+      saysNoChange("second threshold change's draft", posted.draft);
       pendingId = posted.id;
       const view = (await client().fetch(pendingId)).proposal;
       if (view.chunks.length !== 1) throw new Error(`${view.chunks.length} chunks, not one`);
@@ -399,6 +408,7 @@ try {
       );
       const independent = await reader.text(tid("independent"));
       const coverage = await reader.text(tid("independent-coverage"));
+      saysNoChange("proposal page's decode", await reader.text(tid("decode")));
       if (!/(\d+) of \1 comparisons agree\./.test(independent))
         throw new Error(`the second check did not agree: ${independent.slice(0, 500)}`);
       if (!/It recomputed .*changes to the treasury/.test(independent))
@@ -517,6 +527,7 @@ try {
       const posted = await postDrafted(x);
       if (!/Set the spending limit|spending limit/i.test(posted.draft))
         throw new Error(`the draft does not say what it changes: ${posted.draft.slice(0, 400)}`);
+      saysNoChange("spending limit draft", posted.draft);
       limitId = posted.id;
       const needed =
         (await rulesOnChain(w.treasury))
@@ -675,6 +686,7 @@ try {
       const posted = await postDrafted(x);
       if (!/signer/i.test(posted.draft))
         throw new Error(`the draft does not say it adds a signer: ${posted.draft.slice(0, 400)}`);
+      saysNoChange("add-a-signer draft", posted.draft);
       const link = await approveAndRun(posted.id);
       const gov = await ruleNamed(/governance/i);
       const payout = await ruleNamed(/payout/);
@@ -702,6 +714,7 @@ try {
       );
       if (!ticked) throw new Error("the form does not list the account that was added");
       const posted = await postDrafted(x);
+      saysNoChange("remove-a-signer draft", posted.draft);
       const link = await approveAndRun(posted.id);
       const gov = await ruleNamed(/governance/i);
       const payout = await ruleNamed(/payout/);
@@ -720,6 +733,7 @@ try {
       await choose(x, "rule", "payout");
       await x.fill('input[name="expiry-value"]', "30");
       const posted = await postDrafted(x);
+      saysNoChange("expiry draft", posted.draft);
       const link = await approveAndRun(posted.id);
       const after = await ruleNamed(/payout/);
       if (after?.validUntil === null || after?.validUntil === undefined)

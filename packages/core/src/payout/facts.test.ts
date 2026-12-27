@@ -60,6 +60,34 @@ test("a token whose entries are archived is a restore to do, not a token that do
   assert.equal(await readContractDecimals(answering, TESTNET, SOURCE, TOKEN), 6);
 });
 
+test("decimals count only as an unsigned integer, and a failed read is told apart from a token with no answer", async () => {
+  const answers = (retval: xdr.ScVal): rpc.Server =>
+    ({
+      simulateTransaction: async () => ({
+        minResourceFee: "1",
+        events: [],
+        result: { retval, auth: [] },
+      }),
+    }) as unknown as rpc.Server;
+  const read = (retval: xdr.ScVal) => readContractDecimals(answers(retval), TESTNET, SOURCE, TOKEN);
+  assert.equal(await read(xdr.ScVal.scvU32(0)), 0);
+  assert.equal(await read(xdr.ScVal.scvU32(18)), 18);
+  assert.equal(await read(xdr.ScVal.scvU64(xdr.Uint64.fromString("6"))), 6);
+  // Anything else is no answer: text, a flag, nothing, a signed number, a number beyond any real token.
+  assert.equal(await read(xdr.ScVal.scvString("6")), undefined);
+  assert.equal(await read(xdr.ScVal.scvBool(true)), undefined);
+  assert.equal(await read(xdr.ScVal.scvVoid()), undefined);
+  assert.equal(await read(xdr.ScVal.scvI32(6)), undefined);
+  assert.equal(await read(xdr.ScVal.scvU32(39)), undefined);
+  // The node failing to answer is a failed read, which is not a token that has no decimals.
+  const down = {
+    simulateTransaction: async () => {
+      throw new Error("connect ECONNREFUSED");
+    },
+  } as unknown as rpc.Server;
+  await assert.rejects(readContractDecimals(down, TESTNET, SOURCE, TOKEN), /ECONNREFUSED/);
+});
+
 const ISSUER = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 5));
 const SAC = StrKey.encodeContract(Buffer.alloc(32, 6));
 const OWN = StrKey.encodeContract(Buffer.alloc(32, 7));

@@ -1,6 +1,6 @@
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { describeBalanceCheck } from "../accounts/balances.js";
-import { hasLimit } from "../accounts/rules.js";
+import { hasLimit, type RuleView } from "../accounts/rules.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import { loadClassicAccount } from "../classic/account.js";
 import { chooseInnerFee, describeFee, parseBaseFee } from "../classic/fee.js";
@@ -106,6 +106,21 @@ export function knownPayeesOf(
   return knownPayeesRead(env.readers, env.network, treasury, kind, env.book);
 }
 
+/**
+ * Why a rule cannot approve a payout of this token, in one sentence, or undefined when it can: a rule
+ * scoped on another contract approves calls on that contract and nothing here, so a payout chosen
+ * under it would only be refused by the treasury once it was approved and sent.
+ */
+export function ruleTokenRefusal(
+  rule: Pick<RuleView, "id" | "name" | "scope"> | undefined,
+  token: string,
+): string | undefined {
+  if (rule === undefined || rule.scope.kind !== "call" || rule.scope.contract === token) {
+    return undefined;
+  }
+  return `Rule ${rule.id} ("${rule.name}") approves only payouts of the token ${rule.scope.contract}, not of ${token}: choose the payout rule for this token. Nothing was checked or sent.`;
+}
+
 /** Read the chain once for the whole list and evaluate every rule. */
 export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promise<PreflightRun> {
   const server = needRpc(env);
@@ -151,6 +166,8 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
       { units: NATIVE_UNITS },
     );
     const rule = state.rules.find((r) => r.id === (p.rule ?? 0));
+    const wrong = ruleTokenRefusal(rule, token);
+    if (wrong !== undefined) throw new ReadRefused(wrong);
     const room = rule && hasLimit(rule) ? state.headroom?.[rule.id] : undefined;
     if (room) {
       smart = { ...smart, headroom: { headroom: room, token } };

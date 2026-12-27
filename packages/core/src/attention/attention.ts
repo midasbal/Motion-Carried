@@ -251,7 +251,7 @@ function orderItems(
   for (const route of map.routes) {
     const o = route.order;
     if (!o || route.status !== "usable" || route.ruleId === undefined) continue;
-    const name = `standing order "${route.title}" (rule ${route.ruleId})`;
+    const name = `standing order ${route.title}`;
     const send = `anyone may send it: carried order trigger ${treasury} --rule ${route.ruleId} --key NAME`;
     const next = BigInt(o.nextDue);
     if (closeTime !== undefined) {

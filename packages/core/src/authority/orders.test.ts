@@ -148,3 +148,10 @@ test("the drill says orders keep paying whatever signers are lost, until governa
   assert.ok(!drill.summary.includes("Nothing can be done with this treasury any more."));
   assert.match(renderDrill(drill), /REMAINS .*standing order/);
 });
+
+test("the order's route is named once with its quoted name and rule number, never with doubled quotes", () => {
+  const m = mapOf([gov, payout, orderRule(3, 7)]);
+  const text = renderAuthorityMap(m, "testnet");
+  assert.match(text, /Send the next payment of the standing order "rent 3" \(rule 3\) \(/);
+  assert.doesNotMatch(text, /""/);
+});

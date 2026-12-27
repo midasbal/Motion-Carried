@@ -75,9 +75,30 @@ export function payoutTokensOf(
     if (r.scope.kind !== "call" || r.scope.contract === undefined) continue;
     if (r.scope.contract === treasury || !r.name.startsWith("payout ")) continue;
     if (out.some((t) => t.contract === r.scope.contract)) continue;
-    out.push({ contract: r.scope.contract, label: r.name.slice("payout ".length), rule: r.id });
+    out.push({
+      contract: r.scope.contract,
+      label: plain(r.name.slice("payout ".length)),
+      rule: r.id,
+    });
   }
   return out;
+}
+
+/**
+ * The rule that approves a payout of what was typed in "asset": the payout rule of that token when the
+ * treasury has one (nothing typed or XLM is the network's own asset), else the rule named for payouts,
+ * else the first rule.
+ */
+export function ruleForAsset(
+  target: Pick<ProposeTarget, "rules" | "tokens">,
+  asset: string,
+): string {
+  const typed = asset.trim();
+  const contract =
+    typed === "" || typed.toUpperCase() === "XLM" ? TESTNET_CONTRACTS.nativeAsset : typed;
+  const token = target.tokens.find((t) => t.contract === contract);
+  if (token) return String(token.rule);
+  return String((target.rules.find((r) => /payout/i.test(r.name)) ?? target.rules[0])?.id ?? 0);
 }
 
 export type ProposeLoad =
@@ -106,7 +127,7 @@ export async function loadPropose(app: AppEnv, address: string): Promise<Propose
       classic: named.classic,
       state,
       signers: messageSignersOf(state),
-      rules: "rules" in state ? state.rules.map((r) => ({ id: r.id, name: r.name })) : [],
+      rules: "rules" in state ? state.rules.map((r) => ({ id: r.id, name: plain(r.name) })) : [],
       tokens: "rules" in state ? payoutTokensOf(state.rules, named.address) : [],
     },
   };

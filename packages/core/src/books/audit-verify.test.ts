@@ -15,6 +15,7 @@ import {
   annotateStatement,
   buildAuditPack,
   checkFolded,
+  parseAuditPack,
   verificationSummary,
   verifyAuditPack,
 } from "./audit.js";
@@ -257,7 +258,14 @@ function deployment() {
   return { id: StrKey.encodeContract(hash(preimage.toXDR())), envelope: tx.toXDR() };
 }
 
-function smartPack(opts: { creationLedger: number; opening: number; from: number; tx?: string }) {
+function smartPack(opts: {
+  creationLedger: number;
+  opening: number;
+  from: number;
+  tx?: string;
+  /** A native balance of zero read at this ledger, so the pack has an asset that was proved. */
+  proved?: number;
+}) {
   const d = deployment();
   const st = buildStatement({
     network: "testnet",
@@ -271,7 +279,10 @@ function smartPack(opts: { creationLedger: number; opening: number; from: number
       ...(opts.tx === "" ? {} : { creationTx: opts.tx ?? "ab".repeat(32) }),
     },
     coverage: { fromLedger: opts.from, throughLedger: 900, gaps: [] },
-    chain: [],
+    chain:
+      opts.proved === undefined
+        ? []
+        : [{ asset: "native", balance: "0", ledger: opts.proved, source: "test", stableSince: 0 }],
     builtAt: 0,
   });
   const events = replayRpc([], { latestLedger: 900, oldestLedger: 100 });
@@ -374,4 +385,213 @@ test("transfers read in two syncs, a folded row for the first two and one plain 
     checkFolded([row("fold:a", at + 2, 4001n, 3)], left, day * FOLD_LEDGERS).problems.length,
     1,
   );
+});
+
+test("a weight or a label that was edited on both an approver record and its line fails, and so does a record of the wrong kind", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  const weighted = rebuilt(pack, (p) => {
+    for (const r of p.provenance)
+      for (const a of r.approvers) (a as { weight?: number }).weight = 99;
+    for (const a of p.statement.assets) {
+      for (const l of a.lines)
+        for (const x of l.approvers ?? []) (x as { weight?: number }).weight = 99;
+    }
+  });
+  assert.equal(by(await verifyAuditPack(weighted, w.deps), "approvers"), "failed");
+  const labelled = rebuilt(pack, (p) => {
+    for (const r of p.provenance)
+      for (const a of r.approvers) (a as { label?: string }).label = "the CFO";
+    for (const a of p.statement.assets) {
+      for (const l of a.lines)
+        for (const x of l.approvers ?? []) (x as { label?: string }).label = "the CFO";
+    }
+  });
+  assert.equal(by(await verifyAuditPack(labelled, w.deps), "approvers"), "failed");
+  // A record that claims the other kind of treasury is recovered the way this statement's kind says, and differs.
+  const kind = rebuilt(pack, (p) => {
+    for (const r of p.provenance) (r as { kind: string }).kind = "smart";
+  });
+  assert.equal(by(await verifyAuditPack(kind, w.deps), "approvers"), "failed");
+  assert.equal(by(await verifyAuditPack(pack, w.deps), "approvers"), "holds");
+});
+
+test("a movement whose ledger or closing time was changed fails, each named", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  for (const [field, said] of [
+    ["closedAt", /closing time is /],
+    ["ledger", /ledger is /],
+  ] as const) {
+    const forged = rebuilt(pack, (p) => {
+      const line = p.statement.assets[0]?.lines.find((l) => BigInt(l.movement.delta) < 0n);
+      assert.ok(line);
+      const moved = line.movement as unknown as Record<string, number>;
+      moved[field] = (moved[field] ?? 0) + 1;
+    });
+    const v = await verifyAuditPack(forged, w.deps);
+    assert.equal(by(v, "movements"), "failed", field);
+    assert.match(v.checks.find((c) => c.id === "movements")?.text ?? "", said, field);
+  }
+});
+
+test("an asset described with a scale the asset does not have fails, whatever the pack says", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  assert.equal(by(await verifyAuditPack(pack, w.deps), "asset-meta"), "holds");
+  const forged = rebuilt(pack, (p) => {
+    (p.statement.assets[0]?.meta as { decimals: number }).decimals = 2;
+  });
+  const v = await verifyAuditPack(forged, w.deps);
+  assert.equal(by(v, "asset-meta"), "failed");
+  assert.match(
+    v.checks.find((c) => c.id === "asset-meta")?.text ?? "",
+    /2 decimals in the pack, 7/,
+  );
+  // The statement is rebuilt at the scale the network gives, so the lie shows there too.
+  assert.equal(v.ok, false);
+});
+
+test("a smart pack that compares nothing says it could not check, and reads from its opening whatever coverage it claims", async () => {
+  const good = smartPack({ creationLedger: 500, opening: 499, from: 500 });
+  const asked: number[] = [];
+  const watched: JsonRpc = {
+    url: good.deps.rpc.url,
+    call: (m, p) => {
+      if (m === "getEvents") {
+        const start = (p as { startLedger?: number } | undefined)?.startLedger;
+        if (start !== undefined) asked.push(start);
+      }
+      return good.deps.rpc.call(m, p);
+    },
+  };
+  const lying = rebuilt(good.pack, (p) => {
+    (p.statement.coverage as { fromLedger: number }).fromLedger = 899;
+  });
+  const v = await verifyAuditPack(lying, { ...good.deps, rpc: watched });
+  assert.ok(asked.length > 0, "the events were read");
+  assert.equal(
+    Math.min(...asked),
+    500,
+    "from the ledger after the opening, not from the claimed coverage",
+  );
+  assert.equal(by(v, "movements"), "cannot-check", JSON.stringify(v.checks));
+  assert.equal(
+    by(await verifyAuditPack(good.pack, good.deps), "movements"),
+    "cannot-check",
+    "nothing on either side is not a match",
+  );
+});
+
+test("a folded row of one transfer is compared like any other row, and a straddling day cannot hide other senders", () => {
+  const sender = Keypair.random().publicKey();
+  const other = Keypair.random().publicKey();
+  const day = 373;
+  const at = day * FOLD_LEDGERS + 10_000;
+  const row = (
+    id: string,
+    ledger: number,
+    delta: bigint,
+    who: string,
+    folded?: number,
+  ): Movement => ({
+    id,
+    source: "events",
+    ledger,
+    closedAt: 0,
+    txHash: id,
+    asset: "native",
+    delta,
+    kind: "transfer",
+    counterparty: who,
+    ...(folded ? { folded } : {}),
+  });
+  // The straddling row names one sender; another sender's transfers that day on the chain are still compared.
+  const packRow = row("fold:a", at + 3, 6003n, sender, 3);
+  const seen = [row("c1", at + 1, 1n, other), row("c2", at + 2, 1n, other)];
+  const v = checkFolded([packRow], seen, at - 100);
+  assert.equal(v.older, 1);
+  assert.equal(v.problems.length, 1, "the other sender's two transfers are not set aside");
+  // What the chain shows of the straddling sender may not exceed the row.
+  const more = [1, 2, 3, 4].map((i) => row(`s${i}`, at + i, 2001n, sender));
+  assert.equal(checkFolded([packRow], more, at - 100).problems.length, 1);
+  assert.deepEqual(checkFolded([packRow], more.slice(0, 3), at - 100).problems, []);
+});
+
+test("a file with a hash that is not a hash, or more records than any pack holds, is refused as not a pack", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  const bad = JSON.parse(JSON.stringify(pack)) as AuditPack;
+  (bad.statement.assets[0]?.lines[0]?.movement as { txHash: string }).txHash = "not-a-hash";
+  assert.throws(() => parseAuditPack(JSON.stringify(bad)), /not a usable audit pack/);
+  const flood = JSON.parse(JSON.stringify(pack)) as AuditPack;
+  (flood as unknown as { provenance: unknown[] }).provenance = new Array(10_001).fill(
+    provenance[0],
+  );
+  assert.throws(() => parseAuditPack(JSON.stringify(flood)), /not a usable audit pack/);
+  const huge = JSON.parse(JSON.stringify(pack)) as AuditPack;
+  (huge.statement.assets[0] as { meta: { decimals: number } }).meta.decimals = 1_000_000_000;
+  assert.throws(() => parseAuditPack(JSON.stringify(huge)), /not a usable audit pack/);
+});
+
+test("the balance now is not passed when no asset was compared or one could not be read", async () => {
+  // No asset in the statement: nothing was compared with the chain's balance.
+  const empty = smartPack({ creationLedger: 500, opening: 499, from: 500 });
+  assert.equal(by(await verifyAuditPack(empty.pack, empty.deps), "balance-now"), "cannot-check");
+  // A token whose balance the node will not give: named as not compared, never counted as a match.
+  const token = StrKey.encodeContract(Buffer.alloc(32, 66));
+  const base = smartPack({ creationLedger: 500, opening: 499, from: 500 });
+  const withToken = rebuilt(base.pack, (p) => {
+    const st = p.statement as unknown as {
+      assets: unknown[];
+    };
+    const only = buildStatement({
+      network: "testnet",
+      treasury: p.statement.treasury,
+      kind: "smart",
+      movements: [],
+      opening: {
+        ledger: 499,
+        balances: { [`contract:${token}`]: "5" },
+        kind: "creation",
+        creationTx: "ab".repeat(32),
+      },
+      coverage: { fromLedger: 500, throughLedger: 900, gaps: [] },
+      chain: [],
+      builtAt: 0,
+    });
+    st.assets = only.assets as unknown as unknown[];
+  });
+  const v = await verifyAuditPack(withToken, base.deps);
+  const hit = v.checks.find((c) => c.id === "balance-now");
+  assert.equal(hit?.status, "cannot-check", JSON.stringify(v.checks));
+});
+
+test("a folded row of one transfer that hides who sent it is compared field by field and fails", async () => {
+  const w = chain();
+  const { st, provenance } = await honest(w);
+  const pack = packOf(st, provenance);
+  const hidden = rebuilt(pack, (p) => {
+    const line = p.statement.assets[0]?.lines.find(
+      (l) => l.movement.kind === "transfer" && BigInt(l.movement.delta) > 0n,
+    );
+    assert.ok(line, "the account has an incoming transfer");
+    const m = line.movement as unknown as Record<string, unknown>;
+    m.counterparty = undefined;
+    m.folded = 1;
+  });
+  const v = await verifyAuditPack(hidden, w.deps);
+  assert.equal(by(v, "movements"), "failed", JSON.stringify(v.checks));
+});
+
+test("a pack with an asset but no movement on either side is not a match for the movements", async () => {
+  const proved = smartPack({ creationLedger: 500, opening: 499, from: 500, proved: 900 });
+  const v = await verifyAuditPack(proved.pack, proved.deps);
+  assert.equal(by(v, "movements"), "cannot-check", JSON.stringify(v.checks));
+  const balance = v.checks.find((c) => c.id === "balance-now");
+  assert.notEqual(balance?.status, "holds", `nothing was compared: ${balance?.text}`);
 });

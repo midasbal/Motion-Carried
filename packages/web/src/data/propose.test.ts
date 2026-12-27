@@ -22,6 +22,7 @@ import {
   proveProposer,
   type ReadyDraft,
   readList,
+  ruleForAsset,
 } from "./propose.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { classicTreasury, fakePool, testApp } from "./test-support.js";
@@ -228,4 +229,26 @@ test("the tokens a treasury can be paid in are those of its payout rules, each w
     { contract: TESTNET_CONTRACTS.nativeAsset, label: "XLM", rule: 1 },
     { contract: T, label: "USD", rule: 2 },
   ]);
+});
+
+test("the rule offered for a payout is the one of the token typed, and a rule name cannot carry control characters", () => {
+  const T = "CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K";
+  const rules = [
+    { id: 0, name: "governance", scope: { kind: "call", contract: "CTREASURY" } },
+    { id: 1, name: "payout XLM", scope: { kind: "call", contract: TESTNET_CONTRACTS.nativeAsset } },
+    { id: 2, name: "payout \u202eUSD", scope: { kind: "call", contract: T } },
+  ];
+  const tokens = payoutTokensOf(rules, "CTREASURY");
+  const target = { rules: rules.map((r) => ({ id: r.id, name: r.name })), tokens };
+  assert.equal(ruleForAsset(target, ""), "1");
+  assert.equal(ruleForAsset(target, "xlm"), "1");
+  assert.equal(ruleForAsset(target, T), "2");
+  assert.equal(ruleForAsset(target, `  ${T} `), "2");
+  // A token the treasury has no rule for falls back to the rule named for payouts.
+  assert.equal(ruleForAsset(target, "USDC:GABC"), "1");
+  assert.equal(
+    tokens[1]?.label.includes("\u202e"),
+    false,
+    "the label is written without the bidi control",
+  );
 });

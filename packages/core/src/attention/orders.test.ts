@@ -12,7 +12,7 @@ const NOW = 1_800_000_000;
 const route = (id: number, nextDue: number, left = 5): AuthorityRoute =>
   ({
     id: `rule:${id}`,
-    title: `rent ${id}`,
+    title: `"rent ${id}" (rule ${id})`,
     ruleId: id,
     status: "usable",
     order: {
@@ -76,7 +76,11 @@ test("a due order, an overdue one and one falling due soon are each listed with 
     /rule 3\) has a payment due: 5 XLM to G.*carried order trigger C.* --rule 3/,
   );
   assert.match(due[1] ?? "", /rule 5\) falls due from/);
-  assert.match(texts(a, "order-overdue")[0] ?? "", /^OVERDUE: standing order "rent 4"/);
+  assert.match(
+    texts(a, "order-overdue")[0] ?? "",
+    /^OVERDUE: standing order "rent 4" \(rule 4\) /,
+    "the name and the rule number are said once, the way the authority map titles a route",
+  );
   assert.equal(a.items.filter((i) => /rule [67]\)/.test(i.text)).length, 0);
   assert.equal(a.items.find((i) => i.kind === "order-overdue")?.urgency, "now");
 });

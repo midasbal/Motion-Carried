@@ -19,6 +19,7 @@ import {
   postProposal,
   proveProposer,
 } from "../data/propose.js";
+import { EXAMPLE_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import { Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
@@ -187,12 +188,13 @@ export function GovernPanel({
               </select>
             </label>
           </p>
+          {isReferenceTreasury(address) && <p data-testid="govern-example">{EXAMPLE_REASON}</p>}
           {problem !== undefined && <p data-testid="govern-problem">{problem}</p>}
           <p>
             <button
               type="button"
               data-testid="govern-check"
-              disabled={phase === "working" || change === undefined}
+              disabled={phase === "working" || change === undefined || isReferenceTreasury(address)}
               onClick={() => change && void check(target, change)}
             >
               Check the change and draft the proposal

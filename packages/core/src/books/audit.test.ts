@@ -365,3 +365,43 @@ test("a passkey signer's attestation counts only from a site the product accepts
     assert.equal(v.checks.find((c) => c.id === "attestation")?.status, status, site);
   }
 });
+
+test("an outgoing movement under a standing order says so, and one with no proposal and no order still says no proposal was found", async () => {
+  const st = await statementOf("A");
+  const out = st.assets
+    .flatMap((a) => a.lines)
+    .find((l) => BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee");
+  assert.ok(out, "the fixture has an outgoing payment");
+  const hash = out.movement.txHash;
+  const provenance = [
+    { txHash: hash, kind: "smart" as const, approvers: [], ruleIds: [7], notes: [] },
+  ];
+  const sentences = new Map([
+    [7, 'sent under the standing order "rent" (rule 7), which needs no approval'],
+  ]);
+  const under = annotateStatement(st, provenance, new Map(), true, "the pool", sentences);
+  const line = under.assets
+    .flatMap((a) => a.lines)
+    .find(
+      (l) =>
+        l.movement.txHash === hash && BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee",
+    );
+  assert.equal(line?.approversNote, sentences.get(7));
+  const other = annotateStatement(
+    st,
+    [{ ...provenance[0], ruleIds: [3] } as (typeof provenance)[number]],
+    new Map(),
+    true,
+    "the pool",
+    sentences,
+  );
+  assert.equal(
+    other.assets
+      .flatMap((a) => a.lines)
+      .find(
+        (l) =>
+          l.movement.txHash === hash && BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee",
+      )?.approversNote,
+    "no proposal found in the pool",
+  );
+});

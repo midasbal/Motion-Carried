@@ -2,6 +2,8 @@ import type { ConfirmationPlan } from "@motion-carried/core";
 import type { ReactNode } from "react";
 import type { Typed } from "../data/approve.js";
 import { type IndependentResult, WITHOUT_CHECK_SENTENCE } from "../data/independent.js";
+import { EXAMPLE_LINE, EXAMPLE_REASON } from "../data/reference.js";
+import { Link } from "../router.js";
 import type { Loaded } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
 
@@ -176,5 +178,30 @@ export function CommandNote({ children }: { children: ReactNode }) {
     <p data-testid="command-note">
       <small>Command line only, by design: {children} The README lists all of them.</small>
     </p>
+  );
+}
+
+/** At the top of the reference treasury's pages: it is an example to read, and where to go to make one that works. */
+export function ExampleBanner() {
+  return (
+    <p data-testid="reference-readonly" role="note">
+      {EXAMPLE_LINE} To try what needs a signer,{" "}
+      <Link href="/create" data-testid="reference-make-your-own">
+        Make your own
+      </Link>
+      .
+    </p>
+  );
+}
+
+/** A control that needs a signer, off on the reference treasury, with the reason beside it. */
+export function ExampleOff({ testid, label }: { testid: string; label: string }) {
+  return (
+    <>
+      <button type="button" data-testid={testid} disabled title={EXAMPLE_REASON}>
+        {label}
+      </button>{" "}
+      <small data-testid={`${testid}-reason`}>{EXAMPLE_REASON}</small>
+    </>
   );
 }

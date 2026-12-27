@@ -1,10 +1,11 @@
 import type { AppEnv } from "../data/env.js";
 import type { ProposalPage } from "../data/proposal.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
 import { ExecuteSection } from "./execute.js";
 import { LifecycleSection } from "./lifecycle.js";
-import { CommandNote, keyed, Screen } from "./parts.js";
+import { CommandNote, ExampleBanner, keyed, Screen } from "./parts.js";
 
 /** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
 export interface Signing {
@@ -27,9 +28,11 @@ export function ProposalDetail({
     page.approvals.length,
     page.chunks.map((c) => c.state).join(","),
   ].join(":");
+  const example = isReferenceTreasury(page.treasury);
   return (
     <article>
       <h2>Proposal {page.shortId}</h2>
+      {example && <ExampleBanner />}
       <p>Source: {page.source}</p>
       <p>
         Treasury:{" "}
@@ -107,6 +110,7 @@ export function ProposalDetail({
             id={page.id}
             revision={revision}
             onChanged={signing.onChanged}
+            example={example}
           />
           <ExecuteSection
             app={signing.app}
@@ -119,6 +123,7 @@ export function ProposalDetail({
             id={page.id}
             revision={revision}
             onChanged={signing.onChanged}
+            example={example}
           />
         </>
       )}

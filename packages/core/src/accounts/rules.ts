@@ -214,7 +214,9 @@ export function requirementText(rule: RuleView): string {
 export const hasLimit = (rule: RuleView): boolean =>
   rule.policies.some((p) => p.kind === "spending-limit");
 
-export const ruleLabel = (r: RuleView): string => `"${r.name}" (rule ${r.id})`;
+/** A rule the proposal itself adds has no number yet (the projection gives it -1). */
+export const ruleLabel = (r: RuleView): string =>
+  r.id < 0 ? `"${r.name}" (a rule this change adds)` : `"${r.name}" (rule ${r.id})`;
 
 // ---------------------------------------------------------------- reading
 

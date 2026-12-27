@@ -347,7 +347,10 @@ export async function readTokenDecimals(
 ): Promise<number | undefined> {
   try {
     const { value } = await simulateRead(rpc, passphrase, token, "decimals", []);
-    return typeof value === "number" ? value : undefined;
+    // Only a count of places counts: a whole number from 0 to 38, never text, a flag or a negative.
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 38
+      ? value
+      : undefined;
   } catch {
     return undefined;
   }

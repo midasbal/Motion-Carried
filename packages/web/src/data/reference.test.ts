@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
-import { REFERENCE_PACKS, REFERENCE_SITE, REFERENCE_TREASURY, referenceLink } from "./reference.js";
+import {
+  EXAMPLE_LINE,
+  EXAMPLE_REASON,
+  isReferenceTreasury,
+  REFERENCE_PACKS,
+  REFERENCE_SITE,
+  REFERENCE_TREASURY,
+  referenceLink,
+} from "./reference.js";
 
 const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 3));
 
@@ -32,5 +40,16 @@ test("each pack is a static file of the app with one line of its own", () => {
   for (const pack of Object.values(REFERENCE_PACKS)) {
     assert.match(pack.file, /^\/reference\/[a-z-]+\.json$/);
     assert.ok(pack.line.length > 10 && !pack.line.includes("\n"));
+  }
+});
+
+test("only the reference treasury is the read-only example, and its two sentences say passkeys were discarded", () => {
+  assert.equal(isReferenceTreasury(TREASURY), false);
+  assert.equal(isReferenceTreasury(""), false);
+  if (REFERENCE_TREASURY !== undefined) assert.equal(isReferenceTreasury(REFERENCE_TREASURY), true);
+  for (const line of [EXAMPLE_LINE, EXAMPLE_REASON]) {
+    assert.match(line, /read-only example|Off on the read-only example/);
+    assert.match(line, /passkeys.*were discarded/);
+    assert.doesNotMatch(line, /[\u2013\u2014]/);
   }
 });

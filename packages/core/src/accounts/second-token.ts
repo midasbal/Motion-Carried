@@ -80,6 +80,7 @@ export async function resolveSecondToken(
   const decimals = await readContractDecimals(server, network, TESTNET_READ_SOURCE, contract);
   if (decimals === undefined) throw new SecondTokenRefused(noDecimalsSentence(contract));
   let label: string | undefined = asset.kind === "issued" ? asLabel(asset.code) : undefined;
+  let ownName = false;
   if (label === undefined) {
     try {
       label = asLabel(
@@ -87,11 +88,15 @@ export async function resolveSecondToken(
           await readContract(server, network, TESTNET_READ_SOURCE, contract, "symbol", []),
         ),
       );
+      ownName = label !== undefined;
     } catch {
       // A token that does not name itself is called by its address's last characters.
     }
   }
-  if (label === undefined || label === "XLM") label = `T${contract.slice(-5)}`;
+  if (label === undefined || label === "XLM") {
+    label = `T${contract.slice(-5)}`;
+    ownName = false;
+  }
   if (input.noLimit && input.limit.trim() !== "") {
     throw new SecondTokenRefused("Give either a limit or no limit for the second token, not both.");
   }
@@ -113,6 +118,7 @@ export async function resolveSecondToken(
   return {
     contract,
     label,
+    ...(ownName ? { ownName: true as const } : {}),
     decimals,
     limit,
     periodLedgers: input.periodLedgers ?? PERIOD_DAY_LEDGERS,

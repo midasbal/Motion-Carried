@@ -125,6 +125,7 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
       continue;
     }
     if ("rules" in c.decode) {
+      if (c.decode.actAlone !== undefined) l.push(`  ${t(c.decode.actAlone)}`);
       for (const r of c.decode.rules) l.push(`  ${t(r.text)}`);
       for (const h of c.decode.headroom) l.push(`  ${t(h.text)}`);
       l.push(`  ${t(c.decode.expiry.text)}`);

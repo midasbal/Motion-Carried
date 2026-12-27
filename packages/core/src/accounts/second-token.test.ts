@@ -4,7 +4,7 @@ import { Address, Asset, type rpc, StrKey, xdr } from "@stellar/stellar-sdk";
 import { TESTNET } from "../network.js";
 import { parseAsset, tokenContractOf } from "../payout/list.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
-import { buildCreatePlan, type CreateInput } from "./create-plan.js";
+import { buildCreatePlan, type CreateInput, planBody } from "./create-plan.js";
 import { noDecimalsSentence, resolveSecondToken, SecondTokenRefused } from "./second-token.js";
 
 const ISSUER = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 5));
@@ -99,6 +99,19 @@ test("an issued asset means its asset contract and a contract address is read wi
   const plan = buildCreatePlan(input);
   const names = plan.rules.map((r) => r.name);
   assert.ok(names.includes("payout XLM") && names.includes("payout TOKEN6"), names.join(","));
+  // The name the token gave itself is said to be unverified, beside its contract, where the plan is read.
+  assert.equal(six.ownName, true);
+  assert.equal(
+    usd.ownName,
+    undefined,
+    "an asset's code is the network's, not the token's own claim",
+  );
+  const text = planBody(plan);
+  assert.match(
+    text,
+    /"TOKEN6" is the token's own name for itself and is unverified; the contract above is what identifies the token/,
+  );
+  assert.equal(text.split("own name for itself").length - 1, 1, "only the token that named itself");
 });
 
 test("a token the plan cannot take is refused in one sentence: not a token, a treasury, XLM, a bad limit", async () => {

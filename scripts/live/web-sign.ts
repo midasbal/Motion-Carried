@@ -1466,7 +1466,9 @@ try {
   );
 
   /** The verify page's answer to a pack file, once it has finished. */
-  const verifyOnPage = async (file: string): Promise<{ text: string; attest: boolean }> => {
+  const verifyOnPage = async (
+    file: string,
+  ): Promise<{ text: string; attest: boolean; attestOff: boolean }> => {
     const t = await open("/");
     await t.waitForSelector('input[type="file"]');
     const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
@@ -1483,6 +1485,9 @@ try {
     return {
       text: await t.text(tid("result")),
       attest: await t.evaluate<boolean>(`!!document.querySelector(${json(tid("attest"))})`),
+      attestOff: await t.evaluate<boolean>(
+        `document.querySelector(${json(tid("attest-off"))})?.disabled === true`,
+      ),
     };
   };
 
@@ -1573,6 +1578,20 @@ try {
       if (!stale) throw new Error("the old drill answer stays after the question changed");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
       return "the answer for the first lost key was on the page; ticking a second key removed it";
+    },
+  );
+
+  await step(
+    "the reference treasury's committed audit pack is checked on the verify page and holds, and the control that attests it is off with the reason that its passkeys were discarded, while a pack of any other treasury offers the attestation",
+    async () => {
+      const file = repoPath("packages", "web", "public", "reference", "audit-pack.json");
+      const page = await verifyOnPage(file);
+      if (/FAILED/.test(page.text))
+        throw new Error(`the page refused the reference pack: ${page.text.slice(0, 700)}`);
+      if (!page.attest)
+        throw new Error(`the page shows no attestation section: ${page.text.slice(0, 500)}`);
+      if (!page.attestOff) throw new Error("the attest control is not off for the reference pack");
+      return `the reference pack: ${page.text.replace(/\s+/g, " ").slice(0, 200)}; the attest control is off`;
     },
   );
 } finally {

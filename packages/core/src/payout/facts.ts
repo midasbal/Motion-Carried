@@ -11,7 +11,7 @@ import {
 import { NATIVE_UNIT, type UnitFormat } from "../accounts/headroom.js";
 import { describeRecipient } from "../accounts/payout.js";
 import { fromUtf8 } from "../bytes.js";
-import { readContract } from "../chain.js";
+import { ContractReadError, readContract } from "../chain.js";
 import type { NetworkConfig } from "../network.js";
 import { ArchivedEntryError } from "../rent/archived.js";
 import { address as addressVal } from "../scval.js";
@@ -128,23 +128,33 @@ async function readKeys(server: rpc.Server, keys: readonly xdr.LedgerKey[], prog
   return { entries: out, ledger };
 }
 
-/** The decimals a token contract reports, or undefined when it does not answer with a sensible number. */
+/**
+ * The decimals a token contract reports. Only an unsigned integer counts as an answer (a token
+ * that answers with text, a flag or a signed number has not said how its amounts are scaled), and
+ * only a sensible one (at most 38 places). `undefined` means the token gave no usable answer: it
+ * has no `decimals`, or answered with something that is not a count of places. A read that failed
+ * (the network or the node, not the token) throws, so a failed read is never taken for a missing
+ * answer; an archived token throws too, since it names itself once restored.
+ */
 export async function readContractDecimals(
   server: rpc.Server,
   network: NetworkConfig,
   source: string,
   token: string,
 ): Promise<number | undefined> {
+  let value: xdr.ScVal;
   try {
-    const d = Number(
-      scValToNative(await readContract(server, network, source, token, "decimals", [])),
-    );
-    return Number.isInteger(d) && d >= 0 && d <= 38 ? d : undefined;
+    value = await readContract(server, network, source, token, "decimals", []);
   } catch (e) {
-    // A token whose entries are archived is not one that does not answer: it needs a restore first.
     if (e instanceof ArchivedEntryError) throw e;
-    return undefined;
+    if (e instanceof ContractReadError) return undefined;
+    throw e;
   }
+  const raw =
+    value.type === "scvU32" || value.type === "scvU64" || value.type === "scvU128"
+      ? BigInt(scValToNative(value) as number | bigint)
+      : undefined;
+  return raw !== undefined && raw <= 38n ? Number(raw) : undefined;
 }
 
 /**

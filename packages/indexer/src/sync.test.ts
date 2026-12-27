@@ -293,3 +293,56 @@ test("a failure a book shows to every reader holds no address, since an operator
   assert.match(text, /request to .* failed/);
   assert.ok(publicMessage("x".repeat(5000)).length <= 400);
 });
+
+test("a token the treasury has a rule for is read for its decimals, and one that cannot be read is listed as shown at seven places", async () => {
+  const id = idOf("A");
+  const acct = rec.accounts[id];
+  assert.ok(acct);
+  const token = "CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K";
+  const base = replayRpc(acct.events, { latestLedger: 6320065, oldestLedger: 6319000 });
+  const answering = (answer: xdr.ScVal | undefined) => ({
+    url: base.url,
+    call: async <T>(method: string, params?: unknown): Promise<T> => {
+      if (method !== "simulateTransaction") return base.call<T>(method, params);
+      if (answer === undefined)
+        return { error: "HostError: no such function", latestLedger: 6320065 } as T;
+      return {
+        results: [{ xdr: answer.toXDR("base64") }],
+        latestLedger: 6320065,
+      } as T;
+    },
+  });
+  const statement = async (
+    answer: xdr.ScVal | undefined,
+    ruleTokens: ReadonlySet<string>,
+  ): Promise<{ decimals: number | undefined; notes: readonly string[] }> => {
+    const store = new MemoryBooks();
+    const { state } = await store.registerBook(reg(id, "smart", 6319900, false));
+    await syncBook(envOf({ rpc: answering(answer) }), store, state);
+    const out = await bookStatement(envOf({ rpc: answering(answer) }), store, "testnet", id, {
+      checkpoint: { ledger: 6319900, balances: { [`contract:${token}`]: "5" }, kind: "stated" },
+      ruleTokens,
+    });
+    assert.ok(out);
+    return {
+      decimals: out.statement.assets.find((a) => a.asset === `contract:${token}`)?.meta.decimals,
+      notes: out.statement.notes,
+    };
+  };
+  const read = await statement(xdr.ScVal.scvU32(6), new Set([token]));
+  assert.equal(read.decimals, 6, "the token's own scale, not seven");
+  assert.equal(
+    read.notes.some((n) => /Decimals not read/.test(n)),
+    false,
+  );
+  const failed = await statement(undefined, new Set([token]));
+  assert.equal(failed.decimals, 7);
+  assert.ok(
+    failed.notes.some((n) => n.startsWith("Decimals not read, shown as 7:") && n.includes(token)),
+    failed.notes.join(" | "),
+  );
+  // A token with no rule is not asked, and is said not to have been read.
+  const noRule = await statement(xdr.ScVal.scvU32(6), new Set());
+  assert.equal(noRule.decimals, 7);
+  assert.ok(noRule.notes.some((n) => n.startsWith("Decimals not read, shown as 7:")));
+});

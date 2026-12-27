@@ -23,6 +23,7 @@ import {
   TESTNET_CONTRACTS,
   TESTNET_POLICIES,
   TESTNET_READ_SOURCE,
+  thresholdParams,
   vec,
   voidVal,
   waitForTransaction,
@@ -59,6 +60,7 @@ import {
   rulesOnChain,
   watchCeremonies,
 } from "./passkey-web.js";
+import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
 import { confirmationAnswers } from "./signing-pages.js";
 import { submitClassic } from "./submit.js";
@@ -154,11 +156,6 @@ const settledBooks = (t: Tab): Promise<boolean> =>
     240_000,
   );
 
-const faucetRequests = (t: Tab): Promise<number> =>
-  t.evaluate<number>(
-    "performance.getEntriesByType('resource').filter((e) => e.name.includes('friendbot')).length",
-  );
-
 async function confirmCreate(t: Tab): Promise<string> {
   await t.waitEnabled(tid("create-check"), 10_000);
   await t.click(tid("create-check"));
@@ -177,9 +174,18 @@ async function confirmCreate(t: Tab): Promise<string> {
   return text;
 }
 
+/**
+ * The requests the tab has sent to the faucet, from the browser's own network events (a page cannot
+ * lose them, unlike its resource timing buffer of 250 entries). Any address counts: a treasury's
+ * faucet button asks for the contract address, a page-made paying key for a G address.
+ */
+const faucetRequests = (t: Tab): number =>
+  t.requests.filter((r) => /friendbot/i.test(r.url)).length;
+
 /** Execute a ready proposal on its page with the key the page makes: the typed short id, then one faucet request. */
 async function executeWithPageKey(t: Tab, id: string): Promise<string[]> {
   const section = tid("execute");
+  const before = faucetRequests(t);
   await t.goto(`${origin}/proposal/${id}`);
   await t.waitReady("main[data-state]", 120_000);
   await t.waitFor<boolean>(
@@ -187,8 +193,7 @@ async function executeWithPageKey(t: Tab, id: string): Promise<string[]> {
     "the execute section",
     120_000,
   );
-  if ((await faucetRequests(t)) !== 0)
-    throw new Error("the page asked the faucet before the button");
+  if (faucetRequests(t) !== before) throw new Error("the page asked the faucet before the button");
   const asked = /Type (\S+) to execute/.exec(await t.text(section))?.[1];
   if (!asked) throw new Error("the execute section prints no short id");
   await t.fill(`${section} input[name="confirm-id"]`, asked);
@@ -282,7 +287,7 @@ async function choosePayIn(x: Tab, label: string): Promise<void> {
   const ok = await x.evaluate<boolean>(
     `(() => {
       const s = document.querySelector(${json(tid("propose-token"))});
-      const o = [...(s?.options ?? [])].find((e) => e.textContent.trim() === ${json(label)});
+      const o = [...(s?.options ?? [])].find((e) => e.textContent.trim().split(' (')[0] === ${json(label)});
       if (!s || !o) return false;
       s.value = o.value;
       s.dispatchEvent(new Event('change', { bubbles: true }));
@@ -504,7 +509,7 @@ try {
       timings.push(
         `fresh treasury page: every section but the books ready ${usable}, all sections settled ${seconds(started)}`,
       );
-      const asked = await faucetRequests(t);
+      const asked = faucetRequests(t);
       noteFaucetCall();
       await t.click(tid("treasury-fund"));
       await t.waitFor<boolean>(
@@ -513,8 +518,14 @@ try {
         120_000,
       );
       const said = await t.text(tid("treasury-fund-result"));
-      if ((await faucetRequests(t)) - asked < 1) throw new Error("no faucet request was seen");
-      return `${said.slice(0, 120)}; treasury page ready in ${seconds(started)}`;
+      // The request is counted from the browser's own network events, which a page cannot lose; the
+      // page's resource timing buffer holds 250 entries and drops later ones once it is full, which
+      // a treasury page that reads the chain for its books can reach.
+      if (faucetRequests(t) - asked < 1) throw new Error("no faucet request was seen");
+      const timing = await t.evaluate<string>(
+        "(() => { const r = performance.getEntriesByType('resource'); return r.length + ' resource timing entries, ' + r.filter((e) => e.name.includes('friendbot')).length + ' for the faucet'; })()",
+      );
+      return `${said.slice(0, 120)}; treasury page ready in ${seconds(started)}; ${timing}`;
     },
   );
 
@@ -652,11 +663,16 @@ try {
       await x.goto(`${origin}/propose/${treasury}`);
       await x.waitSettled("main[data-state]", 120_000);
       await x.waitForSelector(tid("propose-token"), 60_000);
-      const offered = await x.evaluate<string[]>(
+      const shown = await x.evaluate<string[]>(
         `[...document.querySelector(${json(tid("propose-token"))}).options].map((o) => o.textContent.trim())`,
       );
-      if (offered.join(",") !== "XLM,WALK")
-        throw new Error(`the page offers ${offered.join(", ")}`);
+      const offered = shown.map((o) => o.split(" (")[0] ?? "");
+      if (offered.join(",") !== "XLM,WALK") throw new Error(`the page offers ${shown.join(", ")}`);
+      // Each name is unverified, so the contract that identifies the token stands beside it.
+      if (!shown.every((o) => /\(C[A-Z2-7]{5}\.\.\.[A-Z2-7]{4}\)$/.test(o)))
+        throw new Error(`a token is offered without its contract: ${shown.join(", ")}`);
+      if (!/unverified/.test(await x.text("main")))
+        throw new Error("the propose page does not say that a token's name is unverified");
       return `the treasury holds ${funding / 10_000_000n} WALK ${explorer(out.hash)}; the propose page offers ${offered.join(" and ")}`;
     },
   );
@@ -784,6 +800,14 @@ try {
     },
   );
 
+  let outside:
+    | {
+        account: string;
+        holder: Keypair;
+        governance: Awaited<ReturnType<typeof readAccountRules>>[number];
+      }
+    | undefined;
+
   await step(
     "a governance proposal built outside the product, adding a rule that lets one signer move the limited token with no limit, is posted to the pool and the proposal page shows the critical limit-bypass warning before anyone approves",
     async () => {
@@ -886,6 +910,7 @@ try {
         throw new Error(
           `the proposal page shows no critical limit-bypass warning: ${page.slice(0, 900)}`,
         );
+      outside = { account, holder, governance };
       const at = page.search(/critical/i);
       return `proposal ${drafted.id.slice(0, 12)} posted by a client of its own; the page says: ${page.slice(Math.max(0, at - 60), at + 260)}`;
     },
@@ -959,6 +984,123 @@ try {
         return `proposed, approved (${approvals}), executed (${hashes.map(explorer).join(" ")}) and paid from the page in ${seconds(started)}, of which the wait for the first due time is about 3 minutes`;
       },
     );
+
+  await step(
+    "a governance proposal built outside the product, adding a rule on the treasury itself that one signer can use, shows on its proposal page the critical warning that it needs fewer approvals than governance, and the sentence that says which key can then act alone and that nobody could before; the same sentence is in the confirmation the approver reads",
+    async () => {
+      const o = need(outside, "the treasury made by the outside-proposal claim");
+      const now = Math.floor(Date.now() / 1000);
+      const drafted = openProposal(
+        await createSmartProposal(server, network, {
+          account: o.account,
+          creator: o.holder.publicKey(),
+          sourceAccount: o.holder.publicKey(),
+          calls: [
+            {
+              contract: o.account,
+              function: "add_context_rule",
+              args: [
+                scopeScVal({ kind: "call", contract: o.account }),
+                xdrString("solo governance"),
+                voidVal(),
+                vec([
+                  signerScVal(o.governance.signers[0] as (typeof o.governance.signers)[number]),
+                ]),
+                policiesMap([{ policy: TESTNET_POLICIES.threshold, params: thresholdParams(1) }]),
+              ],
+            },
+          ],
+          ruleIds: [o.governance.id],
+          now,
+          label: "built elsewhere, weaker",
+          directory: TESTNET_POLICIES,
+          units: { [TESTNET_CONTRACTS.nativeAsset]: { symbol: "XLM", decimals: 7 } },
+        }),
+        now,
+      );
+      await new PoolClient({
+        baseUrl: pool.url,
+        chain: false,
+        passkey: passkeyOriginsWith([origin]),
+      }).create(draftOf(drafted), signProposer(drafted, o.holder));
+      const t = need(tab, "the browser tab");
+      await t.goto(`${origin}/proposal/${drafted.id}`);
+      await t.waitReady("main[data-state]", 180_000);
+      const decode = (await t.text(tid("decode"))).replace(/\s+/g, " ");
+      if (
+        !/critical/i.test(decode) ||
+        !/needs 1 approval, fewer than the 2 the strongest rule/.test(decode)
+      )
+        throw new Error(`no critical warning about the weaker rule: ${decode.slice(0, 900)}`);
+      const said = /After this change: .*?\(now: nobody alone\)\./.exec(decode)?.[0];
+      if (!said || !/alone can change rules, signers and policies of the treasury/.test(said))
+        throw new Error(`the sentence is missing or wrong: ${decode.slice(0, 900)}`);
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(tid("approve"))})?.dataset.state === 'idle'`,
+        "the approve section",
+        120_000,
+      );
+      const facts = (await t.text(tid("confirm-facts")).catch(() => "")).replace(/\s+/g, " ");
+      if (!/After this change: /.test(facts))
+        throw new Error(`the confirmation facts do not carry the sentence: ${facts.slice(0, 600)}`);
+      return `proposal ${drafted.id.slice(0, 12)}: "${said.slice(0, 260)}"`;
+    },
+  );
+
+  await step(
+    "the reference treasury's page says in one line near the top that it is a read-only example whose passkeys were discarded and points to Make your own; every action that needs a signer is off with that reason (propose a payout, the faucet button, propose a standing order, change approvals, cancel an order), and the reads, the drill and the rent link stay on",
+    async () => {
+      const source = readFileSync(
+        repoPath("packages", "web", "src", "data", "reference.ts"),
+        "utf8",
+      );
+      const reference = /REFERENCE_TREASURY: string \| undefined =\s*"(C[A-Z2-7]{55})"/.exec(
+        source,
+      )?.[1];
+      if (!reference) throw new Error("the app names no reference treasury");
+      const t = need(tab, "the browser tab");
+      const asked = faucetRequests(t);
+      await t.goto(`${origin}/treasury/${reference}`);
+      await t.waitReady("main[data-state]", 240_000);
+      const banner = (await t.text(tid("reference-readonly"))).replace(/\s+/g, " ");
+      if (!/read-only example/.test(banner) || !/passkeys.*were discarded/.test(banner))
+        throw new Error(`the banner is wrong: ${banner}`);
+      if (!/Make your own/.test(banner))
+        throw new Error(`the banner does not point to Make your own: ${banner}`);
+      const near = await t.evaluate<boolean>(
+        `(() => { const b = document.querySelector(${json(tid("reference-readonly"))}); const h = document.querySelector('main h1'); return !!b && !!h && !!(h.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && document.querySelector('main').innerText.indexOf(b.innerText) < 600; })()`,
+      );
+      if (!near) throw new Error("the banner is not near the top of the page");
+      const off = ["propose-link", "treasury-fund", "order-new", "govern-open"];
+      const said: string[] = [];
+      for (const id of off) {
+        const state = await t.evaluate<string>(
+          `(() => { const e = document.querySelector(${json(tid(id))}); return e ? (e.disabled === true ? 'off' : 'on') : 'missing'; })()`,
+        );
+        if (state !== "off") throw new Error(`${id} is ${state} on the reference treasury`);
+        const why = await t.text(tid(`${id}-reason`));
+        if (!/read-only example/.test(why) || !/passkeys were discarded/.test(why))
+          throw new Error(`${id} gives no reason: ${why}`);
+        said.push(id);
+      }
+      const cancels = await t.evaluate<string>(
+        `JSON.stringify([...document.querySelectorAll(${json(tid("order-cancel"))})].map((e) => e.disabled === true))`,
+      );
+      if (cancels.includes("false")) throw new Error(`a cancel button is on: ${cancels}`);
+      for (const on of ["drill", "rent-open", "authority"]) {
+        if (!(await t.waitForSelector(tid(on), 60_000)))
+          throw new Error(`${on} is gone from the page`);
+      }
+      if (
+        await t.evaluate<boolean>(
+          `document.querySelector(${json(tid("rent-open"))})?.tagName !== 'A'`,
+        )
+      )
+        throw new Error("the rent link is not a link");
+      if (faucetRequests(t) !== asked) throw new Error("the page asked the faucet");
+      return `banner: "${banner.slice(0, 160)}"; off with the reason: ${said.join(", ")}, ${JSON.parse(cancels).length} cancel button${JSON.parse(cancels).length === 1 ? "" : "s"}; the drill, the rent link and the authority map are on`;
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

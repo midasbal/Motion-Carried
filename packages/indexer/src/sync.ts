@@ -529,6 +529,12 @@ export interface StatementOptions {
    * directly. Only words about the pool are said when a pool was used.
    */
   readonly source?: "pool" | "chain";
+  /**
+   * Token contracts the treasury has a rule for (smart treasuries). Their decimals are read from the
+   * token itself, even when the token is not one whose balance is proved, so an amount of it is
+   * written at its own scale. A token whose decimals cannot be read is shown at seven places and says so.
+   */
+  readonly ruleTokens?: ReadonlySet<string>;
 }
 
 /**
@@ -586,6 +592,33 @@ export async function bookStatement(
   const movements = (
     loaded ?? (await store.movementsOf(network, treasury, { limit: MAX_MOVEMENTS_PER_BOOK }))
   ).map(movementFromJson);
+  // A token contract the books list needs a scale to write its amounts in. One the treasury has a rule
+  // for is asked; any other that is listed without one says so, so nobody reads seven places as read.
+  if (reg.kind === "smart") {
+    const listed = new Set(
+      [...movements.map((m) => m.asset), ...Object.keys(opts.checkpoint?.balances ?? {})].filter(
+        (a) => a.startsWith("contract:"),
+      ),
+    );
+    const unread: string[] = [];
+    for (const asset of listed) {
+      if (decimals[asset] !== undefined) continue;
+      const token = asset.slice("contract:".length);
+      if (env.rpc && opts.ruleTokens?.has(token)) {
+        const d = await readTokenDecimals(env.rpc, env.network.passphrase, token);
+        if (d !== undefined) {
+          decimals[asset] = d;
+          continue;
+        }
+      }
+      unread.push(token);
+    }
+    if (unread.length > 0) {
+      notes.push(
+        `Decimals not read, shown as 7: ${unread.join(", ")}. An amount of ${unread.length === 1 ? "this token" : "these tokens"} is written at seven places because the token's own scale was not read; it may be wrong by a power of ten.`,
+      );
+    }
+  }
   for (const c of state.crossChecks) notes.push(c.text);
   for (const u of state.unknownEffects.slice(0, 5)) {
     notes.push(

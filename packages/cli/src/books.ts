@@ -2,8 +2,11 @@ import { readFileSync } from "node:fs";
 import {
   type Opening,
   ReadRefused,
+  readAccountRules,
   readClassicBalances,
   readSmartBalances,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
 } from "@motion-carried/core";
 import {
   type BooksEnv,
@@ -144,6 +147,18 @@ export async function loadBooks(ctx: Ctx, treasury: string, o: Opts): Promise<Lo
         if (!ctx.json) ctx.io.err(`Read through ledger ${through} of ${chain}...\n`);
       },
       approvers: o["no-approvers"] !== true,
+      ...(smart
+        ? {
+            rules: () =>
+              readAccountRules(
+                ctx.rpc(),
+                ctx.network,
+                TESTNET_POLICIES,
+                treasury,
+                TESTNET_READ_SOURCE,
+              ),
+          }
+        : {}),
       knownPayees: () => knownPayees(ctx, treasury, smart ? "smart" : "classic"),
     });
   } catch (e) {

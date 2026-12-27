@@ -1,11 +1,13 @@
 import { scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { approxTime, fullValue, recipient } from "../format.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { describeActAlone } from "./act-alone.js";
 import {
   describePolicyCall,
   describeSelfCall,
   finishGovernance,
   isPolicySetter,
+  projectRules,
   warnRuleSigners,
 } from "./decode-governance.js";
 import { declaredCallOf } from "./decode-read.js";
@@ -130,6 +132,11 @@ export interface DecodedProposal {
   /** Our own digest fingerprint: what every signer approves, for comparing devices. */
   readonly fingerprint: string;
   readonly walletChecks: readonly WalletCheck[];
+  /**
+   * Set when the proposal changes the treasury's rules and the live rules were read: one sentence
+   * saying who can act alone after the change and now. Decode text only: not hashed, not in a vector.
+   */
+  readonly actAlone?: string;
 }
 
 /** Units of tokens the product knows by name; others are shown in base units with the contract id. */
@@ -818,6 +825,14 @@ export function describeProposal(
   );
   finishGovernance(dctx, into, proposal.account, units, knownBatchContracts(dctx));
   into.warnings.push(...pinWarnings(into.named, dctx));
+  const actAlone =
+    into.effects.length > 0 && dctx.rules !== undefined
+      ? describeActAlone({
+          account: proposal.account,
+          before: { ledger: dctx.ledger ?? 0, wasmHash: "", rules: dctx.rules, units },
+          after: projectRules(dctx.rules, into.effects),
+        }).text
+      : undefined;
 
   const spends = spendUnderRules(contexts, proposal.ruleIds, proposal.account);
   warnUnlimitedPayouts(spends, dctx.rules, units, into);
@@ -853,5 +868,6 @@ export function describeProposal(
     headroom,
     fingerprint: digestFingerprint(proposal.digest),
     walletChecks: walletChecks(proposal),
+    ...(actAlone === undefined ? {} : { actAlone }),
   };
 }

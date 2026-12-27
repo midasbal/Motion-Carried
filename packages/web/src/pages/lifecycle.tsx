@@ -15,7 +15,7 @@ import {
   WITHDRAW_SENTENCE,
 } from "../data/lifecycle.js";
 import { failureText } from "../data/text.js";
-import { keyed } from "./parts.js";
+import { ExampleOff, keyed } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -33,11 +33,14 @@ export function LifecycleSection({
   id,
   revision,
   onChanged,
+  example = false,
 }: {
   app: AppEnv;
   id: string;
   revision: string;
   onChanged: () => void;
+  /** The reference treasury: no signer can act, so both actions are shown off with the reason. */
+  example?: boolean;
 }) {
   const load = useAsync(`lifecycle:${id}:${revision}`, () => loadLifecycle(app, id));
   const [phase, setPhase] = useState<Phase>("idle");
@@ -94,6 +97,19 @@ export function LifecycleSection({
     }
   }
 
+  if (example) {
+    return (
+      <section data-testid="lifecycle" data-state="unavailable">
+        <h3>Cancel the proposal or withdraw an approval</h3>
+        <p>
+          <ExampleOff testid="lifecycle-cancel" label="Cancel the proposal" />
+        </p>
+        <p>
+          <ExampleOff testid="lifecycle-withdraw" label="Withdraw an approval" />
+        </p>
+      </section>
+    );
+  }
   return (
     <section data-testid="lifecycle" data-state={state}>
       <h3>Cancel the proposal or withdraw an approval</h3>

@@ -20,6 +20,7 @@ import {
   movementFromJson,
   type NetworkConfig,
   type Opening,
+  orderNotes,
   type PasskeyOrigins,
   type PoolClient,
   PoolError,
@@ -28,6 +29,7 @@ import {
   plain,
   poisoningAttempts,
   ReadRefused,
+  type RuleView,
   readKnownPayees,
   type Statement,
   signersToday,
@@ -138,6 +140,12 @@ export interface LoadBooksOptions {
    * (and keeps in an audit pack) when they arrive. Default: waited for and part of the statement.
    */
   readonly lookAlikes?: "later";
+  /**
+   * The treasury's rules as they are now, for a smart treasury: a payment sent under a standing
+   * order is then shown as sent under that order (its rule number and name, and the proposal that
+   * made it when the pool has it). Without it such a payment is listed like any other with no proposal.
+   */
+  readonly rules?: () => Promise<readonly RuleView[]>;
 }
 
 /** Where a book was opened, and what of its opening was not shown from the chain here. */
@@ -385,7 +393,23 @@ export async function loadBooks(
   const opened = usePool
     ? await openFromPool(env, pool, store, treasury, smart)
     : await openFromChain(env, store, treasury, smart, o);
+  // The rules, read once: the tokens the treasury has a rule for are read for their decimals, and the
+  // standing orders are named on the payments sent under them.
+  let rules: readonly RuleView[] | undefined;
+  let rulesFailure: string | undefined;
+  if (o.rules && smart) {
+    try {
+      rules = await o.rules();
+    } catch (e) {
+      rulesFailure = e instanceof Error ? e.message : String(e);
+    }
+  }
+  const ruleTokens = new Set<string>();
+  for (const r of rules ?? []) {
+    if (r.scope.kind === "call" && r.scope.contract !== treasury) ruleTokens.add(r.scope.contract);
+  }
   const built = await bookStatement(env, store, network, treasury, {
+    ruleTokens,
     ...(o.checkpoint ? { checkpoint: o.checkpoint } : {}),
     // A smart treasury's books are caught up from the pool's last ledger to now, here, so the proof is
     // made at the ledger the balance was read at. A classic one reads a balance that says when it last changed.
@@ -432,7 +456,14 @@ export async function loadBooks(
   const { links, lookedUp } = pool
     ? await linkProposals(pool.client, o.readers, statement, asked)
     : { links: new Map<string, ProposalLink>(), lookedUp: false };
-  statement = annotateStatement(statement, provenance, links, lookedUp);
+  let orderSentences = new Map<number, string>();
+  if (rules) orderSentences = await orderNotes(pool?.client, treasury, rules);
+  else if (rulesFailure !== undefined) {
+    notes.push(
+      `The treasury's rules could not be read (${rulesFailure}), so a payment sent under a standing order is listed without saying so.`,
+    );
+  }
+  statement = annotateStatement(statement, provenance, links, lookedUp, "the pool", orderSentences);
   if (asked && !lookedUp) {
     notes.push(
       "The pool could not be asked which payments came from proposals, so none is called outside Motion Carried here.",

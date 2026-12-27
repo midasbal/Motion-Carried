@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assembleProposal,
   classicSigningText,
   confirmScreen,
+  describeProposal,
+  i128,
   type PasskeySigner,
   passkeyFingerprint,
+  address as scAddress,
   TESTNET,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
-import { TransactionBuilder } from "@stellar/stellar-sdk";
+import { Address, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import {
   type ApproveView,
   approveWithPasskey,
@@ -16,6 +20,7 @@ import {
   approveWithWallet,
   confirmed,
   confirmFacts,
+  confirmLines,
   loadApprove,
   passkeyNoteOf,
   signingExport,
@@ -190,5 +195,59 @@ test("the approve page says which passkeys can still approve, that none is left 
     !left.includes(
       passkeyFingerprint(new Uint8Array([4, ...new Uint8Array(64).fill(1), 1, 1, 1, 1])),
     ),
+  );
+});
+
+test("a payment of a token that is not a Stellar asset keeps its payee and amount on the confirmation", () => {
+  const treasury = StrKey.encodeContract(Buffer.alloc(32, 1));
+  const token = StrKey.encodeContract(Buffer.alloc(32, 66));
+  const payee = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 9));
+  const call = {
+    contract: token,
+    function: "transfer",
+    args: [scAddress(treasury), scAddress(payee), i128(123_4567000n)],
+  };
+  const entry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(treasury).toScAddress(),
+        nonce: xdr.Int64.fromString("7"),
+        signatureExpirationLedger: 5_000_000,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(token).toScAddress(),
+          functionName: call.function,
+          args: [...call.args],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
+  const decode = describeProposal(
+    assembleProposal({
+      network: TESTNET,
+      account: treasury,
+      wasmHash: TESTNET_CONTRACTS.accountWasmHash,
+      call,
+      entry,
+      ruleIds: [1],
+    }),
+  );
+  assert.ok(
+    decode.warnings.some((w) => w.code === "unknown-token-transfer"),
+    "the token is not one the product knows",
+  );
+  const kept = confirmLines(decode);
+  assert.ok(
+    kept.some((l) => l.pays?.payee === payee),
+    "the payee of the payment line is kept",
+  );
+  assert.ok(
+    kept.some((l) => l.text.includes(payee) && /1234567000|123\.4567|base units/.test(l.text)),
+    "its amount is on the same line",
   );
 });

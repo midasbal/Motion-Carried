@@ -437,6 +437,12 @@ test("every call decodes back to the change that was planned, step by step", () 
     // The decode of the call shows no critical warning for any of these changes.
     const critical = d.warnings.filter((w) => w.severity === "critical").map((w) => w.code);
     assert.deepEqual(critical, [], `step ${i + 1} ${step.summary}`);
+    // None of the product's own changes gives anybody the power to act alone.
+    assert.match(
+      d.actAlone ?? "",
+      /^No change in who can act alone\./,
+      `step ${i + 1} ${step.summary}`,
+    );
     ahead = step.rulesAfter;
   });
   // The setters go through execute and say so; the signer calls are plain calls on the treasury.

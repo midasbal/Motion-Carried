@@ -1,6 +1,7 @@
 // The plan of a smart-treasury change in plain words: what runs, the rules before and after, the
 // state after every call, the findings, and what it does to each open proposal. Text only; the
 // command prints it (through the screen's plain-text filter) before the decode of the proposal.
+import { describeActAlone } from "../accounts/act-alone.js";
 import { formatUnits, type UnitFormat } from "../accounts/headroom.js";
 import { isGovernanceScope, type RuleView, requirementText, ruleLabel } from "../accounts/rules.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
@@ -183,6 +184,20 @@ export function smartPlanText(plan: SmartGovernPlan, opts: PlanTextOptions = {})
   out.push(
     "",
     `Rules that can change the treasury itself after the change: ${govAfter.map((r) => ruleText(r, opts)).join(" | ") || "none"}`,
+  );
+  out.push(
+    "",
+    describeActAlone({
+      account: plan.account,
+      before: {
+        ledger: opts.ledger ?? 0,
+        wasmHash: "",
+        rules: plan.before,
+        units: opts.units ?? {},
+      },
+      after: plan.after,
+      ...(opts.label === undefined ? {} : { label: opts.label }),
+    }).text,
   );
   const findings = [...plan.findings].sort(
     (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],

@@ -9,6 +9,7 @@ import {
   checkTypedTail,
   classicSigningText,
   confirmScreen,
+  type DecodedLine,
   delegatedPreimages,
   delegateIsSigner,
   IntakeRefused,
@@ -62,6 +63,30 @@ export type ApproveLoad =
 /** Proposals that still take approvals: a payout executed, expired or invalidated does not. */
 const OPEN = new Set(["draft", "collecting", "ready", "partially-executed"]);
 
+/** The warning codes that point at a line of kind `other`: the line they name is read, not skipped. */
+const POINTED_AT = new Set(["unknown-token-transfer", "unrecognized-call"]);
+
+/**
+ * The decode lines a signer confirms on: every payment line (a payee and an amount are never
+ * dropped, whatever the token), every line that changes the treasury, and every other line a
+ * warning of the same decode refers to. Only a bare line of kind `other` that nothing refers to is
+ * left to the full decode above the buttons.
+ */
+export function confirmLines(decode: {
+  readonly lines: readonly DecodedLine[];
+  readonly warnings: readonly { readonly code: string }[];
+}): readonly DecodedLine[] {
+  const pointed = decode.warnings.some((w) => POINTED_AT.has(w.code));
+  return decode.lines.filter(
+    (l) =>
+      l.kind !== "other" ||
+      l.pays !== undefined ||
+      l.change !== undefined ||
+      l.orders !== undefined ||
+      pointed,
+  );
+}
+
 /**
  * The lines a signer confirms on, in the words of the command line's screen: every payee address in
  * full with its amount, the warnings, the fingerprint to compare on another device, what could not
@@ -73,8 +98,9 @@ export function confirmFacts(screen: ConfirmScreen, independent: IndependentResu
   for (const c of screen.view.chunks) {
     if (c.state === "executed") continue;
     const at = many ? `Chunk ${c.index + 1}: ` : "";
-    for (const l of c.decode.lines) {
-      if (l.kind !== "other") facts.push(`${at}${l.text}`);
+    for (const l of confirmLines(c.decode)) facts.push(`${at}${l.text}`);
+    if ("actAlone" in c.decode && c.decode.actAlone !== undefined) {
+      facts.push(`${at}${c.decode.actAlone}`);
     }
     for (const w of c.decode.warnings) {
       facts.push(`${at}${w.severity === "critical" ? "CRITICAL" : "Warning"}: ${w.message}`);

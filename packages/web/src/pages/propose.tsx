@@ -2,6 +2,7 @@ import {
   MAX_LIST_BYTES,
   messageSignerLabel,
   recognise,
+  short,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import { useRef, useState } from "react";
@@ -19,10 +20,19 @@ import {
   postProposal,
   proveProposer,
   type ReadyDraft,
+  ruleForAsset,
 } from "../data/propose.js";
+import { isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
-import { CommandNote, Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
+import {
+  CommandNote,
+  Confirmation,
+  ExampleBanner,
+  keyed,
+  Screen,
+  SecondCheckGate,
+} from "./parts.js";
 import { PasteArea } from "./paste.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
@@ -77,10 +87,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
           : "ready";
   const ready = drafted?.kind === "ready" ? drafted.draft : undefined;
   // Until a person picks one, the rule a payout is most likely under: the one named for payouts.
-  const rule =
-    chosenRule !== ""
-      ? chosenRule
-      : String((target?.rules.find((r) => /payout/i.test(r.name)) ?? target?.rules[0])?.id ?? 0);
+  const rule = chosenRule !== "" ? chosenRule : target ? ruleForAsset(target, asset) : "0";
 
   /** Any change to the list or the signer makes the draft stale: it is forgotten, never signed. */
   function edit<T>(set: (v: T) => void): (v: T) => void {
@@ -169,6 +176,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   return (
     <main data-state={pageState}>
       <h1>Propose a payout from {address}</h1>
+      {isReferenceTreasury(address) && <ExampleBanner />}
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "loading" && (
         <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
@@ -234,7 +242,10 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                 spellCheck={false}
                 placeholder="XLM"
                 value={asset}
-                onChange={(e) => edit(setAsset)(e.target.value)}
+                onChange={(e) => {
+                  edit(setAsset)(e.target.value);
+                  edit(setRule)("");
+                }}
               />
             </label>
           </p>
@@ -257,18 +268,20 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     edit(setAsset)(
                       t ? (t.contract === TESTNET_CONTRACTS.nativeAsset ? "" : t.contract) : "",
                     );
-                    if (t) edit(setRule)(String(t.rule));
+                    edit(setRule)("");
                   }}
                 >
                   {target.tokens.map((t) => (
                     <option key={t.contract} value={t.contract}>
-                      {t.label}
+                      {t.label} ({short(t.contract)})
                     </option>
                   ))}
                 </select>
               </label>{" "}
               (this treasury has a payout rule for each of these tokens; the rule below is the one
-              that approves the token chosen)
+              that approves the token chosen. A name beside a token is the name its payout rule was
+              given, taken from the token's own name for itself: it is unverified, and the contract
+              in brackets is what identifies the token.)
             </p>
           )}
           {!target.classic && target.rules.length > 0 && (
@@ -317,7 +330,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
             <button
               type="button"
               data-testid="propose-check"
-              disabled={phase === "working" || list.trim() === ""}
+              disabled={phase === "working" || list.trim() === "" || isReferenceTreasury(address)}
               onClick={() => void check(target)}
             >
               Check the list and draft the proposal

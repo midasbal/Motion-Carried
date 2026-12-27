@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Address, StrKey, xdr } from "@stellar/stellar-sdk";
 import { describeProposal } from "../accounts/decode.js";
-import { assembleProposal } from "../accounts/proposal.js";
+import { assembleProposal, type SmartCall } from "../accounts/proposal.js";
 import type { PolicyView, RuleView } from "../accounts/rules.js";
 import { delegatedSigner } from "../accounts/signers.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
+import { orderNotes } from "../books/links.js";
 import { GovernRefused, planSmartGovernance, smartGovernCalls } from "../govern/smart.js";
 import { smartPlanText } from "../govern/smart-text.js";
 import { TESTNET } from "../network.js";
+import type { PoolClient } from "../pool/client.js";
 import type { SmartState } from "../proposals/revalidate.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { STANDING_ORDER_WASM_HASH } from "./pin.js";
@@ -340,4 +342,60 @@ test("an order cannot pay a policy, a verifier, the batch contract or its own to
   }
   assert.match(refused(TOKEN), /payee cannot be the order's own token contract/);
   assert.match(refused(ACCOUNT), /payee cannot be the treasury itself/);
+});
+
+test("a payment sent under an order is named with its rule and the proposal that made it, never as a payment with no proposal", async () => {
+  const p = plan([gov, payout], [op()]);
+  const call = smartGovernCalls(p, new Map()).calls[0] as SmartCall;
+  const entry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(ACCOUNT).toScAddress(),
+        nonce: xdr.Int64.fromString("7"),
+        signatureExpirationLedger: 5_000_000,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(call.contract).toScAddress(),
+          functionName: call.function,
+          args: [...call.args],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
+  const made = assembleProposal({
+    network: TESTNET,
+    account: ACCOUNT,
+    wasmHash: C.accountWasmHash,
+    call,
+    entry,
+    ruleIds: [1],
+  });
+  const client = {
+    listAll: async () => ({
+      items: [{ id: "ab".repeat(32), purpose: "governance" }],
+      truncated: false,
+    }),
+    fetch: async () => ({ proposal: { chunks: [{ signable: made }] }, number: 4 }),
+  } as unknown as PoolClient;
+  const live = p.after.find((r) => r.name === "rent-acme") as RuleView;
+  const rule = { ...live, id: 7 };
+  const notes = await orderNotes(client, ACCOUNT, [gov, payout, rule]);
+  assert.equal(notes.size, 1);
+  assert.equal(
+    notes.get(7),
+    'sent under the standing order "rent-acme" (rule 7), which needs no approval; the order was made by proposal #4',
+  );
+  // With no pool, or a pool that cannot answer, the order is still named.
+  const alone = await orderNotes(undefined, ACCOUNT, [gov, payout, rule]);
+  assert.equal(
+    alone.get(7),
+    'sent under the standing order "rent-acme" (rule 7), which needs no approval',
+  );
+  // A treasury with no order has nothing to say.
+  assert.equal((await orderNotes(client, ACCOUNT, [gov, payout])).size, 0);
 });

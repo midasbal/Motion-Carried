@@ -7,7 +7,7 @@ export * from "./effects.js";
 export * from "./enrich.js";
 export * from "./events.js";
 export * from "./fold.js";
-export { bundlesOf, linkProposals } from "./links.js";
+export { bundlesOf, linkProposals, orderNotes } from "./links.js";
 export * from "./provenance.js";
 export * from "./read.js";
 export { renderAuditVerification, renderStatement } from "./render.js";
