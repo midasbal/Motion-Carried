@@ -406,9 +406,9 @@ export function independentNotRead(r: IndependentReport): string | undefined {
 export function independentCoverage(p: Proposal, report: IndependentReport): string[] {
   const many = p.chunks.length > 1;
   return p.chunks.map((chunk, i) => {
-    const at = many ? `Chunk ${i + 1}: ` : "";
-    if (chunk.state === "executed")
-      return `${at}already executed: not read again by the second implementation.`;
+    // An executed chunk is read like any other: its signed bytes are still on the proposal, and the
+    // second implementation recomputes and compares them. Nothing is left to sign or send for it.
+    const at = `${many ? `Chunk ${i + 1}: ` : ""}${chunk.state === "executed" ? "already executed, nothing is left to sign or send, and the signed bytes were still read again: " : ""}`;
     if (!report.available) {
       return `${at}the second implementation did not run: nothing in this chunk was recomputed by it.`;
     }

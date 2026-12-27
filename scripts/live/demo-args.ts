@@ -1,8 +1,10 @@
 /**
  * What `npm run demo` is asked and what it needs to start, as plain data and pure functions with
- * no imports from the rest of the product, so the Node version is checked before anything else is
- * loaded and a unit test can drive every branch.
+ * no imports from the rest of the product but the Node range (a module with no imports of its own),
+ * so the Node version is checked before anything else is loaded and a unit test can drive every
+ * branch.
  */
+import { unsupportedNode } from "@motion-carried/core/node-range";
 
 export interface SetSpec {
   readonly name: string;
@@ -68,16 +70,8 @@ export const EXIT = {
   sharedContracts: 4,
 } as const;
 
-/** The oldest Node the product runs on (node:sqlite, used by the pool, arrived in 22.13 without a flag). */
-export const NODE_MINIMUM = { major: 22, minor: 13 } as const;
-
-/** One sentence when this Node is too old, nothing when it is fine. */
-export function nodeProblem(version: string): string | undefined {
-  const [major = 0, minor = 0] = version.split(".").map((n) => Number.parseInt(n, 10));
-  if (major > NODE_MINIMUM.major || (major === NODE_MINIMUM.major && minor >= NODE_MINIMUM.minor))
-    return undefined;
-  return `Node ${NODE_MINIMUM.major}.${NODE_MINIMUM.minor} or newer is needed, and this is Node ${version}.`;
-}
+/** One sentence when this Node is outside the supported range (the same range and sentence as the program's), nothing when it is fine. */
+export const nodeProblem = unsupportedNode;
 
 export type Parsed =
   | { readonly kind: "help" }
@@ -148,7 +142,7 @@ export const helpText = (): string =>
     "Exit status:",
     `  ${EXIT.ok}  every claim passed, was observed or was skipped, and no setup step broke`,
     `  ${EXIT.failed}  a claim failed or a setup step broke (or the run crashed)`,
-    `  ${EXIT.usage}  a wrong option, or a Node older than ${NODE_MINIMUM.major}.${NODE_MINIMUM.minor}`,
+    `  ${EXIT.usage}  a wrong option, or a Node outside the supported range`,
     `  ${EXIT.unreachable}  the test network (faucet, Horizon or Soroban RPC) cannot be reached from this machine`,
     `  ${EXIT.sharedContracts}  a shared testnet contract the product builds on is missing, or archived and could not be restored`,
   ].join("\n");

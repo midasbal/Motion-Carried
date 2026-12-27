@@ -568,8 +568,27 @@ test("with the test switch, a real receiver on this machine gets a signed delive
   }
 });
 
-test("the pool refuses to start with the loopback switch on a hosted setup", () => {
+/**
+ * Start the pool program with this environment and wait for it to exit. A refusal comes in well under
+ * a second of its own work, but a loaded or small machine can take many seconds only to load the
+ * program's modules, so the wait is long; a start that really hangs is still ended, and reported as
+ * a hang instead of as an empty answer.
+ */
+function startAndWait(env: NodeJS.ProcessEnv): { status: number | null; stderr: string } {
   const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const r = spawnSync(process.execPath, [cli], {
+    env: { PATH: process.env.PATH ?? "", ...env },
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.notEqual(r.error?.name, "Error", `the pool did not exit within 120 seconds: ${r.error}`);
+  assert.equal(r.signal, null, `the pool was ended by ${r.signal}: it did not exit on its own`);
+  return { status: r.status, stderr: r.stderr };
+}
+
+test("the pool refuses to start with the loopback switch on a hosted setup", {
+  timeout: 600_000,
+}, () => {
   for (const env of [
     { DATABASE_URL: "postgres://x" },
     { DATABASE_URL: "postgres://u:p@postgres.railway.internal:5432/railway" },
@@ -577,28 +596,20 @@ test("the pool refuses to start with the loopback switch on a hosted setup", () 
     { RAILWAY_ENVIRONMENT: "production" },
     { POOL_HOST: "0.0.0.0" },
   ]) {
-    const r = spawnSync(process.execPath, [cli], {
-      env: {
-        PATH: process.env.PATH ?? "",
-        POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
-        POOL_DB: ":memory:",
-        ...env,
-      },
-      encoding: "utf8",
-      timeout: 15000,
+    const r = startAndWait({
+      POOL_ALLOW_LOOPBACK_WEBHOOKS: "1",
+      POOL_DB: ":memory:",
+      ...env,
     });
     assert.notEqual(r.status, 0, JSON.stringify(env));
     assert.match(r.stderr, /cannot be used on a hosted pool/, JSON.stringify(env));
   }
 });
 
-test("the pool refuses to start on Postgres without a secret key, in one sentence", () => {
-  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
-  const refused = spawnSync(process.execPath, [cli], {
-    env: { PATH: process.env.PATH ?? "", DATABASE_URL: "postgres://127.0.0.1:1/none" },
-    encoding: "utf8",
-    timeout: 15000,
-  });
+test("the pool refuses to start on Postgres without a secret key, in one sentence", {
+  timeout: 300_000,
+}, () => {
+  const refused = startAndWait({ DATABASE_URL: "postgres://127.0.0.1:1/none" });
   assert.notEqual(refused.status, 0);
   assert.match(
     refused.stderr,

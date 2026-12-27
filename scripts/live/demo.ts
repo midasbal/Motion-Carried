@@ -7,7 +7,7 @@ import { EXIT, helpText, listText, nodeProblem, parseArgs } from "./demo-args.js
  */
 const tooOld = nodeProblem(process.versions.node);
 if (tooOld) {
-  console.error(`${tooOld} Install a newer Node (https://nodejs.org) and run again.`);
+  console.error(tooOld);
   process.exit(EXIT.usage);
 }
 const parsed = parseArgs(process.argv);

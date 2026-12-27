@@ -1,3 +1,4 @@
+import "./node-guard.js";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";

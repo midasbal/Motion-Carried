@@ -4,16 +4,18 @@ import { EXIT, helpText, listText, nodeProblem, parseArgs, SETS } from "./demo-a
 
 const argv = (...a: string[]): string[] => ["node", "demo.js", ...a];
 
-test("a Node older than 22.13 is named in one sentence, a newer one passes", () => {
+test("a Node outside the supported range is named in one sentence, one inside passes", () => {
   assert.equal(nodeProblem("22.13.0"), undefined);
   assert.equal(nodeProblem("22.24.0"), undefined);
   assert.equal(nodeProblem("24.1.0"), undefined);
+  assert.match(nodeProblem("22.12.9") ?? "", /this is Node 22\.12\.9:/);
+  assert.match(nodeProblem("20.19.0") ?? "", /this is Node 20\.19\.0:/);
+  assert.equal(nodeProblem("26.14.0"), undefined);
+  assert.match(nodeProblem("25.1.0") ?? "", /this is Node 25\.1\.0:/);
   assert.match(
-    nodeProblem("22.12.9") ?? "",
-    /Node 22\.13 or newer is needed, and this is Node 22\.12\.9\./,
+    nodeProblem("18.0.0") ?? "",
+    /Node 22\.13 or newer in the 22 line, Node 24 or Node 26/,
   );
-  assert.match(nodeProblem("20.19.0") ?? "", /this is Node 20\.19\.0/);
-  assert.match(nodeProblem("18.0.0") ?? "", /Node 22\.13 or newer/);
 });
 
 test("with no option every set runs except the story, which runs only when named", () => {

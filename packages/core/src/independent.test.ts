@@ -310,6 +310,26 @@ test("the coverage line of a chunk names what the checker returned and what it d
   );
 });
 
+test("the coverage line of an executed chunk says it was read again and what was compared, not that it was not read", async () => {
+  const open = asProposal(smart("smart-ed25519.json"));
+  const done = {
+    ...open,
+    chunks: open.chunks.map((c) => ({ ...c, state: "executed" as const })),
+  } as typeof open;
+  const report = compareIndependent(done, await answersFor(done));
+  const line = independentCoverage(done, report)[0] ?? "";
+  assert.match(line, /^already executed, nothing is left to sign or send/);
+  assert.match(
+    line,
+    /signed bytes were still read again: it recomputed and compared signature payload/,
+  );
+  assert.doesNotMatch(line, /not read again/);
+  assert.match(
+    independentCoverage(done, independentNotRun("no wasm"))[0] ?? "",
+    /^already executed.*the second implementation did not run: nothing in this chunk was recomputed by it/,
+  );
+});
+
 test("a change to the treasury is read by both programs, compared as a row of its own, and agrees", async () => {
   for (const tag of [
     "add-signer-ed25519",

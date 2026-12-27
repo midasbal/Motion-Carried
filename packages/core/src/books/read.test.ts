@@ -165,7 +165,9 @@ test("a request that never gets an answer is given up on, with a plain error", a
   }
 });
 
-test("an answer larger than the cap is not read on, from the RPC and from Horizon, and a smaller one is read as before", async () => {
+test("an answer larger than the cap is not read on, from the RPC and from Horizon, and a smaller one is read as before", {
+  timeout: 30_000,
+}, async () => {
   const big = `{"result":"${"x".repeat(5000)}"}`;
   const small = '{"result":"ok"}';
   let streamed = false;
@@ -177,10 +179,20 @@ test("an answer larger than the cap is not read on, from the RPC and from Horizo
       // No length is announced: the cap has to hold while the body arrives.
       res.setHeader("content-type", "application/json");
       res.write('{"result":"');
+      let sent = 0;
       const more = (): void => {
-        if (res.destroyed) return;
+        // Each write yields to the event loop (a write callback chain does not: on Node 24 and
+        // later it never lets the close of the reader's connection be seen, and spins). The body
+        // is bounded, so a reader that ignored the cap would finish and fail the test, not hang it.
+        if (res.destroyed || res.writableEnded || req.socket.destroyed) return;
+        if (sent >= 4 * 1024 * 1024) {
+          res.end('"}');
+          return;
+        }
         streamed = true;
-        res.write("y".repeat(2000), more);
+        sent += 2000;
+        if (res.write("y".repeat(2000))) setImmediate(more);
+        else res.once("drain", more);
       };
       more();
     } else {

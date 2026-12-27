@@ -68,7 +68,10 @@ test("a changed file, a relabelled file and a weakened cost are all refused", as
       writeFileSync(path, JSON.stringify(j), { mode: 0o600 });
     };
     edit((j) => {
-      j.ciphertext = `${j.ciphertext.slice(0, -2)}00`;
+      // The last two characters must really change: they are random, and "00" is one of the values
+      // they can already have.
+      const tail = j.ciphertext.slice(-2) === "00" ? "11" : "00";
+      j.ciphertext = `${j.ciphertext.slice(0, -2)}${tail}`;
     });
     await assert.rejects(
       () => openKey(dir, "a", PASS),

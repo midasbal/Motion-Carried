@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./node-guard.js";
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { InputRefused, PoolError, PoolTampered } from "@motion-carried/core";
