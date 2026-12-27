@@ -12,6 +12,7 @@ const GROUPS: { title: string; names: string[] }[] = [
       "check",
       "authority",
       "drill",
+      "attention",
       "preflight",
       "slots",
       "watch",
@@ -38,7 +39,7 @@ const GROUPS: { title: string; names: string[] }[] = [
     title: "Standing orders",
     names: ["order create", "order list", "order trigger", "order cancel"],
   },
-  { title: "Run and move", names: ["execute", "export", "import"] },
+  { title: "Run and move", names: ["execute", "run", "export", "import"] },
   {
     title: "Treasuries and payees",
     names: [
@@ -58,6 +59,7 @@ const GROUPS: { title: string; names: string[] }[] = [
     names: [
       "books",
       "books export",
+      "books report",
       "books checkpoint",
       "audit pack",
       "audit verify",

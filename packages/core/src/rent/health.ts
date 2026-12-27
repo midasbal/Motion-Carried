@@ -47,6 +47,13 @@ export interface VerdictContext {
   readonly unchecked?: readonly string[];
 }
 
+/** What is archived, in words: the first three entries by name, then how many more. */
+function namesOf(entries: readonly EntryHealth[]): string {
+  const shown = entries.slice(0, 3).map((e) => e.label);
+  const more = entries.length - shown.length;
+  return more > 0 ? `${shown.join(", ")} and ${more} more` : shown.join(", ");
+}
+
 /**
  * The first line of a health screen. Archived outranks missing outranks expiring outranks healthy:
  * the worst thing the treasury depends on decides it. A healthy line says which entries and which
@@ -59,7 +66,7 @@ export function verdictOf(entries: readonly EntryHealth[], ctx: VerdictContext):
   if (archived.length > 0) {
     return {
       kind: "archived",
-      line: `archived and needs restoring: ${plural(archived.length, "entry", "entries")} (carried restore ${ctx.target} --key NAME)${incomplete}`,
+      line: `archived and needs restoring: ${plural(archived.length, "entry", "entries")}, ${namesOf(archived)} (carried restore ${ctx.target} --key NAME)${incomplete}`,
     };
   }
   const missing = entries.filter((e) => e.state === "missing");

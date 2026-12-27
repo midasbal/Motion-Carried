@@ -71,6 +71,7 @@
     "webhook:receive": "tsc -b && node scripts/dist/webhook-receiver.js",
     "live:attend": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/attend.js",
     "live:web-sign": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-sign.js",
+    "live:web-walk": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-walk.js",
     "live:web-propose": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-propose.js",
     "live:fee-bump": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/fee-bump.js",
     "live:web-create": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/live/web-create.js",

@@ -482,7 +482,15 @@ test("the verdict is healthy, needs extending by a date, or archived and needs r
   assert.equal(archived.kind, "archived");
   assert.equal(
     archived.line,
-    `archived and needs restoring: 2 entries (carried restore ${ACCOUNT} --key NAME)`,
+    `archived and needs restoring: 2 entries, x, x (carried restore ${ACCOUNT} --key NAME)`,
+  );
+  const many = verdictOf(
+    ["a", "b", "c", "d", "e"].map((label) => ({ ...entry("archived"), label })),
+    ctx,
+  );
+  assert.equal(
+    many.line,
+    `archived and needs restoring: 5 entries, a, b, c and 2 more (carried restore ${ACCOUNT} --key NAME)`,
   );
   assert.equal(verdictOf([entry("live", 100), entry("missing")], ctx).kind, "missing");
   assert.equal(verdictOf([entry("live", 100), entry("expiring", 3)], ctx).kind, "needs-extending");

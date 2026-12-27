@@ -241,7 +241,7 @@ test("health says archived and needs restoring, with the restore price, when an 
   const text = t.out.join("");
   assert.match(
     text.split("\n")[0] ?? "",
-    /^archived and needs restoring: 1 entry \(carried restore C/,
+    /^archived and needs restoring: 1 entry, .+ \(carried restore C/,
   );
   assert.match(text, /Restore: 1 entry in 1 transaction, 0\.00021 XLM/);
 });

@@ -15,6 +15,8 @@ import {
   TESTNET,
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
+import { COMMANDS } from "./commands/registry.js";
+import { overview } from "./help.js";
 import type { Io } from "./io.js";
 import { run } from "./main.js";
 
@@ -82,6 +84,14 @@ function noNetwork(t: { mock: { method: (o: object, n: string, f: () => never) =
     throw new Error("the network was used");
   });
 }
+
+test("the overview lists every registered command", () => {
+  const lines = overview("test").split("\n");
+  const missing = COMMANDS.map((c) => c.name).filter(
+    (name) => !lines.some((l) => l.startsWith(`  ${name} `)),
+  );
+  assert.deepEqual(missing, []);
+});
 
 test("help lists every command; an unknown command is a usage error", async () => {
   const a = fakeIo();

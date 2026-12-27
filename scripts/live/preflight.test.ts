@@ -57,8 +57,24 @@ test("an archived shared contract says it can be restored by anyone", () => {
   const text = sharedProblem([entry("spending limit policy (code)", "archived")]);
   assert.match(
     text ?? "",
-    /spending limit policy \(code\) on the test network is archived; anyone can restore them/,
+    /spending limit policy \(code\) on the test network is archived; anyone can restore it/,
   );
+  assert.match(
+    text ?? "",
+    /carried restore CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5 --key NAME/,
+  );
+});
+
+test("the standing order policy is a shared contract the run checks, and its restore command names it", () => {
+  const text = sharedProblem([
+    entry("standing order policy (instance)", "archived"),
+    entry("standing order policy (code)", "archived"),
+  ]);
+  assert.match(text ?? "", /standing order policy \(instance\), standing order policy \(code\)/);
+  const commands = (text ?? "").match(/carried restore C[A-Z0-9]{55} --key NAME/g) ?? [];
+  assert.deepEqual(commands, [
+    "carried restore CD52FNCPNXNVLVORXSEAFEKERU2UPPUPCH5SFGXJAUVR2OQSAOZBZ2VM --key NAME",
+  ]);
 });
 
 const reviver = (over: Partial<Reviver> = {}) => {
@@ -101,7 +117,7 @@ test("a restore that fails stops with a sentence; a failed extension only says s
   });
   await assert.rejects(
     reviveShared(TESTNET, oneArchived, failing.r),
-    /is archived; anyone can restore them .* could not: the account cannot pay/,
+    /is archived; anyone can restore it, .* could not: the account cannot pay/,
   );
   const short = reviver({
     extend: async () => {

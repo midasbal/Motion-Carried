@@ -6,6 +6,7 @@ coverage/
 # secrets and local state
 .env
 .env.*
+!.env.example
 *.key
 *.secret
 keys.json

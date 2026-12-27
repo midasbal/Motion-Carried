@@ -15,6 +15,9 @@ import {
   readInstances,
   runExtend,
   runRestore,
+  STANDING_ORDER_WASM_HASH,
+  standingOrderPolicy,
+  TESTNET,
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import type { Keypair, rpc } from "@stellar/stellar-sdk";
@@ -67,10 +70,23 @@ const SHARED: readonly (readonly [string, string, EntryRole])[] = [
   ["threshold policy", TESTNET_CONTRACTS.thresholdPolicy, "policy"],
   ["weighted threshold policy", TESTNET_CONTRACTS.weightedThresholdPolicy, "policy"],
   ["spending limit policy", TESTNET_CONTRACTS.spendingLimitPolicy, "policy"],
+  ["standing order policy", standingOrderPolicy(TESTNET) as string, "policy"],
 ];
 
 /** How far the run extends a shared entry it had to restore: well past the few days a restore gives. */
 export const REVIVED_DAYS = 45;
+
+/** The exact command that restores the contract an archived shared entry belongs to, one per contract. */
+function restoreCommands(archived: readonly EntryHealth[]): string[] {
+  const contracts = new Set<string>();
+  for (const e of archived) {
+    const owner = SHARED.find(
+      ([label]) => e.label === `${label} (instance)` || e.label === `${label} (code)`,
+    );
+    if (owner) contracts.add(owner[1]);
+  }
+  return [...contracts].map((address) => `carried restore ${address} --key NAME`);
+}
 
 /** One sentence for the shared entries that are gone or archived, nothing when they are all live. */
 export function sharedProblem(entries: readonly EntryHealth[]): string | undefined {
@@ -79,7 +95,7 @@ export function sharedProblem(entries: readonly EntryHealth[]): string | undefin
   if (gone.length > 0)
     return `The test network no longer holds ${gone.map((e) => e.label).join(", ")}: it was probably reset, and the contract addresses pinned in the product need updating.`;
   if (archived.length > 0)
-    return `The shared contracts' ${archived.map((e) => e.label).join(", ")} on the test network ${archived.length === 1 ? "is" : "are"} archived; anyone can restore them with carried restore (see carried restore --help), then run again.`;
+    return `The shared contracts' ${archived.map((e) => e.label).join(", ")} on the test network ${archived.length === 1 ? "is" : "are"} archived; anyone can restore ${archived.length === 1 ? "it" : "them"}, with no signature of the team's: ${restoreCommands(archived).join(" and ")} (NAME is a key of the keystore that holds a little test XLM), then run again.`;
   return undefined;
 }
 
@@ -104,7 +120,10 @@ export async function readShared(
       keyXdr: instanceKey(address).toXDR("base64"),
       role,
     });
-    const code = instances.get(address)?.wasmHash ?? pinnedContract(address)?.wasmHash;
+    const code =
+      instances.get(address)?.wasmHash ??
+      pinnedContract(address)?.wasmHash ??
+      (address === standingOrderPolicy(TESTNET) ? STANDING_ORDER_WASM_HASH : undefined);
     if (code)
       deps.push({
         label: `${label} (code)`,
