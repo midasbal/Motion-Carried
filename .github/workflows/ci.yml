@@ -1,0 +1,51 @@
+# What a change has to pass without a network of its own: no secret, nothing sent to the test network.
+# The live claims (npm run demo and the live:* sets) send transactions and are not run here.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install
+        run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npx tsc -b
+      - name: Typecheck the web app
+        run: npx tsc -p packages/web --noEmit
+      - name: Lint
+        run: npx biome check .
+      # No CHROME_PATH is set, so the two tests that start a browser skip with "no Chrome" and the
+      # tests that need the compiled independent digest checker skip too; nothing is downloaded.
+      - name: Unit tests
+        run: npm test
+      - name: Web build and its Content-Security-Policy check
+        run: npm run build:web
+
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The compiler version the repository records next to its built files
+      # (contracts/artifacts/*.toolchain.json), installed by version from the Rust project itself.
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Contract tests
+        run: cargo +1.100.1 test --locked
+        working-directory: contracts
