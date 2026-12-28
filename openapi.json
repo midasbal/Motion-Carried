@@ -318,6 +318,7 @@
         "operationId": "addApprovals",
         "tags": ["proposals"],
         "summary": "Add one signer's approval session.",
+        "description": "For a treasury with private reads the pool answers not_found unless the request carries a valid read token of that treasury, sent in the Authorization header the same way as on the reads.",
         "parameters": [
           {
             "name": "id",
@@ -394,6 +395,7 @@
         "operationId": "reportExecution",
         "tags": ["proposals"],
         "summary": "Tell the pool a chunk's transaction, which it reads from the chain itself.",
+        "description": "For a treasury with private reads the pool answers not_found unless the request carries a valid read token of that treasury, sent in the Authorization header the same way as on the reads.",
         "parameters": [
           {
             "name": "id",
@@ -485,7 +487,7 @@
         "operationId": "cancelProposal",
         "tags": ["proposals"],
         "summary": "Cancel a proposal, with the proof of its creator or a current signer.",
-        "description": "Removes it from this pool. It does not unsign an approval somebody already holds.",
+        "description": "Removes it from this pool. It does not unsign an approval somebody already holds. For a treasury with private reads the pool answers not_found unless the request carries a valid read token of that treasury, sent in the Authorization header the same way as on the reads.",
         "parameters": [
           {
             "name": "id",
@@ -562,6 +564,7 @@
         "operationId": "withdrawApproval",
         "tags": ["proposals"],
         "summary": "Remove the caller's own approval from the pool's record.",
+        "description": "For a treasury with private reads the pool answers not_found unless the request carries a valid read token of that treasury, sent in the Authorization header the same way as on the reads.",
         "parameters": [
           {
             "name": "id",

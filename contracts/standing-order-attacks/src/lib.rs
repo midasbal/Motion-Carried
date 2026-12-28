@@ -13,8 +13,8 @@ use soroban_sdk::{
     contract, contractimpl,
     testutils::{Address as _, Ledger as _},
     token::{StellarAssetClient, TokenClient},
-    vec, xdr, Address, Env, IntoVal, Map, MuxedAddress, String as SString, Symbol,
-    TryFromVal, Val, Vec,
+    vec, xdr, Address, Env, IntoVal, Map, MuxedAddress, String as SString, Symbol, TryFromVal, Val,
+    Vec,
 };
 
 /// The policy exactly as it is shipped and pinned: the release build in `contracts/artifacts`.
@@ -81,7 +81,10 @@ pub fn out<T: core::fmt::Debug, E: core::fmt::Debug>(
 }
 
 pub fn flat<T: core::fmt::Debug>(
-    r: Result<Result<T, soroban_sdk::ConversionError>, Result<soroban_sdk::Error, soroban_sdk::InvokeError>>,
+    r: Result<
+        Result<T, soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
 ) -> Out {
     match r {
         Ok(Ok(_)) => Out::Ok,
@@ -186,7 +189,14 @@ pub struct Attacker;
 #[contractimpl]
 impl Attacker {
     /// Calls token.transfer `times` times and reports how many calls succeeded.
-    pub fn pay_many(e: Env, token: Address, from: Address, to: MuxedAddress, amount: i128, times: u32) -> u32 {
+    pub fn pay_many(
+        e: Env,
+        token: Address,
+        from: Address,
+        to: MuxedAddress,
+        amount: i128,
+        times: u32,
+    ) -> u32 {
         let c = TokenClient::new(&e, &token);
         let mut ok = 0;
         for _ in 0..times {
@@ -197,8 +207,16 @@ impl Attacker {
         ok
     }
     /// Calls token.transfer once and swallows any failure.
-    pub fn pay_swallow(e: Env, token: Address, from: Address, to: MuxedAddress, amount: i128) -> bool {
-        TokenClient::new(&e, &token).try_transfer(&from, &to, &amount).is_ok()
+    pub fn pay_swallow(
+        e: Env,
+        token: Address,
+        from: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> bool {
+        TokenClient::new(&e, &token)
+            .try_transfer(&from, &to, &amount)
+            .is_ok()
     }
     /// Calls the account's require_auth with arguments of its own choice.
     pub fn demand(_e: Env, account: Address) {
@@ -206,14 +224,27 @@ impl Attacker {
     }
     /// Calls any function on any contract and returns whether it worked.
     pub fn call_raw(e: Env, target: Address, f: Symbol, args: Vec<Val>) -> bool {
-        e.try_invoke_contract::<Val, soroban_sdk::Error>(&target, &f, args).is_ok()
+        e.try_invoke_contract::<Val, soroban_sdk::Error>(&target, &f, args)
+            .is_ok()
     }
     /// Calls policy.enforce directly.
-    pub fn poke_enforce(e: Env, policy: Address, ctx: Context, rule: account::ContextRule, acct: Address) {
+    pub fn poke_enforce(
+        e: Env,
+        policy: Address,
+        ctx: Context,
+        rule: account::ContextRule,
+        acct: Address,
+    ) {
         e.invoke_contract::<()>(
             &policy,
             &Symbol::new(&e, "enforce"),
-            vec![&e, ctx.into_val(&e), Vec::<Signer>::new(&e).into_val(&e), rule.into_val(&e), acct.into_val(&e)],
+            vec![
+                &e,
+                ctx.into_val(&e),
+                Vec::<Signer>::new(&e).into_val(&e),
+                rule.into_val(&e),
+                acct.into_val(&e),
+            ],
         );
     }
 }
@@ -260,13 +291,24 @@ impl World {
         let admin = Address::generate(&env);
         let account = Self::new_account(&env, &admin);
         let tadmin = Address::generate(&env);
-        let token = env.register_stellar_asset_contract_v2(tadmin.clone()).address();
+        let token = env
+            .register_stellar_asset_contract_v2(tadmin.clone())
+            .address();
         let token2 = env.register_stellar_asset_contract_v2(tadmin).address();
         StellarAssetClient::new(&env, &token).mint(&account, &10_000);
         StellarAssetClient::new(&env, &token2).mint(&account, &10_000);
         let payee = Address::generate(&env);
         let attacker = Address::generate(&env);
-        World { env, policy, account, admin, token, token2, payee, attacker }
+        World {
+            env,
+            policy,
+            account,
+            admin,
+            token,
+            token2,
+            payee,
+            attacker,
+        }
     }
 
     pub fn new_account(env: &Env, admin: &Address) -> Address {
@@ -294,7 +336,12 @@ impl World {
     }
 
     /// Adds an order rule through the account's own rule change (governance, approved).
-    pub fn try_add_order(&self, account: &Address, token: &Address, p: &StandingOrderParams) -> Result<u32, Out> {
+    pub fn try_add_order(
+        &self,
+        account: &Address,
+        token: &Address,
+        p: &StandingOrderParams,
+    ) -> Result<u32, Out> {
         self.env.mock_all_auths();
         let mut pol: Map<Address, Val> = Map::new(&self.env);
         pol.set(self.policy.clone(), p.into_val(&self.env));
@@ -359,7 +406,15 @@ impl World {
     pub fn pay_e2e(&self, rule: u32, to: &MuxedAddress, amount: i128) -> Out {
         self.pay_e2e_from(&self.account, &self.token, rule, to, amount, 0)
     }
-    pub fn pay_e2e_from(&self, account: &Address, token: &Address, rule: u32, to: &MuxedAddress, amount: i128, nonce: i64) -> Out {
+    pub fn pay_e2e_from(
+        &self,
+        account: &Address,
+        token: &Address,
+        rule: u32,
+        to: &MuxedAddress,
+        amount: i128,
+        nonce: i64,
+    ) -> Out {
         let node = transfer_node(&self.env, token, account, to, amount);
         // nonce 0 means: pick a fresh one.
         let nonce = if nonce == 0 { fresh_nonce() } else { nonce };
@@ -375,20 +430,33 @@ impl World {
             signers: Map::new(&self.env),
             context_rule_ids: Vec::from_slice(&self.env, rules),
         };
-        let r = self.env.try_invoke_contract_check_auth::<soroban_sdk::Error>(
-            account,
-            &soroban_sdk::BytesN::from_array(&self.env, &[7; 32]),
-            payload.into_val(&self.env),
-            &Vec::from_slice(&self.env, ctxs),
-        );
+        let r = self
+            .env
+            .try_invoke_contract_check_auth::<soroban_sdk::Error>(
+                account,
+                &soroban_sdk::BytesN::from_array(&self.env, &[7; 32]),
+                payload.into_val(&self.env),
+                &Vec::from_slice(&self.env, ctxs),
+            );
         out(r, core::marker::PhantomData::<()>)
     }
 
-    pub fn transfer_ctx(&self, token: &Address, from: &Address, to: &MuxedAddress, amount: i128) -> Context {
+    pub fn transfer_ctx(
+        &self,
+        token: &Address,
+        from: &Address,
+        to: &MuxedAddress,
+        amount: i128,
+    ) -> Context {
         Context::Contract(ContractContext {
             contract: token.clone(),
             fn_name: Symbol::new(&self.env, "transfer"),
-            args: vec![&self.env, from.to_val(), to.to_val(), amount.into_val(&self.env)],
+            args: vec![
+                &self.env,
+                from.to_val(),
+                to.to_val(),
+                amount.into_val(&self.env),
+            ],
         })
     }
     pub fn ctx(&self, contract: &Address, f: &str, args: Vec<Val>) -> Context {
@@ -402,9 +470,21 @@ impl World {
     /// An attack that must fail: the real entry is refused by the host (the host hides the
     /// account's error code behind a generic authorization failure), and the same contexts through
     /// the account's __check_auth directly give the exact code.
-    pub fn expect_refused(&self, account: &Address, token: &Address, rule: u32, to: &MuxedAddress, amount: i128, code: u32) {
+    pub fn expect_refused(
+        &self,
+        account: &Address,
+        token: &Address,
+        rule: u32,
+        to: &MuxedAddress,
+        amount: i128,
+        code: u32,
+    ) {
         let c = self.transfer_ctx(token, account, to, amount);
-        assert_eq!(self.check(account, &[c], &[rule]), Out::Code(code), "direct");
+        assert_eq!(
+            self.check(account, &[c], &[rule]),
+            Out::Code(code),
+            "direct"
+        );
         let r = self.pay_e2e_from(account, token, rule, to, amount, 0);
         match &r {
             Out::Other(s) if s.contains("InvalidAction") => {}
@@ -419,7 +499,6 @@ impl World {
     }
 }
 
-
 /// A permissive policy, for the one test that shows what an unrelated signer-less rule would allow.
 #[contract]
 pub struct OpenPolicy;
@@ -431,7 +510,14 @@ impl OpenPolicy {
     pub fn install(_e: Env, _p: Val, _rule: account::ContextRule, _account: Address) {}
     /// Called by the account for every context the rule is named for: allows every call, whatever
     /// the context, the signers or the rule, by returning without a panic. It never fails.
-    pub fn enforce(_e: Env, _ctx: Context, _s: Vec<Signer>, _rule: account::ContextRule, _account: Address) {}
+    pub fn enforce(
+        _e: Env,
+        _ctx: Context,
+        _s: Vec<Signer>,
+        _rule: account::ContextRule,
+        _account: Address,
+    ) {
+    }
     /// Called by the account when the rule is removed: does nothing and never fails.
     pub fn uninstall(_e: Env, _rule: account::ContextRule, _account: Address) {}
 }

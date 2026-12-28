@@ -2300,9 +2300,7 @@ fn accepted_entry(memo: Option<u64>) -> std::string::String {
 }
 
 fn vectors_text() -> std::string::String {
-    let spans: [u64; 10] = [
-        0, 1, 2, 3, 59, 60, 86_400, 2_592_000, 5_736_958, 5_736_959,
-    ];
+    let spans: [u64; 10] = [0, 1, 2, 3, 59, 60, 86_400, 2_592_000, 5_736_958, 5_736_959];
     let cover: std::vec::Vec<std::string::String> = spans
         .iter()
         .map(|s| {

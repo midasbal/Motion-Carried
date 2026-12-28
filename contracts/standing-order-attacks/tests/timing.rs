@@ -1,6 +1,6 @@
 //! Timing and count attacks.
-use standing_order_attacks::*;
 use soroban_sdk::{auth::Context, MuxedAddress};
+use standing_order_attacks::*;
 
 fn setup(payments: u32) -> (World, u32, MuxedAddress) {
     let w = World::new();
@@ -20,7 +20,11 @@ fn nothing_pays_before_the_first_due_time() {
     let (w, rule, to) = setup(3);
     for ts in [0, T0, FIRST_DUE - 1000, FIRST_DUE - 1] {
         w.set_ledger_and_time(ts);
-        assert_eq!(w.check(&w.account, &[pay_ctx(&w, &to)], &[rule]), Out::Code(NOT_DUE), "ts {ts}");
+        assert_eq!(
+            w.check(&w.account, &[pay_ctx(&w, &to)], &[rule]),
+            Out::Code(NOT_DUE),
+            "ts {ts}"
+        );
         w.expect_refused(&w.account, &w.token, rule, &to, AMOUNT, NOT_DUE);
     }
     assert_eq!(w.balance(&w.token, &w.payee), 0);
@@ -93,8 +97,18 @@ fn many_calls_in_one_ledger_pay_once_at_most() {
     w.set_ledger_and_time(FIRST_DUE + 5);
     // Two contexts for the same order in one authorization (declared twice).
     let c = pay_ctx(&w, &to);
-    assert_eq!(w.check(&w.account, &[c.clone(), c.clone()], &[rule, rule]), Out::Code(NOT_DUE));
-    assert_eq!(w.check(&w.account, &[c.clone(), c.clone(), c.clone()], &[rule, rule, rule]), Out::Code(NOT_DUE));
+    assert_eq!(
+        w.check(&w.account, &[c.clone(), c.clone()], &[rule, rule]),
+        Out::Code(NOT_DUE)
+    );
+    assert_eq!(
+        w.check(
+            &w.account,
+            &[c.clone(), c.clone(), c.clone()],
+            &[rule, rule, rule]
+        ),
+        Out::Code(NOT_DUE)
+    );
     assert_eq!(w.order(rule).payments_left, 3);
     // Real transaction: a contract calls transfer twice under an entry whose tree declares it twice.
     let att = w.env.register(Attacker, ());
@@ -129,7 +143,10 @@ fn a_contract_cannot_pay_twice_with_one_entry() {
 fn two_transactions_in_one_ledger_pay_once() {
     let (w, rule, to) = setup(3);
     w.set_ledger_and_time(FIRST_DUE);
-    assert_eq!(w.pay_e2e_from(&w.account, &w.token, rule, &to, AMOUNT, 21), Out::Ok);
+    assert_eq!(
+        w.pay_e2e_from(&w.account, &w.token, rule, &to, AMOUNT, 21),
+        Out::Ok
+    );
     // Same ledger, second entry with a fresh nonce.
     w.expect_refused(&w.account, &w.token, rule, &to, AMOUNT, NOT_DUE);
     assert_eq!(w.balance(&w.token, &w.payee), AMOUNT);
@@ -149,9 +166,21 @@ fn a_used_entry_cannot_be_replayed() {
     w.env.set_auths(&[e]);
     let r = c.try_transfer(&w.account, &to, &AMOUNT);
     // The host refuses the used nonce, so the replay moves nothing.
-    assert_ne!(flat(r), Out::Ok, "a used authorization entry must not authorize again");
-    assert_eq!(w.balance(&w.token, &w.payee), AMOUNT, "only the first transfer paid");
-    assert_eq!(w.order(rule).payments_left, 2, "the replay did not spend a slot");
+    assert_ne!(
+        flat(r),
+        Out::Ok,
+        "a used authorization entry must not authorize again"
+    );
+    assert_eq!(
+        w.balance(&w.token, &w.payee),
+        AMOUNT,
+        "only the first transfer paid"
+    );
+    assert_eq!(
+        w.order(rule).payments_left,
+        2,
+        "the replay did not spend a slot"
+    );
 }
 
 #[test]
@@ -162,7 +191,8 @@ fn a_swallowed_failure_after_the_check_leaves_no_state() {
     let drain = w.attacker.clone();
     // Drain the account first (setup step, governed).
     w.governed(|| {
-        soroban_sdk::token::TokenClient::new(&w.env, &w.token).transfer(&w.account, &drain, &10_000);
+        soroban_sdk::token::TokenClient::new(&w.env, &w.token)
+            .transfer(&w.account, &drain, &10_000);
     });
     assert_eq!(w.balance(&w.token, &w.account), 0);
     let att = w.env.register(Attacker, ());
@@ -171,13 +201,24 @@ fn a_swallowed_failure_after_the_check_leaves_no_state() {
     w.env.set_auths(&[e]);
     let ok = AttackerClient::new(&w.env, &att).pay_swallow(&w.token, &w.account, &to, &AMOUNT);
     assert!(!ok);
-    assert_eq!(w.order(rule).payments_left, 3, "a failed transfer keeps its slot");
+    assert_eq!(
+        w.order(rule).payments_left,
+        3,
+        "a failed transfer keeps its slot"
+    );
     assert_eq!(w.order(rule).next_due, FIRST_DUE);
     // Fund again and pay in the same ledger: works, nothing was burned.
     w.governed(|| {
-        soroban_sdk::token::TokenClient::new(&w.env, &w.token).transfer(&w.attacker, &w.account, &10_000);
+        soroban_sdk::token::TokenClient::new(&w.env, &w.token).transfer(
+            &w.attacker,
+            &w.account,
+            &10_000,
+        );
     });
-    assert_eq!(w.pay_e2e_from(&w.account, &w.token, rule, &to, AMOUNT, 42), Out::Ok);
+    assert_eq!(
+        w.pay_e2e_from(&w.account, &w.token, rule, &to, AMOUNT, 42),
+        Out::Ok
+    );
 }
 
 #[test]
@@ -188,16 +229,31 @@ fn time_overflow_is_refused_at_install_and_at_payment() {
     let mut p = w.params();
     // Start beyond what the entry can be kept alive for.
     p.first_due = T0 + LIMIT_SECONDS + 1;
-    assert_eq!(w.try_add_order(&w.account, &w.token, &p), Err(Out::Code(BEYOND_LIFETIME)));
+    assert_eq!(
+        w.try_add_order(&w.account, &w.token, &p),
+        Err(Out::Code(BEYOND_LIFETIME))
+    );
     p.first_due = u64::MAX;
-    assert_eq!(w.try_add_order(&w.account, &w.token, &p), Err(Out::Code(BEYOND_LIFETIME)));
+    assert_eq!(
+        w.try_add_order(&w.account, &w.token, &p),
+        Err(Out::Code(BEYOND_LIFETIME))
+    );
     p.first_due = FIRST_DUE;
     p.period_seconds = u64::MAX;
-    assert_eq!(w.try_add_order(&w.account, &w.token, &p), Err(Out::Code(BEYOND_LIFETIME)));
+    assert_eq!(
+        w.try_add_order(&w.account, &w.token, &p),
+        Err(Out::Code(BEYOND_LIFETIME))
+    );
     p.period_seconds = LIMIT_SECONDS + 1;
-    assert_eq!(w.try_add_order(&w.account, &w.token, &p), Err(Out::Code(BEYOND_LIFETIME)));
+    assert_eq!(
+        w.try_add_order(&w.account, &w.token, &p),
+        Err(Out::Code(BEYOND_LIFETIME))
+    );
     p.period_seconds = 59;
-    assert_eq!(w.try_add_order(&w.account, &w.token, &p), Err(Out::Code(INVALID_ORDER)));
+    assert_eq!(
+        w.try_add_order(&w.account, &w.token, &p),
+        Err(Out::Code(INVALID_ORDER))
+    );
     // Payment at the end of time.
     let mut p = w.params();
     p.first_due = 0;

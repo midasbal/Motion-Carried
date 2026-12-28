@@ -1,9 +1,9 @@
 //! Another account's or rule's order, direct calls, attacker-built accounts, rule id choice.
-use standing_order_attacks::*;
 use soroban_sdk::{
-    testutils::Address as _, token::StellarAssetClient, vec as svec, xdr, Address, IntoVal, Map, MuxedAddress, Symbol,
-    Val, Vec,
+    testutils::Address as _, token::StellarAssetClient, vec as svec, xdr, Address, IntoVal, Map,
+    MuxedAddress, Symbol, Val, Vec,
 };
+use standing_order_attacks::*;
 
 fn second_account(w: &World) -> (Address, u32) {
     let admin = Address::generate(&w.env);
@@ -20,7 +20,10 @@ fn a_payment_for_one_account_leaves_the_other_accounts_order_alone() {
     let w = World::new();
     let a_rule = w.add_order(&w.params());
     let (b, b_rule) = second_account(&w);
-    assert_eq!(a_rule, b_rule, "both accounts have the same rule id, on purpose");
+    assert_eq!(
+        a_rule, b_rule,
+        "both accounts have the same rule id, on purpose"
+    );
     let to: MuxedAddress = w.payee.clone().into();
     w.set_ledger_and_time(FIRST_DUE);
     assert_eq!(w.pay_e2e(a_rule, &to, AMOUNT), Out::Ok);
@@ -29,7 +32,10 @@ fn a_payment_for_one_account_leaves_the_other_accounts_order_alone() {
     assert_eq!(w.order_of(&b, b_rule).next_due, FIRST_DUE);
     assert_eq!(w.balance(&w.token, &b), 10_000);
     // B pays in the same ledger: the one-per-ledger guard is per account, so it works.
-    assert_eq!(w.pay_e2e_from(&b, &w.token, b_rule, &to, AMOUNT, 0), Out::Ok);
+    assert_eq!(
+        w.pay_e2e_from(&b, &w.token, b_rule, &to, AMOUNT, 0),
+        Out::Ok
+    );
     assert_eq!(w.order(a_rule).payments_left, 2);
     assert_eq!(w.order_of(&b, b_rule).payments_left, 2);
 }
@@ -98,12 +104,18 @@ fn the_default_rule_and_rules_that_do_not_exist_authorize_nothing() {
     let evil: MuxedAddress = w.attacker.clone().into();
     let c = w.transfer_ctx(&w.token, &w.account, &evil, 10_000);
     // Rule 0 is the account's admin rule: it needs the admin signer.
-    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[0]), Out::Code(UNVALIDATED));
+    assert_eq!(
+        w.check(&w.account, core::slice::from_ref(&c), &[0]),
+        Out::Code(UNVALIDATED)
+    );
     // Claiming the admin signer with empty proof: the admin's own authorization is missing.
     let payload = AuthPayload {
         signers: {
             let mut m = Map::new(&w.env);
-            m.set(Signer::Delegated(w.admin.clone()), soroban_sdk::Bytes::new(&w.env));
+            m.set(
+                Signer::Delegated(w.admin.clone()),
+                soroban_sdk::Bytes::new(&w.env),
+            );
             m
         },
         context_rule_ids: Vec::from_slice(&w.env, &[0]),
@@ -116,16 +128,27 @@ fn the_default_rule_and_rules_that_do_not_exist_authorize_nothing() {
     );
     assert!(r.is_err());
     for id in [99, rule + 1, u32::MAX] {
-        assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[id]), Out::Code(RULE_NOT_FOUND));
+        assert_eq!(
+            w.check(&w.account, core::slice::from_ref(&c), &[id]),
+            Out::Code(RULE_NOT_FOUND)
+        );
     }
     // Wrong number of rule ids.
-    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[rule, rule]), Out::Code(3014));
-    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[]), Out::Code(3014));
+    assert_eq!(
+        w.check(&w.account, core::slice::from_ref(&c), &[rule, rule]),
+        Out::Code(3014)
+    );
+    assert_eq!(
+        w.check(&w.account, core::slice::from_ref(&c), &[]),
+        Out::Code(3014)
+    );
     assert_eq!(w.balance(&w.token, &w.attacker), 0);
 }
 
 fn call(w: &World, f: &str, args: Vec<Val>) -> bool {
-    w.env.try_invoke_contract::<Val, soroban_sdk::Error>(&w.policy, &Symbol::new(&w.env, f), args).is_ok()
+    w.env
+        .try_invoke_contract::<Val, soroban_sdk::Error>(&w.policy, &Symbol::new(&w.env, f), args)
+        .is_ok()
 }
 
 #[test]
@@ -139,16 +162,45 @@ fn nobody_but_the_account_can_call_install_enforce_or_uninstall_for_it() {
     let e = &w.env;
     w.no_mock();
     let none: Vec<Signer> = Vec::new(e);
-    assert!(!call(&w, "enforce", svec![e, ctx.into_val(e), none.into_val(e), rule_val.clone().into_val(e), w.account.to_val()]));
-    assert!(!call(&w, "uninstall", svec![e, rule_val.clone().into_val(e), w.account.to_val()]));
+    assert!(!call(
+        &w,
+        "enforce",
+        svec![
+            e,
+            ctx.into_val(e),
+            none.into_val(e),
+            rule_val.clone().into_val(e),
+            w.account.to_val()
+        ]
+    ));
+    assert!(!call(
+        &w,
+        "uninstall",
+        svec![e, rule_val.clone().into_val(e), w.account.to_val()]
+    ));
     let mut p = w.params();
     p.amount = 1;
-    assert!(!call(&w, "install", svec![e, p.into_val(e), rule_val.clone().into_val(e), w.account.to_val()]));
+    assert!(!call(
+        &w,
+        "install",
+        svec![
+            e,
+            p.into_val(e),
+            rule_val.clone().into_val(e),
+            w.account.to_val()
+        ]
+    ));
     // The same from a contract of the attacker's.
     let att = w.env.register(Attacker, ());
     let ac = AttackerClient::new(e, &att);
     let ctx = w.transfer_ctx(&w.token, &w.account, &to, AMOUNT);
-    let a: Vec<Val> = svec![e, ctx.into_val(e), Vec::<Signer>::new(e).into_val(e), rule_val.clone().into_val(e), w.account.to_val()];
+    let a: Vec<Val> = svec![
+        e,
+        ctx.into_val(e),
+        Vec::<Signer>::new(e).into_val(e),
+        rule_val.clone().into_val(e),
+        w.account.to_val()
+    ];
     assert!(!ac.call_raw(&w.policy, &Symbol::new(e, "enforce"), &a));
     let a: Vec<Val> = svec![e, rule_val.into_val(e), w.account.to_val()];
     assert!(!ac.call_raw(&w.policy, &Symbol::new(e, "uninstall"), &a));
@@ -159,7 +211,17 @@ fn nobody_but_the_account_can_call_install_enforce_or_uninstall_for_it() {
     w.env.mock_all_auths();
     let ctx = w.transfer_ctx(&w.token, &w.account, &to, AMOUNT);
     let rule_val = w.acct(&w.account).get_context_rule(&rule);
-    assert!(call(&w, "enforce", svec![e, ctx.into_val(e), Vec::<Signer>::new(e).into_val(e), rule_val.into_val(e), w.account.to_val()]));
+    assert!(call(
+        &w,
+        "enforce",
+        svec![
+            e,
+            ctx.into_val(e),
+            Vec::<Signer>::new(e).into_val(e),
+            rule_val.into_val(e),
+            w.account.to_val()
+        ]
+    ));
     assert_eq!(w.order(rule).payments_left, 2);
 }
 
@@ -179,18 +241,34 @@ fn an_attacker_built_account_only_ever_touches_its_own_key() {
     let my_rule = w.try_add_order(&mine, &w.token, &p).unwrap();
     assert_eq!(my_rule, rule, "same id, different account");
     // Their order and the victim's order are different entries.
-    assert_eq!(w.order_of(&mine, my_rule).payee, MuxedAddress::from(w.attacker.clone()));
+    assert_eq!(
+        w.order_of(&mine, my_rule).payee,
+        MuxedAddress::from(w.attacker.clone())
+    );
     assert_eq!(w.order(rule).payee, MuxedAddress::from(w.payee.clone()));
     // Their account pays them, not the victim's.
     let me_to: MuxedAddress = w.attacker.clone().into();
-    assert_eq!(w.pay_e2e_from(&mine, &w.token, my_rule, &me_to, AMOUNT, 0), Out::Ok);
+    assert_eq!(
+        w.pay_e2e_from(&mine, &w.token, my_rule, &me_to, AMOUNT, 0),
+        Out::Ok
+    );
     assert_eq!(w.balance(&w.token, &w.account), 10_000);
     assert_eq!(w.order(rule).payments_left, 3);
     // Their rule's forged id and the victim's address inside a forged rule value need the victim's authorization.
     let forged = w.acct(&mine).get_context_rule(&my_rule);
     let e = &w.env;
     let ctx = w.transfer_ctx(&w.token, &w.account, &me_to, AMOUNT);
-    assert!(!call(&w, "enforce", svec![e, ctx.into_val(e), Vec::<Signer>::new(e).into_val(e), forged.into_val(e), w.account.to_val()]));
+    assert!(!call(
+        &w,
+        "enforce",
+        svec![
+            e,
+            ctx.into_val(e),
+            Vec::<Signer>::new(e).into_val(e),
+            forged.into_val(e),
+            w.account.to_val()
+        ]
+    ));
     assert_eq!(w.balance(&w.token, &w.attacker), AMOUNT);
 }
 
@@ -201,7 +279,10 @@ fn get_order_is_a_public_read_of_any_account() {
     // A stranger can read the order of any account; there is nothing private in it, and the entry is public on chain anyway.
     let o = w.order_of(&w.account, rule);
     assert_eq!(o.amount, AMOUNT);
-    assert_eq!(w.try_order_of(&w.account, rule + 1), Out::Code(NOT_INSTALLED));
+    assert_eq!(
+        w.try_order_of(&w.account, rule + 1),
+        Out::Code(NOT_INSTALLED)
+    );
     assert_eq!(w.try_order_of(&w.attacker, rule), Out::Code(NOT_INSTALLED));
     let _ = xdr::ScErrorType::Contract;
 }
