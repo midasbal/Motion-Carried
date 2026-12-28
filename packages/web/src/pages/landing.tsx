@@ -7,6 +7,7 @@ import {
   type ReferencePack,
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
+  watchRefusalLink,
 } from "../data/reference.js";
 import { Link } from "../router.js";
 import type { PageProps } from "./props.js";
@@ -96,6 +97,7 @@ export function LandingPage(props: PageProps) {
   /** A check is under way: a second press while it is does nothing, so one pack is never checked twice at once. */
   const running = useRef(false);
   const reference = referenceLink(window.location.origin);
+  const watch = watchRefusalLink(window.location.origin);
 
   async function checkPack(which: ReferencePack): Promise<void> {
     if (running.current) return;
@@ -135,6 +137,12 @@ export function LandingPage(props: PageProps) {
           </a>
         )}
         {reference && " "}
+        {watch && (
+          <a href={watch.href} data-testid="watch-refusal">
+            {watch.label}
+          </a>
+        )}
+        {watch && " "}
         <Link href="/create" data-testid="make-your-own">
           Make your own
         </Link>{" "}

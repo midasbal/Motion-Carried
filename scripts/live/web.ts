@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHorizon } from "@motion-carried/core";
+import { createHorizon, DEFAULT_TESTNET_POOL } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { contentSecurityPolicy, webOrigins } from "../web-config.js";
 import {
@@ -812,6 +812,220 @@ try {
             // The group is already gone.
           }
         }
+      }
+    },
+  );
+
+  await step(
+    "a person can watch this device refuse a lying pool: the landing link opens the reference payout with the section open, and on a local proposal and on the reference payout each of the three altered copies is refused by the real check naming the changed field, the independent checker says what it found, and no request that writes left the page",
+    async () => {
+      const WATCH = '[data-testid="lying-pool"]';
+      const heading = "Watch this device refuse a lying pool";
+      const REFERENCE_PAYOUT = "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2";
+      const must = (ok: boolean, what: string): void => {
+        if (!ok) throw new Error(what);
+      };
+      // The Soroban RPC is asked with POST for every read too (the JSON-RPC method is in the body), so a request is a write when it is not a GET, or when it is a POST whose JSON-RPC method sends or changes something.
+      const READS = new Set([
+        "getLedgerEntries",
+        "getLatestLedger",
+        "getHealth",
+        "getNetwork",
+        "getLedgers",
+        "getEvents",
+        "getTransaction",
+        "getTransactions",
+        "getVersionInfo",
+        "simulateTransaction",
+      ]);
+      const isRead = (r: { method: string; url: string; body: string }): boolean => {
+        if (["GET", "HEAD", "OPTIONS"].includes(r.method)) return true;
+        if (r.method !== "POST" || !/\/\/soroban[^/]*\//.test(r.url)) return false;
+        try {
+          const call = JSON.parse(r.body) as { method?: unknown };
+          return typeof call.method === "string" && READS.has(call.method);
+        } catch {
+          return false;
+        }
+      };
+      const writes = (t: Tab, from: number): string[] =>
+        t.requests
+          .slice(from)
+          .filter((r) => !isRead(r))
+          .map((r) => `${r.method} ${r.url} ${r.body.slice(0, 80)}`);
+
+      // The claim before this one left the treasury private: the signers turn that off, so the page reads the proposal as a first visitor would.
+      const turnOff = as("t1");
+      await carriedOk(
+        ["treasury", "private", "off", treasury, ...where, ...turnOff.args, "--yes"],
+        {
+          stdin: turnOff.stdin,
+        },
+      );
+
+      // The link on the first page, from a copy of the app that is not the hosted site.
+      const first = await open("/");
+      await first.waitForSelector(section("watch-refusal"));
+      const href = await first.evaluate<string>(
+        `document.querySelector('${section("watch-refusal")}').href`,
+      );
+      const label = (await first.text(section("watch-refusal"))).trim();
+      must(
+        href === `https://motion-carried.vercel.app/proposal/${REFERENCE_PAYOUT}?watch=lying-pool`,
+        `the landing link goes to ${href}`,
+      );
+      must(/^Watch the device refuse a lying pool/.test(label), `the landing link says "${label}"`);
+
+      // What the section holds, said once for the local classic proposal and the reference smart one.
+      const run = async (
+        t: Tab,
+        expected: Record<
+          "payee" | "amount" | "digest",
+          { changed: RegExp; refused: RegExp; checker: RegExp }
+        >,
+      ): Promise<string> => {
+        const heard: string[] = [];
+        for (const lie of ["payee", "amount", "digest"] as const) {
+          const from = t.requests.length;
+          await t.waitEnabled(section(`lie-${lie}`), 30_000);
+          must(await t.click(section(`lie-${lie}`)), `no button for ${lie}`);
+          await t.waitFor(
+            `document.querySelector('${section("lie-result")}')?.dataset.lie === '${lie}'`,
+            `the ${lie} copy's result`,
+            120_000,
+          );
+          const read = async (name: string): Promise<string> =>
+            (await t.text(section(name))).replace(/\s+/g, " ").trim();
+          const [changed, found, control, approve, independent, after, before] = (await Promise.all(
+            [
+              "lie-changed",
+              "lie-found",
+              "lie-control",
+              "lie-approve",
+              "lie-independent",
+              "lie-after",
+              "lie-before",
+            ].map(read),
+          )) as [string, string, string, string, string, string, string];
+          const e = expected[lie];
+          must(e.changed.test(changed), `${lie}: the changed line is "${changed.slice(0, 260)}"`);
+          must(/altered copy/.test(changed + after), `${lie}: nothing says it is an altered copy`);
+          must(
+            /does not check out, so it was refused/.test(found) && e.refused.test(found),
+            `${lie}: the refusal is "${found.slice(0, 300)}"`,
+          );
+          must(/unaltered answer passes/.test(control), `${lie}: the control says "${control}"`);
+          must(/would be refused/.test(approve), `${lie}: approve says "${approve}"`);
+          must(
+            /DISAGREE/.test(independent) && e.checker.test(independent),
+            `${lie}: the independent checker said "${independent.slice(0, 400)}"`,
+          );
+          must(
+            /altered copy made in this browser/.test(before) &&
+              /pool and the chain were not changed, nothing was sent/.test(after),
+            `${lie}: the before or after sentence is missing`,
+          );
+          const sent = writes(t, from);
+          must(sent.length === 0, `${lie}: the page sent ${sent.join(", ")}`);
+          heard.push(lie);
+        }
+        return heard.join(", ");
+      };
+
+      // A local proposal (classic): closed without the link's query, open with it.
+      const mine = `/proposal/${need(proposalId, "the proposal")}`;
+      const plain = await open(mine);
+      await plain.waitReady();
+      if (!(await plain.evaluate<boolean>(`!!document.querySelector('${WATCH}')`)))
+        await plain.waitForSelector(WATCH, 10_000).catch(async (e) => {
+          throw new Error(
+            `${e instanceof Error ? e.message.slice(0, 80) : e}; the page says: ${(await plain.text("main")).replace(/\s+/g, " ").slice(0, 500)}; problems: ${plain.problems.slice(0, 3).join(" | ")}`,
+          );
+        });
+      must(
+        (await plain.text(`${WATCH} summary`)).trim() === heading,
+        "the section is not headed plainly",
+      );
+      must(
+        !(await plain.evaluate<boolean>(`document.querySelector('${WATCH}').open`)),
+        "the section is open without being asked",
+      );
+      const local = await open(`${mine}?watch=lying-pool`);
+      await local.waitReady();
+      await local.waitForSelector(WATCH);
+      must(
+        await local.evaluate<boolean>(`document.querySelector('${WATCH}').open`),
+        "the link's query did not open the section",
+      );
+      const localExpected = {
+        changed: /transaction/,
+        refused: /transaction hash does not match the stored transaction/,
+        checker: /transaction hash/,
+      };
+      const localHeard = await run(local, {
+        payee: { ...localExpected, changed: /the payee in the signed transaction, in chunk 1/ },
+        amount: { ...localExpected, changed: /an amount in the signed transaction, in chunk 1/ },
+        digest: {
+          ...localExpected,
+          changed: /the transaction hash every signer signs, as the pool states it, in chunk 1/,
+        },
+      });
+
+      // The reference payout (smart), from a build that reads the hosted pool: reads only.
+      const env = {
+        ...process.env,
+        VITE_POOL_URL: DEFAULT_TESTNET_POOL,
+        VITE_NETWORK: "testnet",
+        VITE_LAB: "off",
+      };
+      const dist = scratch.path("app-hosted-pool");
+      await buildWebApp(dist, env);
+      const reader = await serveApp(dist, contentSecurityPolicy(webOrigins(env)));
+      try {
+        const rt = await need(browser, "the browser").newIsolatedTab();
+        await rt.goto(`${reader.url}/proposal/${REFERENCE_PAYOUT}?watch=lying-pool`);
+        await rt.waitReady("main[data-state]", 180_000);
+        must(
+          (await rt.state("main")) !== "error",
+          `the reference payout did not load: ${(await rt.text("main")).slice(0, 200)}`,
+        );
+        await rt.waitForSelector(WATCH);
+        must(
+          await rt.evaluate<boolean>(`document.querySelector('${WATCH}').open`),
+          "the reference payout's section is not open",
+        );
+        const callDiffers = /The stated call differs from what the entry authorizes/;
+        const smartHeard = await run(rt, {
+          payee: {
+            changed: /the payee in the signed authorization, in chunk 1/,
+            refused: callDiffers,
+            checker: /signature payload|digest every signer approves/,
+          },
+          amount: {
+            changed: /an amount in the signed authorization \(transfer\), in chunk 1/,
+            refused: callDiffers,
+            checker: /signature payload|digest every signer approves/,
+          },
+          digest: {
+            changed: /the digest every signer approves, as the pool states it, in chunk 1/,
+            refused: /The digest does not match the entry/,
+            checker: /digest every signer approves/,
+          },
+        });
+        const everything = writes(rt, 0);
+        must(everything.length === 0, `the reference payout page sent ${everything.join(", ")}`);
+        const toPool = rt.requests.filter(
+          (r) => r.url.startsWith(DEFAULT_TESTNET_POOL) && r.method !== "GET",
+        );
+        must(
+          toPool.length === 0,
+          `the reference payout page sent ${toPool.length} non-read requests to the hosted pool`,
+        );
+        must(rt.problems.length === 0, rt.problems.slice(0, 3).join(" | "));
+        must(local.problems.length === 0, local.problems.slice(0, 3).join(" | "));
+        return `landing link ${href}; section closed by default, open with the link's query; local classic proposal: ${localHeard} refused naming the field, checker disagrees, no write sent (${local.requests.length} requests, all reads); reference payout through the hosted pool (reads only): ${smartHeard} refused naming the field, checker disagrees, ${rt.requests.length} requests, none writing`;
+      } finally {
+        await reader.close();
       }
     },
   );

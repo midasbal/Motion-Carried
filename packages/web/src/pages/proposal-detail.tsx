@@ -5,6 +5,7 @@ import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
 import { ExecuteSection } from "./execute.js";
 import { LifecycleSection } from "./lifecycle.js";
+import { LyingPoolSection } from "./lying-pool.js";
 import { CommandNote, ExampleBanner, keyed, Screen } from "./parts.js";
 
 /** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
@@ -102,6 +103,7 @@ export function ProposalDetail({
           </li>
         ))}
       </ul>
+      {signing && page.verified && <LyingPoolSection app={signing.app} held={page.verified} />}
       {signing && (
         <>
           <h2>Sign and send</h2>

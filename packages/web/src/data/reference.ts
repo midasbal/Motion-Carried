@@ -11,6 +11,10 @@ export const REFERENCE_SITE = "https://motion-carried.vercel.app";
 export const REFERENCE_TREASURY: string | undefined =
   "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H";
 
+/** The reference treasury's payout proposal: a real transfer, executed, that the pool holds with its approvals. */
+export const REFERENCE_PAYOUT_PROPOSAL =
+  "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2";
+
 /** True for the reference treasury: a real treasury on the test network whose passkeys were discarded. */
 export const isReferenceTreasury = (address: string): boolean =>
   REFERENCE_TREASURY !== undefined && address === REFERENCE_TREASURY;
@@ -116,4 +120,22 @@ export function referenceLink(
     hosted: true,
     label: "Open the reference treasury on the hosted site (its history lives in the hosted pool)",
   };
+}
+
+/**
+ * Where "Watch the device refuse a lying pool" goes from the site the page is served from: the
+ * reference payout proposal's page with the section open, on the hosted site (whose pool holds it)
+ * or, from any other copy, on the hosted site's page for it.
+ */
+export function watchRefusalLink(origin: string): ReferenceLink | undefined {
+  if (REFERENCE_TREASURY === undefined) return undefined;
+  const path = `/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`;
+  const label = "Watch the device refuse a lying pool";
+  return origin === REFERENCE_SITE
+    ? { href: path, hosted: false, label }
+    : {
+        href: `${REFERENCE_SITE}${path}`,
+        hosted: true,
+        label: `${label} (on the hosted site, whose pool holds this proposal)`,
+      };
 }

@@ -11,10 +11,12 @@ import {
   EXAMPLE_REASON,
   isReferenceTreasury,
   REFERENCE_PACKS,
+  REFERENCE_PAYOUT_PROPOSAL,
   REFERENCE_SITE,
   REFERENCE_TREASURY,
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
+  watchRefusalLink,
 } from "./reference.js";
 
 const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 3));
@@ -105,4 +107,18 @@ test("the smart pair is still shipped, and the sentence under it says why its ch
   assert.match(SMART_PACKS_SHELF_LIFE, /cannot check/);
   assert.match(SMART_PACKS_SHELF_LIFE, /classic pair/);
   assert.doesNotMatch(SMART_PACKS_SHELF_LIFE, /[\u2013\u2014]/);
+});
+
+test("the link to watch the device refuse a lying pool opens the reference payout proposal with the section open, on the hosted site from any other copy", () => {
+  const here = watchRefusalLink(REFERENCE_SITE);
+  assert.equal(here?.hosted, false);
+  assert.equal(here?.href, `/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`);
+  const local = watchRefusalLink("http://localhost:4173");
+  assert.equal(local?.hosted, true);
+  assert.equal(
+    local?.href,
+    `${REFERENCE_SITE}/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`,
+  );
+  assert.match(local?.label ?? "", /^Watch the device refuse a lying pool/);
+  assert.match(REFERENCE_PAYOUT_PROPOSAL, /^00188b1a[0-9a-f]{56}$/);
 });

@@ -62,6 +62,8 @@ export interface ProposalPage {
   /** What that check guards against and what it does not. */
   readonly independentScope: string;
   readonly recomputed: string;
+  /** The verified answer this page was made from: what "Watch this device refuse a lying pool" makes its altered copies of. Never sent anywhere. */
+  readonly verified?: PoolProposal;
 }
 
 export const STATE_TEXT = {
@@ -135,6 +137,7 @@ export async function pageOfProposal(
     independentCoverage: independent.coverage,
     independentScope: independent.scope,
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
+    verified,
   };
 }
 
