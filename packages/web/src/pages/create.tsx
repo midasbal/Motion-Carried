@@ -41,7 +41,7 @@ import { linesOf } from "../data/signing.js";
 import { failureLines } from "../data/text.js";
 import { Link, useNavigationHold } from "../router.js";
 import { loadKit } from "./kit.js";
-import { CommandNote, Screen } from "./parts.js";
+import { CommandNote, Screen, WalletCaveat } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
 
@@ -387,6 +387,9 @@ export function CreatePage({ app }: PageProps) {
               >
                 Add my wallet as a signer
               </button>
+            </p>
+            <p>
+              <WalletCaveat />
             </p>
             {held.length > 0 && (
               <ul data-testid="create-held">

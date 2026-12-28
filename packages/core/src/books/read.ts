@@ -26,6 +26,19 @@ import { type AuthorityEvent, authorityEventsOf } from "./provenance.js";
 import type { ChainBalance } from "./statement.js";
 import { type AssetKey, type CoverageGap, type Movement, sacContractOf } from "./types.js";
 
+/**
+ * What a statement or a pack says about the node it read: its host and nothing else. A node's full
+ * address can carry a key in its path or query, and a statement is published, so only the host is kept.
+ */
+export function nodeHost(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.host === "" ? "the node" : u.host;
+  } catch {
+    return "the node";
+  }
+}
+
 /** A JSON-RPC endpoint: the books only need `call`. */
 export interface JsonRpc {
   readonly url: string;
@@ -435,14 +448,19 @@ export async function readSmartBalances(
         asset,
         balance: "0",
         ledger: 0,
-        source: rpc.url,
+        source: nodeHost(rpc.url),
         error: "not a token contract",
       });
       continue;
     }
     try {
       const r = await readTokenBalance(rpc, passphrase, token, treasury);
-      balances.push({ asset, balance: r.balance.toString(), ledger: r.ledger, source: rpc.url });
+      balances.push({
+        asset,
+        balance: r.balance.toString(),
+        ledger: r.ledger,
+        source: nodeHost(rpc.url),
+      });
       if (asset.startsWith("contract:")) {
         const d = await readTokenDecimals(rpc, passphrase, token);
         if (d !== undefined) decimals[asset] = d;
@@ -452,7 +470,7 @@ export async function readSmartBalances(
         asset,
         balance: "0",
         ledger: 0,
-        source: rpc.url,
+        source: nodeHost(rpc.url),
         error: e instanceof Error ? e.message : String(e),
       });
     }
@@ -527,7 +545,7 @@ export async function readClassicBalances(
         asset: balanceKey(b),
         balance: units(b.balance).toString(),
         ledger: tip.latest,
-        source: h.url,
+        source: nodeHost(h.url),
         stableSince:
           b.asset_type === "native"
             ? acct.last_modified_ledger
@@ -630,6 +648,8 @@ interface HorizonOperation {
   readonly type?: string;
   readonly from?: string;
   readonly to?: string;
+  /** The id of a muxed destination: a payment to an M address names the account in `to` and the id here. */
+  readonly to_muxed_id?: string;
   readonly funder?: string;
   readonly account?: string;
   readonly into?: string;
@@ -840,7 +860,10 @@ export async function scanClassicAccount(
     for (const m of movementsOfEffects(list, account, hash, notes)) {
       const op = found.ops.get(BigInt(m.id.split("-")[0] ?? "0").toString());
       const other = op && m.kind === "transfer" ? counterpartyOf(op, m, account) : undefined;
-      movements.push(other ? { ...m, counterparty: other } : m);
+      // A payment to a muxed address keeps the id it was sent to, so payments to different ids of one
+      // account stay separate payees in the books.
+      const mux = other && m.delta < 0n && op?.to_muxed_id ? String(op.to_muxed_id) : undefined;
+      movements.push(other ? { ...m, counterparty: other, ...(mux ? { muxedId: mux } : {}) } : m);
     }
   }
   if (!txRead.done) txCovered = Math.max(floor, txCovered - 1);

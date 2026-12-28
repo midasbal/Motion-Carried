@@ -14,7 +14,7 @@ import type { PageProps } from "./pages/props.js";
 import { RentPage } from "./pages/rent.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
-import { findRoute } from "./route-match.js";
+import { findRoute, pageKey } from "./route-match.js";
 import { Link, navigate, usePath } from "./router.js";
 
 /** A page that is given the app's configured environment. */
@@ -161,7 +161,8 @@ export function App() {
     );
   } else if (found && "env" in app) {
     const { route } = found;
-    if (!route.standalone) page = <route.Page app={app.env} params={found.params} />;
+    if (!route.standalone)
+      page = <route.Page key={pageKey(route, found.params)} app={app.env} params={found.params} />;
   }
   return (
     <>

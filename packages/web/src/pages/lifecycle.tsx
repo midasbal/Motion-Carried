@@ -18,7 +18,7 @@ import {
   WITHDRAW_SENTENCE,
 } from "../data/lifecycle.js";
 import { failureText } from "../data/text.js";
-import { ExampleOff, keyed } from "./parts.js";
+import { ExampleOff, keyed, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -237,6 +237,7 @@ function Body(props: {
           </button>
         </>
       )}
+      {offers?.elsewhere && !offers.passkey && <WalletCaveat />}
     </p>
   );
   return (

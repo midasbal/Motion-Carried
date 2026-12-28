@@ -33,6 +33,7 @@ import {
   keyed,
   Screen,
   SecondCheckGate,
+  WalletCaveat,
 } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import type { PageProps } from "./props.js";
@@ -431,6 +432,11 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   </>
                 )}
               </p>
+              {ready.signer.kind === "g-key" && (
+                <p>
+                  <WalletCaveat />
+                </p>
+              )}
               {pasting && ready.signer.kind === "g-key" && (
                 <PasteArea
                   exportLabel="Sign exactly this message as a SEP-53 message with the proposer's key"

@@ -12,6 +12,7 @@
     "src/route-match.test.ts",
     "src/nav-holds.ts",
     "src/nav-holds.test.ts",
+    "src/wallet-caveat.test.ts",
     "src/error-boundary.tsx",
     "src/page-state.test.ts"
   ],

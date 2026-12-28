@@ -12,7 +12,7 @@ import {
   sendRent,
 } from "../data/rent.js";
 import { failureText } from "../data/text.js";
-import { Link } from "../router.js";
+import { Link, useLeaveGuard } from "../router.js";
 import { Screen } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
@@ -37,6 +37,10 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
   const load = useAsync(`rent:${address}`, () => loadRent(app, address), "the Soroban RPC");
   const [days, setDays] = useState(String(DEFAULT_HORIZON_DAYS));
   const [phase, setPhase] = useState<Phase>("idle");
+  useLeaveGuard(
+    phase === "planning" || phase === "sending",
+    "A rent extension or a restore is running from this page. If you leave now, the transaction may still reach the network with nothing on screen to show whether it did; read the treasury's rent page again afterwards.",
+  );
   const [plan, setPlan] = useState<RentPlan | undefined>();
   const [typed, setTyped] = useState("");
   const [message, setMessage] = useState("");

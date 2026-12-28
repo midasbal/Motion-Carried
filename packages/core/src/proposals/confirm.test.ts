@@ -250,3 +250,12 @@ test("a standing order's payee goes through the same first-payee, look-alike and
   assert.deepEqual(paidBefore.plan.firstPayees, []);
   assert.equal(paidBefore.payeeCheck?.findings.length, 0);
 });
+
+test("a call the decode cannot read needs the proposal id typed, like any critical finding", () => {
+  const plan = confirmationPlan({
+    token: TOKEN,
+    decodes: decode(["other"], [["unrecognized-call", "critical"]]),
+  });
+  assert.equal(plan.kind, "type-id");
+  assert.deepEqual(plan.reasons, ["critical warning: unrecognized-call"]);
+});

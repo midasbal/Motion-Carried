@@ -15,6 +15,7 @@ import {
 import type { AppEnv } from "../data/env.js";
 import { signingRefusal } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 
@@ -181,6 +182,11 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
               </label>
             ))}
           </fieldset>
+          {proof === "wallet" && (
+            <p>
+              <WalletCaveat />
+            </p>
+          )}
           {proof === "paste" && (
             <p>
               <label>

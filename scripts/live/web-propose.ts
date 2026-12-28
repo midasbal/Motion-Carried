@@ -510,11 +510,15 @@ const chunkCount = async (id: string): Promise<number> =>
 
 /**
  * The known-payee note names the ledgers the node holds, which move every few seconds, and the
- * command line adds that it also read this machine's payee book. Neither is a difference in what
- * the check found, so both are made equal before the words of the page and the command line are compared.
+ * command line adds that it also read this machine's payee book. The page also names its own button
+ * where the command line names its command. None of these is a difference in what the check found,
+ * so each is made equal before the words of the page and the command line are compared.
  */
 const calm = (words: string): string =>
-  words.replace(/\(\d+ to \d+\)/g, "(WINDOW)").replace(", and your payee book here", "");
+  words
+    .replace(/in ledgers \d+ to \d+/g, "in ledgers WINDOW")
+    .replace(", and your payee book here", "")
+    .replace("before carried execute sends", "before Execute sends");
 
 /** The page's proposal and the command line's for one list agree on everything a signer reads. */
 async function equalProposals(
@@ -671,8 +675,8 @@ try {
       await open(`/propose/${treasury}`, t);
       await t.waitForSelector(SECTION, 120_000);
       const options = await optionsOf(t, "signer");
-      const passkeys = options.filter((o) => o.startsWith("passkey"));
-      const gKeys = options.filter((o) => o.startsWith("G key "));
+      const passkeys = options.filter((o) => /(^|\()passkey [0-9a-f]{8}\)?$/.test(o));
+      const gKeys = options.filter((o) => /^G[A-Z2-7]{55}/.test(o));
       if (passkeys.length !== 1 || gKeys.length !== 2 || options.length !== 3)
         throw new Error(`the proposers offered: ${options.join(" | ")}`);
       if (options.some((o) => o.includes(outsider.publicKey())))
@@ -804,7 +808,7 @@ try {
         t,
         account,
         { list: `${payees.classic.publicKey()},1` },
-        `G key ${c1.publicKey()}`,
+        c1.publicKey(),
         "paste",
         "proposing page classic",
       );

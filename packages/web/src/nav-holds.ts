@@ -27,3 +27,19 @@ export function createNavigationHolds(): NavigationHolds {
     },
   };
 }
+
+/**
+ * The browser's Back or Forward has already moved the address when the page hears of it. While
+ * something is held it is asked about; a no puts the address back where it was (`restore`), and the
+ * page stays as it is. Returns whether the move stands.
+ */
+export function settleBack(
+  holds: NavigationHolds,
+  ask: (message: string) => boolean,
+  shown: string,
+  restore: (path: string) => void,
+): boolean {
+  if (holds.mayLeave(ask)) return true;
+  restore(shown);
+  return false;
+}

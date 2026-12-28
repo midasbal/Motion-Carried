@@ -31,6 +31,7 @@ import {
   passkeyHex8,
   pickSigner,
   postDrafted,
+  rememberHere,
   rulesOnChain,
   watchCeremonies,
 } from "./passkey-web.js";
@@ -599,6 +600,11 @@ try {
       const b = need(browser, "the browser");
       const act = async (n: number, kind: "cancel" | "withdraw", reason?: string) => {
         const y = await asOne(b, w, n);
+        // A browser that merely holds the credential is not offered a passkey button for it; the
+        // browser that registered the passkey on the page remembers it, and that is the one acting.
+        await y.goto(origin);
+        await y.waitSettled("main[data-state]", 120_000);
+        await rememberHere(y, w, n);
         await y.goto(`${origin}/proposal/${lifeId}`);
         await y.waitReady("main[data-state]", 120_000);
         const section = tid("lifecycle");
@@ -624,6 +630,25 @@ try {
         );
         return y.text(tid("lifecycle-result"));
       };
+      // A browser that holds the credential but did not register the passkey on the page is not
+      // offered a passkey button for it, and the page says why.
+      const stranger = await asOne(b, w, 1);
+      await stranger.goto(`${origin}/proposal/${lifeId}`);
+      await stranger.waitReady("main[data-state]", 120_000);
+      await stranger.waitFor<boolean>(
+        `['done','idle','error'].includes(document.querySelector(${json(tid("lifecycle"))})?.dataset.state ?? '')`,
+        "the cancel and withdraw section",
+        90_000,
+      );
+      await pickSigner(stranger, "lifecycle-signer", w, 1);
+      const offeredToStranger = await stranger.evaluate<number>(
+        `document.querySelectorAll(${json(tid("lifecycle-withdraw-passkey"))}).length + document.querySelectorAll(${json(tid("lifecycle-cancel-passkey"))}).length`,
+      );
+      const strangerNote = await stranger.text(tid("lifecycle-actor-note"));
+      if (offeredToStranger !== 0 || !/does not hold/.test(strangerNote))
+        throw new Error(
+          `a browser that does not hold the passkey was offered ${offeredToStranger} passkey buttons, note: "${strangerNote}"`,
+        );
       const beforeOwn = (await client().fetch(lifeId)).proposal.approvals.length;
       const withdrawn = await act(1, "withdraw");
       const afterOwn = (await client().fetch(lifeId)).proposal.approvals.length;

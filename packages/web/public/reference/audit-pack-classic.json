@@ -1,0 +1,624 @@
+{
+  "format": "motion-carried-audit",
+  "version": 1,
+  "createdAt": 1798447757,
+  "statement": {
+    "network": "testnet",
+    "treasury": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+    "kind": "classic",
+    "opening": {
+      "ledger": 0,
+      "balances": {},
+      "kind": "creation"
+    },
+    "coverage": {
+      "fromLedger": 1,
+      "throughLedger": 6484819,
+      "gaps": []
+    },
+    "builtAt": 1798447757,
+    "assets": [
+      {
+        "asset": "native",
+        "meta": {
+          "code": "XLM",
+          "decimals": 7
+        },
+        "opening": "0",
+        "lines": [
+          {
+            "movement": {
+              "source": "effects",
+              "ledger": 6484795,
+              "closedAt": 1798447636,
+              "txHash": "0f3f818c7a15a0bebdbaf804bde6a1295291bb136d37dc07f9efbb20fae44148",
+              "id": "27851982446276609-1",
+              "asset": "native",
+              "delta": "100000000000",
+              "kind": "account-created"
+            },
+            "balanceAfter": "100000000000",
+            "dust": false
+          },
+          {
+            "movement": {
+              "id": "0027851999626141696-fee",
+              "source": "effects",
+              "ledger": 6484799,
+              "closedAt": 1798447656,
+              "txHash": "27e20e715c1f5d5196b5a36fa790f80aff8d9fe70006c7608e0190ed841eacb9",
+              "asset": "native",
+              "delta": "-400",
+              "kind": "fee"
+            },
+            "balanceAfter": "99999999600",
+            "dust": false
+          },
+          {
+            "movement": {
+              "id": "0027852038280888320-fee",
+              "source": "effects",
+              "ledger": 6484808,
+              "closedAt": 1798447701,
+              "txHash": "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37",
+              "asset": "native",
+              "delta": "-100",
+              "kind": "fee"
+            },
+            "balanceAfter": "99999999500",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "f164f6554b864b8a738590c59c435ec5f325116d0fd25c162a5a210688c589ff",
+              "number": 1
+            }
+          },
+          {
+            "movement": {
+              "source": "effects",
+              "ledger": 6484808,
+              "closedAt": 1798447701,
+              "txHash": "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37",
+              "id": "27852038280888321-2",
+              "asset": "native",
+              "delta": "-25000000000",
+              "kind": "transfer",
+              "counterparty": "GBSQGNVPKRQRB2DX3VFXXVKE76X2XW53VMNPU4A3V74FIRLVYQF7UVOY"
+            },
+            "balanceAfter": "74999999500",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "f164f6554b864b8a738590c59c435ec5f325116d0fd25c162a5a210688c589ff",
+              "number": 1
+            }
+          },
+          {
+            "movement": {
+              "id": "0027852059755692032-fee",
+              "source": "effects",
+              "ledger": 6484813,
+              "closedAt": 1798447726,
+              "txHash": "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2",
+              "asset": "native",
+              "delta": "-100",
+              "kind": "fee"
+            },
+            "balanceAfter": "74999999400",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "76573fa4d303836ae127661bba6eac83ad6929007dabfdcb4ca2fa3bb49c3ce2",
+              "number": 2
+            }
+          },
+          {
+            "movement": {
+              "source": "effects",
+              "ledger": 6484813,
+              "closedAt": 1798447726,
+              "txHash": "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2",
+              "id": "27852059755692033-2",
+              "asset": "native",
+              "delta": "-8005000000",
+              "kind": "transfer",
+              "counterparty": "GB4JE5IE4COB35EY2D6F7LQIQH6IVPVUQ5VKQIWTLHLVW7DHKBWV3IBY"
+            },
+            "balanceAfter": "66994999400",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "76573fa4d303836ae127661bba6eac83ad6929007dabfdcb4ca2fa3bb49c3ce2",
+              "number": 2
+            }
+          },
+          {
+            "movement": {
+              "id": "0027852076935553024-fee",
+              "source": "effects",
+              "ledger": 6484817,
+              "closedAt": 1798447746,
+              "txHash": "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e",
+              "asset": "native",
+              "delta": "-100",
+              "kind": "fee"
+            },
+            "balanceAfter": "66994999300",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "021139a753588fd88252bdf6b91395743c7da18a41c75dd33e5cde2fb9d761a0",
+              "number": 3
+            }
+          },
+          {
+            "movement": {
+              "source": "effects",
+              "ledger": 6484817,
+              "closedAt": 1798447746,
+              "txHash": "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e",
+              "id": "27852076935553025-2",
+              "asset": "native",
+              "delta": "-1500000000",
+              "kind": "transfer",
+              "counterparty": "GBSQGNVPKRQRB2DX3VFXXVKE76X2XW53VMNPU4A3V74FIRLVYQF7UVOY"
+            },
+            "balanceAfter": "65494999300",
+            "dust": false,
+            "approvers": [
+              {
+                "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "kind": "key",
+                "weight": 1
+              },
+              {
+                "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "kind": "key",
+                "weight": 1
+              }
+            ],
+            "proposal": {
+              "id": "021139a753588fd88252bdf6b91395743c7da18a41c75dd33e5cde2fb9d761a0",
+              "number": 3
+            }
+          }
+        ],
+        "totals": {
+          "received": "100000000000",
+          "sent": "34505000000",
+          "fees": "700",
+          "beforeOpening": 0
+        },
+        "dust": {
+          "threshold": "10000",
+          "count": 0,
+          "total": "0",
+          "senders": []
+        },
+        "closing": "65494999300",
+        "proof": {
+          "status": "holds",
+          "text": "The opening balance plus every movement through ledger 6484819 equals the balance the chain reported at ledger 6484819 (horizon-testnet.stellar.org).",
+          "computed": "65494999300",
+          "chain": {
+            "asset": "native",
+            "balance": "65494999300",
+            "ledger": 6484819,
+            "source": "horizon-testnet.stellar.org",
+            "stableSince": 6484817
+          },
+          "difference": "0"
+        }
+      }
+    ],
+    "proven": true,
+    "notes": [
+      "Horizon's effects and the RPC's contract events agree on 5 transaction-asset pairs in ledgers 6467538 to 6484818.",
+      "Only assets that have moved, or that a stated opening names, are listed: a token the treasury holds that has never moved is not shown and is not part of this proof.",
+      "Movements were read from the chain directly (horizon-testnet.stellar.org)."
+    ]
+  },
+  "provenance": [
+    {
+      "txHash": "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37",
+      "kind": "classic",
+      "approvers": [
+        {
+          "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+          "kind": "key",
+          "weight": 1
+        },
+        {
+          "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+          "kind": "key",
+          "weight": 1
+        }
+      ],
+      "notes": []
+    },
+    {
+      "txHash": "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2",
+      "kind": "classic",
+      "approvers": [
+        {
+          "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+          "kind": "key",
+          "weight": 1
+        },
+        {
+          "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+          "kind": "key",
+          "weight": 1
+        }
+      ],
+      "notes": []
+    },
+    {
+      "txHash": "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e",
+      "kind": "classic",
+      "approvers": [
+        {
+          "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+          "kind": "key",
+          "weight": 1
+        },
+        {
+          "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+          "kind": "key",
+          "weight": 1
+        }
+      ],
+      "notes": []
+    }
+  ],
+  "proposals": [
+    {
+      "exportedAt": 1798447757,
+      "format": "motion-carried-proposal",
+      "proof": {
+        "kind": "ed25519",
+        "publicKey": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+        "signature": "3a49e674cb35335af96baee789c6777a5ab03d2ac16d78adbec7d80e092cd362c776115836a9b8878828d2a7a448e2a02aa1a47aad8198bdbc85b942fe66fb02"
+      },
+      "proposal": {
+        "approvals": [
+          {
+            "chunk": 0,
+            "createdAt": 1798447681,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "signature": "fcc1713d58b10937dd06b498ae15f5c27b8f9a397ebd502ab193e90795d4301835c7d54f0edb187b17513e05831da635dae950279c35f440b9e715f84e4a160b"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q"
+          },
+          {
+            "chunk": 0,
+            "createdAt": 1798447684,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "signature": "5a8a549d9555ea521106105af53d1188ab2501562871b63a9c1f35548636c3b8886e6706df9c8b5b2a5442a025a73b76d4e4f0725437a0fd39907bff5beebc04"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N"
+          }
+        ],
+        "chunks": [
+          {
+            "index": 0,
+            "ledger": 6484808,
+            "signable": {
+              "account": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+              "maxTime": 1798706865,
+              "minTime": 0,
+              "networkPassphrase": "Test SDF Network ; September 2015",
+              "sequence": "27851982446264322",
+              "txHash": "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37",
+              "txXdr": "AAAAAgAAAAA6tEDwkezhHzMKjFUb6qNXCl/t4c4SddkekZZ+VtTTXQAAFeYAYvM7AAAAAgAAAAEAAAAAAAAAAAAAAABrNhaxAAAAAAAAAAEAAAAAAAAAAAAAAABlAzavVGEQ6HfdS3vVRP+vq9u7qxr6cBuv+FRFdcQL+gAAAAXSHboAAAAAAAAAAAA=",
+              "version": 1
+            },
+            "state": "executed",
+            "txHash": "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37"
+          }
+        ],
+        "createdAt": 1798447665,
+        "creator": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+        "expiry": {
+          "unit": "time",
+          "value": 1798706865
+        },
+        "history": [
+          {
+            "at": 1798447666,
+            "event": "open",
+            "from": "draft",
+            "note": "Opened for approvals",
+            "to": "collecting"
+          },
+          {
+            "at": 1798447684,
+            "event": "revalidate",
+            "from": "collecting",
+            "note": "Every chunk has the approvals it needs",
+            "to": "ready"
+          },
+          {
+            "at": 1798447702,
+            "event": "settle-chunk",
+            "from": "ready",
+            "note": "Chunk 1 of 1 executed in ledger 6484808",
+            "to": "executed"
+          }
+        ],
+        "id": "f164f6554b864b8a738590c59c435ec5f325116d0fd25c162a5a210688c589ff",
+        "kind": "classic",
+        "label": "Office rent, January",
+        "network": "testnet",
+        "status": "executed",
+        "treasury": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+        "version": 1
+      },
+      "version": 1
+    },
+    {
+      "exportedAt": 1798447757,
+      "format": "motion-carried-proposal",
+      "proof": {
+        "kind": "ed25519",
+        "publicKey": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+        "signature": "5bb94c2a588049cb55e8d9394b78e3225d035e864a9eefcddb67c371c34e5934999957bfb9b26d672eb303c3d3c291ed4c7f5a78468b3e343ab651b8a4339102"
+      },
+      "proposal": {
+        "approvals": [
+          {
+            "chunk": 0,
+            "createdAt": 1798447717,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+                "signature": "08d27d539c3a595b9c7ffc18156b4e836ea394be7612b4a539ec7f4f5531052008ef7221cae903a04b894732d5f46b26c7d8e0275519700a3ae47ffc9af22604"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N"
+          },
+          {
+            "chunk": 0,
+            "createdAt": 1798447720,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "signature": "abaa6f8d24f80e54bd0defb03aecf23a32b0d5aba667cd5d655f160733d8043e926442751ab04f456de500665679a4b13d154e98cea19e1f66e179d4ed10d30b"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4"
+          }
+        ],
+        "chunks": [
+          {
+            "index": 0,
+            "ledger": 6484813,
+            "signable": {
+              "account": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+              "maxTime": 1798706913,
+              "minTime": 0,
+              "networkPassphrase": "Test SDF Network ; September 2015",
+              "sequence": "27851982446264323",
+              "txHash": "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2",
+              "txXdr": "AAAAAgAAAAA6tEDwkezhHzMKjFUb6qNXCl/t4c4SddkekZZ+VtTTXQAAHPkAYvM7AAAAAwAAAAEAAAAAAAAAAAAAAABrNhbhAAAAAAAAAAEAAAAAAAAAAAAAAAB4knUE4Jwd9JjQ/F+uCIH8ir60h2qoItNZ11t8Z1BtXQAAAAHdIptAAAAAAAAAAAA=",
+              "version": 1
+            },
+            "state": "executed",
+            "txHash": "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2"
+          }
+        ],
+        "createdAt": 1798447713,
+        "creator": "GBXEM2P7EIHEZER2CW7MHJKK3LUXP633N44GTZGKDSRKB7NCPAZGGP4N",
+        "expiry": {
+          "unit": "time",
+          "value": 1798706913
+        },
+        "history": [
+          {
+            "at": 1798447713,
+            "event": "open",
+            "from": "draft",
+            "note": "Opened for approvals",
+            "to": "collecting"
+          },
+          {
+            "at": 1798447720,
+            "event": "revalidate",
+            "from": "collecting",
+            "note": "Every chunk has the approvals it needs",
+            "to": "ready"
+          },
+          {
+            "at": 1798447727,
+            "event": "settle-chunk",
+            "from": "ready",
+            "note": "Chunk 1 of 1 executed in ledger 6484813",
+            "to": "executed"
+          }
+        ],
+        "id": "76573fa4d303836ae127661bba6eac83ad6929007dabfdcb4ca2fa3bb49c3ce2",
+        "kind": "classic",
+        "label": "Contractor invoice 114",
+        "network": "testnet",
+        "status": "executed",
+        "treasury": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+        "version": 1
+      },
+      "version": 1
+    },
+    {
+      "exportedAt": 1798447757,
+      "format": "motion-carried-proposal",
+      "proof": {
+        "kind": "ed25519",
+        "publicKey": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+        "signature": "a34079f3896aec4e2e14a8ff4ed5bb0d315f2b29b6b3ccf75b130d73b916deb6dc85d74424e69aa3ed2eca07a5644bfb84d0e0d73dc755ab7af0b3284c11ff04"
+      },
+      "proposal": {
+        "approvals": [
+          {
+            "chunk": 0,
+            "createdAt": 1798447738,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q",
+                "signature": "6b109ed1006f5fd555a75cd2da48c00fa3c66a0275d072452b846ab4cd90c1c12b501a110f415611f597845360dcda048eff0b4b5c81c24af476eb687b92eb06"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GDNV5INPXOBNBLU6ZECDTX5XXFXQ4TGBCQSHM5X5LX7VN62TFTKQNU3Q"
+          },
+          {
+            "chunk": 0,
+            "createdAt": 1798447741,
+            "data": {
+              "scheme": "classic",
+              "signature": {
+                "publicKey": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+                "signature": "dd3f98f19a91210694e2994788c4e304a5724f8709745b4fb863912f551f848a32dd9bbd3eef62f7070f25079022a00d81f9975a089ad7b100be8d2c7cb6f609"
+              }
+            },
+            "seenLedger": 0,
+            "signer": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4"
+          }
+        ],
+        "chunks": [
+          {
+            "index": 0,
+            "ledger": 6484817,
+            "signable": {
+              "account": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+              "maxTime": 1798706934,
+              "minTime": 0,
+              "networkPassphrase": "Test SDF Network ; September 2015",
+              "sequence": "27851982446264324",
+              "txHash": "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e",
+              "txXdr": "AAAAAgAAAAA6tEDwkezhHzMKjFUb6qNXCl/t4c4SddkekZZ+VtTTXQAAFt4AYvM7AAAABAAAAAEAAAAAAAAAAAAAAABrNhb2AAAAAAAAAAEAAAAAAAAAAQAAAABlAzavVGEQ6HfdS3vVRP+vq9u7qxr6cBuv+FRFdcQL+gAAAAAAAAAAWWgvAAAAAAAAAAAA",
+              "version": 1
+            },
+            "state": "executed",
+            "txHash": "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e"
+          }
+        ],
+        "createdAt": 1798447734,
+        "creator": "GBQX3QBEHL4X5YYSPAO2ZJUBXX6JAY3UDPOWDOPZJ6NSKJKXRQOB2VE4",
+        "expiry": {
+          "unit": "time",
+          "value": 1798706934
+        },
+        "history": [
+          {
+            "at": 1798447735,
+            "event": "open",
+            "from": "draft",
+            "note": "Opened for approvals",
+            "to": "collecting"
+          },
+          {
+            "at": 1798447741,
+            "event": "revalidate",
+            "from": "collecting",
+            "note": "Every chunk has the approvals it needs",
+            "to": "ready"
+          },
+          {
+            "at": 1798447747,
+            "event": "settle-chunk",
+            "from": "ready",
+            "note": "Chunk 1 of 1 executed in ledger 6484817",
+            "to": "executed"
+          }
+        ],
+        "id": "021139a753588fd88252bdf6b91395743c7da18a41c75dd33e5cde2fb9d761a0",
+        "kind": "classic",
+        "label": "Office rent, February",
+        "network": "testnet",
+        "status": "executed",
+        "treasury": "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF",
+        "version": 1
+      },
+      "version": 1
+    }
+  ],
+  "limits": [
+    "A pack is a record made at one moment. It shows the chain's balances at the ledger named in it, not at any later or earlier one.",
+    "Approvers are read from the transactions: who signed, not who the person is, and not why.",
+    "A proposal's number comes from the pool that held it and is not on the chain; its content and approvals are signed and are checked.",
+    "An opening that was stated, not shown from the treasury's creation, is not checked: only what happened after it is.",
+    "Movements older than the RPC retention window can be re-checked only for classic treasuries (Horizon keeps full history); a smart treasury's older movements, and the creation transaction of an older smart treasury, are checked against the arithmetic and the signed proposals only.",
+    "Names and labels shown beside the figures are display text and are not checked against the chain: the code an issuer gave an asset is checked by the asset itself, but a token's own name for itself, a passkey's name, a proposal's label and the pool's running number for a proposal are only what they were when the pack was made.",
+    "A token that reports false balances or false events is not caught by a balance proof; only the Stellar Asset Contract assets are identified by their own contract.",
+    "Incoming transfers the books folded (many tiny ones from one sender in one day) are checked as a count and a total per asset, sender and day, not one by one: the folding depends on how full the book was when it was read, so the check compares what the folding keeps."
+  ],
+  "digest": "9a96fd6345ba07c1168c10ddd262315e44088b8b8fca9be037ade5b886a22053"
+}

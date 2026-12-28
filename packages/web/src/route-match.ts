@@ -39,3 +39,14 @@ export function findRoute<R extends { readonly path: string }>(
   }
   return undefined;
 }
+
+/**
+ * What identifies a mounted page: its route and what the address named. A page keyed by it starts
+ * from nothing when the address in the URL changes to another treasury or proposal, so what was typed
+ * or read for the first one is never shown beside the second.
+ */
+export const pageKey = (route: { readonly path: string }, params: Params): string =>
+  `${route.path}\u0000${Object.entries(params)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("&")}`;

@@ -652,9 +652,24 @@ try {
       );
       if (
         hrefs.join(",") !==
-        "/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
+        "/reference/audit-pack-classic.json,/reference/audit-pack-classic-one-payee-changed.json"
       )
         throw new Error(`the pack links are ${hrefs.join(", ")}`);
+      const smartHrefs = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('${section("reference-packs-smart")} a[download]')].map((a) => a.getAttribute('href'))`,
+      );
+      if (
+        smartHrefs.join(",") !==
+        "/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
+      )
+        throw new Error(`the smart pack links are ${smartHrefs.join(", ")}`);
+      const shelf = (await t.text(section("reference-packs-smart-lead"))).replace(/\s+/g, " ");
+      if (
+        !/Soroban RPC/.test(shelf) ||
+        !/about seven days/.test(shelf) ||
+        !/cannot check/.test(shelf)
+      )
+        throw new Error(`the sentence under the smart packs does not say why they age: "${shelf}"`);
       const lines = await t.text(section("reference-packs"));
       if (
         !lines.includes("an honest pack: Verify says it holds") ||
@@ -677,12 +692,20 @@ try {
       void first;
       // The answer on screen is replaced by the next one: wait for the failed word to appear.
       const changed = await answer("changed", /FAILED/);
-      if (!/GAF3BRNYMDQK6KGARSLGDSQ2V6LSJV7YDOHU3YBVXJ34Q5TMJZN7YX47/.test(changed))
+      if (!/GCHZPIHWOIM22PIP7YTMRMHKCZYDA3LKSCVNBU5WOSFCW4GQRLGA7HMU/.test(changed))
         throw new Error(
           `the changed pack's answer does not name the payee: ${changed.slice(0, 700)}`,
         );
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
-      return `honest: "${honest.slice(0, 160)}"; changed: "${changed.slice(0, 260)}"`;
+      // The smart pair reads the public RPC: while its ledgers are in the window the honest pack holds
+      // and the changed one fails; after that both say they cannot be checked. Never the other way round.
+      const smartHonest = await answer(
+        "smart-honest",
+        /(HOLDS|FAILED|cannot be checked|could not)/,
+      );
+      if (/FAILED/.test(smartHonest))
+        throw new Error(`the smart honest pack failed: ${smartHonest.slice(0, 600)}`);
+      return `classic honest: "${honest.slice(0, 160)}"; classic changed: "${changed.slice(0, 260)}"; smart honest: "${smartHonest.slice(0, 120)}"`;
     },
   );
 

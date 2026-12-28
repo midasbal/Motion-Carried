@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { findRoute, matchPath } from "./route-match.js";
+import { findRoute, matchPath, pageKey } from "./route-match.js";
 
 test("a path matches a pattern and yields its parameters", () => {
   assert.deepEqual(matchPath("/treasury/:address", "/treasury/GABC"), { address: "GABC" });
@@ -25,4 +26,19 @@ test("the first route that matches wins", () => {
   assert.equal(findRoute(routes, "/tokens")?.route.path, "/tokens");
   assert.deepEqual(findRoute(routes, "/treasury/C1")?.params, { address: "C1" });
   assert.equal(findRoute(routes, "/nowhere"), undefined);
+});
+
+test("a page is remounted when the address in the URL changes, and not otherwise", () => {
+  const route = { path: "/propose/:address" };
+  assert.equal(pageKey(route, { address: "C1" }), pageKey(route, { address: "C1" }));
+  assert.notEqual(pageKey(route, { address: "C1" }), pageKey(route, { address: "C2" }));
+  assert.notEqual(
+    pageKey(route, { address: "C1" }),
+    pageKey({ path: "/govern/:address" }, { address: "C1" }),
+  );
+});
+
+test("the app mounts every page under that key", () => {
+  const app = readFileSync(new URL("../../src/app.tsx", import.meta.url), "utf8");
+  assert.match(app, /key=\{pageKey\(route, found\.params\)\}/);
 });

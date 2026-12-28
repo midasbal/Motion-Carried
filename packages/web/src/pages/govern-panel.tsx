@@ -22,7 +22,7 @@ import {
 import { EXAMPLE_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
-import { Confirmation, keyed, Screen, SecondCheckGate } from "./parts.js";
+import { Confirmation, keyed, Screen, SecondCheckGate, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -286,6 +286,11 @@ export function GovernPanel({
                   </>
                 )}
               </p>
+              {ready.signer.kind === "g-key" && (
+                <p>
+                  <WalletCaveat />
+                </p>
+              )}
               {pasting && ready.signer.kind === "g-key" && (
                 <PasteArea
                   exportLabel="Sign exactly this message as a SEP-53 message with the proposer's key"

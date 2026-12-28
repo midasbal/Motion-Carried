@@ -27,17 +27,66 @@ export const EXAMPLE_REASON =
 export const EXAMPLE_FUND_REASON =
   "Off on the read-only example: funding it needs no signer, but nobody can pay out of it, so more test XLM sent here would only be locked up. Make your own treasury to fund one you can use.";
 
-/** The two packs kept with the app, as static files. */
+/**
+ * The classic reference treasury: a 2 of 3 multisig account on the test network, made with the
+ * product's own command line, whose three payments went through proposals approved by two signers
+ * each. Its signing keys were discarded. Horizon keeps a classic account's whole history, so the
+ * packs of it can be re-checked against the chain whenever they are opened.
+ */
+export const CLASSIC_REFERENCE_TREASURY =
+  "GA5LIQHQSHWOCHZTBKGFKG7KUNLQUX7N4HHBE5OZD2IZM7SW2TJV3XRF";
+
+/** The transactions of the classic reference treasury, in order, with what each one did. */
+export const CLASSIC_REFERENCE_TRANSACTIONS: readonly { hash: string; what: string }[] = [
+  {
+    hash: "0f3f818c7a15a0bebdbaf804bde6a1295291bb136d37dc07f9efbb20fae44148",
+    what: "the account is created and funded by the test network's faucet",
+  },
+  {
+    hash: "27e20e715c1f5d5196b5a36fa790f80aff8d9fe70006c7608e0190ed841eacb9",
+    what: "it becomes a 2 of 3 multisig",
+  },
+  {
+    hash: "f86a87dfcc29c2137a1e6e199e0643adc96334ed11efa31891a1bf12ecea4f37",
+    what: "payment 1: 2500 XLM, approved by two signers",
+  },
+  {
+    hash: "435eeb29cbead5cc14cc387577fb28e97339fc04b2a0ecf5e92e8f94b71327f2",
+    what: "payment 2: 800.5 XLM, approved by two other signers",
+  },
+  {
+    hash: "6aeb39eec792b128138369afa465793fc9564471f8cefd61f6d5a28dd28b2a8e",
+    what: "payment 3: 150 XLM, approved by two signers",
+  },
+];
+
+/**
+ * The packs kept with the app, as static files. The first pair is of the classic reference treasury
+ * and is the one to try: it never ages. The second pair is of the smart reference treasury, whose
+ * chain checks read the public Soroban RPC.
+ */
 export const REFERENCE_PACKS = {
   honest: {
-    file: "/reference/audit-pack.json",
+    file: "/reference/audit-pack-classic.json",
     line: "an honest pack: Verify says it holds",
   },
   changed: {
-    file: "/reference/audit-pack-one-payee-changed.json",
+    file: "/reference/audit-pack-classic-one-payee-changed.json",
     line: "the same pack with one payee changed: Verify says where",
   },
+  "smart-honest": {
+    file: "/reference/audit-pack.json",
+    line: "the smart treasury's honest pack",
+  },
+  "smart-changed": {
+    file: "/reference/audit-pack-one-payee-changed.json",
+    line: "the smart treasury's pack with one payee changed",
+  },
 } as const;
+
+/** One plain sentence under the smart pair: why its chain checks have a shelf life and the classic pair does not. */
+export const SMART_PACKS_SHELF_LIFE =
+  "The smart treasury's packs read their chain checks from the public Soroban RPC, which keeps only about seven days of history. Once the treasury's first ledgers have left that window those checks say \"cannot check\" and the changed pack no longer fails; the arithmetic and the signatures still verify. The classic pair above is read from Horizon, which keeps a classic account's whole history.";
 
 export type ReferencePack = keyof typeof REFERENCE_PACKS;
 

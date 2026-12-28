@@ -131,6 +131,8 @@ const TOKEN_LIMIT = "5.5";
 const TOKEN_AMOUNT = "1.5";
 const TOKEN_AMOUNT_STROOPS = 15_000_000n;
 const tokenContract = TOKEN.contractId(network.passphrase);
+/** A proposal of the walk's own treasury (its payouts are executed by the time the width claim runs, so the open list is empty). */
+let walkProposal: string | undefined;
 let app: AppServer | undefined;
 let browser: Browser | undefined;
 let tab: Tab | undefined;
@@ -609,6 +611,7 @@ try {
         payeeAddress: payee.publicKey(),
         amountText: "1.2345678",
       });
+      walkProposal = id;
       const approvals = await approveWithOthers(id);
       const payeeBefore = await nativeBalance(payee.publicKey());
       const t = need(tab, "the browser tab");
@@ -1111,6 +1114,51 @@ try {
         throw new Error("the rent link is not a link");
       if (faucetRequests(t) !== asked) throw new Error("the page asked the faucet");
       return `banner: "${banner.slice(0, 160)}"; off with the reason: ${said.join(", ")}, ${JSON.parse(cancels).length} cancel button${JSON.parse(cancels).length === 1 ? "" : "s"}; the drill, the rent link and the authority map are on`;
+    },
+  );
+
+  await step(
+    "the landing, treasury, propose and proposal pages fit a 375 pixel wide screen with no sideways scrolling, with the walk's own long addresses and hashes on them",
+    async () => {
+      const t = need(tab, "the browser tab");
+      const widths: string[] = [];
+      await t.send("Emulation.setDeviceMetricsOverride", {
+        width: 375,
+        height: 812,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      try {
+        const fits = async (name: string, path: string): Promise<void> => {
+          await t.goto(`${origin}${path}`);
+          // The landing page loads nothing, so its main settles as idle; the others as ready.
+          const state = await t.waitSettled("main[data-state]", 240_000);
+          if (state !== "ready" && state !== "idle")
+            throw new Error(`${name} ended in state ${state}`);
+          await sleep(800);
+          const m = JSON.parse(
+            await t.evaluate<string>(
+              `(() => { const de = document.documentElement; const over = [...document.querySelectorAll('body *')].filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).slice(0, 4).map((e) => e.tagName.toLowerCase() + (e.dataset.testid ? '[' + e.dataset.testid + ']' : '') + ' ' + e.scrollWidth + ' over ' + e.clientWidth); return JSON.stringify({ inner: innerWidth, scroll: de.scrollWidth, over }); })()`,
+            ),
+          ) as { inner: number; scroll: number; over: string[] };
+          widths.push(`${name} ${m.scroll}`);
+          if (m.inner !== 375) throw new Error(`${name}: the window is ${m.inner} wide, not 375`);
+          if (m.scroll > m.inner)
+            throw new Error(
+              `${name} is ${m.scroll} px wide on a 375 px screen (${m.over.join("; ")})`,
+            );
+        };
+        await fits("landing", "/");
+        await fits("treasury", `/treasury/${treasury}`);
+        const link = walkProposal === undefined ? "" : `/proposal/${walkProposal}`;
+        if (!/^\/proposal\/[0-9a-f]{64}$/.test(link))
+          throw new Error("the walk kept no proposal of its own treasury to open");
+        await fits("propose", `/propose/${treasury}`);
+        await fits("proposal", link);
+      } finally {
+        await t.send("Emulation.clearDeviceMetricsOverride", {});
+      }
+      return `document widths on a 375 px screen: ${widths.join(", ")}`;
     },
   );
 } finally {

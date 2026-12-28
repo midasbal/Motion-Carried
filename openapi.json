@@ -44,6 +44,7 @@
         "operationId": "getHealth",
         "tags": ["pool"],
         "summary": "What the pool is, what it holds and whether an operator should look.",
+        "description": "HEAD /v1/health answers the same status and headers with no body, for a monitor that probes with HEAD.",
         "responses": {
           "200": {
             "description": "The pool's state.",
@@ -904,6 +905,7 @@
         "operationId": "getStatement",
         "tags": ["books"],
         "summary": "The statement, proved against the chain when asked.",
+        "description": "A book that holds more movements than the pool builds a statement for (30000 by default) is refused with 413 and the error code too_large; its message names the command that builds the same statement on the asker's own machine (carried books ADDRESS --direct). That refusal is a normal answer of this route, not a fault.",
         "parameters": [
           {
             "name": "address",
@@ -1446,6 +1448,7 @@
         "operationId": "listReadTokens",
         "tags": ["private reads"],
         "summary": "The treasury's read tokens, never a secret.",
+        "description": "Answers 200 with an empty list, not an error, when the treasury has no private reads, when the request carries no valid read token of this treasury, and when the treasury is unknown, so the answer never says whether a treasury is private. Only a request that holds a valid token of a private treasury sees its tokens.",
         "parameters": [
           {
             "name": "address",

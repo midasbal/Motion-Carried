@@ -172,6 +172,17 @@ export async function asOne(browser: Browser, world: PasskeyTreasury, n: number)
   return x;
 }
 
+/**
+ * What the page's own passkey page leaves in a browser that registered the n-th signer's passkey
+ * there: the remembered line. A context made by `asOne` holds only the credential, so a page that
+ * offers a passkey button only for a passkey "held in this browser" does not offer it until this is set.
+ */
+export async function rememberHere(t: Tab, world: PasskeyTreasury, n: number): Promise<void> {
+  await t.evaluate(
+    `localStorage.setItem('motion-carried.passkeys', JSON.stringify([{ name: 'mine', line: ${JSON.stringify(world.signerLines[n] ?? "")}, host: location.hostname }]))`,
+  );
+}
+
 /** The eight character fingerprint of the n-th signer's key: the one label every page gives that passkey. */
 export const passkeyHex8 = (world: PasskeyTreasury, n: number): string =>
   passkeyFingerprint(parsePasskeySignerText(world.signerLines[n] ?? "").keyData);

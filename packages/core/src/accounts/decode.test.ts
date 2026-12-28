@@ -168,6 +168,7 @@ test("an unknown call is flagged for careful reading", () => {
     proposalFor({ contract: OTHER, function: "do_thing", args: [u32(1)] }),
   );
   assert.equal(d.warnings[0]?.code, "unrecognized-call");
+  assert.equal(d.warnings[0]?.severity, "critical");
 });
 
 test("the wallet cross-check shows the value Varial displays, recorded from a real approval", () => {

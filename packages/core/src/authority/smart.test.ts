@@ -15,6 +15,7 @@ import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
 import { drillEachKey, drillLoss } from "./drill.js";
 import type { AuthorityInput } from "./map.js";
 import { buildAuthorityMap } from "./map.js";
+import { WEIGHTED_NOTE } from "./smart.js";
 import type { AuthorityCapability, AuthorityMap } from "./types.js";
 
 const raw = (n: number): Uint8Array => new Uint8Array(32).fill(n);
@@ -196,6 +197,20 @@ test("a weighted rule: a heavy signer acts alone and is needed", () => {
   assert.equal(m.routes.find((r) => r.id === "rule:2")?.unit, "weight");
   assert.equal(move.fewest, 1);
   assert.equal(move.groupCount, 1);
+});
+
+test("a weighted rule says plainly that this product cannot run it, and an ordinary rule does not", () => {
+  const who = team(1, 2, 3);
+  const w = rule(2, "payout XLM", { kind: "call", contract: TOKEN }, who, [
+    weighted(3, who, [3, 1, 1]),
+  ]);
+  const m = mapOf([gov(), w, pay()]);
+  const notesOf = (id: string): readonly string[] => m.routes.find((r) => r.id === id)?.notes ?? [];
+  assert.ok(notesOf("rule:2").includes(WEIGHTED_NOTE), notesOf("rule:2").join(" | "));
+  assert.match(WEIGHTED_NOTE, /cannot run/);
+  for (const r of m.routes.filter((r) => r.id !== "rule:2")) {
+    assert.equal(r.notes.includes(WEIGHTED_NOTE), false, r.id);
+  }
 });
 
 test("two rules that grant one capability merge their groups", () => {

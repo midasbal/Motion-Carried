@@ -3,8 +3,10 @@ import { test } from "node:test";
 import {
   Account,
   Address,
+  Asset,
   hash,
   Keypair,
+  nativeToScVal,
   Operation,
   StrKey,
   TransactionBuilder,
@@ -19,10 +21,11 @@ import {
   verificationSummary,
   verifyAuditPack,
 } from "./audit.js";
+import { movementsOfEvent, type RpcEvent } from "./events.js";
 import { FOLD_LEDGERS } from "./fold.js";
 import { by, chain, honest, PASS, packOf, rebuilt, tamperedPackPair } from "./pack-fixture.js";
 import type { JsonRpc } from "./read.js";
-import { readClassicBalances } from "./read.js";
+import { nodeHost, readClassicBalances, scanClassicAccount } from "./read.js";
 import { replayRpc } from "./replay.js";
 import { buildStatement } from "./statement.js";
 import type { Movement } from "./types.js";
@@ -258,6 +261,28 @@ function deployment() {
   return { id: StrKey.encodeContract(hash(preimage.toXDR())), envelope: tx.toXDR() };
 }
 
+/** A native payment out of the treasury, as the node still shows it, and the movement it makes. */
+function nativePayment(treasury: string, payee: string, ledger: number, amount: bigint, n: number) {
+  const addr = (a: string): string => new Address(a).toScVal().toXDR("base64");
+  const event: RpcEvent = {
+    ledger,
+    ledgerClosedAt: "2026-12-19T10:00:00Z",
+    contractId: Asset.native().contractId(PASS),
+    id: `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-${String(n + 1).padStart(10, "0")}`,
+    txHash: String(n + 1)
+      .repeat(64)
+      .slice(0, 64),
+    topic: [
+      nativeToScVal("transfer", { type: "symbol" }).toXDR("base64"),
+      addr(treasury),
+      addr(payee),
+      nativeToScVal("native", { type: "string" }).toXDR("base64"),
+    ],
+    value: nativeToScVal(amount, { type: "i128" }).toXDR("base64"),
+  };
+  return { event, movements: movementsOfEvent(event, treasury, PASS) };
+}
+
 function smartPack(opts: {
   creationLedger: number;
   opening: number;
@@ -265,13 +290,16 @@ function smartPack(opts: {
   tx?: string;
   /** A native balance of zero read at this ledger, so the pack has an asset that was proved. */
   proved?: number;
+  /** Native payments out of the treasury that the pack lists and the node still shows. */
+  pays?: { payee: string; ledger: number; amount: bigint }[];
 }) {
   const d = deployment();
+  const made = (opts.pays ?? []).map((p, i) => nativePayment(d.id, p.payee, p.ledger, p.amount, i));
   const st = buildStatement({
     network: "testnet",
     treasury: d.id,
     kind: "smart",
-    movements: [],
+    movements: made.flatMap((m) => m.movements),
     opening: {
       ledger: opts.opening,
       balances: {},
@@ -285,7 +313,10 @@ function smartPack(opts: {
         : [{ asset: "native", balance: "0", ledger: opts.proved, source: "test", stableSince: 0 }],
     builtAt: 0,
   });
-  const events = replayRpc([], { latestLedger: 900, oldestLedger: 100 });
+  const events = replayRpc(
+    made.map((m) => m.event),
+    { latestLedger: 900, oldestLedger: 100 },
+  );
   const rpc: JsonRpc = {
     url: events.url,
     async call<T>(method: string, params?: unknown): Promise<T> {
@@ -296,7 +327,7 @@ function smartPack(opts: {
     },
   };
   const w = chain();
-  return { pack: packOf(st, []), deps: { ...w.deps, rpc } };
+  return { pack: packOf(st, []), deps: { ...w.deps, rpc }, treasury: d.id };
 }
 
 test("a smart treasury's opening is shown from its creation transaction, one ledger before the movements start", async () => {
@@ -632,4 +663,80 @@ test("an honest pack still verifies when the chain moves on between reading the 
   const v = await verifyAuditPack(pack, { ...w.deps, horizon: moving });
   assert.equal(by(v, "balance-now"), "holds", JSON.stringify(v.checks));
   assert.equal(v.ok, true, JSON.stringify(v.checks));
+});
+
+test("a smart pack with real movement lines holds, and with its per-asset chain proof stripped a changed payee still fails", async () => {
+  const payee = Keypair.random().publicKey();
+  const elsewhere = Keypair.random().publicKey();
+  const w = smartPack({
+    creationLedger: 500,
+    opening: 499,
+    from: 500,
+    pays: [{ payee, ledger: 700, amount: 250_000_000n }],
+  });
+  const lines = w.pack.statement.assets.flatMap((a) => a.lines);
+  assert.equal(lines.length, 1, "the pack holds the one payment line");
+  assert.equal(
+    w.pack.statement.assets.every((a) => a.proof.chain === undefined),
+    true,
+    "this pack carries no per-asset chain proof",
+  );
+  const honestRun = await verifyAuditPack(w.pack, w.deps);
+  assert.equal(by(honestRun, "movements"), "holds", JSON.stringify(honestRun.checks));
+  const changed = rebuilt(w.pack, (p) => {
+    const m = p.statement.assets[0]?.lines[0]?.movement as { counterparty?: string };
+    m.counterparty = elsewhere;
+  });
+  const v = await verifyAuditPack(changed, w.deps);
+  assert.equal(by(v, "movements"), "failed", JSON.stringify(v.checks));
+  assert.equal(v.ok, false);
+  assert.match(v.checks.find((c) => c.id === "movements")?.text ?? "", new RegExp(payee));
+  // A line the node cannot show at all, in a ledger it still holds, is a failure and not a skipped check.
+  const invented = rebuilt(w.pack, (p) => {
+    const m = p.statement.assets[0]?.lines[0]?.movement as { id: string; txHash: string };
+    m.id = `${m.id.slice(0, -3)}999`;
+    m.txHash = "f".repeat(64);
+  });
+  assert.equal(by(await verifyAuditPack(invented, w.deps), "movements"), "failed");
+});
+
+test("a classic payment to a muxed address keeps the id, one per payment", async () => {
+  const w = chain();
+  // The two payments of the account went to ids 7 and 9 of the same payee account.
+  const ops = Object.values(w.rec.operations ?? {}).filter((o) => o.to !== undefined);
+  assert.equal(ops.length, 2);
+  (ops[0] as { to_muxed_id?: string }).to_muxed_id = "7";
+  (ops[1] as { to_muxed_id?: string }).to_muxed_id = "9";
+  const scan = await scanClassicAccount(w.deps.horizon, w.account);
+  const out = scan.movements.filter((m) => m.delta < 0n && m.kind === "transfer");
+  assert.deepEqual(
+    out.map((m) => [m.counterparty, m.muxedId]),
+    [
+      [w.other, "7"],
+      [w.other, "9"],
+    ],
+  );
+  // What came in keeps no id.
+  assert.equal(
+    scan.movements.filter((m) => m.delta > 0n).every((m) => m.muxedId === undefined),
+    true,
+  );
+});
+
+test("a statement names the node it read by its host only, never a path or a key", async () => {
+  assert.equal(
+    nodeHost("https://user:pw@node.example.org:8443/rpc/KEY123?apikey=KEY456#x"),
+    "node.example.org:8443",
+  );
+  assert.equal(nodeHost("not a url"), "the node");
+  const w = chain();
+  const keyed = {
+    url: "https://horizon.example.org/v2/SECRETKEY?token=SECRETTOKEN",
+    get: (path: string) => w.deps.horizon.get(path),
+  } as typeof w.deps.horizon;
+  const read = await readClassicBalances(keyed, w.account);
+  const sources = read.balances.map((b) => b.source);
+  assert.ok(sources.length > 0);
+  for (const s of sources) assert.equal(s, "horizon.example.org");
+  assert.doesNotMatch(JSON.stringify(read), /SECRET/);
 });

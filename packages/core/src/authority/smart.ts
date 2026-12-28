@@ -114,6 +114,10 @@ type Reading =
     }
   | { readonly ok: false; readonly why: string };
 
+/** Said on every rule with a weighted threshold: read here, not run here. */
+export const WEIGHTED_NOTE =
+  "This product cannot run a rule with a weighted approval threshold: it reads the weights to say who could act, but it does not offer payouts, proposals or approvals under this rule. The chain accepts them, so they would have to be made with other software.";
+
 function readRequirement(rule: RuleView): Reading {
   const unknown = rule.policies.filter((p) => p.kind === "unknown");
   if (unknown.length > 0) {
@@ -425,6 +429,9 @@ export function smartAuthorityMap(input: SmartAuthorityInput): AuthorityMap {
     const notes: string[] = [];
     if (rule.scope.kind === "default") {
       notes.push("A Default rule covers every call, so it also grants everything else listed.");
+    }
+    if (rule.policies.some((p) => p.kind === "weighted-threshold")) {
+      notes.push(WEIGHTED_NOTE);
     }
     if (reading.ok && reading.unit === "weight") {
       const none = reading.members.filter((m) => m.weight === 0).length;

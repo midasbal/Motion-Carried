@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { REFERENCE_PACKS, type ReferencePack, referenceLink } from "../data/reference.js";
+import { explorerTx } from "../data/links.js";
+import {
+  CLASSIC_REFERENCE_TRANSACTIONS,
+  CLASSIC_REFERENCE_TREASURY,
+  REFERENCE_PACKS,
+  type ReferencePack,
+  referenceLink,
+  SMART_PACKS_SHELF_LIFE,
+} from "../data/reference.js";
 import { Link } from "../router.js";
 import type { PageProps } from "./props.js";
 import { VerifyPage, type VerifyRequest } from "./verify.js";
@@ -12,6 +20,32 @@ async function packText(file: string): Promise<string> {
   const answer = await fetch(file);
   if (!answer.ok) throw new Error(`The pack could not be loaded (${answer.status}).`);
   return answer.text();
+}
+
+function PackList(props: {
+  keys: readonly ReferencePack[];
+  testid: string;
+  check: (which: ReferencePack) => Promise<void>;
+}) {
+  return (
+    <ul data-testid={props.testid}>
+      {props.keys.map((which) => (
+        <li key={which}>
+          {REFERENCE_PACKS[which].line}:{" "}
+          <button
+            type="button"
+            data-testid={`check-pack-${which}`}
+            onClick={() => void props.check(which)}
+          >
+            Check it here
+          </button>{" "}
+          <a href={REFERENCE_PACKS[which].file} download>
+            Download it
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -55,23 +89,34 @@ export function LandingPage(props: PageProps) {
         </Link>
       </p>
       {reference === undefined ? null : (
-        <ul data-testid="reference-packs">
-          {(["honest", "changed"] as const).map((which) => (
-            <li key={which}>
-              {REFERENCE_PACKS[which].line}:{" "}
-              <button
-                type="button"
-                data-testid={`check-pack-${which}`}
-                onClick={() => void checkPack(which)}
-              >
-                Check it here
-              </button>{" "}
-              <a href={REFERENCE_PACKS[which].file} download>
-                Download it
-              </a>
-            </li>
-          ))}
-        </ul>
+        <>
+          <p data-testid="reference-packs-lead">
+            A classic multisig treasury on the test network, made with the command line: 2 of 3,
+            three payments, each approved by two signers, its keys discarded.{" "}
+            {CLASSIC_REFERENCE_TREASURY}. Its audit pack is checked against Horizon, which keeps the
+            whole history, so these two files can be tried at any time.
+          </p>
+          <PackList keys={["honest", "changed"]} testid="reference-packs" check={checkPack} />
+          <details data-testid="reference-transactions">
+            <summary>Its transactions</summary>
+            <ul>
+              {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
+                <li key={t.hash}>
+                  {t.what}:{" "}
+                  <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
+                    {t.hash}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+          <p data-testid="reference-packs-smart-lead">{SMART_PACKS_SHELF_LIFE}</p>
+          <PackList
+            keys={["smart-honest", "smart-changed"]}
+            testid="reference-packs-smart"
+            check={checkPack}
+          />
+        </>
       )}
       {problem && <p role="alert">{problem}</p>}
     </section>

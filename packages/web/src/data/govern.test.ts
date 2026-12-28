@@ -280,6 +280,10 @@ function orderProposal(payee: string) {
     units: {},
   });
   const { calls, ruleIds } = smartGovernCalls(plan, new Map());
+  return proposalOfCalls(calls, ruleIds);
+}
+
+function proposalOfCalls(calls: readonly SmartCall[], ruleIds: readonly number[]) {
   const chunks = calls.map((call: SmartCall, i: number) => ({
     signable: assembleProposal({
       network: TESTNET,
@@ -331,4 +335,36 @@ test("when a standing order is proposed, its payee goes through the same first-p
   );
   assert.equal(screen.plan.kind, "type-id", "a governance change is always typed");
   assert.ok(screen.payeeCheck !== undefined, "the payee guard ran");
+});
+
+test("a governance change asks for its id typed even when its decode gives no reason to (the page, not the decode, forces it)", async () => {
+  // A plain transfer decodes to a payment: no rule, signer or power line, no critical warning. Only
+  // `governScreen` can make its confirmation a typed one.
+  const plain = proposalOfCalls(
+    [
+      {
+        contract: C.nativeAsset,
+        function: "transfer",
+        args: [
+          new Address(ACCOUNT).toScVal(),
+          new Address(PAYEE).toScVal(),
+          xdr.ScVal.scvI128(
+            new xdr.Int128Parts({
+              hi: xdr.Int64.fromString("0"),
+              lo: xdr.Uint64.fromString("10000000"),
+            }),
+          ),
+        ],
+      },
+    ],
+    [0],
+  );
+  // Every chunk has run, so nothing is read from the network and the treasury's state cannot fail.
+  const ran = {
+    ...plain,
+    chunks: plain.chunks.map((c) => ({ ...c, state: "executed" as const })),
+  };
+  const screen = await governScreen(app, ran, "abc123def456", []);
+  assert.deepEqual(screen.plan.reasons, [], "the decode itself gives no reason to type the id");
+  assert.equal(screen.plan.kind, "type-id");
 });

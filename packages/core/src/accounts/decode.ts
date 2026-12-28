@@ -349,9 +349,9 @@ const describeBatchTransfer: Describer = (env) => {
 
 const describeUnrecognized: Describer = (env) => {
   env.warn(
-    "warning",
+    "critical",
     "unrecognized-call",
-    `The call ${env.fn} on ${env.contract} is not one this product knows how to read. Read the raw arguments before approving.`,
+    `The call ${env.fn} on ${env.contract} is not one this product knows how to read. Read the raw arguments before approving: the proposal's id has to be typed to approve it.`,
   );
   env.push(
     "other",

@@ -63,3 +63,29 @@ test("an unproved statement says so, and dates and periods are read in UTC", () 
   assert.equal(periodOf(at("2027-01-01"), "year"), "2027");
   assert.throws(() => reportDate("2026-02-30"), /YYYY-MM-DD/);
 });
+
+test("payments to different muxed ids of one account are separate payee lines", () => {
+  const paid = (date: string, muxedId: string) => ({
+    movement: {
+      closedAt: at(date),
+      delta: "-10000000",
+      kind: "transfer",
+      counterparty: "GANA",
+      muxedId,
+    },
+  });
+  const st = statement(true);
+  (st.assets[0] as unknown as { lines: unknown[] }).lines = [
+    paid("2026-12-01", "7"),
+    paid("2026-12-02", "9"),
+    paid("2026-12-03", "7"),
+  ];
+  const r = spendingReport(st);
+  assert.deepEqual(
+    r.rows.map((x) => [x.payee, x.muxedId, x.count]),
+    [
+      ["GANA", "7", 2],
+      ["GANA", "9", 1],
+    ],
+  );
+});

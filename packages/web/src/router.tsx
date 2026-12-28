@@ -1,5 +1,5 @@
 import { type AnchorHTMLAttributes, type MouseEvent, useEffect, useSyncExternalStore } from "react";
-import { createNavigationHolds } from "./nav-holds.js";
+import { createNavigationHolds, settleBack } from "./nav-holds.js";
 
 /** A small history router: the app has few routes and no nested layouts yet. */
 
@@ -33,9 +33,46 @@ export function useNavigationHold(busy: boolean, message: string): void {
   }, [busy, message]);
 }
 
+const ask = (message: string): boolean => window.confirm(`${message}\n\nLeave this page anyway?`);
+const mayLeave = (): boolean => holds.mayLeave(ask);
+const here = (): string => window.location.pathname + window.location.search;
+
+/** The path the page is showing: where the browser's Back button is put back to while a hold stands. */
+let shown = typeof window === "undefined" ? "/" : here();
+
+// Back and Forward move the address before the page can ask. While something is held the move is
+// asked about first, and a no puts the address back where it was (this listener is added before any
+// page's own, so the pages read the restored address).
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (settleBack(holds, ask, shown, (path) => window.history.pushState(null, "", path))) {
+      shown = here();
+    }
+  });
+}
+
+/**
+ * The same hold for a step that is running in this page (a send, an execution, a restore): a move
+ * inside the app asks first, Back asks first, and closing or reloading the tab gets the browser's
+ * own leave prompt.
+ */
+export function useLeaveGuard(busy: boolean, message: string): void {
+  useNavigationHold(busy, message);
+  useEffect(() => {
+    if (!busy) return;
+    const guard = (e: BeforeUnloadEvent): void => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [busy]);
+}
+
 export function navigate(to: string): void {
-  if (!holds.mayLeave((message) => window.confirm(`${message}\n\nLeave this page anyway?`))) return;
+  if (!mayLeave()) return;
   window.history.pushState(null, "", to);
+  shown = here();
   for (const fn of listeners) fn();
   window.scrollTo(0, 0);
 }

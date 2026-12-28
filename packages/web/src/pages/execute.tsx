@@ -15,6 +15,7 @@ import {
 } from "../data/execute.js";
 import { walletTxSigner } from "../data/signers.js";
 import { failureText } from "../data/text.js";
+import { useLeaveGuard } from "../router.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -75,6 +76,10 @@ export function ExecuteSection({
   const [preparing, setPreparing] = useState(false);
   const call = useRef(0);
 
+  useLeaveGuard(
+    phase === "working",
+    "A transaction is being prepared or sent from this page. If you leave now, it may still reach the network with nothing on screen to show whether it did; check the proposal's page afterwards.",
+  );
   const keyRefusal = pageKeyRefusal(app);
   const state =
     load.phase === "loading"

@@ -76,7 +76,7 @@ export function pinProblem(target: PinTarget, hashes: WasmHashes): PinProblem | 
     return {
       ...base,
       kind: "unreadable",
-      message: `The ${what} ${address} could not be read from the network, so its code cannot be checked.`,
+      message: `The ${what} ${address} could not be read from the network, so its code cannot be checked. If its entries are archived, anyone can restore them with no signature of the team's: carried restore ${address} --key NAME (NAME is a key of the keystore that holds a little test XLM), or the restore button on the rent page, then try again.`,
     };
   }
   if (role === "batch") {

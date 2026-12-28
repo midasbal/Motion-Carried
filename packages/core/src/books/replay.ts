@@ -29,6 +29,7 @@ export interface ChainRecording {
         readonly transaction_hash: string;
         readonly from?: string;
         readonly to?: string;
+        readonly to_muxed_id?: string;
       }
     >
   >;
@@ -51,7 +52,13 @@ const after = (token: string, cursor: string): boolean => {
 function operationsListed(
   rec: ChainRecording,
   acct: ChainRecording["accounts"][string],
-): { paging_token: string; transaction_hash: string; from?: string; to?: string }[] {
+): {
+  paging_token: string;
+  transaction_hash: string;
+  from?: string;
+  to?: string;
+  to_muxed_id?: string;
+}[] {
   const hashOfTx = new Map(
     acct.transactions.map((t) => [(BigInt(t.paging_token) & ~0xfffn).toString(), t.hash]),
   );
@@ -73,6 +80,7 @@ function operationsListed(
         transaction_hash: hash,
         ...(sides?.from !== undefined ? { from: sides.from } : {}),
         ...(sides?.to !== undefined ? { to: sides.to } : {}),
+        ...(sides?.to_muxed_id !== undefined ? { to_muxed_id: sides.to_muxed_id } : {}),
       });
     }
   }

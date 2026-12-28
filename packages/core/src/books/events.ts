@@ -100,7 +100,7 @@ export function movementsOfEvent(ev: RpcEvent, treasury: string, passphrase: str
     delta,
     kind,
     ...(counterparty ? { counterparty } : {}),
-    ...(amt.muxedId && delta > 0n ? { muxedId: amt.muxedId } : {}),
+    ...(amt.muxedId ? { muxedId: amt.muxedId } : {}),
     ...(key.token ? { token: key.token } : { token: ev.contractId }),
   });
   const first = rest[0];

@@ -1194,7 +1194,17 @@ export async function verifyAuditPack(
       `The assets could not be asked about: ${e instanceof Error ? e.message : String(e)}.`,
     );
   }
-  const asOf = Math.max(0, ...st.assets.map((a) => a.proof.chain?.ledger ?? 0));
+  // The ledger each asset's lines are read up to is the one the statement builder uses: the
+  // per-asset chain proof when it holds one, otherwise the coverage the pack states. A pack that
+  // strips the proof must not be judged as if it had been made at ledger 0, and a line the pack holds
+  // beyond that ledger is read against the chain as well, so a line the chain cannot show is a
+  // failure and never an excuse to skip the comparison.
+  const asOf = Math.max(
+    0,
+    st.coverage.throughLedger,
+    ...st.assets.map((a) => (a.proof.chain && !a.proof.chain.error ? a.proof.chain.ledger : 0)),
+    ...st.assets.flatMap((a) => a.lines.map((l) => Number(l.movement.ledger) || 0)),
+  );
   try {
     const fresh = await readFresh(st, deps);
     await checkOpening(st, fresh, deps, add);

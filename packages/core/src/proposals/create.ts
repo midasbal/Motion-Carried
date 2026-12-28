@@ -1,6 +1,6 @@
 import { type Memo, Operation, type rpc, type xdr } from "@stellar/stellar-sdk";
 import type { BalanceCheckSummary } from "../accounts/balances.js";
-import { crossCheckDigest } from "../accounts/digest.js";
+import { crossCheckDigest, type DigestCrossCheck } from "../accounts/digest.js";
 import {
   batchRuleIds,
   batchTransferCall,
@@ -82,6 +82,15 @@ export interface CheckedProposal {
   readonly balances: BalanceCheckSummary;
 }
 
+/** The treasury's own digest of a drafted authorization must be the one this library computed. */
+export function requireMatchingDigest(cross: DigestCrossCheck): void {
+  if (!cross.matches) {
+    throw new Error(
+      `The treasury computes a different digest (${cross.onChain.slice(0, 16)}) than this library (${cross.local.slice(0, 16)}). Its code is not what the registry expects.`,
+    );
+  }
+}
+
 /** createSmartProposal, also returning the balance-check result (see describeBalanceCheck). */
 export async function createSmartProposalChecked(
   server: rpc.Server,
@@ -118,11 +127,7 @@ export async function createSmartProposalChecked(
       signaturePayload: fromHex(s.payload),
       sourceAccount: p.sourceAccount,
     });
-    if (!cross.matches) {
-      throw new Error(
-        `The treasury computes a different digest (${cross.onChain.slice(0, 16)}) than this library (${cross.local.slice(0, 16)}). Its code is not what the registry expects.`,
-      );
-    }
+    requireMatchingDigest(cross);
     chunks.push(s);
   }
 

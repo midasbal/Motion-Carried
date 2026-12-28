@@ -214,3 +214,14 @@ export function ExampleOff({
     </>
   );
 }
+
+/**
+ * The one sentence every wallet button carries: the wallet path has only ever been run with a local
+ * key standing in for the wallet. Nothing is hidden by it; it is said where the button is.
+ */
+export const WALLET_CAVEAT =
+  "The wallet button talks to the Varial extension through its published SDK. It has not been tried with a real extension: every test signs with a local key standing in for the wallet, through the same entry point, so a real wallet's own screen and behaviour are unverified.";
+
+export function WalletCaveat() {
+  return <small data-testid="wallet-caveat">{WALLET_CAVEAT}</small>;
+}

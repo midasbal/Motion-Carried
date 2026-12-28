@@ -28,7 +28,7 @@ import {
   type SpendingFiles,
 } from "../data/treasury.js";
 import { newTreasuryReads } from "../data/treasury-read.js";
-import { Link } from "../router.js";
+import { Link, useLeaveGuard } from "../router.js";
 import { DrillSection } from "./drill.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
 import { CommandNote, ExampleBanner, ExampleOff, keyed, Screen, Section } from "./parts.js";
@@ -212,6 +212,10 @@ function OrderItem({
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   const [result, setResult] = useState<SendResult | undefined>();
+  useLeaveGuard(
+    busy,
+    "A standing order payment is being sent from this page. If you leave now, it may still reach the network with nothing on screen to show whether it did; read the order's status on the treasury page afterwards.",
+  );
   async function press(): Promise<void> {
     setBusy(true);
     setNotes([]);
@@ -319,6 +323,10 @@ function FundTreasury({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
+  useLeaveGuard(
+    busy,
+    "The treasury is being funded from this page. If you leave now, the funding may still go through with nothing on screen to show whether it did; read the treasury's balances afterwards.",
+  );
   if (createRefusal(app) !== undefined || isClassic(address)) return null;
   if (isReferenceTreasury(address)) {
     return (

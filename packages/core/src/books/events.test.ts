@@ -90,3 +90,39 @@ test("a transfer names its other side, and a fee of the native contract is the t
   const fee = movementsOfEvent(event("fee", [addr(treasury)], 100n, native), treasury, PASS);
   assert.deepEqual(summary(fee), [["fee", "native", -100n]]);
 });
+
+test("an outgoing transfer to a muxed address keeps the id it was sent to, so two ids stay two payees", () => {
+  const payee = Keypair.random().publicKey();
+  const withId = (id: bigint, n: string) => {
+    const e = event("transfer", [addr(treasury), addr(payee)], 0n, sac, n);
+    return {
+      ...e,
+      value: nativeToScVal(
+        { amount: 5n, to_muxed_id: id },
+        { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", "u64"] } },
+      ).toXDR("base64"),
+    };
+  };
+  const a = movementsOfEvent(withId(7n, "0000000000000000001-0000000001"), treasury, PASS);
+  const b = movementsOfEvent(withId(9n, "0000000000000000001-0000000002"), treasury, PASS);
+  assert.deepEqual(
+    [a[0]?.delta, a[0]?.counterparty, a[0]?.muxedId],
+    [-5n, payee, "7"],
+    "the outgoing payment names the id",
+  );
+  assert.equal(b[0]?.muxedId, "9");
+  // An incoming transfer to the treasury keeps its id as before.
+  const incoming = event("transfer", [addr(payee), addr(treasury)], 0n, sac);
+  const inbound = movementsOfEvent(
+    {
+      ...incoming,
+      value: nativeToScVal(
+        { amount: 5n, to_muxed_id: 3n },
+        { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", "u64"] } },
+      ).toXDR("base64"),
+    },
+    treasury,
+    PASS,
+  );
+  assert.equal(inbound[0]?.muxedId, "3");
+});

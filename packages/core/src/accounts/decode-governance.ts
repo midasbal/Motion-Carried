@@ -1,9 +1,14 @@
 import { scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { toHex } from "../bytes.js";
 import { approxTime, type DecodedValue, fullValue } from "../format.js";
+import { TESTNET } from "../network.js";
 import { dateText, ordersOf, stateText, termsText, unsignedWarning } from "../orders/describe.js";
 import { orderFindings } from "../orders/lint.js";
-import { isStandingOrderWasm } from "../orders/pin.js";
+import {
+  isStandingOrderWasm,
+  STANDING_ORDER_WASM_HASH,
+  standingOrderPolicy,
+} from "../orders/pin.js";
 import { type OrderTerms, readOrderParams } from "../orders/terms.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
@@ -101,7 +106,12 @@ function readPolicyText(
   const name = KNOWN_POLICIES[policy];
   const kind = policyKindOf(policy);
   const strict = kind === undefined ? undefined : paramsOf(kind, params);
-  const code = codeHashOf(policy, env.dctx.wasmHashes);
+  // A decode that was not given the chain's code hashes (an executed proposal is read from the
+  // pool's stored copy, with no node asked) still recognises the one shared deployment of the
+  // standing order policy by its pinned address. When the code hashes were read, they decide.
+  const code =
+    codeHashOf(policy, env.dctx.wasmHashes) ??
+    (policy === standingOrderPolicy(TESTNET) ? STANDING_ORDER_WASM_HASH : undefined);
   if (!name && code !== undefined && isStandingOrderWasm(code)) {
     const terms = readOrderParams(params);
     if (terms && token !== undefined && orderShape) {

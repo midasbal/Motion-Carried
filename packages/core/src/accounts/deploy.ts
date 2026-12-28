@@ -92,6 +92,26 @@ export function contractIdFromSalt(passphrase: string, deployer: string, salt: U
 }
 
 /**
+ * The address the network says a deployment created, held against the address its deployer and
+ * salt decide. They are the same unless the answer came from somewhere that is wrong or lying, and a
+ * treasury is never put to use at an address that was not worked out here.
+ */
+export function confirmDeployedAddress(
+  network: NetworkConfig,
+  deployer: string,
+  salt: Uint8Array,
+  returned: string,
+): string {
+  const expected = contractIdFromSalt(network.passphrase, deployer, salt);
+  if (returned !== expected) {
+    throw new Error(
+      `The node says the new contract is ${returned}, but its deployer and salt decide ${expected}. Nothing was used: look both addresses up before going on.`,
+    );
+  }
+  return returned;
+}
+
+/**
  * A deployment the network took but whose result did not show up in time. The transaction may still
  * land; the contract it would create is at `contract`, derived from the deployer and the salt, so a
  * person can look that address up (and the hash) instead of deploying a second one.
@@ -183,7 +203,15 @@ export async function deploySmartAccount(
   });
   const outcome = await sendDeployment(server, network, funder, op, salt);
   if (!outcome.returnValue) throw new Error("The deployment returned no address");
-  return { account: addressOf(outcome.returnValue), outcome };
+  return {
+    account: confirmDeployedAddress(
+      network,
+      asTxSigner(funder).publicKey,
+      salt,
+      addressOf(outcome.returnValue),
+    ),
+    outcome,
+  };
 }
 
 /** Upload contract code and return its hash. */
@@ -222,7 +250,15 @@ export async function deployContract(
   });
   const outcome = await sendDeployment(server, network, funder, op, salt);
   if (!outcome.returnValue) throw new Error("The deployment returned no address");
-  return { contract: addressOf(outcome.returnValue), outcome };
+  return {
+    contract: confirmDeployedAddress(
+      network,
+      asTxSigner(funder).publicKey,
+      salt,
+      addressOf(outcome.returnValue),
+    ),
+    outcome,
+  };
 }
 
 /** The base fee every operation pays for being included when the network is not congested, in stroops. */

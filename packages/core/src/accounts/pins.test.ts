@@ -4,7 +4,13 @@ import { Address, Keypair, nativeToScVal, type rpc, StrKey, xdr } from "@stellar
 import { proposalFromFixture } from "../fixtures.js";
 import { TESTNET } from "../network.js";
 import { TESTNET_CONTRACTS as C } from "../testnet-contracts.js";
-import { deploySmartAccount, reliedOn, thresholdParams } from "./deploy.js";
+import {
+  confirmDeployedAddress,
+  contractIdFromSalt,
+  deploySmartAccount,
+  reliedOn,
+  thresholdParams,
+} from "./deploy.js";
 import { prepareExecution } from "./execute.js";
 import {
   contractsToCheck,
@@ -333,5 +339,29 @@ test("a check that enforces a pin reads the code as it is now, never from the te
       policies: [{ policy: C.thresholdPolicy, params: thresholdParams(1) }],
     }),
     PinnedContractRefused,
+  );
+});
+
+test("a pinned contract that cannot be read says how an archived one is restored, at creation and at execution", () => {
+  const [problem] = pinProblems([{ address: C.thresholdPolicy, role: "policy" }], {});
+  assert.equal(problem?.kind, "unreadable");
+  assert.match(
+    problem?.message ?? "",
+    new RegExp(`carried restore ${C.thresholdPolicy} --key NAME`),
+  );
+  assert.match(problem?.message ?? "", /rent page/);
+  // The refusal every creation and execution path throws carries the same sentence.
+  assert.match(new PinnedContractRefused(problem ? [problem] : []).message, /anyone can restore/);
+});
+
+test("a deployment whose reported address is not the one the deployer and salt decide is refused", () => {
+  const deployer = Keypair.random().publicKey();
+  const salt = new Uint8Array(32).fill(5);
+  const expected = contractIdFromSalt(TESTNET.passphrase, deployer, salt);
+  assert.equal(confirmDeployedAddress(TESTNET, deployer, salt, expected), expected);
+  const other = contractIdFromSalt(TESTNET.passphrase, deployer, new Uint8Array(32).fill(6));
+  assert.throws(
+    () => confirmDeployedAddress(TESTNET, deployer, salt, other),
+    new RegExp(`${other}.*${expected}`),
   );
 });

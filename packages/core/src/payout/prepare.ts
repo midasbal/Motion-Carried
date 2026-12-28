@@ -1,5 +1,7 @@
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { describeBalanceCheck } from "../accounts/balances.js";
+import { describeRecipient } from "../accounts/payout.js";
+import { isProductContract, productContracts } from "../accounts/policy-reach.js";
 import { hasLimit, type RuleView } from "../accounts/rules.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import { loadClassicAccount } from "../classic/account.js";
@@ -131,6 +133,29 @@ export function ruleTokenRefusal(
   return `Rule ${rule.id} ("${rule.name}") approves only payouts of the token ${rule.scope.contract}, not of ${token}: choose the payout rule for this token. Nothing was checked or sent.`;
 }
 
+/**
+ * A policy or verifier contract holds nothing and sends nothing on, so a payment to one is lost.
+ * The sentence that refuses the first such payee of a list, or undefined when there is none.
+ */
+export function policyPayeeRefusal(
+  lines: readonly PayeeLine[],
+  rules: readonly RuleView[],
+): string | undefined {
+  const contracts = productContracts(rules);
+  for (const line of lines) {
+    let base: string | undefined;
+    try {
+      base = describeRecipient(line.to).base;
+    } catch {
+      base = undefined;
+    }
+    if (base !== undefined && isProductContract(base, contracts)) {
+      return `Line ${line.line}: ${base} is a policy, verifier or standing order policy contract. It holds nothing and sends nothing on, so every payment there would be lost. Nothing was checked or sent.`;
+    }
+  }
+  return undefined;
+}
+
 /** Read the chain once for the whole list and evaluate every rule. */
 export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promise<PreflightRun> {
   const server = needRpc(env);
@@ -175,6 +200,8 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
       TESTNET_POLICIES,
       { units: NATIVE_UNITS },
     );
+    const refused = policyPayeeRefusal(p.lines, state.rules);
+    if (refused !== undefined) throw new ReadRefused(refused);
     const rule = state.rules.find((r) => r.id === (p.rule ?? 0));
     const wrong = ruleTokenRefusal(rule, token);
     if (wrong !== undefined) throw new ReadRefused(wrong);
