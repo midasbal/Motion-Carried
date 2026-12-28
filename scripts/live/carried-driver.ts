@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { activeSet } from "./claims.js";
+import { type ChildProcess, spawn } from "node:child_process";
+import { activeSet, runningClaim } from "./claims.js";
 import { noteRefusalIn } from "./price-block.js";
 import { cliMain } from "./repo.js";
 import { type Scratch, scratchDir } from "./scratch.js";
@@ -16,6 +16,38 @@ export const LIVE_PASSPHRASE = "live check passphrase";
 
 /** How long one `carried` command may run before it is stopped and the step fails. */
 export const COMMAND_TIMEOUT_MS = 10 * 60_000;
+
+/** How often a command that is still running says so, in milliseconds. */
+export const PROGRESS_EVERY_MS = 60_000;
+
+/** One line for a command that has been running a while: the claim it is for, the command and how long it has waited. */
+export function progressLine(claim: string | undefined, command: string, seconds: number): string {
+  const named =
+    claim === undefined ? "" : `${claim.length > 110 ? `${claim.slice(0, 107)}...` : claim} | `;
+  return `still waiting after ${seconds} s: ${named}${command}`;
+}
+
+/**
+ * The commands this process started and that have not ended. They run in a session of their own
+ * (see `carried`), so an interrupt of this process no longer reaches them through the terminal:
+ * they are stopped here instead, so none is left running.
+ */
+const alive = new Set<ChildProcess>();
+let guarded = false;
+function stopAlive(): void {
+  for (const p of alive) if (p.exitCode === null && p.signalCode === null) p.kill("SIGTERM");
+}
+function guardAlive(): void {
+  if (guarded) return;
+  guarded = true;
+  process.on("exit", stopAlive);
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(sig, () => {
+      stopAlive();
+      process.exit(130);
+    });
+  }
+}
 
 /**
  * The program writes a record of what it sent and a payee book under the person's home. A live run
@@ -66,12 +98,25 @@ export interface CarriedOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Stop the command and fail the step after this long (default COMMAND_TIMEOUT_MS). */
   readonly timeoutMs?: number;
+  /** How often to say that the command is still running (default PROGRESS_EVERY_MS). */
+  readonly progressMs?: number;
+  /** Where those lines go (default the console). */
+  readonly say?: (line: string) => void;
 }
 
 /** The command as a person would type it, short enough for one evidence line. */
 const commandText = (args: readonly string[]): string => `carried ${args.join(" ")}`.slice(0, 160);
 
+/**
+ * The command runs in a session of its own (`detached`), so it has no controlling terminal even
+ * when the person who started the live checks is sitting at one. The program asks its questions
+ * on the controlling terminal when there is one, even with standard input piped (a signer pipes
+ * the passphrase and types the confirmation); a command started here that waited for that answer
+ * would wait for a person who does not know it was asked, and the claims that expect "there is no
+ * terminal to confirm on" would never see it.
+ */
 export function carried(args: readonly string[], opts: CarriedOptions = {}): Promise<Run> {
+  guardAlive();
   return new Promise((resolve, reject) => {
     const proc = spawn(
       process.execPath,
@@ -79,10 +124,25 @@ export function carried(args: readonly string[], opts: CarriedOptions = {}): Pro
       {
         env: { ...process.env, ...homeEnv(), ...opts.env },
         stdio: ["pipe", "pipe", "pipe"],
+        detached: true,
       },
     );
+    alive.add(proc);
+    const claim = runningClaim();
+    const started = Date.now();
+    const say = opts.say ?? ((line: string): void => console.log(line));
+    const ticker = setInterval(
+      () => say(progressLine(claim, commandText(args), Math.round((Date.now() - started) / 1000))),
+      opts.progressMs ?? PROGRESS_EVERY_MS,
+    );
+    ticker.unref();
+    const ended = (): void => {
+      clearInterval(ticker);
+      alive.delete(proc);
+    };
     const limit = opts.timeoutMs ?? COMMAND_TIMEOUT_MS;
     const timer = setTimeout(() => {
+      ended();
       proc.kill("SIGKILL");
       reject(
         new Error(`\`${commandText(args)}\` did not finish in ${limit / 1000} s and was stopped`),
@@ -94,12 +154,14 @@ export function carried(args: readonly string[], opts: CarriedOptions = {}): Pro
     proc.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
     proc.once("error", (e) => {
       clearTimeout(timer);
+      ended();
       reject(e);
     });
     proc.stdin.on("error", () => {});
     proc.stdin.end(opts.stdin ? `${opts.stdin.join("\n")}\n` : "");
     proc.once("exit", (code) => {
       clearTimeout(timer);
+      ended();
       let json: Json = {};
       const line = stdout
         .split("\n")

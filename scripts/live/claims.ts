@@ -16,6 +16,8 @@
  * a claim or setup step it needs did not pass, which is never a quiet pass. Setup steps (fund an account, deploy a contract) are not
  * claims: they print as `setup` lines, are listed apart, and a broken one fails the run.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export const EXPLORER = "https://stellar.expert/explorer/testnet/tx/";
 
 export type Status = "PASS" | "FAIL" | "OBSERVED" | "SKIP";
@@ -64,6 +66,19 @@ export function beginSet(name: string): void {
 }
 
 export const activeSet = (): string => currentSet;
+
+/**
+ * The claim whose check is running, kept with the work it starts (two lanes of the story run at
+ * the same time), so a command that takes long can say which claim it belongs to.
+ */
+const running = new AsyncLocalStorage<string>();
+
+/** Run a check with its claim named for everything it starts. */
+export const inClaim = <T>(claim: string, work: () => Promise<T>): Promise<T> =>
+  running.run(claim, work);
+
+/** The claim the calling code is running for, or undefined outside a claim. */
+export const runningClaim = (): string | undefined => running.getStore();
 
 /** Evidence from a free-text result: explorer links become transaction hashes, "ledger N" a ledger. */
 export function evidenceOf(text: string): Evidence {

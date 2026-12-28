@@ -22,6 +22,7 @@ import { describeError, judgeRefusal, withRetry } from "./checks.js";
 import {
   activeSet,
   claimResults,
+  inClaim,
   record,
   recordSetup,
   report,
@@ -171,7 +172,7 @@ async function run(
   onDone: Status,
   opts: StepOptions = {},
 ): Promise<void> {
-  const o = await attempt(fn, onDone, opts);
+  const o = await attempt(() => inClaim(claim, fn), onDone, opts);
   note(claim, o.status, o.detail, o.ms);
 }
 
@@ -201,7 +202,8 @@ export async function setup(
   opts: StepOptions = {},
 ): Promise<boolean> {
   try {
-    const detail = opts.retry === "read-only" ? await withRetry(fn) : await fn();
+    const work = (): Promise<string> => inClaim(`setup: ${title}`, fn);
+    const detail = opts.retry === "read-only" ? await withRetry(work) : await work();
     recordSetup(setName(), title, true, detail);
     console.log(`setup    ${title}  ${detail}`);
     return true;
@@ -233,7 +235,7 @@ export async function refusal(
   expect: RegExp,
   opts: StepOptions = {},
 ): Promise<void> {
-  const o = await attemptRefusal(fn, expect, opts);
+  const o = await attemptRefusal(() => inClaim(claim, fn), expect, opts);
   note(claim, o.status, o.detail, o.ms);
 }
 

@@ -1,3 +1,4 @@
+import { NODE_RANGE_TEXT } from "@motion-carried/core/node-range";
 import type { DigestState } from "./digest-build.js";
 import type { Plan } from "./plan.js";
 
@@ -51,7 +52,7 @@ export function storyHeader(f: StoryFacts): string[] {
     `Run time: ${minutes(Math.round(f.seconds))} from the first faucet call to the last claim (${Math.round(f.prefundSeconds)} s of it creating the planned accounts).${build}`,
     `Faucet calls: ${calls} (${parts.join(", ")}).`,
     "Two parts run at the same time after one shared setup: the smart treasury (create, refuse, pay out, a lying pool, books, audit pack) and a classic 2 of 3 treasury; the table lists the smart part first.",
-    "Needs: Node 22 and internet access (testnet to sign and send, mainnet read only). Nothing else is installed or configured: no browser, database, hosted pool, wallet or secret.",
+    `Needs: ${NODE_RANGE_TEXT}, and internet access (testnet to sign and send, mainnet read only). Nothing else is installed or configured: no browser, database, hosted pool, wallet or secret.`,
     `Rust is optional: only the independent digest check uses it, and it is ${f.digest.built ? "built here, so that check ran" : `not built here (${f.digest.reason ?? "no reason given"}), so that check is reported as SKIP`}.`,
     toolingLine(f.toolSkips),
     f.poolBuild

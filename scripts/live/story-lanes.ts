@@ -1,5 +1,5 @@
 import { describeError } from "./checks.js";
-import { record, recordSetup, type Status } from "./claims.js";
+import { inClaim, record, recordSetup, type Status } from "./claims.js";
 import { attempt, attemptRefusal, type StepOptions } from "./support.js";
 
 /**
@@ -61,6 +61,11 @@ export class Lane {
     return e;
   }
 
+  /** What a slow command says it is working for: the lane and the first words of the claim. */
+  private named(sentence: string): string {
+    return `${this.name} lane: ${sentence.length > 110 ? `${sentence.slice(0, 107)}...` : sentence}`;
+  }
+
   private stoppedBy(needs: readonly Entry[] | undefined): readonly Entry[] {
     return (needs ?? []).filter(stops);
   }
@@ -69,7 +74,7 @@ export class Lane {
   async step(sentence: string, fn: () => Promise<string>, opts: LaneOptions = {}): Promise<void> {
     const by = this.stoppedBy(opts.needs);
     if (by.length > 0) return this.addBlocked(sentence, by);
-    this.add(sentence, await attempt(fn, "PASS", opts));
+    this.add(sentence, await attempt(() => inClaim(this.named(sentence), fn), "PASS", opts));
   }
 
   /** A step expected to be refused: the refusal is the pass. */
@@ -81,7 +86,7 @@ export class Lane {
   ): Promise<void> {
     const by = this.stoppedBy(opts.needs);
     if (by.length > 0) return this.addBlocked(sentence, by);
-    this.add(sentence, await attemptRefusal(fn, expect, opts));
+    this.add(sentence, await attemptRefusal(() => inClaim(this.named(sentence), fn), expect, opts));
   }
 
   /** A setup step: not a claim; it takes an id number in the order, and a failed one fails the run. Returns whether it worked. */
@@ -97,7 +102,7 @@ export class Lane {
       return false;
     }
     try {
-      const note = await fn();
+      const note = await inClaim(this.named(`setup: ${title}`), fn);
       this.entries.push({ kind: "setup", title, ok: true, note });
       this.say(`[${this.name}] setup    ${title}  ${note}`);
       return true;
@@ -130,7 +135,7 @@ export class Lane {
 /** Record every lane into the registry as one set: the first lane's entries, then the second's, each in the order asked for. */
 export function recordLanes(set: string, lanes: readonly Lane[]): void {
   const ids = new Map<Entry, string>();
-  /** "needs story.02, which failed": the ids are known here, once the entries before it are recorded. */
+  /** "needs <claim id>, which failed": the ids are known here, once the entries before it are recorded. */
   const needs = (by: readonly Entry[]): string =>
     `needs ${by
       .map(

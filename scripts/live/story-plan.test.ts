@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NODE_RANGE_TEXT } from "@motion-carried/core/node-range";
 import { countFunded } from "./funded-count.js";
 import {
   BASELINE_PRICES,
@@ -68,7 +69,9 @@ test("the header opens the table with the run time, the faucet calls and the req
     /^Run time: 5 min 1 s from the first faucet call to the last claim \(12 s of it/,
   );
   assert.match(lines[1] ?? "", /^Faucet calls: 1 \(1 for the root account\)\.$/);
-  assert.ok(lines.some((l) => /Node 22 and internet access/.test(l)));
+  // The supported Node lines are said as the one place that guards them states them.
+  assert.ok(lines.some((l) => l.startsWith(`Needs: ${NODE_RANGE_TEXT}, and internet access`)));
+  assert.ok(!lines.some((l) => /Needs: Node 22 and/.test(l)));
   assert.ok(lines.some((l) => /same time/.test(l)));
   assert.ok(lines.some((l) => /is built here, so that check ran/.test(l)));
   const without = storyHeader({
