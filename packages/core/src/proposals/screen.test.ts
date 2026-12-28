@@ -101,11 +101,14 @@ test("the creator of a proposal is written as every other signer is: a passkey b
   const view = (await screenOfProposal(undefined, TESTNET, p)).view;
   const bare = renderView(view, { signerNames: {} });
   const line = /created by (.*)/.exec(bare)?.[1] ?? "";
-  assert.match(line, /^passkey [0-9a-f]{8}$/);
+  assert.match(
+    line,
+    /^passkey [0-9a-f]{8} \[check [0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5}\]$/,
+  );
   assert.doesNotMatch(bare, /external:/);
-  const fingerprint = line.slice("passkey ".length);
+  const fingerprint = /^passkey ([0-9a-f]{8})/.exec(line)?.[1] ?? "";
   const named = renderView(view, {
-    signerNames: { byFingerprint: new Map([[fingerprint, "my laptop"]]) },
+    signerNames: { byKeyData: new Map([[hex, "my laptop"]]) },
   });
-  assert.match(named, new RegExp(`created by my laptop \\(passkey ${fingerprint}\\)`));
+  assert.match(named, new RegExp(`created by my laptop \\(passkey ${fingerprint}\\) \\[check `));
 });

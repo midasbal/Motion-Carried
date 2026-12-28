@@ -1,7 +1,7 @@
 import { type AddressNames, approverName } from "../accounts/approver.js";
 import type { DecodedProposal } from "../accounts/decode.js";
 import type { DecodedLine } from "../accounts/decode-support.js";
-import { type SignerNames, storedSignerLabel } from "../accounts/signer-label.js";
+import { type SignerNames, storedSignerLabel, withStoredCheck } from "../accounts/signer-label.js";
 import type { DecodedClassic } from "../classic/decode.js";
 import { isClassicChunk, isSmartChunk, type Proposal } from "../proposals/model.js";
 import type { ProposalView } from "../proposals/view.js";
@@ -102,7 +102,10 @@ export function renderView(view: ProposalView, opts: RenderOptions = {}): string
   const l: string[] = [];
   const full = opts.full === true;
   const who = (id: string): string =>
-    opts.signerNames ? storedSignerLabel(id, opts.signerNames) : approverName(id, opts.names);
+    withStoredCheck(
+      id,
+      opts.signerNames ? storedSignerLabel(id, opts.signerNames) : approverName(id, opts.names),
+    );
   l.push(rule);
   l.push(`Proposal ${view.id}`);
   l.push(`  short id   ${view.shortId}`);

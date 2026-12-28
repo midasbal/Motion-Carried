@@ -121,13 +121,15 @@ export interface WebhookCaps {
   readonly perTreasury: number;
   /** Active hooks one receiver may have across all treasuries (see hostkey.ts). */
   readonly perHost: number;
+  /** Active hooks one treasury may point at one receiver: a shared receiver (a chat service's address) cannot be filled by one treasury for everyone. */
+  readonly perHostPerTreasury?: number;
 }
 
 /** A new webhook would pass a cap. `scope` says which one. */
 export class WebhookCapReached extends Error {
-  readonly scope: "treasury" | "host";
+  readonly scope: "treasury" | "host" | "host-treasury";
   readonly limit: number;
-  constructor(scope: "treasury" | "host", limit: number) {
+  constructor(scope: "treasury" | "host" | "host-treasury", limit: number) {
     super(
       scope === "treasury"
         ? "This treasury has too many webhooks"
@@ -413,6 +415,19 @@ export interface PoolStore extends BooksStore {
    * book could not be rebuilt. Returns how many were released.
    */
   releaseIdleBooks(before: number): Promise<number>;
+  /**
+   * Give back what nobody uses any more, so a slot cannot be held for ever by a treasury that went
+   * quiet: a webhook that was switched off (or never delivered) and has not been registered again,
+   * tried or answered since `before`, with its queued deliveries; and the private-reads slot of a
+   * treasury enabled before `before` that holds nothing else here (no proposal, no book, no
+   * webhook, no read token that is still valid at `now`), with its expired or revoked tokens. A
+   * treasury that comes back turns private reads on again; nothing it held is exposed meanwhile,
+   * because nothing is left.
+   */
+  releaseIdle(
+    before: number,
+    now: number,
+  ): Promise<{ readonly hooks: number; readonly privateReads: number }>;
   /**
    * Bring every webhook row to the form this pool writes (sealed values, keyed digests, no path in a
    * host key) and say how many were rewritten. The store does it once when it opens; it can be asked

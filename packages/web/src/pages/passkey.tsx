@@ -34,7 +34,11 @@ function Line({ made }: { made: RegisteredLine }) {
         Your signer line. It holds only public data. Paste all of it as a signer line into{" "}
         <Link href="/create">Create a treasury</Link> (a line each for the other signers), or into a
         governance proposal on the Govern page of a treasury you already have, to add this signer.
-        Whoever else uses it should check that it says {made.fingerprint} for them too.
+        {made.fingerprint} is only this passkey's name.
+      </p>
+      <p data-testid="passkey-check">
+        To be sure a teammate holds the same passkey, read each other this check on another channel
+        (a call or a message, not the page): <strong>{made.check}</strong>
       </p>
       <p>
         <textarea data-testid="signer-line" readOnly rows={4} cols={70} value={made.line} />
@@ -78,7 +82,9 @@ export function PasskeyPage({ app }: PageProps) {
       const { passkeyMaker } = await import("../signers/kits.js");
       const line = await registerPasskeyLine(app, passkeyMaker(app.network), store, name);
       setMade((rows) => [...rows, line]);
-      setResult(`Registered ${passkeyLabel(line.fingerprint)} for ${line.host}.`);
+      setResult(
+        `Registered ${passkeyLabel(line.fingerprint)} for ${line.host}. Its check, to read to a teammate on another channel: ${line.check}.`,
+      );
       setState("done");
     } catch (e) {
       setResult(failureText(e));

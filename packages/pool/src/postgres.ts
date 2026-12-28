@@ -61,6 +61,7 @@ import {
   type EventDbRow,
   eventData,
   eventOf,
+  LargestProposal,
   type MovementDbRow,
   movementOf,
   NOTICES_KEPT,
@@ -124,6 +125,7 @@ function schemaDb(tx: Tx): SchemaDb {
 export class PostgresStore implements PoolStore {
   readonly kind = "postgres";
   private readonly sql: postgres.Sql;
+  private readonly largest = new LargestProposal();
   private readonly box: SecretBox | undefined;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -233,6 +235,7 @@ export class PostgresStore implements PoolStore {
     const p = entry.proposal;
     const open = isOpenStatus(p.status) ? 1 : 0;
     const body = canonicalJson(p);
+    this.largest.saw(Buffer.byteLength(body));
     const proof = canonicalJson(entry.proof);
     // The proposal and its events are one transaction: a change is never stored without its events.
     return this.sql.begin(async (tx) => {
@@ -363,6 +366,13 @@ export class PostgresStore implements PoolStore {
         if (hostKey !== "" && existing?.status !== "active") {
           const n = await tx<{ n: string }[]>`
             select count(*) as n from webhooks where host_key = ${hostKey} and status = 'active'`;
+          if (caps.perHostPerTreasury !== undefined) {
+            const own = await tx<{ n: string }[]>`
+              select count(*) as n from webhooks where host_key = ${hostKey} and status = 'active' and network = ${w.network} and treasury = ${w.treasury}`;
+            if (Number(own[0]?.n ?? 0) >= caps.perHostPerTreasury) {
+              throw new WebhookCapReached("host-treasury", caps.perHostPerTreasury);
+            }
+          }
           if (Number(n[0]?.n ?? 0) >= caps.perHost)
             throw new WebhookCapReached("host", caps.perHost);
         }
@@ -774,13 +784,13 @@ export class PostgresStore implements PoolStore {
     const size = await this.sql<
       { bytes: string }[]
     >`select pg_database_size(current_database()) as bytes`;
-    const big = await this.sql<
-      { bytes: string }[]
-    >`select coalesce(max(octet_length(proposal)), 0) as bytes from proposals`;
-    return {
-      databaseBytes: Number(size[0]?.bytes ?? 0),
-      largestProposalBytes: Number(big[0]?.bytes ?? 0),
-    };
+    const largest = await this.largest.read(async () => {
+      const big = await this.sql<
+        { bytes: string }[]
+      >`select coalesce(max(octet_length(proposal)), 0) as bytes from proposals`;
+      return Number(big[0]?.bytes ?? 0);
+    });
+    return { databaseBytes: Number(size[0]?.bytes ?? 0), largestProposalBytes: largest };
   }
 
   async pruneEnded(time: number): Promise<number> {
@@ -931,6 +941,24 @@ export class PostgresStore implements PoolStore {
         (kind = 'classic' or (at_creation = 0 and not exists
           (select 1 from book_movements m where m.network = books.network and m.treasury = books.treasury)))`;
       return res.count;
+    });
+  }
+
+  async releaseIdle(before: number, now: number): Promise<{ hooks: number; privateReads: number }> {
+    await this.init();
+    return this.sql.begin(async (tx) => {
+      const quiet = tx`select id from webhooks where status != 'active' and coalesce(last_at, created_at) < ${before} and coalesce(rotated_at, created_at) < ${before}`;
+      await tx`delete from deliveries where webhook in (${quiet})`;
+      const hooks = await tx`delete from webhooks where id in (${quiet})`;
+      const empty = tx`select network, treasury from private_treasuries p where enabled_at < ${before}
+        and not exists (select 1 from proposals x where x.network = p.network and x.treasury = p.treasury)
+        and not exists (select 1 from books b where b.network = p.network and b.treasury = p.treasury)
+        and not exists (select 1 from webhooks w where w.network = p.network and w.treasury = p.treasury)
+        and not exists (select 1 from read_tokens t where t.network = p.network and t.treasury = p.treasury and t.revoked_at is null and t.expires_at >= ${now})`;
+      await tx`delete from read_tokens where (network, treasury) in (${empty})`;
+      const slots =
+        await tx`delete from private_treasuries where (network, treasury) in (${empty})`;
+      return { hooks: hooks.count, privateReads: slots.count };
     });
   }
 

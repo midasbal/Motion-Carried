@@ -149,3 +149,35 @@ test("the pool refuses a classic proposal whose transaction already carries a si
   const ok = await call(pool, "POST", "/v1/proposals", { draft, proof: world.proof(proposal, a) });
   assert.equal(ok.status, 201, JSON.stringify(ok.json));
 });
+
+test("malformed drafts are answered in the product's own words, never with the platform's error text", async () => {
+  const { world, pool } = setup();
+  const [a] = world.keys as [Keypair];
+  const { proposal, draft } = world.smartDraft();
+  const proof = world.proof(proposal, a);
+  const broken: Record<string, unknown>[] = [
+    { ...draft, chunks: [null] },
+    { ...draft, chunks: [{}] },
+    { ...draft, chunks: [{ index: 0, signable: 7, state: "pending" }] },
+    { ...draft, chunks: [{ index: 0, signable: null }] },
+    { ...draft, chunks: [[]] },
+  ];
+  for (const bad of broken) {
+    const out = await call(pool, "POST", "/v1/proposals", { draft: bad, proof });
+    assert.ok(out.status >= 400 && out.status < 500, JSON.stringify(out.json));
+    const message = String(out.json.error.message);
+    assert.doesNotMatch(
+      message,
+      /Cannot read|undefined|is not a function|is not iterable|reading '|of null|TypeError|XDR/i,
+      message,
+    );
+  }
+  const hole = await call(pool, "POST", "/v1/proposals", { draft: broken[0], proof });
+  assert.match(hole.json.error.message, /not a well-formed proposal/);
+  const noSession = await call(pool, "POST", "/v1/proposals", {
+    draft,
+    proof: { ...proof, kind: "approval" },
+    session: { signer: 3 },
+  });
+  assert.doesNotMatch(String(noSession.json.error?.message), /Cannot read|undefined|TypeError/i);
+});

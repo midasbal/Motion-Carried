@@ -32,6 +32,26 @@ export async function nonceConsumed(
   return res.entries.length > 0;
 }
 
+/** The most keys one `getLedgerEntries` is asked for: the node's own limit. */
+export const LEDGER_ENTRIES_PER_READ = 200;
+
+/**
+ * Which of several authorization nonces have been consumed, read with as few calls as the node's
+ * limit allows (one for up to 200) instead of one call each. The answer is in the order asked.
+ */
+export async function nonceConsumedMany(
+  server: rpc.Server,
+  asked: readonly { readonly address: string; readonly nonce: bigint | string }[],
+): Promise<boolean[]> {
+  const keys = asked.map((a) => nonceLedgerKey(a.address, a.nonce));
+  const found = new Set<string>();
+  for (let i = 0; i < keys.length; i += LEDGER_ENTRIES_PER_READ) {
+    const res = await server.getLedgerEntries(...keys.slice(i, i + LEDGER_ENTRIES_PER_READ));
+    for (const e of res.entries) found.add(e.key.toXDR("base64"));
+  }
+  return keys.map((k) => found.has(k.toXDR("base64")));
+}
+
 /** An authorization nonce that a transaction created on chain, which is how the host records using an entry. */
 export interface ConsumedNonce {
   readonly address: string;

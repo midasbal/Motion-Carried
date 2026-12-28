@@ -15,6 +15,7 @@ import {
   signerId,
   signerScVal,
 } from "../accounts/signers.js";
+import { toHex } from "../bytes.js";
 import { TESTNET } from "../network.js";
 import { beginChunk, openProposal } from "../proposals/lifecycle.js";
 import { addApprovalSession, newProposal, type Proposal } from "../proposals/model.js";
@@ -1034,7 +1035,7 @@ test("the preview writes every signer as the authority map does: a passkey by it
   assert.doesNotMatch(plain, /external:|delegated:/, "no stored string reaches the screen");
   const fingerprint = /passkey ([0-9a-f]{8})/.exec(plain)?.[1] as string;
   const named = smartPlanText(p, {
-    label: (s) => signerLabel(s, { byFingerprint: new Map([[fingerprint, "my laptop"]]) }),
+    label: (s) => signerLabel(s, { byKeyData: new Map([[toHex(key), "my laptop"]]) }),
   }).join("\n");
   assert.match(named, new RegExp(`my laptop \\(passkey ${fingerprint}\\)`));
 });

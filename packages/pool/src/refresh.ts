@@ -91,11 +91,18 @@ async function discover(ctx: PoolContext, p0: Proposal, t: number): Promise<Prop
   // mark on chain. A used authorization with no verified transaction is "consumed": it is not
   // shown as paid, and a verified hash (a hint, or a lookup) turns it into executed.
   if (p.approvals.length === 0) return p;
+  // One read for every pending chunk's nonce, however many chunks the proposal has.
+  const pending = p.chunks.filter((c) => isSmartChunk(c.signable) && c.state === "pending");
+  const used = new Map<number, boolean>();
+  if (pending.length > 0) {
+    const states = ctx.chain.nonceStates
+      ? await chainCall(() => ctx.chain.nonceStates?.(pending) as Promise<boolean[]>)
+      : await Promise.all(pending.map((c) => chainCall(() => ctx.chain.nonceUsed(c))));
+    for (const [i, c] of pending.entries()) used.set(c.index, states[i] === true);
+  }
   for (const c of p.chunks) {
     if (!isSmartChunk(c.signable)) continue;
-    if (c.state === "pending" && (await chainCall(() => ctx.chain.nonceUsed(c)))) {
-      p = markConsumed(p, c.index, t);
-    }
+    if (used.get(c.index) === true) p = markConsumed(p, c.index, t);
     if (p.chunks[c.index]?.state === "consumed") p = await locate(ctx, p, c.index, t);
   }
   return p;

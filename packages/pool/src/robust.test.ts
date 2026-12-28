@@ -113,6 +113,18 @@ test("a book with more movements than the limit is not built into a statement an
   assert.equal(status.status, 200, "the book itself is still served");
 });
 
+test("no more statements are built at once than the pool allows: a new build past it is put off with the minute to wait", async () => {
+  const { pool, clock } = booksPool({ statementBuildsAtOnce: 0 });
+  const id = idOf("B");
+  await call(pool, "POST", "/v1/treasuries", { treasury: id });
+  clock.t += 100;
+  await pool.index();
+  const st = await call(pool, "GET", `/v1/treasuries/${id}/statement`);
+  assert.equal(st.status, 429, JSON.stringify(st.json));
+  assert.match(st.json.error.message, /Too many statements are being built/);
+  assert.equal(st.headers.get("retry-after"), "60");
+});
+
 /** One request on a plain socket, so the target is sent exactly as written. */
 function raw(port: number, text: string): Promise<string> {
   return new Promise((resolve) => {

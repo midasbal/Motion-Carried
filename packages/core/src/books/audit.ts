@@ -1011,7 +1011,11 @@ async function checkApprovers(
  * proposal's executed transaction is the line's own transaction (for a classic treasury, or the
  * transaction a fee bump wrapped).
  */
-async function checkLinks(pack: AuditPack, deps: AuditDeps, add: Add): Promise<void> {
+export async function checkLinks(
+  pack: AuditPack,
+  deps: AuditDeps,
+  add: (id: string, status: CheckStatus, text: string) => void,
+): Promise<void> {
   const st = pack.statement;
   const linked = st.assets.flatMap((a) => a.lines).filter((l) => l.proposal);
   if (linked.length === 0) return;
@@ -1057,10 +1061,18 @@ async function checkLinks(pack: AuditPack, deps: AuditDeps, add: Add): Promise<v
       `${unread} line${unread === 1 ? "" : "s"} could not be matched to a proposal's transaction: the transaction could not be read.`,
     );
   } else {
+    // A transaction that made a payment also paid its network fee, and the books list the fee as a
+    // line of its own that names the same proposal: both are counted, and each is named as what it is.
+    const fees = linked.filter((l) => l.movement.kind === "fee").length;
+    const payments = linked.length - fees;
+    const what = [
+      ...(payments > 0 ? [`${payments} payment${payments === 1 ? "" : "s"}`] : []),
+      ...(fees > 0 ? [`${fees} network fee${fees === 1 ? "" : "s"}`] : []),
+    ].join(" and ");
     add(
       "links",
       "holds",
-      `${linked.length} payment${linked.length === 1 ? "" : "s"} link to a proposal in the pack whose executed transaction is that payment.`,
+      `${what} ${linked.length === 1 ? "links" : "link"} to a proposal in the pack whose executed transaction is the one that ${linked.length === 1 ? "made it" : "made them"}.`,
     );
   }
 }
@@ -1260,14 +1272,12 @@ function rebuild(st: Statement): string[] | undefined {
     );
     const chain: ChainBalance[] = st.assets.flatMap((a) => (a.proof.chain ? [a.proof.chain] : []));
     const decimals: Record<string, number> = {};
-    const threshold = new Map<string, bigint>();
     for (const a of st.assets) {
       // An asset that is not a token contract has the scale the network gives it, whatever the pack says;
       // a token contract's own scale is read from the token and compared in its own check.
       decimals[a.asset] = a.asset.startsWith("contract:")
         ? a.meta.decimals
         : assetMeta(a.asset).decimals;
-      threshold.set(a.asset, BigInt(a.dust.threshold));
     }
     const verified = new Set(
       st.assets
@@ -1285,7 +1295,8 @@ function rebuild(st: Statement): string[] | undefined {
       builtAt: st.builtAt,
       decimals,
       verifiedTokens: verified,
-      dustAtMost: (asset) => threshold.get(asset) ?? 0n,
+      // The dust line is the product's own rule for the asset's scale, never the pack's word: a
+      // pack that names a huge line would relabel large incoming transfers as dust.
     });
     const diffs: string[] = [];
     const byAsset = new Map(again.assets.map((a) => [a.asset, a]));
@@ -1303,8 +1314,8 @@ function rebuild(st: Statement): string[] | undefined {
       same("totals", a.totals, b.totals);
       same(
         "dust",
-        { c: a.dust.count, t: a.dust.total, th: a.dust.threshold },
-        { c: b.dust.count, t: b.dust.total, th: b.dust.threshold },
+        { c: a.dust.count, t: a.dust.total, th: a.dust.threshold, who: a.dust.senders },
+        { c: b.dust.count, t: b.dust.total, th: b.dust.threshold, who: b.dust.senders },
       );
       same("proof result", a.proof.status, b.proof.status);
       same(

@@ -47,7 +47,7 @@ const recorded = JSON.parse(
   readFileSync(join(root, "contracts", "artifacts", "digest_check.toolchain.json"), "utf8"),
 ) as { sha256: string };
 const vercel: unknown = JSON.parse(readFileSync(join(root, "vercel.json"), "utf8"));
-const labOff = process.env.VITE_LAB === "off";
+const labOff = process.env.VITE_LAB !== "on";
 let problems: string[];
 try {
   problems = [
@@ -66,5 +66,5 @@ if (problems.length > 0) {
 const files =
   Object.keys(app.scripts).length + Object.keys(app.styles).length + Object.keys(app.wasm).length;
 console.log(
-  `Web build checked: ${files} files, policy in vercel.json matches the build, the independent checker file is the recorded one${labOff ? "" : " (the developer lab is in this build: deploy only a VITE_LAB=off build)"}.`,
+  `Web build checked: ${files} files, policy in vercel.json matches the build, the independent checker file is the recorded one${labOff ? "" : " (the developer lab is in this build: it is for live:browser only, never deploy it)"}.`,
 );

@@ -88,7 +88,7 @@ test("inline script, style, handler and an outside source in the page are report
   assert.match(found, /cdn\.example/);
 });
 
-test("lab code in a build that says it is off is reported, and tolerated when the lab is on", () => {
+test("lab code in a build made without VITE_LAB=on is reported, and tolerated when the lab is on", () => {
   const lab = app({ scripts: { "a.js": `"${origins.pool}" "/lab/wallet"` } });
   assert.equal(problems(lab, good, origins, true).length, 1);
   assert.deepEqual(problems(lab, good, origins, false), []);
@@ -164,4 +164,13 @@ test("a build made on Vercel fails with any extra passkey site, and a self-hoste
     hostedBuildProblems({ VERCEL: "0", VITE_PASSKEY_ORIGINS: "https://mine.example" }),
     [],
   );
+});
+
+test("the lab is left out of a build unless it says VITE_LAB=on, so a build with the variable missing, empty or off has none", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(
+    new URL("../../packages/web/src/lab/enabled.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /LAB_ENABLED = import\.meta\.env\.VITE_LAB === "on";/);
 });

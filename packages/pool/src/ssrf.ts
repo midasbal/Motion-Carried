@@ -1,4 +1,4 @@
-import { lookup as dnsLookup } from "node:dns/promises";
+import { Resolver } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP } from "node:net";
@@ -259,10 +259,58 @@ export interface WebhookIo {
 /** Bytes of a response body that are read before the connection is dropped. */
 export const RESPONSE_READ_CAP = 1024;
 
+/**
+ * Name lookups run in c-ares (the resolver of `node:dns/promises`), never in getaddrinfo: that one
+ * runs on the four threads libuv shares with the file system and the crypto of this process, and a
+ * lookup that hangs keeps its thread for as long as the system resolver likes, deadline or not. A
+ * registrant who points hooks at names that never answer could otherwise starve the whole pool.
+ */
+const resolver = new Resolver({ timeout: 2000, tries: 2 });
+
+/** How many names are being resolved at once, and how many more may wait; past that a delivery is put off. */
+export const MAX_LOOKUPS_IN_FLIGHT = 8;
+export const MAX_LOOKUPS_WAITING = 64;
+
+/** A counter that lets at most `limit` jobs run at once and `waiting` more queue; the rest are refused at once. */
+export function gate(limit: number, waiting: number) {
+  let running = 0;
+  const queue: Array<() => void> = [];
+  return async function run<T>(job: () => Promise<T>): Promise<T> {
+    if (running >= limit) {
+      if (queue.length >= waiting)
+        throw new WebhookRefused("Too many names are being resolved.", true);
+      await new Promise<void>((resolve) => queue.push(resolve));
+    } else {
+      running += 1;
+    }
+    try {
+      return await job();
+    } finally {
+      const next = queue.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
+const lookups = gate(MAX_LOOKUPS_IN_FLIGHT, MAX_LOOKUPS_WAITING);
+
 export const realIo: WebhookIo = {
-  async resolve(host) {
-    const found = await dnsLookup(host, { all: true, verbatim: true });
-    return found.map((f) => f.address);
+  resolve(host) {
+    return lookups(async () => {
+      const [v4s, v6s] = await Promise.allSettled([
+        resolver.resolve4(host),
+        resolver.resolve6(host),
+      ]);
+      const answers = [
+        ...(v4s.status === "fulfilled" ? v4s.value : []),
+        ...(v6s.status === "fulfilled" ? v6s.value : []),
+      ];
+      if (answers.length === 0) {
+        throw v4s.status === "rejected" ? v4s.reason : new Error("the name does not resolve");
+      }
+      return answers;
+    });
   },
   send(r) {
     return new Promise<IoResponse>((resolve, reject) => {

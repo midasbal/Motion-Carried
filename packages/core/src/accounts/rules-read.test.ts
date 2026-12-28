@@ -158,3 +158,52 @@ test("a policy that really holds nothing for a listed rule fails after three rea
   await assert.rejects(read(server), /holds nothing for a rule the account lists/);
   assert.equal(calls.filter((c) => c === "get_context_rules_count").length, 3);
 });
+
+test("a treasury whose rules came after hundreds of removed ones is still read, in growing windows", async () => {
+  // Rules 1, 2 and then 3 survivors far up the id range, as years of standing orders would leave.
+  const survivors = [1, 2, 300, 420, 600];
+  const rules = new Map(
+    survivors.map((id) => [
+      id,
+      id === 2 ? payout(null) : ruleValue(id, `rule ${id}`, TESTNET_POLICIES.threshold, null),
+    ]),
+  );
+  const { server, calls } = node({ rules: () => rules, limit: () => "data" });
+  const found = await read(server);
+  assert.deepEqual(
+    found.map((r) => r.id),
+    survivors,
+  );
+  const reads = calls.filter((c) => c === "get_context_rule").length;
+  assert.ok(reads < 800, `${reads} rule reads`);
+});
+
+test("a count that no rule number in range can satisfy is an error that says how far the scan went, not a scan without end", async () => {
+  const { server, calls } = node({
+    rules: () => new Map([[1, governance]]),
+    limit: () => "data",
+  });
+  // The node says three rules but holds one: the count read is the only thing that lies.
+  const lying = {
+    ...server,
+    simulateTransaction: async (tx: unknown) => server.simulateTransaction(tx as never),
+  } as unknown as rpc.Server;
+  const orig = lying.simulateTransaction.bind(lying);
+  (lying as { simulateTransaction: unknown }).simulateTransaction = async (tx: never) => {
+    const out = await orig(tx);
+    const call = (
+      tx as unknown as {
+        operations: { func: { invokeContract: { functionName: string | Uint8Array } } }[];
+      }
+    ).operations[0]?.func.invokeContract;
+    if (call?.functionName.toString() === "get_context_rules_count") {
+      return { result: { retval: u32(3) }, events: [] } as never;
+    }
+    return out;
+  };
+  await assert.rejects(
+    read(lying),
+    /reports 3 rules but only 1 could be read among the first 1024/,
+  );
+  assert.ok(calls.filter((c) => c === "get_context_rule").length <= 1100);
+});

@@ -48,6 +48,7 @@ export async function measure(ctx: PoolContext): Promise<PoolStats> {
       `One stored proposal is ${size(footprint.largestProposalBytes)}, over the alert size of ${size(lim.alertProposalBytes)}.`,
     );
   }
+  alerts.push(...(ctx.chain.notes?.(ctx.now()) ?? []));
   return {
     proposals: counts.proposals,
     open: counts.open,

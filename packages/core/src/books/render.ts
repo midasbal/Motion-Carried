@@ -48,6 +48,13 @@ function lineText(l: StatementLine, decimals: number, unknownOpening = false): s
   return `    ${parts.join("   ")}${extra.length > 0 ? `\n      ${extra.join("; ")}` : ""}`;
 }
 
+/**
+ * What a proved statement adds when its opening is the pool's word: the creation can no longer be
+ * read from the network, so that one fact is not checked here and everything after it is.
+ */
+export const POOL_OPENING_SAID =
+  "The opening, zero at the treasury's creation, is the pool's word: the network no longer shows the creation transaction (a public RPC keeps about seven days), so that one fact cannot be checked here. Every movement after it is summed here against the chain's balance.";
+
 /** The statement in words: what is proved first, then each asset, then what the reader must know. */
 export function renderStatement(st: Statement, lines: number | "all"): string {
   const out: string[] = [];
@@ -63,7 +70,9 @@ export function renderStatement(st: Statement, lines: number | "all"): string {
             : "zero, at its creation (shown from the creation itself)"
     }.`,
     st.proven
-      ? `PROVEN: for every asset listed, the opening balance plus every movement equals the balance the chain reports, at the same ledger${st.assets.some((a) => a.proof.status === "issuer") ? ", except an asset this account issues: it holds none of it, so there is no balance to compare" : ""}. A token the treasury holds that never moved is not listed.`
+      ? `PROVEN: for every asset listed, the opening balance plus every movement equals the balance the chain reports, at the same ledger${st.assets.some((a) => a.proof.status === "issuer") ? ", except an asset this account issues: it holds none of it, so there is no balance to compare" : ""}. A token the treasury holds that never moved is not listed.${
+          st.opening.kind === "creation" && st.opening.fromPool ? ` ${POOL_OPENING_SAID}` : ""
+        }`
       : "NOT PROVEN: see the assets below for exactly what does not add up or could not be checked.",
     "",
   );

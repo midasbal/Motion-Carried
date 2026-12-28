@@ -40,6 +40,7 @@ export function makeSweep(ctx: PoolContext): () => Promise<SweepResult> {
       const deleted = await ctx.store.pruneEnded(ctx.now() - ctx.retention);
       const released = await ctx.store.releaseIdleBooks(ctx.now() - ctx.idleBookSeconds);
       await ctx.store.purgeReadTokens(ctx.now() - FIXED.readTokenKeepSeconds);
+      await ctx.store.releaseIdle(ctx.now() - ctx.idleBookSeconds, ctx.now());
       for (const l of Object.values(ctx.limiters)) l.sweep();
       const started = Date.now();
       let checked = 0;

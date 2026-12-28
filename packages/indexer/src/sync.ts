@@ -327,10 +327,7 @@ async function crossCheckClassic(
   const check: CrossCheck = {
     id: "effects-vs-events",
     ok: differing.length === 0,
-    text:
-      differing.length === 0
-        ? `Horizon's effects and the RPC's contract events agree on ${a.size} transaction-asset pair${a.size === 1 ? "" : "s"} in ledgers ${lo} to ${hi}.`
-        : `Horizon's effects and the RPC's events disagree on ${differing.length} of ${new Set([...a.keys(), ...b.keys()]).size} pairs in ledgers ${lo} to ${hi}, for example ${differing[0]}.`,
+    text: effectsVsEventsText(lo, hi, a, b, differing),
     checkedAt: env.now(),
     fromLedger: lo,
     toLedger: hi,
@@ -341,6 +338,26 @@ async function crossCheckClassic(
     crossChecks: [check],
     now: env.now(),
   });
+}
+
+/**
+ * What the comparison of Horizon's effects with the RPC's contract events says. Two empty sides are
+ * not an agreement about anything, and the sentence does not call them one.
+ */
+export function effectsVsEventsText(
+  lo: number,
+  hi: number,
+  mine: ReadonlyMap<string, bigint>,
+  theirs: ReadonlyMap<string, bigint>,
+  differing: readonly string[],
+): string {
+  if (differing.length === 0 && mine.size === 0 && theirs.size === 0) {
+    return `Horizon's effects and the RPC's contract events were not compared on any transaction: neither shows one that touched this treasury in ledgers ${lo} to ${hi}.`;
+  }
+  if (differing.length === 0) {
+    return `Horizon's effects and the RPC's contract events agree on ${mine.size} transaction-asset pair${mine.size === 1 ? "" : "s"} in ledgers ${lo} to ${hi}.`;
+  }
+  return `Horizon's effects and the RPC's events disagree on ${differing.length} of ${new Set([...mine.keys(), ...theirs.keys()]).size} pairs in ledgers ${lo} to ${hi}, for example ${differing[0]}.`;
 }
 
 /** Whether a token's balance can be proved: native, a Stellar Asset Contract, or a verified token contract. */
@@ -519,7 +536,11 @@ async function crossCheckSecondRpc(
           {
             id: "second-rpc",
             ok: false,
-            text: `A second RPC (${hostOf(env.rpc2.url)}) was not compared this time: it holds no ledger inside the range the books cover (${start} to ${state.throughLedger}).`,
+            text: `A second RPC (${hostOf(env.rpc2.url)}) was not compared this time: it holds no ledger inside the last ${WINDOW_CHECK} ledgers this check reads (${start} to ${state.throughLedger}), so no movement was compared.${
+              reg.fromLedger < start
+                ? ` The books' earlier ledgers (${reg.fromLedger} to ${start - 1}) were not compared either: this check reads only the last ${WINDOW_CHECK} ledgers, about a day.`
+                : ""
+            }`,
             checkedAt: env.now(),
             fromLedger: start,
             toLedger: state.throughLedger,
@@ -578,8 +599,15 @@ async function crossCheckSecondRpc(
       ...balances.differing,
     ];
     const ok = problems.length === 0;
-    // Say which ledgers were not compared when the second RPC did not answer all that was wanted.
+    // Say which ledgers were not compared, every range of them and why: the part of the books older
+    // than this check reads, the part the second RPC did not answer (it keeps no older ledgers, or the
+    // time allowed ran out), and the part it had not reached.
     const notCompared: string[] = [];
+    if (reg.fromLedger < start) {
+      notCompared.push(
+        `ledgers ${reg.fromLedger} to ${start - 1} (this check reads only the last ${WINDOW_CHECK} ledgers, about a day)`,
+      );
+    }
     if (lo > start) {
       notCompared.push(
         `ledgers ${start} to ${lo - 1} (${scan.stoppedBecause ?? "the second RPC keeps no older ledgers"})`,
@@ -592,6 +620,16 @@ async function crossCheckSecondRpc(
     }
     for (const group of compared.skipped) notCompared.push(group);
     const partial = notCompared.length > 0 ? ` Not compared: ${notCompared.join(" and ")}.` : "";
+    // How much of the books the comparison did not touch: the movements outside the compared ledgers.
+    const kept = stored.filter((m) => m.source === "events");
+    const outside = kept
+      .filter((m) => m.ledger < lo || m.ledger > hi)
+      .reduce((n, m) => n + (m.folded ?? 1), 0);
+    const outsideSaid =
+      outside > 0
+        ? ` ${plural(outside, "movement", "movements")} of the books ${outside === 1 ? "lies" : "lie"} outside the compared ledgers and ${outside === 1 ? "was" : "were"} not compared.`
+        : "";
+    const nothingCompared = compared.compared === 0 && ok;
     const balanceSaid =
       balances.compared > 0
         ? `the same closing balance of ${plural(balances.compared, "asset", "assets")} at ${balances.where}`
@@ -603,9 +641,16 @@ async function crossCheckSecondRpc(
     check = {
       id: "second-rpc",
       ok,
-      text: ok
-        ? `A second RPC (${hostOf(env.rpc2.url)}) returned exactly the same ${plural(compared.compared, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}${partial}`
-        : `A second RPC (${hostOf(env.rpc2.url)}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.${partial}`,
+      text: nothingCompared
+        ? // No movement fell inside the compared ledgers: that is not an agreement about movements, and the sentence never says it is.
+          `A second RPC (${hostOf(env.rpc2.url)}) answered for ledgers ${lo} to ${hi}, and no movement of this treasury fell inside them${kept.length === 0 ? " (the books hold none)" : ""}, so no movement was compared. ${
+            balances.compared > 0
+              ? `The only thing compared is ${balanceSaid}.`
+              : `Nothing else was compared either: ${balanceSaid}.`
+          }${skipped}${partial}${outsideSaid}`
+        : ok
+          ? `A second RPC (${hostOf(env.rpc2.url)}) returned exactly the same ${plural(compared.compared, "movement", "movements")}, with the same amounts, for ledgers ${lo} to ${hi}, and ${balanceSaid}.${skipped}${partial}${outsideSaid}`
+          : `A second RPC (${hostOf(env.rpc2.url)}) differs for ledgers ${lo} to ${hi}: ${problems.join("; ")}.${partial}${outsideSaid}`,
       checkedAt: env.now(),
       fromLedger: lo,
       toLedger: hi,

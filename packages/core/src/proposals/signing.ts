@@ -6,11 +6,10 @@ import {
   signEd25519,
 } from "../accounts/approvals.js";
 import type { PasskeyCredential } from "../accounts/passkey.js";
-import { passkeyFingerprint } from "../accounts/passkey-signer.js";
 import type { SmartProposal } from "../accounts/proposal.js";
 import type { RuleView } from "../accounts/rules.js";
 import { signerId } from "../accounts/signers.js";
-import { fromHex, toHex } from "../bytes.js";
+import { toHex } from "../bytes.js";
 import { type ClassicProposal, signClassic } from "../classic/proposal.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import {
@@ -208,12 +207,11 @@ export function passkeysToApprove(
  */
 export function passkeysToAsk(
   candidates: readonly PasskeySigner[],
-  heldFingerprints: ReadonlySet<string> | undefined,
+  heldKeys: ReadonlySet<string> | undefined,
 ): PasskeySigner[] {
-  if (!heldFingerprints || heldFingerprints.size === 0) return [...candidates];
-  const mine = candidates.filter((k) =>
-    heldFingerprints.has(passkeyFingerprint(fromHex(k.keyDataHex))),
-  );
+  if (!heldKeys || heldKeys.size === 0) return [...candidates];
+  // By the whole key data: the eight characters of a passkey's label name it, they are not its identity.
+  const mine = candidates.filter((k) => heldKeys.has(k.keyDataHex));
   return mine.length > 0 ? mine : [...candidates];
 }
 

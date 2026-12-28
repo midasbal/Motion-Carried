@@ -101,8 +101,19 @@ const webEnv: NodeJS.ProcessEnv = {
   VITE_LAB: "off",
   VITE_PASSKEY_ORIGINS: origin,
 };
-await buildWebApp(`${dir}/web`, webEnv);
-const app = await serveApp(`${dir}/web`, contentSecurityPolicy(webOrigins(webEnv)), webPort);
+let app: Awaited<ReturnType<typeof serveApp>>;
+try {
+  await buildWebApp(`${dir}/web`, webEnv);
+  app = await serveApp(`${dir}/web`, contentSecurityPolicy(webOrigins(webEnv)), webPort);
+} catch (e) {
+  // The pool was started for this app and is stopped with it: a failed build leaves nothing running.
+  console.error(
+    `The web app could not be built or served: ${e instanceof Error ? e.message : String(e)}\nThe pool started for it has been stopped.`,
+  );
+  stop(1);
+  await new Promise<void>(() => {});
+  throw e;
+}
 
 console.log(`
 Motion Carried is running on the test network.

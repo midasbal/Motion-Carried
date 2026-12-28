@@ -1,5 +1,4 @@
 import {
-  createRpc,
   DEFAULT_TESTNET_SECOND_RPC,
   fetchContractWasmHash,
   type JsonGet,
@@ -11,6 +10,7 @@ import {
   NotFound,
 } from "@motion-carried/core";
 import { type BooksEnv, sameNode } from "@motion-carried/indexer";
+import { failoverFor } from "./failover.js";
 
 /** What the pool's books need: where to read, and how to tell a treasury from any other account or contract. */
 export interface PoolBooks {
@@ -49,6 +49,7 @@ export function rpcBooks(opts: RpcBooksOptions): PoolBooks {
   const rpc2: JsonRpc | undefined =
     second && !(url !== undefined && sameNode(second, url)) ? jsonRpc(second) : undefined;
   const clock = opts.clock ?? (() => Math.floor(Date.now() / 1000));
+  const nodes = failoverFor(network, second);
   return {
     env: {
       network,
@@ -78,7 +79,7 @@ export function rpcBooks(opts: RpcBooksOptions): PoolBooks {
         };
       let hash: string;
       try {
-        hash = await fetchContractWasmHash(createRpc(network), address);
+        hash = await nodes.run((server) => fetchContractWasmHash(server, address));
       } catch (e) {
         const text = e instanceof Error ? e.message : String(e);
         if (/not found|not a wasm/i.test(text)) return { ok: false, message: text };

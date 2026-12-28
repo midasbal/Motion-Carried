@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import { repoPath } from "./repo.js";
 
 /**
- * Build the web app into a scratch folder with the environment given: the callers set VITE_LAB=off
- * (the hosted site's build), the pool to use and the network.
+ * Build the web app into a scratch folder with the environment given (the pool to use and the
+ * network). The lab pages are in a build only when that environment says VITE_LAB=on, which no
+ * caller of this function does.
  */
 export function buildWebApp(outDir: string, env: NodeJS.ProcessEnv): Promise<void> {
   const webDir = repoPath("packages", "web");

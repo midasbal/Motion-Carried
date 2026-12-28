@@ -186,7 +186,10 @@ test("the approve page says which passkeys can still approve, that none is left 
   assert.equal(passkeyNoteOf(app, 0, []), "");
   assert.match(passkeyNoteOf(app, 3, []), /no passkey left to ask/);
   const left = passkeyNoteOf(app, 3, [passkey(2)]);
-  assert.match(left, /^Passkeys that can still approve: passkey [0-9a-f]{8}\./);
+  assert.match(
+    left,
+    /^Passkeys that can still approve: passkey [0-9a-f]{8} \[check [0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5}\]\./,
+  );
   assert.match(left, /None of them was registered in this browser/);
   const fingerprint = passkeyFingerprint(
     new Uint8Array([4, ...new Uint8Array(64).fill(2), 2, 2, 2, 2]),

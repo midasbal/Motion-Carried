@@ -27,7 +27,7 @@
     "test": "tsc -b && node scripts/dist/run-tests.js",
     "build:pool": "tsc -b packages/pool",
     "dev:web": "tsc -b && npm run dev -w @motion-carried/web",
-    "app": "tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/app.js",
+    "app": "node -e 'const[M,m]=process.versions.node.split(\".\").map(Number);if(!(M===24||M===26||M===22&&m>=13)){process.stderr.write(\"Motion Carried runs on Node 22.13 or newer in the 22 line, Node 24 or Node 26 (.nvmrc names 22), and this is Node \"+process.versions.node+\": switch to one of those, check that `node --version` shows it, and run again.\\n\");process.exit(2)}' && tsc -b && node --disable-warning=ExperimentalWarning scripts/dist/app.js",
     "pool": "tsc -b && node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "pool:start": "node --disable-warning=ExperimentalWarning packages/pool/dist/cli.js",
     "build:web": "tsc -b && npm run build -w @motion-carried/web && npm run check:web",

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  /** Set to "off" to remove the developer lab pages from a build. */
+  /** Set to "on" to put the developer lab pages into a build; every other value, or none, leaves them out. */
   readonly VITE_LAB?: string;
   /** "testnet" (default) or "mainnet". */
   readonly VITE_NETWORK?: string;

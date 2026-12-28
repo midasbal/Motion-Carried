@@ -1,6 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
-import { fromHex } from "../bytes.js";
+import { fromHex, toHex } from "../bytes.js";
 import { signerName } from "./approver.js";
+import { passkeyLongCheck } from "./passkey-signer.js";
 import { type SignerRef, signerId } from "./signers.js";
 
 /**
@@ -13,8 +14,8 @@ export interface SignerNames {
   readonly byAddress?: (address: string) => string | undefined;
   /** By the stored identity of a signer (`signerId`). */
   readonly byId?: ReadonlyMap<string, string>;
-  /** By the eight character fingerprint of a passkey. */
-  readonly byFingerprint?: ReadonlyMap<string, string>;
+  /** By the whole key data of a passkey, in hex: the label's eight characters name a key, they are not its identity. */
+  readonly byKeyData?: ReadonlyMap<string, string>;
 }
 
 /** How a passkey is named wherever it is shown: the word and its eight character fingerprint. */
@@ -38,8 +39,29 @@ function nameOf(s: SignerRef, names: SignerNames): string | undefined {
   if (s.keyData.length === 32) {
     return names.byAddress?.(StrKey.encodeEd25519PublicKey(s.keyData as never));
   }
-  const fingerprint = /^passkey ([0-9a-f]{8})$/.exec(signerName(s))?.[1];
-  return fingerprint === undefined ? undefined : names.byFingerprint?.get(fingerprint);
+  return names.byKeyData?.get(toHex(s.keyData));
+}
+
+/** True for a passkey signer: the one kind whose name is a short fingerprint. */
+const isPasskey = (s: SignerRef): s is Extract<SignerRef, { kind: "external" }> =>
+  s.kind === "external" && /^passkey [0-9a-f]{8}$/.test(signerName(s));
+
+/**
+ * A signer's label with, for a passkey, the longer check to read to its owner. For screens only:
+ * the plain `signerLabel` is what plans, proposal labels and ids are made of, and it stays the short
+ * name.
+ */
+export function signerLabelChecked(s: SignerRef, names: SignerNames = {}): string {
+  const label = signerLabel(s, names);
+  return isPasskey(s) ? `${label} [check ${passkeyLongCheck(s.keyData)}]` : label;
+}
+
+/** The check of a stored signer id (`external:VERIFIER:HEX`) appended to its text when it is a passkey; the text unchanged otherwise. */
+export function withStoredCheck(signer: string, text: string): string {
+  const ref = refOfId(signer);
+  return ref !== undefined && isPasskey(ref)
+    ? `${text} [check ${passkeyLongCheck(ref.keyData)}]`
+    : text;
 }
 
 /** The signer of an approval as stored (a classic key's G address, or the text of `signerId`), labelled the same way. */
@@ -79,4 +101,41 @@ export function messageSignerLabel(
     { kind: "external", verifier: s.passkey.verifier, keyData: fromHex(s.passkey.keyDataHex) },
     names,
   );
+}
+
+/** `messageSignerLabel` with a passkey's longer check, for screens. */
+export function messageSignerLabelChecked(
+  s: Parameters<typeof messageSignerLabel>[0],
+  names: SignerNames = {},
+): string {
+  const text = messageSignerLabel(s, names);
+  return s.kind === "passkey"
+    ? withStoredCheck(`external:${s.passkey.verifier}:${s.passkey.keyDataHex}`, text)
+    : text;
+}
+
+/**
+ * The lines that tell people how to be sure two of them hold the same passkey: each passkey's name
+ * and its longer check, to be read to its owner on another channel. Empty when no signer is a
+ * passkey. Screens only; no plan, proposal or signed message contains them.
+ */
+export function passkeyCheckLines(
+  signers: readonly SignerRef[],
+  names: SignerNames = {},
+): string[] {
+  const seen = new Set<string>();
+  const rows: string[] = [];
+  for (const s of signers) {
+    if (!isPasskey(s)) continue;
+    const key = toHex(s.keyData);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(`  ${signerLabel(s, names)}: ${passkeyLongCheck(s.keyData)}`);
+  }
+  return rows.length === 0
+    ? []
+    : [
+        'Passkey checks. The eight characters after "passkey" are only a name. To be sure you and a teammate hold the same passkey, read each other the longer check below on another channel (a call or a message):',
+        ...rows,
+      ];
 }

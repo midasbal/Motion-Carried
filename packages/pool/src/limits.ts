@@ -67,6 +67,8 @@ export interface RuntimeLimits {
   readonly statementMovements: number;
   /** How long a built statement is reused, in seconds. */
   readonly statementCacheSeconds: number;
+  /** How many statements may be built at the same moment; a new build past it is put off (a stored one is served, or the asker is told to wait). */
+  readonly statementBuildsAtOnce: number;
   /** The most built statements may weigh together, in bytes; the oldest are dropped first. */
   readonly statementCacheBytes: number;
   /** How long an old statement may still be served when the chain cannot be read to build a new one, in seconds. */
@@ -81,6 +83,8 @@ export interface RuntimeLimits {
   readonly alertFraction: number;
   /** The health route warns when the database is larger than this, in bytes. */
   readonly alertDatabaseBytes: number;
+  /** The database size, in bytes, at which new proposals are refused (the last share of it, `reservedShare`, is kept for treasuries the pool has a reason to keep). Proposals are counted too, but a few very large ones weigh more than many small ones. */
+  readonly maxDatabaseBytes: number;
   /** The health route warns when one stored proposal is larger than this, in bytes. */
   readonly alertProposalBytes: number;
 }
@@ -119,6 +123,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   registrationsPerIpPerHour: 20,
   statementMovements: 30_000,
   statementCacheSeconds: 10,
+  statementBuildsAtOnce: 4,
   statementCacheBytes: 32 * 1024 * 1024,
   statementStaleSeconds: 3600,
   syncBatch: 5,
@@ -126,6 +131,7 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   sweepSeconds: 45,
   alertFraction: 0.8,
   alertDatabaseBytes: 1024 * 1024 * 1024,
+  maxDatabaseBytes: 2 * 1024 * 1024 * 1024,
   alertProposalBytes: 1024 * 1024,
 };
 
@@ -134,8 +140,10 @@ export const DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600;
 export const DEFAULT_IDLE_BOOK_SECONDS = 30 * 24 * 3600;
 
 export const FIXED = {
-  /** Active hooks one receiver may have across all treasuries, so the pool cannot be aimed at one host from many treasuries. */
-  webhooksPerHost: 5,
+  /** Active hooks one receiver may have across all treasuries, so the pool cannot be aimed at one host from many treasuries. Shared receivers (a chat service) are one host for many teams, so one treasury's share is small and the ceiling for all of them is a little higher than a single receiver should be sent to. */
+  webhooksPerHost: 20,
+  /** Active hooks one treasury may point at one receiver. */
+  webhooksPerHostPerTreasury: 2,
   /** Open proposals one sweep step reads at a time. */
   sweepPage: 100,
   /** How often the pool searches the chain for a consumed chunk's transaction, per chunk, in seconds. */
@@ -179,8 +187,8 @@ export class RateLimiter {
     private readonly maxKeys = 20_000,
   ) {}
 
-  /** Count one request for `key`. `retryAfter` is in whole seconds. */
-  hit(key: string): { ok: true } | { ok: false; retryAfter: number } {
+  /** Count one request for `key`, or `cost` of them for a request that costs more. `retryAfter` is in whole seconds. */
+  hit(key: string, cost = 1): { ok: true } | { ok: false; retryAfter: number } {
     const t = this.now();
     const w = this.windows.get(key);
     if (!w || t - w.start >= this.windowSeconds) {
@@ -191,13 +199,13 @@ export class RateLimiter {
         return { ok: true };
       }
       this.windows.delete(key);
-      this.windows.set(key, { start: t, count: 1 });
+      this.windows.set(key, { start: t, count: cost });
       return { ok: true };
     }
     if (w.count >= this.limit) {
       return { ok: false, retryAfter: Math.max(1, this.windowSeconds - (t - w.start)) };
     }
-    w.count += 1;
+    w.count += cost;
     return { ok: true };
   }
 

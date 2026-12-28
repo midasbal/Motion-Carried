@@ -26,5 +26,7 @@ test("a signer line is a key or a name with a whole weight from 1 to 255 in digi
     weight: 2,
   });
   assert.match(refused(`delegated:${G}:1`), /plain keys/);
-  assert.match(refused(`${G.slice(0, -1)}A:1`), /not a valid G address/);
+  // The last character is changed to one it is not, so the checksum is wrong whatever key was drawn.
+  const wrong = G.endsWith("A") ? "B" : "A";
+  assert.match(refused(`${G.slice(0, -1)}${wrong}:1`), /not a valid G address/);
 });

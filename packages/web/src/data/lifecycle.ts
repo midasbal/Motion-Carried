@@ -94,10 +94,7 @@ function heldHere(
   signer: Extract<MessageSigner, { kind: "passkey" }>,
   names: ReturnType<AppEnv["signerNames"]>,
 ): boolean {
-  const fingerprint = /passkey ([0-9a-f]{8})/.exec(
-    messageSignerLabel(signer, { byFingerprint: new Map() }),
-  )?.[1];
-  return fingerprint !== undefined && (names.byFingerprint?.has(fingerprint) ?? false);
+  return names.byKeyData?.has(signer.passkey.keyDataHex) ?? false;
 }
 
 const actingOf = (s: MessageSigner): ActingSigner =>

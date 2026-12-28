@@ -4,7 +4,13 @@ import { type ChainRecording, replayHorizon, replayRpc } from "@motion-carried/c
 import { loadFixture } from "@motion-carried/core/fixtures";
 import { nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { MemoryBooks } from "./memory.js";
-import { type BooksEnv, bookStatement, publicMessage, syncBook } from "./sync.js";
+import {
+  type BooksEnv,
+  bookStatement,
+  effectsVsEventsText,
+  publicMessage,
+  syncBook,
+} from "./sync.js";
 import type { BookRegistration } from "./types.js";
 
 const rec = loadFixture<ChainRecording & { accounts: Record<string, { label: string }> }>(
@@ -496,4 +502,101 @@ test("a second RPC's address is not printed in the note, only its host", async (
   const { check } = await secondRpcVerdict(keyed);
   assert.match(check.text, /A second RPC \(node\.example:8443\)/);
   assert.doesNotMatch(check.text, /KEYKEY|secret|token=abc/);
+});
+
+/** The ledgers of the recorded movements of the account used here. */
+function movementLedgers(events: Parameters<typeof replayRpc>[0]): number[] {
+  return events.map((e) => (e as unknown as { ledger: number }).ledger);
+}
+
+test("a second RPC whose history starts after the books' movements has nothing to compare, and the note says so and names every range left out, never as agreement", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const ledgers = movementLedgers(acct.events);
+  const lastMovement = Math.max(...ledgers);
+  // The books begin a long way before the last day this check reads; the second node keeps only the newest ledgers.
+  const oldest = lastMovement + 50;
+  const { check } = await secondRpcVerdict(
+    narrowRpc(rpcWithBalance(acct.events, 500n), 100_000, {
+      latestLedger: 6320065,
+      oldestLedger: oldest,
+    }),
+    500n,
+    6_300_000,
+  );
+  assert.doesNotMatch(check.text, /exactly the same/);
+  assert.match(check.text, /no movement of this treasury fell inside them/);
+  assert.match(check.text, /so no movement was compared/);
+  assert.match(
+    check.text,
+    new RegExp(`for ledgers ${oldest} to 6320065|ledgers ${oldest} to 6320065`),
+  );
+  // The ledgers older than the last day this check reads, and the ones the second node does not keep.
+  const start = 6320065 - 17_280;
+  assert.match(
+    check.text,
+    new RegExp(
+      `Not compared: ledgers 6300000 to ${start - 1} \\(this check reads only the last 17280 ledgers, about a day\\) and ledgers ${start} to ${oldest - 1} \\(the second RPC keeps no older ledgers\\)`,
+    ),
+  );
+  assert.match(
+    check.text,
+    /\d+ movements? of the books (lies|lie) outside the compared ledgers and (was|were) not compared/,
+  );
+});
+
+test("when the time allowed for the second RPC runs out, the note names the ledgers it did not reach and the reason, and the movements it did compare are still said", async () => {
+  const acct = rec.accounts[idOf("A")];
+  assert.ok(acct);
+  const inner = narrowRpc(rpcWithBalance(acct.events, 500n), 100_000, {
+    latestLedger: 6320065,
+    oldestLedger: 6_300_000,
+  });
+  const realNow = Date.now;
+  let skew = 0;
+  const slow = {
+    url: inner.url,
+    call: async <T>(method: string, params?: unknown): Promise<T> => {
+      const out = await inner.call<T>(method, params);
+      // The node answers its newest span and the clock then says the twenty seconds are gone.
+      if (method === "getEvents") skew = 25_000;
+      return out;
+    },
+  };
+  Date.now = () => realNow() + skew;
+  try {
+    const { check } = await secondRpcVerdict(slow as never, 500n, 6_300_000);
+    assert.match(check.text, /the time allowed for it \(20 seconds\) ran out/);
+    assert.match(
+      check.text,
+      /Not compared: ledgers 6300000 to 6302784 \(this check reads only the last 17280 ledgers, about a day\)/,
+    );
+    assert.match(
+      check.text,
+      /ledgers 6302785 to \d+ \(the time allowed for it \(20 seconds\) ran out\)/,
+    );
+    assert.match(
+      check.text,
+      /exactly the same \d+ movements?/,
+      "the part it reached is compared and said",
+    );
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("Horizon's effects and the RPC's events: two empty sides are not an agreement, one equal side is, and a difference is named", () => {
+  const empty = new Map<string, bigint>();
+  const some = new Map([["abc native", 5n]]);
+  const none = effectsVsEventsText(10, 20, empty, empty, []);
+  assert.match(none, /were not compared on any transaction/);
+  assert.doesNotMatch(none, /agree/);
+  assert.match(
+    effectsVsEventsText(10, 20, some, some, []),
+    /agree on 1 transaction-asset pair in ledgers 10 to 20/,
+  );
+  assert.match(
+    effectsVsEventsText(10, 20, some, empty, ["abc native"]),
+    /disagree on 1 of 1 pairs in ledgers 10 to 20, for example abc native/,
+  );
 });

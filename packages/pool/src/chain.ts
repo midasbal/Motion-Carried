@@ -6,12 +6,13 @@ import {
   ContractReadError,
   confirmChunk,
   createHorizon,
-  createRpc,
+  DEFAULT_TESTNET_SECOND_RPC,
   findChunkTransaction,
   isSmartChunk,
   isTransient,
   type NetworkConfig,
   nonceConsumed,
+  nonceConsumedMany,
   POOL_RETRY_PAUSE_MS,
   type PolicyDirectory,
   type ProposalKind,
@@ -23,6 +24,7 @@ import {
   TESTNET_READ_SOURCE,
   type TreasuryState,
 } from "@motion-carried/core";
+import { type Failover, failoverFor } from "./failover.js";
 
 /**
  * What the pool needs from the network. The pool never signs; it only reads. Everything it
@@ -53,11 +55,15 @@ export interface PoolChain {
   confirm(chunk: ChunkRecord, txHash: string): Promise<ChunkConfirmation>;
   /** Whether the authorization of a smart chunk has been used on chain (its nonce is consumed). */
   nonceUsed(chunk: ChunkRecord): Promise<boolean>;
+  /** The same for several chunks of one proposal in as few reads as the node allows, in the order given. A chain that does not say is asked chunk by chunk. */
+  nonceStates?(chunks: readonly ChunkRecord[]): Promise<boolean[]>;
   /**
    * The hash of the transaction that used a smart chunk's authorization, found without any hint
    * (bounded by what the RPC keeps). A candidate only: it still goes through `confirm`.
    */
   findExecution(chunk: ChunkRecord): Promise<string | undefined>;
+  /** Sentences for an operator about reads the first node did not answer and the second did, or neither (empty when there is nothing to say). */
+  notes?(now: number): string[];
 }
 
 export interface RpcChainOptions {
@@ -67,6 +73,10 @@ export interface RpcChainOptions {
   /** Seconds a reading is reused for the same treasury. */
   readonly cacheSeconds?: number;
   readonly clock?: () => number;
+  /** A second Soroban RPC to ask again, whole, when the first does not answer. The testnet's default is the one the books compare against. */
+  readonly secondRpcUrl?: string;
+  /** The pair of nodes itself, for a test; otherwise made from the network and `secondRpcUrl`. */
+  readonly nodes?: Failover;
 }
 
 /**
@@ -143,7 +153,12 @@ export function stateCache(
 /** The real chain, through public Soroban RPC and Horizon. Readings are cached briefly per treasury. */
 export function rpcChain(opts: RpcChainOptions): PoolChain {
   const { network } = opts;
-  const rpc = createRpc(network);
+  const nodes =
+    opts.nodes ??
+    failoverFor(
+      network,
+      opts.secondRpcUrl ?? (network.name === "testnet" ? DEFAULT_TESTNET_SECOND_RPC : undefined),
+    );
   const horizon = createHorizon(network);
   const directory = opts.directory ?? TESTNET_POLICIES;
   const source = opts.source ?? TESTNET_READ_SOURCE;
@@ -152,7 +167,9 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
   const states = stateCache(
     (kind, treasury) =>
       kind === "smart"
-        ? retried(() => readSmartState(rpc, network, treasury, source, directory, { horizon }))
+        ? nodes.run((rpc) =>
+            retried(() => readSmartState(rpc, network, treasury, source, directory, { horizon })),
+          )
         : retried(() => readClassicState(horizon, treasury, Math.floor(clock() / 1000))),
     { ttlMs: ttl, clock },
   );
@@ -160,8 +177,10 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
     network,
     ed25519Verifiers: [TESTNET_CONTRACTS.ed25519Verifier],
     webauthnVerifiers: [TESTNET_CONTRACTS.webauthnVerifier],
-    ledger: async () => (await retried(() => rpc.getLatestLedger())).sequence,
-    oldestLedger: async () => (await retried(() => rpc.getHealth())).oldestLedger ?? 1,
+    notes: (now) => nodes.notes(now),
+    ledger: async () => (await nodes.run((rpc) => retried(() => rpc.getLatestLedger()))).sequence,
+    oldestLedger: async () =>
+      (await nodes.run((rpc) => retried(() => rpc.getHealth()))).oldestLedger ?? 1,
     cached: states.cached,
     state: states.state,
     async masterKeyCanSign(account) {
@@ -174,14 +193,31 @@ export function rpcChain(opts: RpcChainOptions): PoolChain {
       }
     },
     confirm: (chunk, txHash) =>
-      retried(() => confirmChunk({ rpc, horizon }, network, chunk, txHash)),
+      nodes.run((rpc) => retried(() => confirmChunk({ rpc, horizon }, network, chunk, txHash))),
     nonceUsed: async (chunk) => {
       if (!isSmartChunk(chunk.signable)) return false;
       const signable = chunk.signable;
       const entry = addressCredentials(parseAccountEntry(signable));
       if (!entry) return false;
-      return retried(() => nonceConsumed(rpc, signable.account, entry.nonce.toString()));
+      return nodes.run((rpc) =>
+        retried(() => nonceConsumed(rpc, signable.account, entry.nonce.toString())),
+      );
     },
-    findExecution: (chunk) => retried(() => findChunkTransaction(rpc, network, chunk)),
+    nonceStates: async (chunks) => {
+      const asked = chunks.map((chunk) => {
+        if (!isSmartChunk(chunk.signable)) return undefined;
+        const entry = addressCredentials(parseAccountEntry(chunk.signable));
+        return entry
+          ? { address: chunk.signable.account, nonce: entry.nonce.toString() }
+          : undefined;
+      });
+      const real = asked.filter((a) => a !== undefined);
+      if (real.length === 0) return asked.map(() => false);
+      const used = await nodes.run((rpc) => retried(() => nonceConsumedMany(rpc, real)));
+      let at = 0;
+      return asked.map((a) => (a === undefined ? false : (used[at++] ?? false)));
+    },
+    findExecution: (chunk) =>
+      nodes.run((rpc) => retried(() => findChunkTransaction(rpc, network, chunk))),
   };
 }

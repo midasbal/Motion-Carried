@@ -9,7 +9,7 @@ import {
   signerAllowed,
 } from "@motion-carried/core";
 import { readAccess } from "../auth.js";
-import { mutate, type PoolContext, stateForWrite, viewOf } from "../context.js";
+import { mutate, type PoolContext, refusalText, stateForWrite, viewOf } from "../context.js";
 import { infoFor } from "../events.js";
 import { etagOf, fail, readBody, reply, strangerKey } from "../respond.js";
 import { delegateStillSigns } from "./delegate.js";
@@ -73,7 +73,7 @@ export async function approvals(
       if (renewing) ctx.limiters.strangerProofs.hit(strangerKey(ip));
       fail(
         "invalid_approval",
-        `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
+        `The approval does not verify: ${refusalText(e, "it is not a well-formed approval")}.`,
       );
     }
   };
@@ -118,7 +118,7 @@ export async function approvals(
       } catch (e) {
         return fail(
           "invalid_approval",
-          `The approval does not verify: ${e instanceof Error ? e.message : "it is malformed"}`,
+          `The approval does not verify: ${refusalText(e, "it is not a well-formed approval")}.`,
         );
       }
       return applyRevalidation(p, revalidateProposal(p, state), t);

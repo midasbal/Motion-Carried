@@ -340,13 +340,15 @@ export async function scanTreasuryEvents(
     covered = Math.max(covered, reached - 1);
     if (opts.room !== undefined && movements.length >= opts.room) break;
   }
-  if (!complete) {
-    // Stopped by a budget: keep only what lies within the ledgers covered completely.
-    movements = movements.filter((m) => m.ledger <= covered);
-  }
+  // Keep only what lies within the ledgers covered completely: after a budget stop that is what the
+  // pages reached, and after a complete read it is the target, because the chain moves on while the
+  // pages are read and an event past the target would be read again by the next sync. Folded into
+  // a row now (dust is folded per sender and day), it would be counted a second time or in part.
+  const through = complete ? target : Math.max(from - 1, covered);
+  movements = movements.filter((m) => m.ledger <= through);
   return {
     movements,
-    throughLedger: complete ? target : Math.max(from - 1, covered),
+    throughLedger: through,
     gaps,
     oldestLedger: health.oldestLedger,
     latestLedger: latest,

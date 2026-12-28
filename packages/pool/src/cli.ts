@@ -7,6 +7,7 @@ import { PostgresStore } from "./postgres.js";
 import { SecretBox } from "./secret-box.js";
 import { listOf, originsOf, remoteDatabase, setting, wholeNumber } from "./settings.js";
 import { SqliteStore } from "./sqlite.js";
+import { startupWarnings } from "./startup-warnings.js";
 import type { PoolStore } from "./store.js";
 
 /**
@@ -76,6 +77,7 @@ async function main(): Promise<void> {
     );
   }
   await reachable(store);
+  for (const warning of startupWarnings(env)) console.warn(`warning: ${warning}`);
   if (network.name === "mainnet") {
     console.log(
       "This pool is on the main network: it serves classic treasuries only (smart treasury contracts are known on the test network alone).",
@@ -88,7 +90,11 @@ async function main(): Promise<void> {
   }
   const pool = createPool({
     store,
-    chain: rpcChain({ network, ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}) }),
+    chain: rpcChain({
+      network,
+      ...(env.POOL_SOURCE ? { source: env.POOL_SOURCE } : {}),
+      ...(env.POOL_RPC_URL_2 ? { secondRpcUrl: env.POOL_RPC_URL_2 } : {}),
+    }),
     books: rpcBooks({
       network,
       ...(env.POOL_RPC_URL ? { rpcUrl: env.POOL_RPC_URL } : {}),
@@ -109,6 +115,12 @@ async function main(): Promise<void> {
     limits: {
       ...(env.POOL_MAX_TREASURIES
         ? { maxTreasuries: wholeNumber("POOL_MAX_TREASURIES", env.POOL_MAX_TREASURIES, 1) }
+        : {}),
+      ...(env.POOL_MAX_DATABASE_MB
+        ? {
+            maxDatabaseBytes:
+              wholeNumber("POOL_MAX_DATABASE_MB", env.POOL_MAX_DATABASE_MB, 16) * 1024 * 1024,
+          }
         : {}),
       ...(env.POOL_MAX_PRIVATE_TREASURIES
         ? {

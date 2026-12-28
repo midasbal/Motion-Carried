@@ -20,6 +20,7 @@ import type { IndependentResult } from "./independent.js";
 import {
   creatorOf,
   defaultAssetOf,
+  noRuleSentence,
   PAYEE_EXAMPLE_LINE,
   payoutTokensOf,
   proveProposer,
@@ -243,6 +244,7 @@ test("the rule offered for a payout is the one of the token typed, and a rule na
   ];
   const tokens = payoutTokensOf(rules, "CTREASURY");
   const target = {
+    classic: false,
     rules: rules.map((r) => ({ id: r.id, name: r.name })),
     tokens,
     passphrase: TESTNET.passphrase,
@@ -251,9 +253,14 @@ test("the rule offered for a payout is the one of the token typed, and a rule na
   assert.equal(ruleForAsset(target, "xlm"), "1");
   assert.equal(ruleForAsset(target, T), "2");
   assert.equal(ruleForAsset(target, `  ${T} `), "2");
-  // A token the treasury has no rule for, or text that is no asset, falls back to the rule named for payouts.
-  assert.equal(ruleForAsset(target, "USDC:GABC"), "1");
-  assert.equal(ruleForAsset(target, "not an asset"), "1");
+  // A token the treasury has no rule for, or text that is no asset, has no rule: none is put in its place.
+  assert.equal(ruleForAsset(target, "USDC:GABC"), "");
+  assert.equal(ruleForAsset(target, "not an asset"), "");
+  assert.equal(
+    ruleForAsset({ ...target, classic: true }, "not an asset"),
+    "0",
+    "a classic treasury has no rules",
+  );
   // CODE:ISSUER is the contract of that issued asset, read as the create page reads it.
   const issuer = Keypair.random().publicKey();
   const issued = new Asset("USDC", issuer).contractId(TESTNET.passphrase);
@@ -264,7 +271,7 @@ test("the rule offered for a payout is the one of the token typed, and a rule na
   };
   assert.equal(ruleForAsset(withIssued, `USDC:${issuer}`), "3");
   assert.equal(ruleForAsset(withIssued, `  USDC:${issuer} `), "3");
-  assert.equal(ruleForAsset(withIssued, `EURC:${issuer}`), "1", "another code is another asset");
+  assert.equal(ruleForAsset(withIssued, `EURC:${issuer}`), "", "another code is another asset");
   assert.equal(
     tokens[1]?.label.includes("\u202e"),
     false,
@@ -279,4 +286,26 @@ test("the example line under the payee list is itself a valid payee line", () =>
   assert.equal(parsed.lines[0]?.amount, "12.5");
   const classic = parsePayeeCsv(`${PAYEE_EXAMPLE_LINE},invoice 42`, { kind: "classic" });
   assert.deepEqual(classic.errors, []);
+});
+
+test("an asset with no payout rule is answered with a sentence that says so and names what the treasury can pay, never with another rule, the Default rule included", () => {
+  const target = {
+    classic: false,
+    rules: [
+      { id: 0, name: "default" },
+      { id: 1, name: "payout XLM" },
+    ],
+    tokens: [{ contract: TESTNET_CONTRACTS.nativeAsset, label: "XLM", rule: 1 }],
+    passphrase: TESTNET.passphrase,
+  };
+  assert.equal(noRuleSentence(target, ""), undefined);
+  const text = noRuleSentence(target, "USDC:GABC");
+  assert.match(text ?? "", /no payout rule for USDC:GABC/);
+  assert.match(text ?? "", /It can pay XLM\./);
+  assert.match(text ?? "", /cannot be added to an existing treasury/);
+  assert.equal(ruleForAsset(target, "USDC:GABC"), "", "the Default rule 0 is not offered");
+  const none = noRuleSentence({ ...target, tokens: [] }, "");
+  assert.match(none ?? "", /no payout rule for XLM/);
+  assert.match(none ?? "", /no payout rule for any token/);
+  assert.equal(noRuleSentence({ ...target, classic: true }, "USDC:GABC"), undefined);
 });

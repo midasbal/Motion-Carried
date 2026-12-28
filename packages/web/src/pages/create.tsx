@@ -395,7 +395,7 @@ export function CreatePage({ app }: PageProps) {
               <ul data-testid="create-held">
                 {held.map((h) => (
                   <li key={h.line}>
-                    {h.name}: {passkeyLabel(h.fingerprint)}{" "}
+                    {h.name}: {passkeyLabel(h.fingerprint)} (check {h.check}){" "}
                     <button
                       type="button"
                       disabled={form.signers.includes(h.line)}

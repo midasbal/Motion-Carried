@@ -63,6 +63,7 @@ import {
   type EventDbRow,
   eventData,
   eventOf,
+  LargestProposal,
   type MovementDbRow,
   movementOf,
   NOTICES_KEPT,
@@ -92,13 +93,15 @@ export class SqliteStore implements PoolStore {
   readonly kind = "sqlite";
   private readonly db: DatabaseSync;
   private readonly cache = new Map<string, StatementSync>();
+  private readonly largest = new LargestProposal();
   private readonly box: SecretBox | undefined;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private ready: Promise<void> | undefined;
 
   constructor(path: string, options: StoreOptions = {}) {
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    // The folder that holds the database is for this pool alone: nobody else on the machine needs to read it.
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     this.db.exec("pragma journal_mode = wal");
     this.db.exec("pragma synchronous = normal");
@@ -234,6 +237,7 @@ export class SqliteStore implements PoolStore {
     const p = entry.proposal;
     const open = isOpenStatus(p.status) ? 1 : 0;
     const body = canonicalJson(p);
+    this.largest.saw(Buffer.byteLength(body));
     const proof = canonicalJson(entry.proof);
     // The proposal and its events are one transaction: a change is never stored without its events.
     return this.transaction(() => {
@@ -359,6 +363,14 @@ export class SqliteStore implements PoolStore {
           const n = this.stmt(
             "select count(*) as n from webhooks where host_key = ? and status = 'active'",
           ).get(hostKey) as { n: number };
+          if (caps.perHostPerTreasury !== undefined) {
+            const own = this.stmt(
+              "select count(*) as n from webhooks where host_key = ? and status = 'active' and network = ? and treasury = ?",
+            ).get(hostKey, w.network, w.treasury) as { n: number };
+            if (Number(own.n) >= caps.perHostPerTreasury) {
+              throw new WebhookCapReached("host-treasury", caps.perHostPerTreasury);
+            }
+          }
           if (Number(n.n) >= caps.perHost) throw new WebhookCapReached("host", caps.perHost);
         }
       }
@@ -821,10 +833,16 @@ export class SqliteStore implements PoolStore {
         "select page_count * page_size as bytes from pragma_page_count(), pragma_page_size()",
       )
       .get() as { bytes: number };
-    const big = this.stmt(
-      "select coalesce(max(length(cast(proposal as blob))), 0) as bytes from proposals",
-    ).get() as { bytes: number };
-    return { databaseBytes: Number(size.bytes), largestProposalBytes: Number(big.bytes) };
+    const largest = await this.largest.read(() =>
+      Number(
+        (
+          this.stmt(
+            "select coalesce(max(length(cast(proposal as blob))), 0) as bytes from proposals",
+          ).get() as { bytes: number }
+        ).bytes,
+      ),
+    );
+    return { databaseBytes: Number(size.bytes), largestProposalBytes: largest };
   }
 
   async pruneEnded(time: number): Promise<number> {
@@ -992,6 +1010,23 @@ export class SqliteStore implements PoolStore {
         "delete from books where last_active_at < ? and (kind = 'classic' or (at_creation = 0 and not exists (select 1 from book_movements m where m.network = books.network and m.treasury = books.treasury)))",
       ).run(before);
       return Number(res.changes);
+    });
+  }
+
+  async releaseIdle(before: number, now: number): Promise<{ hooks: number; privateReads: number }> {
+    await this.init();
+    return this.transaction(() => {
+      const quiet =
+        "select id from webhooks where status != 'active' and coalesce(last_at, created_at) < ? and coalesce(rotated_at, created_at) < ?";
+      this.stmt(`delete from deliveries where webhook in (${quiet})`).run(before, before);
+      const hooks = this.stmt(`delete from webhooks where id in (${quiet})`).run(before, before);
+      const empty =
+        "select network, treasury from private_treasuries p where enabled_at < ? and not exists (select 1 from proposals x where x.network = p.network and x.treasury = p.treasury) and not exists (select 1 from books b where b.network = p.network and b.treasury = p.treasury) and not exists (select 1 from webhooks w where w.network = p.network and w.treasury = p.treasury) and not exists (select 1 from read_tokens t where t.network = p.network and t.treasury = p.treasury and t.revoked_at is null and t.expires_at >= ?)";
+      this.stmt(`delete from read_tokens where (network, treasury) in (${empty})`).run(before, now);
+      const slots = this.stmt(
+        `delete from private_treasuries where (network, treasury) in (${empty})`,
+      ).run(before, now);
+      return { hooks: Number(hooks.changes), privateReads: Number(slots.changes) };
     });
   }
 

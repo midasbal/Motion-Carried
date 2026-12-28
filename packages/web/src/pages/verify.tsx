@@ -59,7 +59,16 @@ function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }
 export interface VerifyRequest {
   readonly id: number;
   readonly text: string;
+  /** Told once how the check ended, so the place that asked can show it beside what it asked about. */
+  readonly settled?: (outcome: VerifyOutcome) => void;
 }
+
+/** How a requested check ended: what it came to, that it could not be made, or that a newer one took its place. */
+export type VerifyOutcome =
+  | { readonly kind: "audit"; readonly ok: boolean; readonly text: string }
+  | { readonly kind: "other" }
+  | { readonly kind: "error"; readonly text: string }
+  | { readonly kind: "replaced" };
 
 export function VerifyPage({
   app,
@@ -73,7 +82,7 @@ export function VerifyPage({
   const latest = useRef(0);
   const lastText = useRef("");
 
-  async function run(text: string): Promise<void> {
+  async function run(text: string): Promise<VerifyOutcome> {
     const mine = ++latest.current;
     lastText.current = text;
     const found = recognise(text);
@@ -83,13 +92,18 @@ export function VerifyPage({
     setPhase("loading");
     try {
       const answer = await withDeadline("the chain or the pool", () => loadVerify(app, found));
-      if (mine !== latest.current) return;
+      if (mine !== latest.current) return { kind: "replaced" };
       setResult(answer);
       setPhase("ready");
+      return answer.kind === "audit"
+        ? { kind: "audit", ok: answer.verdict.ok, text: answer.verdict.text }
+        : { kind: "other" };
     } catch (e) {
-      if (mine !== latest.current) return;
-      setError(failureText(e));
+      if (mine !== latest.current) return { kind: "replaced" };
+      const text = failureText(e);
+      setError(text);
       setPhase("error");
+      return { kind: "error", text };
     }
   }
 
@@ -97,7 +111,7 @@ export function VerifyPage({
   useEffect(() => {
     if (request === undefined || request.id === asked.current) return;
     asked.current = request.id;
-    void run(request.text);
+    void run(request.text).then((outcome) => request.settled?.(outcome));
   });
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {

@@ -250,3 +250,35 @@ test("a Stellar Asset Contract mint and clawback are read in the shape the testn
     [["clawback", asset, -200000000n]],
   );
 });
+
+test("events past the ledger a complete read covers are left for the next read, so a folded row is never built from half of its transfers", async () => {
+  const rec = loadFixture<ChainRecording & { accounts: Record<string, { label: string }> }>(
+    "books-classic.json",
+  ) as ChainRecording & { accounts: Record<string, { label: string; events: never[] }> };
+  const hit = Object.entries(rec.accounts).find(([, v]) => v.label === "A");
+  assert.ok(hit);
+  const [id, acct] = hit;
+  const inner = replayRpc(acct.events, { latestLedger: 6320065, oldestLedger: 6319000 });
+  const whole = await scanTreasuryEvents(inner, id, PASS, 6319900);
+  const ledgers = [...new Set(whole.movements.map((m) => m.ledger))].sort((a, b) => a - b);
+  assert.ok(ledgers.length >= 2, "the recording has movements on two ledgers at least");
+  const covered = ledgers[0] as number;
+  // The node reports that it has reached an earlier ledger than the events it then returns: the
+  // chain moved on between the first page and the last.
+  const rpc = {
+    url: inner.url,
+    async call<R>(method: string, params?: unknown): Promise<R> {
+      const out = await inner.call<R>(method, params);
+      if (method === "getEvents") {
+        return { ...(out as object), latestLedger: covered } as R;
+      }
+      return out;
+    },
+  };
+  const scan = await scanTreasuryEvents(rpc, id, PASS, 6319900);
+  assert.ok(scan.movements.length > 0);
+  assert.ok(
+    scan.movements.every((m) => m.ledger <= scan.throughLedger),
+    `a movement lies past ledger ${scan.throughLedger}: ${scan.movements.map((m) => m.ledger).join(",")}`,
+  );
+});

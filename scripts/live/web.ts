@@ -678,6 +678,13 @@ try {
         throw new Error(`the lines are "${lines}"`);
       const answer = async (which: string, done: RegExp): Promise<string> => {
         await t.click(section(`check-pack-${which}`));
+        // The status beside this pack says when its own check has ended, so the answer read below is
+        // this pack's and not the one of the pack checked before it, which is still on screen until then.
+        await t.waitFor<boolean>(
+          `document.querySelector('${section(`pack-status-${which}`)}')?.getAttribute('data-checking') === 'false'`,
+          `the end of the check of the ${which} pack`,
+          240_000,
+        );
         await t.waitFor<boolean>(
           `/${done.source}/.test(document.querySelector('${section("result")}')?.textContent ?? '')`,
           `the verify answer for the ${which} pack`,
@@ -685,7 +692,44 @@ try {
         );
         return (await t.text(section("result"))).replace(/\s+/g, " ");
       };
-      const honest = await answer("honest", /(HOLDS|FAILED|cannot be checked|could not)/);
+      // The press is answered at once, beside the pack that was pressed: a status that says it is
+      // being checked, the buttons off, and a second press starts nothing.
+      const pressedAt = Date.now();
+      await t.click(section("check-pack-honest"));
+      await t.waitFor<boolean>(
+        `document.querySelector('${section("pack-status-honest")}')?.getAttribute('data-checking') === 'true'`,
+        "the checking status beside the pressed pack",
+        2_000,
+      );
+      const shown = Date.now() - pressedAt;
+      const checkingText = (await t.text(section("pack-status-honest"))).replace(/\s+/g, " ");
+      if (!/Checking/.test(checkingText)) throw new Error(`the status says "${checkingText}"`);
+      const off = await t.evaluate<boolean>(
+        `[...document.querySelectorAll('${section("reference-packs")} button, ${section("reference-packs-smart")} button')].every((b) => b.disabled)`,
+      );
+      if (!off) throw new Error("the pack buttons stayed pressable while a check was running");
+      await t.evaluate<boolean>(
+        `(document.querySelector('${section("check-pack-honest")}').click(), true)`,
+      );
+      await t.waitFor<boolean>(
+        `/(HOLDS|FAILED|cannot be checked|could not)/.test(document.querySelector('${section("result")}')?.textContent ?? '')`,
+        "the verify answer for the honest pack",
+        240_000,
+      );
+      await t.waitFor<boolean>(
+        `document.querySelector('${section("pack-status-honest")}')?.getAttribute('data-checking') === 'false'`,
+        "the result beside the pressed pack",
+        10_000,
+      );
+      const beside = (await t.text(section("pack-status-honest"))).replace(/\s+/g, " ");
+      if (!/Nothing failed/.test(beside) || /Something failed/.test(beside))
+        throw new Error(`the result beside the pack is "${beside}"`);
+      const fetched = t.requests.filter((r) =>
+        r.url.endsWith("/reference/audit-pack-classic.json"),
+      ).length;
+      if (fetched !== 1)
+        throw new Error(`the pack file was fetched ${fetched} times for one check`);
+      const honest = (await t.text(section("result"))).replace(/\s+/g, " ");
       if (/FAILED/.test(honest) || !/HOLDS/.test(honest))
         throw new Error(`the honest pack: ${honest.slice(0, 600)}`);
       const first = await t.text(section("result"));
@@ -705,7 +749,7 @@ try {
       );
       if (/FAILED/.test(smartHonest))
         throw new Error(`the smart honest pack failed: ${smartHonest.slice(0, 600)}`);
-      return `classic honest: "${honest.slice(0, 160)}"; classic changed: "${changed.slice(0, 260)}"; smart honest: "${smartHonest.slice(0, 120)}"`;
+      return `status beside the pressed pack after ${shown} ms ("${checkingText}"), then "${beside.slice(0, 80)}"; classic honest: "${honest.slice(0, 160)}"; classic changed: "${changed.slice(0, 260)}"; smart honest: "${smartHonest.slice(0, 120)}"`;
     },
   );
 

@@ -1,7 +1,7 @@
 //! Declared but unrun payments, slot burning, starvation, expiry of stored entries.
 use standing_order_attacks::*;
 use soroban_sdk::testutils::{storage::Persistent as _, Ledger as _};
-use soroban_sdk::{testutils::Address as _, token::TokenClient, Address, Env, IntoVal, Map, MuxedAddress, String as SString, Symbol, Val};
+use soroban_sdk::{token::TokenClient, Address, Env, IntoVal, Map, MuxedAddress, String as SString, Symbol, Val};
 
 struct Two {
     w: World,
@@ -105,9 +105,10 @@ fn a_declared_payment_can_ride_a_root_that_a_signerless_open_rule_authorizes() {
     let e = entry(&w.env, &w.account, &root, &[open_rule, r1], 321);
     w.env.set_auths(&[e]);
     let r = TokenClient::new(&w.env, &w.token2).try_transfer(&w.account, &me, &1);
-    println!("declared payment under an open rule's root: {:?}", flat(r));
-    println!("order payments_left now {}, payee paid {}", w.order(r1).payments_left, w.balance(&w.token, &w.payee));
-    assert_eq!(w.balance(&w.token, &w.payee), 0);
+    // Known and stated in the README: the declared payment never runs, yet its slot is spent.
+    assert_eq!(flat(r), Out::Ok);
+    assert_eq!(w.order(r1).payments_left, 2, "the declared payment's slot is spent");
+    assert_eq!(w.balance(&w.token, &w.payee), 0, "and no money moved");
 }
 
 #[test]
@@ -118,13 +119,14 @@ fn order_entry_ttl_covers_the_period() {
     let rule = w.add_order(&w.params());
     assert_eq!(rule, 1);
     let ttl = w.env.as_contract(&w.policy, || w.env.storage().persistent().get_ttl(&key));
-    println!("ttl after install with a one hour period: {ttl}");
+    // The entry must outlive its period: left at the host's minimum (100) it would be archived first.
+    assert!(u64::from(ttl) >= PERIOD, "ttl {ttl} does not cover a one hour period");
     let mut p = w.params();
     p.period_seconds = LIMIT_SECONDS;
     let rule2 = w.add_order(&p);
     let key2 = StorageKeyView::order(&w.env, &w.account, rule2);
     let ttl2 = w.env.as_contract(&w.policy, || w.env.storage().persistent().get_ttl(&key2));
-    println!("ttl after install with a two year period: {ttl2}, network max {}", w.env.storage().max_ttl());
+    assert_eq!(ttl2, w.env.storage().max_ttl(), "a period beyond what the network can hold gets the most it can");
 }
 
 pub struct StorageKeyView;
@@ -135,8 +137,3 @@ impl StorageKeyView {
     }
 }
 
-#[test]
-fn a_native_policy_only_check() {
-    let _ = TokenClient::new;
-    let _ = Address::generate;
-}

@@ -23,6 +23,7 @@ import { addressesBehind, peopleBehind, peopleText } from "./one-person.js";
 import { isProductContract, productContracts } from "./policy-reach.js";
 import type { SmartProposal } from "./proposal.js";
 import type { Approver, SetupParams, SetupResult } from "./setup.js";
+import { passkeyCheckLines } from "./signer-label.js";
 import { ed25519Signer, type SignerRef, signerId } from "./signers.js";
 import {
   checkTemplate,
@@ -843,7 +844,8 @@ export function renderCreatePlan(
   prices?: NetworkPrices,
   fundedLater = false,
 ): string {
-  const lines = [planBody(plan), "", "Findings:"];
+  const checks = passkeyCheckLines(plan.input.signers.map((s) => s.ref));
+  const lines = [planBody(plan), ...(checks.length > 0 ? ["", ...checks] : []), "", "Findings:"];
   if (plan.findings.length === 0) lines.push("  none.");
   for (const f of plan.findings) lines.push(`  ${FINDING_LABEL[f.severity]}  ${f.message}`);
   if (cost) {

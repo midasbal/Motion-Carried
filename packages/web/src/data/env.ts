@@ -78,6 +78,7 @@ export function makeAppEnv(
       return horizon;
     },
   };
+  const shared = new Map<boolean, PoolClient>();
   const sites = options.sites ?? [];
   const passkey = passkeyOriginsWith(options.origin ? [...sites, options.origin] : sites);
   return {
@@ -93,13 +94,19 @@ export function makeAppEnv(
     now,
     independent: (p) => runIndependent(options.independent, p),
     client(check = true, only) {
+      // One client for the page: it remembers the highest version it has seen of each proposal, so
+      // a pool that answers with an older one on a later read is caught only if the reads share it.
+      if (only === undefined) {
+        const have = shared.get(check);
+        if (have) return have;
+      }
       if (poolUrl === undefined) {
         throw new Error(
           `This app has no pool configured for the ${network.name}, so proposals, books and events cannot be read here.`,
         );
       }
       const scope = { pool: poolKey(poolUrl), network: network.name };
-      return new PoolClient({
+      const made = new PoolClient({
         baseUrl: poolUrl,
         passkey,
         ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -107,6 +114,8 @@ export function makeAppEnv(
           only ?? tokens.tokensFor(treasury ? { ...scope, treasury } : scope, now()),
         chain: check ? { network, readers } : false,
       });
+      if (only === undefined) shared.set(check, made);
+      return made;
     },
   };
 }

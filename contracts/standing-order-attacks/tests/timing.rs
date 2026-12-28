@@ -148,9 +148,10 @@ fn a_used_entry_cannot_be_replayed() {
     w.set_ledger_and_time(FIRST_DUE + PERIOD);
     w.env.set_auths(&[e]);
     let r = c.try_transfer(&w.account, &to, &AMOUNT);
-    println!("replay of the same entry one period later: {:?}", flat(r));
-    // Whether the host's nonce check or the test environment stops it, record the balance.
-    println!("balance after replay: {}", w.balance(&w.token, &w.payee));
+    // The host refuses the used nonce, so the replay moves nothing.
+    assert_ne!(flat(r), Out::Ok, "a used authorization entry must not authorize again");
+    assert_eq!(w.balance(&w.token, &w.payee), AMOUNT, "only the first transfer paid");
+    assert_eq!(w.order(rule).payments_left, 2, "the replay did not spend a slot");
 }
 
 #[test]

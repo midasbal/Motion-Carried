@@ -17,7 +17,7 @@ import {
   intakeDelegatedSignatures,
   intakeSignedXdrs,
   loadClassicAccount,
-  messageSignerLabel,
+  messageSignerLabelChecked,
   nextChunkStanding,
   type PasskeySigner,
   type PoolProposal,
@@ -35,6 +35,7 @@ import {
   statusWords,
   storedSignerLabel,
   whyText,
+  withStoredCheck,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
 import { type IndependentResult, withCoverage } from "./independent.js";
@@ -177,10 +178,9 @@ export function passkeyNoteOf(app: AppEnv, all: number, left: readonly PasskeySi
     return "Every passkey signer of the rules this proposal uses has already approved it, so there is no passkey left to ask. A wallet or a pasted signature can still approve for a delegated signer.";
   }
   const names = app.signerNames();
-  const held = passkeysToAsk(left, new Set(names.byFingerprint?.keys() ?? []));
-  const here =
-    held.length < left.length || ((names.byFingerprint?.size ?? 0) > 0 && held.length > 0);
-  const labels = left.map((k) => messageSignerLabel({ kind: "passkey", passkey: k }, names));
+  const held = passkeysToAsk(left, new Set(names.byKeyData?.keys() ?? []));
+  const here = held.length < left.length || ((names.byKeyData?.size ?? 0) > 0 && held.length > 0);
+  const labels = left.map((k) => messageSignerLabelChecked({ kind: "passkey", passkey: k }, names));
   return plain(
     `Passkeys that can still approve: ${labels.join("; ")}.${
       here
@@ -213,7 +213,7 @@ export async function approveWithPasskey(
         : "No passkey is a signer of the rules this proposal uses, as the treasury has them now, so there is nothing to ask the browser for.",
     );
   }
-  const held = new Set(app.signerNames().byFingerprint?.keys() ?? []);
+  const held = new Set(app.signerNames().byKeyData?.keys() ?? []);
   const approvals: ApprovalData[] = [];
   let answered: Uint8Array | undefined;
   for (const c of p.chunks) {
@@ -291,7 +291,7 @@ async function classicSessions(app: AppEnv, p: Proposal, texts: readonly string[
   }
   const partial = found.partial.map(
     (x) =>
-      `${storedSignerLabel(x.signer, app.signerNames())} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
+      `${withStoredCheck(x.signer, storedSignerLabel(x.signer, app.signerNames()))} signed chunk${x.chunks.length === 1 ? "" : "s"} ${x.chunks.join(", ")} of ${x.of}: a signer's approval covers every chunk, so nothing was posted for this signer.`,
   );
   if (found.sessions.length === 0) {
     throw new Error(

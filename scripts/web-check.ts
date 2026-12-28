@@ -174,7 +174,7 @@ export function problemsOf(
     out.push(`index.html loads ${m[1]} from another origin.`);
   }
   if (labOff && Object.values(app.scripts).some((t) => t.includes("/lab/"))) {
-    out.push("The build was made with VITE_LAB=off but still contains the lab pages.");
+    out.push("The build was made without VITE_LAB=on but still contains the lab pages.");
   }
   return out;
 }

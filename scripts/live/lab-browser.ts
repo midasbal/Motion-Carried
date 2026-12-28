@@ -29,7 +29,9 @@ if (!chrome) {
 }
 const distDir = repoPath("packages", "web", "dist");
 if (!existsSync(join(distDir, "index.html"))) {
-  console.error("Build the web app first: npm run build -w @motion-carried/web");
+  console.error(
+    "Build the web app with the lab pages first: VITE_LAB=on npm run build -w @motion-carried/web",
+  );
   process.exit(2);
 }
 

@@ -89,15 +89,17 @@ export function payoutTokensOf(
 }
 
 /**
- * The rule that approves a payout of what was typed in "asset": the payout rule of that token when the
- * treasury has one (nothing typed or XLM is the network's own asset; CODE:ISSUER is read as the create
- * page reads it), else the rule named for payouts,
- * else the first rule.
+ * The rule that approves a payout of what was typed in "asset": the payout rule of that token
+ * (nothing typed or XLM is the network's own asset; CODE:ISSUER is read as the create page reads
+ * it). Empty when a smart treasury has no payout rule for it: no other rule is offered in its
+ * place, because the Default rule or another token's rule would not approve this payout, and a
+ * proposal built under it would only fail when someone signed. A classic treasury has no rules: "0".
  */
 export function ruleForAsset(
-  target: Pick<ProposeTarget, "rules" | "tokens" | "passphrase">,
+  target: Pick<ProposeTarget, "classic" | "tokens" | "passphrase">,
   asset: string,
 ): string {
+  if (target.classic) return "0";
   // The asset is read as the list is: XLM, a token contract, or CODE:ISSUER, which is the contract of
   // that issued asset. Text that is none of these has no rule of its own.
   let contract: string | undefined;
@@ -108,8 +110,24 @@ export function ruleForAsset(
   }
   const token =
     contract === undefined ? undefined : target.tokens.find((t) => t.contract === contract);
-  if (token) return String(token.rule);
-  return String((target.rules.find((r) => /payout/i.test(r.name)) ?? target.rules[0])?.id ?? 0);
+  return token ? String(token.rule) : "";
+}
+
+/**
+ * What to tell a proposer who typed an asset the treasury has no payout rule for: that there is
+ * none, which tokens it can pay, and how a treasury gets one. Undefined when there is a rule.
+ */
+export function noRuleSentence(
+  target: Pick<ProposeTarget, "classic" | "tokens" | "passphrase">,
+  asset: string,
+): string | undefined {
+  if (ruleForAsset(target, asset) !== "") return undefined;
+  const typed = asset.trim() === "" ? "XLM" : asset.trim();
+  const can =
+    target.tokens.length === 0
+      ? "This treasury has no payout rule for any token."
+      : `It can pay ${target.tokens.map((t) => t.label).join(", ")}.`;
+  return `This treasury has no payout rule for ${typed}, so a payout of it cannot be approved. ${can} A payout rule is made for each token when a treasury is created and cannot be added to an existing treasury from here, so paying ${typed} takes a treasury created with it (the Create page asks for the tokens), or one of the tokens above.`;
 }
 
 export type ProposeLoad =

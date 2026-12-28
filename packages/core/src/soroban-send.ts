@@ -33,6 +33,13 @@ export function wrapForced(): boolean {
   return env?.[FORCE_WRAP_SWITCH] === "1";
 }
 
+/**
+ * The most resource fee, in stroops (5,000 XLM), this product will declare in a transaction it
+ * signs, whatever the simulation asks for. The fee is the node's estimate; an estimate of this size
+ * is a node that is wrong or lying, and a treasury's key must not pay it.
+ */
+export const MAX_RESOURCE_FEE = 50_000_000_000n;
+
 /** Whether a total of one inclusion bid and a declared resource fee fits a plain transaction's fee field. */
 export const fitsPlainFee = (inclusionFee: bigint, resourceFee: bigint): boolean =>
   inclusionFee + resourceFee <= MAX_PLAIN_FEE;
@@ -72,6 +79,11 @@ export interface SorobanBuild {
  */
 export function buildSorobanTransaction(b: SorobanBuild): Transaction {
   const resource = resourceFeeOf(b.data);
+  if (resource > MAX_RESOURCE_FEE) {
+    throw new Error(
+      `The network's simulation asks for a resource fee of ${resource / 10_000_000n} XLM, above the ${MAX_RESOURCE_FEE / 10_000_000n} XLM this app will ever declare, so nothing was signed or sent. The node's estimate is probably wrong: try again, or use another RPC.`,
+    );
+  }
   const builder = (data: xdr.SorobanTransactionData): TransactionBuilder =>
     new TransactionBuilder(b.account, {
       fee: b.inclusionFee.toString(),

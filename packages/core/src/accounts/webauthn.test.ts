@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { toHex } from "../bytes.js";
 import { type Approval, passkeyContextProblem, sessionPasskeyProblem } from "./approvals.js";
 import {
+  CLIENT_DATA_MAX_BYTES,
   decodeWebAuthnSignature,
   derToRawP256,
   encodeWebAuthnSignature,
@@ -17,7 +18,15 @@ const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 /** A software authenticator: a throwaway P-256 key, used as a test tool only. */
 function makeAssertion(
   digest: Uint8Array,
-  opts: { flags?: number; rpId?: string; origin?: string; challenge?: string } = {},
+  opts: {
+    flags?: number;
+    rpId?: string;
+    origin?: string;
+    challenge?: string;
+    type?: string;
+    extra?: Record<string, unknown>;
+    pad?: number;
+  } = {},
 ) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = publicKey.export({ format: "jwk" });
@@ -28,9 +37,11 @@ function makeAssertion(
   ]);
   const clientDataJson = Buffer.from(
     JSON.stringify({
-      type: "webauthn.get",
+      type: opts.type ?? "webauthn.get",
       challenge: opts.challenge ?? Buffer.from(digest).toString("base64url"),
       origin: opts.origin ?? "https://example.test",
+      ...opts.extra,
+      ...(opts.pad === undefined ? {} : { padding: "x".repeat(opts.pad) }),
     }),
   );
   const authenticatorData = Buffer.concat([
@@ -190,4 +201,73 @@ test("a passkey approval made for another site than the ones accepted is refused
     sessionPasskeyProblem({ approvals: [session.approvals[0] ?? null] }, where),
     undefined,
   );
+});
+
+test("only a get assertion counts: client data of another type is refused even when everything else is right", async () => {
+  for (const type of ["webauthn.create", "webauthn.GET", "", "payment.get"]) {
+    const a = makeAssertion(digest, { type });
+    const out = await verifyWebAuthnAssertion({
+      publicKey65: a.pub,
+      digest,
+      assertion: a.assertion,
+    });
+    assert.equal(out.valid, false, type);
+    assert.match(out.reason ?? "", /not a get assertion/);
+  }
+});
+
+test("client data is at most 1024 bytes: one more is refused before anything else is read, and exactly 1024 verifies", async () => {
+  const sized = (pad: number) => makeAssertion(digest, { pad });
+  const base = makeAssertion(digest).assertion.clientDataJson.length;
+  // The padding field adds its own key, quotes and comma around the x characters.
+  const overhead = makeAssertion(digest, { pad: 0 }).assertion.clientDataJson.length - base;
+  const exact = sized(CLIENT_DATA_MAX_BYTES - base - overhead);
+  assert.equal(exact.assertion.clientDataJson.length, CLIENT_DATA_MAX_BYTES);
+  assert.deepEqual(
+    await verifyWebAuthnAssertion({ publicKey65: exact.pub, digest, assertion: exact.assertion }),
+    { valid: true },
+  );
+  const over = sized(CLIENT_DATA_MAX_BYTES - base - overhead + 1);
+  assert.equal(over.assertion.clientDataJson.length, CLIENT_DATA_MAX_BYTES + 1);
+  const out = await verifyWebAuthnAssertion({
+    publicKey65: over.pub,
+    digest,
+    assertion: over.assertion,
+  });
+  assert.equal(out.valid, false);
+  assert.match(out.reason ?? "", /longer than the 1024 bytes/);
+});
+
+test("crossOrigin and other fields a browser adds to the client data are not part of what the chain checks: an assertion that carries them verifies the same, and the origin is what is compared", async () => {
+  for (const extra of [
+    { crossOrigin: false },
+    { crossOrigin: true },
+    { topOrigin: "https://x.test" },
+  ]) {
+    const a = makeAssertion(digest, { extra });
+    assert.deepEqual(
+      await verifyWebAuthnAssertion({
+        publicKey65: a.pub,
+        digest,
+        assertion: a.assertion,
+        expectedOrigin: "https://example.test",
+        expectedRpId: "example.test",
+      }),
+      { valid: true },
+      JSON.stringify(extra),
+    );
+  }
+  // What does refuse a page that is not the accepted site is the origin it reports.
+  const framed = makeAssertion(digest, {
+    origin: "https://evil.test",
+    extra: { crossOrigin: true },
+  });
+  const out = await verifyWebAuthnAssertion({
+    publicKey65: framed.pub,
+    digest,
+    assertion: framed.assertion,
+    expectedOrigin: "https://example.test",
+  });
+  assert.equal(out.valid, false);
+  assert.match(out.reason ?? "", /origin differs/);
 });

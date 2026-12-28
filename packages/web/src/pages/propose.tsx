@@ -15,6 +15,7 @@ import {
   type Drafted,
   draftPayout,
   loadPropose,
+  noRuleSentence,
   PAYEE_EXAMPLE_LINE,
   type ProposeTarget,
   type Proving,
@@ -90,6 +91,8 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   const ready = drafted?.kind === "ready" ? drafted.draft : undefined;
   // Until a person picks one, the rule a payout is most likely under: the one named for payouts.
   const rule = chosenRule !== "" ? chosenRule : target ? ruleForAsset(target, asset) : "0";
+  const missing =
+    target && chosenRule === "" && rule === "" ? noRuleSentence(target, asset) : undefined;
 
   /** Any change to the list or the signer makes the draft stale: it is forgotten, never signed. */
   function edit<T>(set: (v: T) => void): (v: T) => void {
@@ -291,11 +294,21 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               in brackets is what identifies the token.)
             </p>
           )}
+          {missing !== undefined && (
+            <p role="alert" data-testid="no-payout-rule">
+              {missing}
+            </p>
+          )}
           {!target.classic && target.rules.length > 0 && (
             <p>
               <label>
                 Rule that approves the payout{" "}
                 <select name="rule" value={rule} onChange={(e) => edit(setRule)(e.target.value)}>
+                  {rule === "" && (
+                    <option value="" disabled>
+                      No payout rule for this asset
+                    </option>
+                  )}
                   {target.rules.map((r) => (
                     <option key={r.id} value={String(r.id)}>
                       {r.id}: {r.name}
@@ -337,7 +350,12 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
             <button
               type="button"
               data-testid="propose-check"
-              disabled={phase === "working" || list.trim() === "" || isReferenceTreasury(address)}
+              disabled={
+                phase === "working" ||
+                list.trim() === "" ||
+                isReferenceTreasury(address) ||
+                (!target.classic && rule === "")
+              }
               onClick={() => void check(target)}
             >
               Check the list and draft the proposal

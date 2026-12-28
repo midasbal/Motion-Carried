@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   Account,
@@ -17,6 +18,7 @@ import {
   annotateStatement,
   buildAuditPack,
   checkFolded,
+  checkLinks,
   parseAuditPack,
   verificationSummary,
   verifyAuditPack,
@@ -106,6 +108,45 @@ test("an honest pack of a treasury that received several dust transfers from one
     (line.movement as { counterparty: string }).counterparty = Keypair.random().publicKey();
   });
   assert.equal(by(await verifyAuditPack(stranger, w.deps), "movements"), "failed");
+});
+
+test("a pack that names a huge dust line to relabel large incoming transfers as dust is refused: the verifier uses its own line, and checks the sender list too", async () => {
+  const w = chain(3);
+  const { st, provenance } = await honest(w, true);
+  const pack = packOf(st, provenance);
+  const ok = await verifyAuditPack(pack, w.deps);
+  assert.equal(by(ok, "rederived"), "holds", JSON.stringify(ok.checks));
+  const forged = rebuilt(pack, (p) => {
+    for (const a of p.statement.assets) {
+      const dust = a.dust as { threshold: string; count: number; total: string };
+      dust.threshold = "100000000000000";
+      let count = 0;
+      let total = 0n;
+      for (const l of a.lines) {
+        if (BigInt(l.movement.delta) > 0n && l.movement.kind === "transfer") {
+          (l as { dust: boolean }).dust = true;
+          count += l.movement.folded ?? 1;
+          total += BigInt(l.movement.delta);
+        }
+      }
+      dust.count = count;
+      dust.total = total.toString();
+    }
+  });
+  const bad = await verifyAuditPack(forged, w.deps);
+  assert.equal(by(bad, "rederived"), "failed", JSON.stringify(bad.checks));
+  assert.equal(bad.ok, false);
+  assert.match(bad.checks.find((c) => c.id === "rederived")?.text ?? "", /dust/);
+  // The list of senders the pack names as dust senders is derived too: a name added or dropped fails.
+  const named = rebuilt(pack, (p) => {
+    const dust = p.statement.assets[0]?.dust as { senders: unknown[] } | undefined;
+    assert.ok(dust);
+    dust.senders = [
+      ...dust.senders,
+      { address: Keypair.random().publicKey(), count: 1, total: "1" },
+    ];
+  });
+  assert.equal(by(await verifyAuditPack(named, w.deps), "rederived"), "failed");
 });
 
 test("a pack that moves its opening forward to hide earlier movements is refused, even when it adds up", async () => {
@@ -213,6 +254,17 @@ test("a payment that names a proposal must find it in the pack, and the proposal
     createdAt: 1,
   });
   assert.equal(by(await verifyAuditPack(right, w.deps), "links"), "holds");
+  // The sentence counts what it linked as what each line is: payments, and the network fee of the same transactions.
+  const linkedLines = annotated.assets.flatMap((a) => a.lines).filter((l) => l.proposal);
+  const feeLines = linkedLines.filter((l) => l.movement.kind === "fee").length;
+  const payLines = linkedLines.length - feeLines;
+  assert.ok(payLines >= 1);
+  const said =
+    (await verifyAuditPack(right, w.deps)).checks.find((c) => c.id === "links")?.text ?? "";
+  assert.match(said, new RegExp(`^${payLines} payments? `));
+  if (feeLines > 0) assert.match(said, new RegExp(` and ${feeLines} network fees? link`));
+  else assert.doesNotMatch(said, /fee/);
+  assert.doesNotMatch(said, /is that payment/);
   const other = buildAuditPack({
     statement: annotated,
     provenance,
@@ -739,4 +791,30 @@ test("a statement names the node it read by its host only, never a path or a key
   assert.ok(sources.length > 0);
   for (const s of sources) assert.equal(s, "horizon.example.org");
   assert.doesNotMatch(JSON.stringify(read), /SECRET/);
+});
+
+test("the classic reference pack says what its links are: three payments and the three network fees of the same transactions, not six payments", async () => {
+  const text = readFileSync(
+    new URL("../../../web/public/reference/audit-pack-classic.json", import.meta.url),
+    "utf8",
+  );
+  const pack = parseAuditPack(text);
+  assert.ok("statement" in pack, "the reference pack parses");
+  const offline = {
+    get: async () => {
+      throw new Error("offline");
+    },
+  };
+  const checks: { id: string; status: string; text: string }[] = [];
+  await checkLinks(
+    pack as AuditPack,
+    { horizon: offline as never, passphrase: PASS, verifiers: {} as never },
+    (id, status, text) => checks.push({ id, status, text }),
+  );
+  const links = checks.find((c) => c.id === "links");
+  assert.equal(links?.status, "holds", JSON.stringify(checks));
+  assert.equal(
+    links?.text,
+    "3 payments and 3 network fees link to a proposal in the pack whose executed transaction is the one that made them.",
+  );
 });

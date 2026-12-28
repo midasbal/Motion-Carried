@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { settleChunk } from "@motion-carried/core";
+import { LargestProposal } from "./store-rows.js";
 import { T0 } from "./test-support/fixtures.js";
 import { call, setup } from "./test-support/testkit.js";
 
@@ -90,4 +91,45 @@ test("the last share of the pool's room is kept for treasuries that paid somethi
   assert.equal((await make(8)).status, 201);
   assert.equal((await make(9)).status, 201);
   assert.equal((await make(10)).status, 429, "the whole pool is still full at ten");
+});
+
+test("the storage ceiling is counted in bytes: a full database takes no new proposal, and one that is nearly full keeps the rest for treasuries the pool has a reason to keep", async () => {
+  const probe = setup();
+  const used = (await probe.store.footprint()).databaseBytes ?? 0;
+  assert.ok(used > 0);
+  const attempt = async (maxDatabaseBytes: number) => {
+    const { world, pool } = setup({ maxDatabaseBytes });
+    const a = world.keys[0];
+    assert.ok(a);
+    const d = world.smartDraft(T0);
+    return call(pool, "POST", "/v1/proposals", {
+      draft: d.draft,
+      proof: world.proof(d.proposal, a),
+    });
+  };
+  const full = await attempt(used);
+  assert.equal(full.status, 429, JSON.stringify(full.json));
+  assert.match(full.json.error.message, /storage is full/);
+  const nearly = await attempt(used + 1);
+  assert.equal(nearly.status, 429, JSON.stringify(nearly.json));
+  assert.match(nearly.json.error.message, /storage is nearly full/);
+  assert.equal((await attempt(used * 10)).status, 201, "room enough");
+});
+
+test("the largest stored proposal is read from the table at most once an hour; every write raises it at once", async () => {
+  let now = 0;
+  const largest = new LargestProposal(3_600_000, () => now);
+  let scans = 0;
+  const scan = () => {
+    scans += 1;
+    return 500;
+  };
+  assert.equal(await largest.read(scan), 500);
+  assert.equal(await largest.read(scan), 500);
+  assert.equal(scans, 1, "the second ask read nothing");
+  largest.saw(900);
+  assert.equal(await largest.read(scan), 900, "a write is seen at once");
+  now += 3_600_001;
+  assert.equal(await largest.read(scan), 500, "an hour later the table says what is there now");
+  assert.equal(scans, 2);
 });

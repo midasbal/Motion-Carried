@@ -123,7 +123,11 @@ export async function register(ctx: PoolContext, req: Request, address: string):
         secret,
       },
       ctx.now(),
-      { perTreasury: ctx.lim.webhooksPerTreasury, perHost: FIXED.webhooksPerHost },
+      {
+        perTreasury: ctx.lim.webhooksPerTreasury,
+        perHost: FIXED.webhooksPerHost,
+        perHostPerTreasury: FIXED.webhooksPerHostPerTreasury,
+      },
       signer,
     );
   } catch (e) {
@@ -132,7 +136,9 @@ export async function register(ctx: PoolContext, req: Request, address: string):
         "wrong_state",
         e.scope === "treasury"
           ? `This treasury already has ${e.limit} webhooks. Remove one first.`
-          : `This pool already sends to ${e.limit} webhooks at that host. Use another receiver, or ask whoever owns the other ones to remove one.`,
+          : e.scope === "host-treasury"
+            ? `This treasury already has ${e.limit} webhooks at that host. Remove one first, or use another receiver.`
+            : `This pool already sends to ${e.limit} webhooks at that host. Use another receiver, or ask whoever owns the other ones to remove one.`,
       );
     }
     throw e;

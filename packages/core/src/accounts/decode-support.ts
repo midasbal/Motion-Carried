@@ -4,6 +4,7 @@ import { approxTime, type DecodedValue, fullValue } from "../format.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
 import { plain } from "../text.js";
 import { formatUnits, type Headroom, type UnitFormat } from "./headroom.js";
+import { passkeyLongCheck } from "./passkey-signer.js";
 import { describeRecipient } from "./payout.js";
 import type { WasmHashes } from "./pins.js";
 import { knownVerifierWasm } from "./registry.js";
@@ -389,7 +390,11 @@ export function readSigner(raw: unknown): SignerReading {
       return { text: `Ed25519 key ${hex}`, value: value("Ed25519 key"), ref };
     }
     if (verifier === TESTNET_CONTRACTS.webauthnVerifier) {
-      return { text: `passkey ${hex}`, value: value("passkey"), ref };
+      return {
+        text: `passkey ${hex} [check ${passkeyLongCheck(key)}]`,
+        value: value("passkey"),
+        ref,
+      };
     }
     return {
       text: `key ${hex} held by verifier ${verifier}`,

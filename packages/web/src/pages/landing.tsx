@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { explorerTx } from "../data/links.js";
 import {
   CLASSIC_REFERENCE_TRANSACTIONS,
@@ -10,7 +10,7 @@ import {
 } from "../data/reference.js";
 import { Link } from "../router.js";
 import type { PageProps } from "./props.js";
-import { VerifyPage, type VerifyRequest } from "./verify.js";
+import { type VerifyOutcome, VerifyPage, type VerifyRequest } from "./verify.js";
 
 /** The sentence under the name: what the product is, in the sponsor's terms. */
 export const WHAT_IT_IS =
@@ -22,11 +22,20 @@ async function packText(file: string): Promise<string> {
   return answer.text();
 }
 
+/** What stands beside a pack that was pressed: that it is being checked, then how the check came out. */
+interface PackStatus {
+  readonly which: ReferencePack;
+  readonly checking: boolean;
+  readonly text: string;
+}
+
 function PackList(props: {
   keys: readonly ReferencePack[];
   testid: string;
+  status: PackStatus | undefined;
   check: (which: ReferencePack) => Promise<void>;
 }) {
+  const busy = props.status?.checking === true;
   return (
     <ul data-testid={props.testid}>
       {props.keys.map((which) => (
@@ -35,6 +44,8 @@ function PackList(props: {
           <button
             type="button"
             data-testid={`check-pack-${which}`}
+            aria-busy={busy && props.status?.which === which}
+            disabled={busy}
             onClick={() => void props.check(which)}
           >
             Check it here
@@ -42,10 +53,36 @@ function PackList(props: {
           <a href={REFERENCE_PACKS[which].file} download>
             Download it
           </a>
+          {props.status?.which === which && (
+            <>
+              {" "}
+              <span
+                data-testid={`pack-status-${which}`}
+                data-checking={props.status.checking}
+                role="status"
+              >
+                {props.status.text}
+              </span>
+            </>
+          )}
         </li>
       ))}
     </ul>
   );
+}
+
+/** The sentence beside a pack when its check has ended. */
+function endedText(outcome: VerifyOutcome): string {
+  switch (outcome.kind) {
+    case "audit":
+      return `${outcome.text} The whole result is below.`;
+    case "error":
+      return `The check could not be made: ${outcome.text}`;
+    case "replaced":
+      return "Another check was started, so this one was dropped.";
+    case "other":
+      return "Checked. The result is below.";
+  }
 }
 
 /**
@@ -55,15 +92,32 @@ function PackList(props: {
 export function LandingPage(props: PageProps) {
   const [request, setRequest] = useState<VerifyRequest>();
   const [problem, setProblem] = useState("");
+  const [status, setStatus] = useState<PackStatus>();
+  /** A check is under way: a second press while it is does nothing, so one pack is never checked twice at once. */
+  const running = useRef(false);
   const reference = referenceLink(window.location.origin);
 
   async function checkPack(which: ReferencePack): Promise<void> {
+    if (running.current) return;
+    running.current = true;
     setProblem("");
+    // At once, before the file is fetched: the person sees that the press was taken.
+    setStatus({ which, checking: true, text: "Checking this pack against the chain..." });
+    const end = (text: string): void => {
+      running.current = false;
+      setStatus({ which, checking: false, text });
+    };
     try {
       const text = await packText(REFERENCE_PACKS[which].file);
-      setRequest((before) => ({ id: (before?.id ?? 0) + 1, text }));
+      setRequest((before) => ({
+        id: (before?.id ?? 0) + 1,
+        text,
+        settled: (outcome) => end(endedText(outcome)),
+      }));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      const why = e instanceof Error ? e.message : String(e);
+      setProblem(why);
+      end(`The check could not be made: ${why}`);
     }
   }
 
@@ -96,7 +150,12 @@ export function LandingPage(props: PageProps) {
             {CLASSIC_REFERENCE_TREASURY}. Its audit pack is checked against Horizon, which keeps the
             whole history, so these two files can be tried at any time.
           </p>
-          <PackList keys={["honest", "changed"]} testid="reference-packs" check={checkPack} />
+          <PackList
+            keys={["honest", "changed"]}
+            testid="reference-packs"
+            status={status}
+            check={checkPack}
+          />
           <details data-testid="reference-transactions">
             <summary>Its transactions</summary>
             <ul>
@@ -114,6 +173,7 @@ export function LandingPage(props: PageProps) {
           <PackList
             keys={["smart-honest", "smart-changed"]}
             testid="reference-packs-smart"
+            status={status}
             check={checkPack}
           />
         </>

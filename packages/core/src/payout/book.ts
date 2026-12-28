@@ -86,7 +86,7 @@ export function checkPayees(
         address: base,
         code: "dust-sender",
         severity: "critical",
-        message: `${base} appears in this treasury's history as the sender of tiny incoming transfers (dust${dustReason(dustSenders, base)}) and was never paid by it. Planting such addresses in a history is how address-poisoning attacks get an address copied by mistake. Do not take it from the history: get the address from the payee directly.`,
+        message: `The pool's books list ${base} as the sender of tiny incoming transfers to this treasury (dust${dustReason(dustSenders, base)}) and say it was never paid by it. That is the pool's word, not something this check read from the chain. Planting such addresses in a history is how address-poisoning attacks get an address copied by mistake. Do not take it from the history: get the address from the payee directly.`,
       });
     }
     out.push({

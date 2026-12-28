@@ -88,6 +88,24 @@ async function hostCapContract(store: PoolStore): Promise<void> {
   );
 }
 
+async function hostShareContract(store: PoolStore): Promise<void> {
+  const world = makeWorld();
+  const treasury = entry(world, T0).proposal.treasury;
+  const caps = { perTreasury: 10, perHost: 5, perHostPerTreasury: 2 };
+  const at = (n: number, t: string) => hook(n, t, `https://shared.example.com/p${n}`);
+  await store.upsertWebhook(at(1, treasury), NOW, caps);
+  await store.upsertWebhook(at(2, treasury), NOW, caps);
+  // One treasury cannot take more than its share of a shared receiver ...
+  await assert.rejects(
+    () => store.upsertWebhook(at(3, treasury), NOW, caps),
+    (e: unknown) => e instanceof WebhookCapReached && e.scope === "host-treasury",
+  );
+  // ... so other treasuries still find room there.
+  await store.upsertWebhook(at(4, "CTWO"), NOW, caps);
+  await store.upsertWebhook(at(5, "CTWO"), NOW, caps);
+  await store.upsertWebhook(at(6, "CTHREE"), NOW, caps);
+}
+
 async function failureCountContract(store: PoolStore): Promise<void> {
   const world = makeWorld();
   const treasury = entry(world, T0).proposal.treasury;
@@ -176,6 +194,7 @@ function suite(name: string, make: () => Promise<{ store: PoolStore; done: () =>
   for (const [what, fn] of [
     ["the treasury cap is counted and enforced in one step", contract],
     ["the per-host cap counts active hooks across treasuries", hostCapContract],
+    ["one treasury cannot fill a shared receiver for everyone", hostShareContract],
     [
       "registering again keeps the failure count; a deferred send costs nothing",
       failureCountContract,

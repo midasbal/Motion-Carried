@@ -153,16 +153,15 @@ fn wrong_shapes_are_refused() {
 }
 
 #[test]
-fn small_integer_types_for_the_amount_never_pay_a_different_amount() {
-    // If the policy converts other integer types to i128, the token still gets the typed value.
+fn small_integer_types_for_the_amount_are_refused() {
     let (w, rule) = due_world();
     let e = &w.env;
     let to: MuxedAddress = w.payee.clone().into();
     for v in [100u32.into_val(e), 100i32.into_val(e), 100u64.into_val(e), 100i64.into_val(e)] {
         let c = w.ctx(&w.token, "transfer", svec![e, w.account.to_val(), to.to_val(), v]);
-        let r = w.check(&w.account, &[c], &[rule]);
-        // Either refused, or accepted for the exact amount only; record which.
-        println!("amount typed other than i128: {r:?}");
+        // The policy reads the amount as an i128 only: any other integer type is refused outright,
+        // so no conversion can make it approve a different amount than the token will move.
+        assert_eq!(w.check(&w.account, &[c], &[rule]), Out::Code(NOT_ALLOWED));
     }
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -151,6 +151,57 @@ async function smartBooksKept(store: PoolStore): Promise<void> {
     activeSince: 5000,
   });
   assert.equal(next.created, true);
+}
+
+async function idleSlots(store: PoolStore): Promise<void> {
+  const NOW = 10_000;
+  const [quiet, held, busy, tokened] = ["Q", "H", "B", "T"].map((l) => `C${l}`.padEnd(56, "A"));
+  assert.ok(quiet && held && busy && tokened);
+  const signer = "GSIGNERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  for (const t of [quiet, held, busy, tokened]) await store.enablePrivate(NET, t, signer, 1000, 50);
+  await store.registerBook({ ...reg(held, "r1"), kind: "smart" as const });
+  await store.upsertWebhook(hook(7, busy), 1000);
+  await store.addReadToken(
+    {
+      id: "t1".padStart(16, "0"),
+      network: NET,
+      treasury: tokened,
+      kind: "view" as never,
+      hash: "ab".repeat(32),
+      issuer: signer,
+      issuedAt: 1000,
+      expiresAt: NOW + 5000,
+    },
+    50,
+  );
+  // A hook that was switched off long ago, and one that is on, and a switched off one that is recent.
+  const world = makeWorld();
+  const key = world.keys[0];
+  assert.ok(key);
+  const p = openProposal(world.smartDraft(T0).proposal, T0);
+  const dead = await store.upsertWebhook(hook(8, p.treasury), 1000);
+  const alive = await store.upsertWebhook(hook(9, B), 1000);
+  await store.put({ proposal: p, proof: world.proof(p, key), updatedAt: T0 }, null);
+  const [claimed] = await store.claimDeliveries(T0 + 1000, 5, 60);
+  assert.ok(claimed);
+  await store.finishDelivery(
+    claimed.id,
+    { kind: "dead", result: "http 410", disable: "gone" },
+    2000,
+  );
+  assert.equal(await store.isPrivate(NET, quiet), true);
+
+  const none = await store.releaseIdle(500, NOW);
+  assert.deepEqual(none, { hooks: 0, privateReads: 0 }, "nothing is older than the line");
+  const out = await store.releaseIdle(5000, NOW);
+  assert.equal(out.privateReads, 1, "only the treasury that holds nothing and has no live token");
+  assert.equal(await store.isPrivate(NET, quiet), false);
+  assert.equal(await store.isPrivate(NET, held), true, "a book keeps it");
+  assert.equal(await store.isPrivate(NET, busy), true, "a hook keeps it");
+  assert.equal(await store.isPrivate(NET, tokened), true, "a token that still works keeps it");
+  assert.equal(out.hooks, 1, "the hook that stayed off");
+  assert.equal(await store.getWebhook(dead.id), undefined);
+  assert.ok(await store.getWebhook(alive.id), "an active hook stays");
 }
 
 async function sizes(store: PoolStore): Promise<void> {
@@ -362,6 +413,7 @@ const cases: [string, (store: PoolStore) => Promise<void>][] = [
   ["places are kept for treasuries that proved their creation", bookReserve],
   ["an idle book is released with its movements; reading or new movements keeps it", bookIdle],
   ["a smart book the chain could not rebuild is kept when idle", smartBooksKept],
+  ["a private-reads slot that holds nothing and a hook that stayed off are given back", idleSlots],
   ["the footprint and the per-treasury count follow what is stored", sizes],
   [
     "a webhook change is an event for the other hooks, never with a URL, and a re-registration is a rotation",
@@ -483,4 +535,17 @@ test("the key must be 64 hexadecimal characters", () => {
   assert.notEqual(sealedText, box.seal("hello"), "a fresh nonce every time");
   assert.equal(box.open(sealedText), "hello");
   assert.equal(box.open("plain value"), "plain value");
+});
+
+test("a database folder the pool creates is private to its user", () => {
+  const root = mkdtempSync(join(tmpdir(), "mc-dir-"));
+  try {
+    const path = join(root, "data", "pool.sqlite");
+    const store = new SqliteStore(path);
+    const mode = statSync(join(root, "data")).mode & 0o777;
+    assert.equal(mode & 0o077, 0, `folder mode ${mode.toString(8)}`);
+    void store.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

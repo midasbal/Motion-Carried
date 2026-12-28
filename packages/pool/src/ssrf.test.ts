@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import {
+  gate,
   parseWebhookUrl,
+  realIo,
   refuseAddress,
   vetHost,
   vetHostAll,
@@ -215,4 +219,71 @@ test("every vetted address is returned, in the resolver's order and at most thre
   const four = ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"];
   assert.deepEqual(await vetHostAll(url, answering(...four)), four.slice(0, 3));
   await assert.rejects(vetHostAll(url, answering("8.8.8.8", "169.254.169.254")), /not allowed/);
+});
+
+test("a name is looked up in c-ares and never by the system resolver whose threads the rest of the pool shares", () => {
+  const source = readFileSync(new URL("./ssrf.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /import \{[^}]*\blookup\b[^}]*\} from "node:dns/);
+  assert.match(source, /new Resolver\(/);
+});
+
+test("at most the allowed number of names are resolved at once, a few more wait and the rest are put off", async () => {
+  const run = gate(2, 2);
+  let running = 0;
+  let peak = 0;
+  const release: Array<() => void> = [];
+  const job = () =>
+    run(async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise<void>((r) => release.push(r));
+      running -= 1;
+      return "ok";
+    });
+  const started = [job(), job(), job(), job()];
+  await new Promise((r) => setImmediate(r));
+  assert.equal(running, 2, "two run, two wait");
+  await assert.rejects(job(), (e: Error) => e instanceof WebhookRefused && e.retryable);
+  while (started.length > 0 && release.length > 0) {
+    release.shift()?.();
+    await new Promise((r) => setImmediate(r));
+  }
+  while (release.length > 0) {
+    release.shift()?.();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.deepEqual(await Promise.all(started), ["ok", "ok", "ok", "ok"]);
+  assert.equal(peak, 2, "never more than two at once");
+});
+
+test("the connection goes to the vetted address and the name is never resolved again: a host name that has no address still reaches the server it was pinned to", async () => {
+  const seen: { host: string | undefined; method: string | undefined; body: string }[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c: Buffer) => {
+      body += c.toString();
+    });
+    req.on("end", () => {
+      seen.push({ host: req.headers.host, method: req.method, body });
+      res.writeHead(204);
+      res.end();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const response = await realIo.send({
+      url: new URL(`http://pinned-name.invalid:${port}/hook`),
+      address: "127.0.0.1",
+      headers: { "content-type": "application/json" },
+      body: '{"a":1}',
+      timeoutMs: 5000,
+    });
+    assert.equal(response.status, 204);
+    assert.deepEqual(seen, [
+      { host: `pinned-name.invalid:${port}`, method: "POST", body: '{"a":1}' },
+    ]);
+  } finally {
+    server.close();
+  }
 });

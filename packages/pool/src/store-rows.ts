@@ -227,3 +227,33 @@ export const readTokenOf = (r: ReadTokenDbRow): ReadTokenRow => ({
   expiresAt: Number(r.expires_at),
   ...(r.revoked_at === null ? {} : { revokedAt: Number(r.revoked_at) }),
 });
+
+/**
+ * The size of the largest stored proposal, without reading every proposal each time it is asked
+ * for. Each write raises it at once; a full read of the table (the only way to learn a smaller
+ * answer after deletions) is made at most once an hour.
+ */
+export class LargestProposal {
+  private bytes = 0;
+  private scannedAt = Number.NEGATIVE_INFINITY;
+
+  constructor(
+    private readonly everyMs = 3_600_000,
+    private readonly clock: () => number = Date.now,
+  ) {}
+
+  /** A proposal of this many bytes was just written. */
+  saw(n: number): void {
+    if (n > this.bytes) this.bytes = n;
+  }
+
+  /** The largest size, reading the table with `scan` only when the last full read is old. */
+  async read(scan: () => Promise<number> | number): Promise<number> {
+    if (this.clock() - this.scannedAt >= this.everyMs) {
+      const found = await scan();
+      this.scannedAt = this.clock();
+      this.bytes = Math.max(found, 0);
+    }
+    return this.bytes;
+  }
+}

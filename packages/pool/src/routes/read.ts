@@ -16,7 +16,7 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { readAccess } from "../auth.js";
-import { chainReadAllowed, limited, type PoolContext, viewOf } from "../context.js";
+import { chainReadAllowed, limited, type PoolContext, refreshCost, viewOf } from "../context.js";
 import { needsRefresh, refresh } from "../refresh.js";
 import { etagMatches, etagOf, fail, notModified, reply } from "../respond.js";
 import { poolStats } from "../stats.js";
@@ -134,7 +134,8 @@ export async function getOne(
   }
   // Looking the proposal up on the chain costs the pool a read, so a visitor who has used their
   // share is given the stored answer instead of an error: it is the same proposal, a little older.
-  if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip)) s = await refreshWithin(ctx, s);
+  if (needsRefresh(ctx, s) && chainReadAllowed(ctx, ip, refreshCost(s.proposal)))
+    s = await refreshWithin(ctx, s);
   const etag = etagOf(s.version);
   if (etagMatches(req, etag)) return notModified(etag);
   return reply(200, viewOf(ctx, s), { etag });

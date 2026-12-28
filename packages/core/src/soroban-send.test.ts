@@ -18,6 +18,7 @@ import {
   fitsPlainFee,
   isOversize,
   MAX_PLAIN_FEE,
+  MAX_RESOURCE_FEE,
   prepareSorobanTransaction,
   sendSignedSoroban,
   sendSoroban,
@@ -273,4 +274,25 @@ test("the note of a transaction is asked for before it is sent, with the hash th
     },
   });
   assert.deepEqual(hooked, [0]);
+});
+
+test("a resource fee above the stated ceiling is refused with a sentence, in the builder and in the preparation, and the ceiling itself is allowed", async () => {
+  const built = TransactionBuilder.fromXDR(build(5n).toXDR(), passphrase) as Transaction;
+  const above = MAX_RESOURCE_FEE + 1n;
+  const sim = (resource: bigint) => ({
+    prepareTransaction: async () => {
+      throw new Error("exceeds the maximum uint32 value");
+    },
+    simulateTransaction: async () => ({
+      minResourceFee: resource.toString(),
+      transactionData: new SorobanDataBuilder(dataWith(resource)),
+      result: { auth: [] },
+    }),
+  });
+  await assert.rejects(
+    prepareSorobanTransaction(sim(above) as never, built),
+    /asks for a resource fee of 5000 XLM, above the 5000 XLM this app will ever declare/,
+  );
+  const atCeiling = await prepareSorobanTransaction(sim(MAX_RESOURCE_FEE) as never, built);
+  assert.equal(declaredResourceOf(atCeiling), MAX_RESOURCE_FEE);
 });

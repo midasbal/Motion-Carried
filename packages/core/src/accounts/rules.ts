@@ -419,8 +419,16 @@ export async function readRule(
   return value === undefined ? undefined : decodeContextRule(value, directory);
 }
 
-/** Rule ids read at once: a treasury has a handful, and ids of removed rules are never reused. */
+/** Rule ids read at once to begin with: a treasury has a handful, and ids of removed rules are never reused. */
 const RULES_AT_ONCE = 8;
+/** The most ids read at once, however long the scan has gone on. */
+const RULES_AT_ONCE_MOST = 64;
+/**
+ * The highest rule id the scan will look at. Ids are never reused, so a treasury that has added and
+ * removed rules for years (a standing order each) has gaps the scan must cross; past this bound the
+ * read says so instead of going on for ever.
+ */
+export const RULE_SCAN_LIMIT = 1024;
 
 /**
  * Every rule of an account, with the parameters of the policies this product knows (threshold,
@@ -508,15 +516,21 @@ async function readRulesOnce(
   firstGroup.catch(() => undefined);
   const count = Number(scValToNative(await countRead));
   const rules: RuleView[] = [];
-  const scanLimit = count + 256;
-  for (let first = 0; rules.length < count && first < scanLimit; first += RULES_AT_ONCE) {
-    const found = await (first === 0
-      ? firstGroup
-      : group(first, Math.min(first + RULES_AT_ONCE, scanLimit)));
+  // The windows grow while the scan is crossing gaps: a treasury with few removed rules is read in
+  // the first group, one with many is not read one small group at a time.
+  let size = RULES_AT_ONCE;
+  let first = 0;
+  while (rules.length < count && first < RULE_SCAN_LIMIT) {
+    const last = Math.min(first + size, RULE_SCAN_LIMIT);
+    const found = await (first === 0 ? firstGroup : group(first, last));
     for (const rule of found) if (rule) rules.push(rule);
+    first = last;
+    size = Math.min(size * 2, RULES_AT_ONCE_MOST);
   }
   if (rules.length < count) {
-    throw new Error(`The account reports ${count} rules but only ${rules.length} could be read`);
+    throw new Error(
+      `The account reports ${count} rules but only ${rules.length} could be read among the first ${RULE_SCAN_LIMIT} rule numbers`,
+    );
   }
   return rules;
 }

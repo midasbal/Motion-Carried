@@ -1,9 +1,11 @@
 import {
   type PasskeyCredential,
   parsePasskeySignerText,
+  passkeyLongCheck,
   passkeySignerText,
   plain,
   type SignerNames,
+  toHex,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
 import { signingRefusal } from "./signing.js";
@@ -24,7 +26,12 @@ export interface PasskeyMaker {
 export interface RegisteredLine {
   readonly name: string;
   readonly line: string;
+  /** The eight character name: what a passkey is called in plans and labels. */
   readonly fingerprint: string;
+  /** The longer check to read to its owner on another channel: display only. */
+  readonly check: string;
+  /** The whole key data in hex: what a remembered name is keyed on. */
+  readonly keyDataHex: string;
   readonly host: string;
 }
 
@@ -35,6 +42,12 @@ export interface ListStore {
 }
 
 const KEY = "motion-carried.passkeys";
+
+/** What a signer line says about its key: the name, the longer check and the whole key data. */
+function detailsOf(line: string): Pick<RegisteredLine, "fingerprint" | "check" | "keyDataHex"> {
+  const { keyData, fingerprint } = parsePasskeySignerText(line);
+  return { fingerprint, check: passkeyLongCheck(keyData), keyDataHex: toHex(keyData) };
+}
 
 /** The lines registered in this browser for this host; anything that does not read back is left out. */
 export function rememberedPasskeys(store: ListStore, host: string): RegisteredLine[] {
@@ -49,8 +62,7 @@ export function rememberedPasskeys(store: ListStore, host: string): RegisteredLi
     if (row?.host !== host || typeof row.line !== "string" || typeof row.name !== "string")
       return [];
     try {
-      const { fingerprint } = parsePasskeySignerText(row.line);
-      return [{ name: plain(row.name), line: row.line, fingerprint, host }];
+      return [{ name: plain(row.name), line: row.line, ...detailsOf(row.line), host }];
     } catch {
       return [];
     }
@@ -77,7 +89,7 @@ export async function registerPasskeyLine(
   const made: RegisteredLine = {
     name: label,
     line,
-    fingerprint: parsePasskeySignerText(line).fingerprint,
+    ...detailsOf(line),
     host: maker.rpId,
   };
   try {
@@ -101,6 +113,6 @@ export function passkeyCommands(line: string): { readonly create: string; readon
 export function signerNamesHere(store: ListStore | undefined, host: string): SignerNames {
   if (store === undefined) return {};
   return {
-    byFingerprint: new Map(rememberedPasskeys(store, host).map((p) => [p.fingerprint, p.name])),
+    byKeyData: new Map(rememberedPasskeys(store, host).map((p) => [p.keyDataHex, p.name])),
   };
 }

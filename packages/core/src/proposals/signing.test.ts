@@ -217,8 +217,11 @@ test("the prompt offers only the passkeys of the rule in use that have not appro
   assert.deepEqual(passkeysToApprove(state, all, index), []);
   assert.deepEqual(passkeysToApprove(undefined, p, index), []);
   // held here: only those are asked; none held (or none of these held): all are asked
+  const held = Buffer.from((b as { keyData: Uint8Array }).keyData).toString("hex");
+  assert.equal(passkeysToAsk(left, new Set([held])).length, 1);
+  // the eight characters of a label are a name, not the key: they hold nothing
   const fp = passkeyFingerprint(Buffer.from((b as { keyData: Uint8Array }).keyData));
-  assert.equal(passkeysToAsk(left, new Set([fp])).length, 1);
+  assert.equal(passkeysToAsk(left, new Set([fp])).length, 2);
   assert.equal(passkeysToAsk(left, new Set(["00000000"])).length, 2);
   assert.equal(passkeysToAsk(left, new Set()).length, 2);
   assert.equal(passkeysToAsk(left, undefined).length, 2);

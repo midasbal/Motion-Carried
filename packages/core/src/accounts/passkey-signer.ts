@@ -16,6 +16,20 @@ const PREFIX = "passkey:";
 export const passkeyFingerprint = (keyData: Uint8Array): string =>
   toHex(new Uint8Array(hash(keyData))).slice(0, 8);
 
+/**
+ * Twenty hex characters of the same hash, in four groups of five, for people to read to each other:
+ * display text only. The eight character form above is the name a passkey carries wherever it is
+ * hashed or signed (a plan, a proposal's label and id); this longer form never enters any of them.
+ */
+export const passkeyLongCheck = (keyData: Uint8Array): string => {
+  const hex = toHex(new Uint8Array(hash(keyData))).slice(0, 20);
+  return [0, 5, 10, 15].map((i) => hex.slice(i, i + 5)).join(" ");
+};
+
+/** The sentence that goes next to a passkey's name where people compare passkeys. */
+export const passkeyCheckText = (keyData: Uint8Array): string =>
+  `check to compare with its owner on another channel: ${passkeyLongCheck(keyData)}`;
+
 export function passkeySignerText(c: PasskeyCredential): string {
   const keyData = webAuthnKeyData(c.publicKey65, c.credentialId);
   return `${PREFIX}${toHex(keyData)}-${passkeyFingerprint(keyData)}`;

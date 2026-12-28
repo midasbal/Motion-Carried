@@ -11,6 +11,7 @@ import {
   readTransaction,
   renderAuditVerification,
   type TransactionFacts,
+  verificationSummary,
 } from "@motion-carried/core";
 import { openBooksEnv, verifyPack } from "@motion-carried/indexer";
 import { type Horizon, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -41,7 +42,13 @@ export type VerifyResult =
     }
   | { readonly kind: "treasury"; readonly address: string; readonly href: string }
   | { readonly kind: "decode"; readonly lines: readonly string[] }
-  | { readonly kind: "audit"; readonly text: string; readonly attest?: AuditPack }
+  | {
+      readonly kind: "audit";
+      readonly text: string;
+      /** The verdict in one sentence, for a place that cannot hold the whole result. */
+      readonly verdict: { readonly ok: boolean; readonly text: string };
+      readonly attest?: AuditPack;
+    }
   | { readonly kind: "message"; readonly text: string };
 
 const message = (text: string): VerifyResult => ({ kind: "message", text: plain(text) });
@@ -201,6 +208,7 @@ export async function loadVerify(app: AppEnv, r: Recognised): Promise<VerifyResu
       return {
         kind: "audit",
         text: renderAuditVerification(r.pack, checked),
+        verdict: { ok: checked.ok, text: plain(verificationSummary(checked)) },
         // Vouching is offered only for a pack nothing failed on and the chain confirmed something of.
         ...(checked.ok && checked.checkedAgainstChain && !signingRefusal(app)
           ? { attest: r.pack }

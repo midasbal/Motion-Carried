@@ -44,3 +44,15 @@ test("a main network build with no pool says so instead of asking a pool", () =>
   assert.throws(() => app.client(), /no pool configured for the mainnet/);
   assert.equal(app.readers.rpc, undefined);
 });
+
+test("every read of a page goes through one pool client, so a pool that goes back to an older version of a proposal is caught across reads", () => {
+  const app = testApp(fakePool({}));
+  assert.equal(app.client(false), app.client(false));
+  assert.equal(app.client(), app.client(true));
+  assert.notEqual(app.client(true), app.client(false), "the one that checks the chain is its own");
+  assert.notEqual(
+    app.client(false, ["a-token"]),
+    app.client(false, ["a-token"]),
+    "a read with a token of its own is not shared",
+  );
+});

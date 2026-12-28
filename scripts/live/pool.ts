@@ -840,13 +840,20 @@ async function readRaw(path: string, treasury: string, token?: string): Promise<
 }
 
 /** What a signer signs to change private reads, as the request body the pool takes. */
+const lastProofAt = new Map<string, number>();
+
 const signedBy = (
   action: "on" | "off" | "issue" | "revoke",
   treasury: string,
   target: string,
   who: Keypair,
 ): { at: number; proof: ReturnType<typeof signMessage> } => {
-  const at = Math.floor(Date.now() / 1000);
+  // A proof works once and names the second it was made in: the same signer asking for the same
+  // thing twice inside one second would be refused as a replay, so the second ask is dated one
+  // second later (the pool accepts a proof that far from its clock).
+  const key = `${action}|${treasury}|${target}|${who.publicKey()}`;
+  const at = Math.max(Math.floor(Date.now() / 1000), (lastProofAt.get(key) ?? 0) + 1);
+  lastProofAt.set(key, at);
   return {
     at,
     proof: signMessage(

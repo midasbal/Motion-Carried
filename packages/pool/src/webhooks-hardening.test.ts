@@ -164,21 +164,23 @@ test("a registration that is refused for another reason does not spend the proof
 
 // ---------------------------------------------------------------- one receiver, many treasuries
 
-test("at most five active hooks send to one host across treasuries; a shared chat service counts per channel", async () => {
+test("one treasury may point two hooks at one host and no more, so it cannot fill a shared receiver for everyone; a shared chat service counts per channel", async () => {
   const { world, pool, clock } = build({ webhooksPerTreasury: 20 });
   const [a] = world.keys as [Keypair];
   const smart = world.smartDraft().proposal.treasury;
   const classic = world.classicAccount.publicKey();
   const host = (n: number) => `https://victim.example.com/p${n}`;
-  for (const n of [1, 2, 3])
+  for (const n of [1, 2])
     assert.equal((await register(pool, smart, a, host(n), clock.t)).status, 201);
+  const third = await register(pool, smart, a, host(3), clock.t);
+  assert.equal(third.status, 409);
+  assert.match(third.json.error.message, /2 webhooks at that host/);
   for (const n of [4, 5]) {
     const r = await register(pool, classic, world.classicAccount, host(n), clock.t);
-    assert.equal(r.status, 201, JSON.stringify(r.json));
+    assert.equal(r.status, 201, `another treasury still finds room: ${JSON.stringify(r.json)}`);
   }
   const sixth = await register(pool, smart, a, host(6), clock.t);
   assert.equal(sixth.status, 409);
-  assert.match(sixth.json.error.message, /5 webhooks at that host/);
   assert.equal(
     (await register(pool, smart, a, "https://other.example.com/p1", clock.t)).status,
     201,

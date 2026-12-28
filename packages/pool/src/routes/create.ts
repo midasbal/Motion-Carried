@@ -18,7 +18,14 @@ import {
 } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { readAccess } from "../auth.js";
-import { limited, type PoolContext, stateForWrite, treasuryKnown, viewOf } from "../context.js";
+import {
+  limited,
+  type PoolContext,
+  refusalText,
+  stateForWrite,
+  treasuryKnown,
+  viewOf,
+} from "../context.js";
 import { FIXED } from "../limits.js";
 import { etagOf, fail, isRecord, readBody, reply } from "../respond.js";
 import { StoreConflict } from "../store.js";
@@ -87,7 +94,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
   } catch (e) {
     return fail(
       "invalid_proposal",
-      `The proposal does not verify: ${e instanceof Error ? e.message : String(e)}`,
+      `The proposal does not verify: ${refusalText(e, "it is not a well-formed proposal, so check that every chunk is whole and the draft is the one the app made")}.`,
     );
   }
   if (built.id !== d.id || built.treasury !== d.treasury) {
@@ -123,7 +130,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     } catch (e) {
       return fail(
         "invalid_approval",
-        `The creator's approval does not verify: ${e instanceof Error ? e.message : String(e)}`,
+        `The creator's approval does not verify: ${refusalText(e, "it is not a well-formed approval")}.`,
       );
     }
   }
@@ -228,6 +235,22 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
       );
     }
   }
+  // The room is also counted in bytes: proposals differ in size by a long way, so a count alone
+  // would let a few very large ones fill the disk.
+  const used = (await ctx.store.footprint()).databaseBytes;
+  if (used !== undefined) {
+    const full = used >= ctx.lim.maxDatabaseBytes;
+    const nearly = used >= ctx.lim.maxDatabaseBytes * (1 - ctx.lim.reservedShare);
+    if (full || (nearly && !(await treasuryKnown(ctx, built.network, built.treasury)))) {
+      return fail(
+        "rate_limited",
+        full
+          ? "This pool's storage is full. Try again after old proposals are cleared, or run your own pool."
+          : "This pool's storage is nearly full and keeps the rest for treasuries that have paid something or have books here. Try again after old proposals are cleared, or run your own pool.",
+        { retryAfter: 3600 },
+      );
+    }
+  }
   let p = openProposal(built, t);
   if (pr.kind === "approval") {
     if (!isRecord(session))
@@ -244,7 +267,7 @@ export async function create(ctx: PoolContext, req: Request, ip: string): Promis
     } catch (e) {
       return fail(
         "invalid_approval",
-        `The creator's approval does not verify: ${e instanceof Error ? e.message : String(e)}`,
+        `The creator's approval does not verify: ${refusalText(e, "it is not a well-formed approval")}.`,
       );
     }
   }

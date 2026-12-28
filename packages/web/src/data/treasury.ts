@@ -5,6 +5,7 @@ import {
   buildAuthorityMap,
   bundlesOf,
   describeAuditPack,
+  POOL_OPENING_SAID,
   type PoolEvent,
   plain,
   poolKey,
@@ -213,6 +214,18 @@ const spendingOf = (statement: Statement): SpendingFiles[] =>
     };
   });
 
+/** The first sentence of the books: whether they are proved, and what the proof could not check. */
+export function booksHeadline(statement: Pick<Statement, "proven" | "opening">): string {
+  if (statement.proven) {
+    return statement.opening.kind === "creation" && statement.opening.fromPool
+      ? `Proved against the chain, except one fact it can no longer check: ${POOL_OPENING_SAID}`
+      : "Proved: every asset listed adds up to the balance the chain reports.";
+  }
+  return statement.opening.kind === "unknown"
+    ? "The books cannot be proved because the history is incomplete: see what each asset says below."
+    : "Not proved: see what each asset says below.";
+}
+
 export async function loadBooksSection(
   app: AppEnv,
   treasury: string,
@@ -252,11 +265,7 @@ export async function loadBooksSection(
   const { statement } = loaded;
   return {
     proven: statement.proven,
-    headline: statement.proven
-      ? "Proved: every asset listed adds up to the balance the chain reports."
-      : statement.opening.kind === "unknown"
-        ? "The books cannot be proved because the history is incomplete: see what each asset says below."
-        : "Not proved: see what each asset says below.",
+    headline: booksHeadline(statement),
     proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),

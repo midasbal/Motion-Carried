@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passkeySignerText } from "@motion-carried/core";
+import {
+  parsePasskeySignerText,
+  passkeyLongCheck,
+  passkeySignerText,
+  toHex,
+} from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
   type CreateForm,
@@ -21,7 +26,15 @@ const credential = (n: number) => {
 const lineOf = (n: number): RegisteredLine => {
   const line = passkeySignerText(credential(n));
   const fingerprint = /-([0-9a-f]{8})$/.exec(line)?.[1] as string;
-  return { name: `p${n}`, line, fingerprint, host: "localhost" };
+  const { keyData } = parsePasskeySignerText(line);
+  return {
+    name: `p${n}`,
+    line,
+    fingerprint,
+    check: passkeyLongCheck(keyData),
+    keyDataHex: toHex(keyData),
+    host: "localhost",
+  };
 };
 const app = { network: { name: "testnet" } } as unknown as AppEnv;
 const form: CreateForm = {

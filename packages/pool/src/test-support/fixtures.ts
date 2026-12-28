@@ -88,9 +88,20 @@ export class FixedChain implements PoolChain {
     return this.outcomes.get(txHash) ?? { state: "pending" };
   }
 
+  /** How many reads of nonces were made: one per proposal when the pool asks for all its chunks together. */
+  nonceBatches = 0;
+  nonceSingles = 0;
+
   async nonceUsed(chunk: ChunkRecord): Promise<boolean> {
     if (this.failReads) throw new TypeError("fetch failed");
+    this.nonceSingles += 1;
     return this.used.has((chunk.signable as { digest?: string }).digest ?? "");
+  }
+
+  async nonceStates(chunks: readonly ChunkRecord[]): Promise<boolean[]> {
+    if (this.failReads) throw new TypeError("fetch failed");
+    this.nonceBatches += 1;
+    return chunks.map((c) => this.used.has((c.signable as { digest?: string }).digest ?? ""));
   }
 
   /** Hashes the fake chain can find by themselves, by chunk digest (tests that exercise discovery). */

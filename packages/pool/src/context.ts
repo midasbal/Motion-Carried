@@ -315,8 +315,21 @@ export async function chainCall<T>(fn: () => Promise<T>): Promise<T> {
  * one for every address together. False when either is spent; the caller then serves what it has
  * stored, or says to wait.
  */
-export function chainReadAllowed(ctx: PoolContext, ip: string): boolean {
-  return ctx.limiters.expensiveReads.hit(ip).ok && ctx.limiters.publicChainReads.hit("all").ok;
+export function chainReadAllowed(ctx: PoolContext, ip: string, cost = 1): boolean {
+  return (
+    ctx.limiters.expensiveReads.hit(ip, cost).ok &&
+    ctx.limiters.publicChainReads.hit("all", cost).ok
+  );
+}
+
+/**
+ * What refreshing a proposal from the chain costs in budget units: one for the treasury read and the
+ * nonce read (a single call whatever the number of chunks), and one more for every ten chunks that
+ * have not run, since each consumed one may need its transaction looked up.
+ */
+export function refreshCost(p: { readonly chunks: readonly { readonly state: string }[] }): number {
+  const open = p.chunks.filter((c) => c.state !== "executed").length;
+  return 1 + Math.min(9, Math.floor(open / 10));
 }
 
 export const viewOf = (ctx: PoolContext, s: StoredProposal, ledger?: number): PoolProposal => ({
@@ -358,3 +371,18 @@ export async function mutate(
 
 export const sameProposal = (a: Proposal, b: Proposal): boolean =>
   canonicalJson(a) === canonicalJson(b);
+
+/**
+ * The words to give a caller whose input failed a check. A refusal that the product wrote itself (a
+ * plain `Error` thrown with a sentence) is passed on, trimmed and on one line; anything else (a
+ * `TypeError` from reading a field that is not there, an XDR reader's complaint, a value that is not
+ * an error at all) is the platform's text about the pool's own code and is never shown. The caller
+ * gets `fallback`, a sentence that says what to check.
+ */
+export function refusalText(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.constructor === Error) {
+    const one = e.message.replace(/\s+/g, " ").trim().replace(/[.]+$/, "");
+    if (one.length > 0 && one.length <= 300) return one;
+  }
+  return fallback;
+}

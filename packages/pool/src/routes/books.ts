@@ -394,7 +394,11 @@ export async function statement(
     const stale = cached && age < ctx.lim.statementStaleSeconds ? cached : undefined;
     // A build already running for this book is joined, not repeated and not charged to anyone.
     const running = ctx.statementBuilds.get(key);
-    if (!running && !chainReadAllowed(ctx, ip)) {
+    // A new build also waits when as many are building as the pool allows at once.
+    if (
+      !running &&
+      (ctx.statementBuilds.size >= ctx.lim.statementBuildsAtOnce || !chainReadAllowed(ctx, ip))
+    ) {
       if (!stale) {
         return fail(
           "rate_limited",

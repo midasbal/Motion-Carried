@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parsePasskeySignerText } from "@motion-carried/core";
-import { type PasskeyMaker, registerPasskeyLine, rememberedPasskeys } from "./passkey.js";
+import {
+  type PasskeyMaker,
+  registerPasskeyLine,
+  rememberedPasskeys,
+  signerNamesHere,
+} from "./passkey.js";
 import { fakePool, testApp } from "./test-support.js";
 
 const SITE = "https://motion-carried.vercel.app";
@@ -58,4 +63,16 @@ test("a self-hosted copy built with its own site in the list makes passkeys ther
   const store = memory();
   const made = await registerPasskeyLine(app, maker(origin), store, "ana");
   assert.deepEqual(rememberedPasskeys(store, "treasury.example"), [made]);
+});
+
+test("a registered passkey carries its longer check, the same hash as its name, and the names this browser remembers are keyed by the whole key", async () => {
+  const store = memory();
+  const made = await registerPasskeyLine(testApp(fakePool({})), maker(SITE), store, "ana");
+  assert.match(made.check, /^[0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5} [0-9a-f]{5}$/);
+  assert.equal(made.check.replaceAll(" ", "").slice(0, 8), made.fingerprint);
+  // the line that is copied is the one it always was: public key, id and the eight character check
+  assert.match(made.line, /^passkey:[0-9a-f]+-[0-9a-f]{8}$/);
+  const names = signerNamesHere(store, "motion-carried.vercel.app");
+  assert.equal(names.byKeyData?.get(made.keyDataHex), "ana");
+  assert.equal(names.byKeyData?.has(made.fingerprint), false, "the eight characters name nothing");
 });

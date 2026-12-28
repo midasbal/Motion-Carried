@@ -400,6 +400,11 @@ test("payees: an address that only ever sent dust is critical to pay, and a dust
   const dust = findings.find((x) => x.code === "dust-sender");
   assert.equal(dust?.severity, "critical");
   assert.match(dust?.message ?? "", new RegExp(poison));
+  assert.match(
+    dust?.message ?? "",
+    /the pool's word/,
+    "the list is the pool's, and the text says so",
+  );
   // A payee the treasury has actually paid is not flagged, even if it once sent dust.
   const paid = checkPayees(
     [nl(poison, 1)],
