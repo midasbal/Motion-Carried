@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Horizon, Keypair } from "@stellar/stellar-sdk";
+import { type Horizon, Keypair, NetworkError, NotFoundError } from "@stellar/stellar-sdk";
 import { makeContext } from "../context.js";
 import type { Io } from "../io.js";
 import { MINIMUM_COST, saveKey, scanKeys } from "../keystore.js";
@@ -24,10 +24,12 @@ function session(): { io: Io; out: string[]; err: string[] } {
   };
 }
 
-const horizon = (exists: boolean): Horizon.Server =>
+/** Horizon as it answers: the account, its own 404 (no such account), or a failure that says nothing about the account. */
+const horizon = (exists: boolean | "fails"): Horizon.Server =>
   ({
     loadAccount: async () => {
-      if (!exists) throw new Error("Not Found");
+      if (exists === "fails") throw new NetworkError("Internal Server Error", { status: 500 });
+      if (!exists) throw new NotFoundError("Not Found", { status: 404 });
       return {};
     },
   }) as unknown as Horizon.Server;
@@ -91,6 +93,25 @@ test("a faucet that fails once leaves the saved key, names the command that fund
     },
     [400],
   );
+});
+
+test("a Horizon that fails is not an account that is missing: the faucet is not asked and the failure is told", async () => {
+  await inKeystore(async (dir, asked) => {
+    await saved(dir, "alice");
+    const s = session();
+    const rpc = { getAccount: async () => Promise.reject(new Error("RPC is down")) };
+    const ctx = makeContext(
+      {},
+      s.io,
+      {},
+      { horizon: () => horizon("fails"), rpc: () => rpc as never },
+    );
+    await assert.rejects(
+      () => keyNew.run(options(dir) as never, ctx),
+      /could not be read, and it is not taken as missing/,
+    );
+    assert.equal(asked.length, 0, "the faucet was asked for an account whose state was unknown");
+  }, []);
 });
 
 test("a rerun on a key that is funded already says so and does not ask the faucet", async () => {

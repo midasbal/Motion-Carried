@@ -565,11 +565,36 @@ try {
       const makeOwn = await t.evaluate<string>(
         `document.querySelector('${section("make-your-own")}')?.getAttribute('href') ?? ''`,
       );
-      const finishing = await t.evaluate<string>(
-        `document.querySelector('${section("finish-creation")}')?.getAttribute('href') ?? ''`,
+      // "Continue your creation" is offered on the first page only when this browser holds an unfinished creation; a new visitor has none, and the short list at the foot of every page still leads to finishing one.
+      const continuing = await t.evaluate<boolean>(
+        `!!document.querySelector('${section("finish-creation")}')`,
       );
+      const finishing = await t.evaluate<string>(
+        `[...document.querySelectorAll('${section("more-pages")} a')].find((a) => a.textContent === 'Finish a creation')?.getAttribute('href') ?? ''`,
+      );
+      const navItems = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('header a, header button')].map((a) => (a.textContent ?? '').trim()).filter((x) => x !== '' && x !== 'Open')`,
+      );
+      if (continuing)
+        throw new Error("a new visitor is offered to continue a creation they never began");
+      if (navItems.join(",") !== "Home,Create")
+        throw new Error(`the header offers ${navItems.join(", ")}`);
       if (makeOwn !== "/create" || finishing !== "/create/resume")
         throw new Error(`the actions go to "${makeOwn}" and "${finishing}"`);
+      // This copy of the app has its own pool, which does not hold the reference payout: the card says so in one sentence and never shows the success line.
+      await t.waitFor<boolean>(
+        `document.querySelector('${section("landing-card")}')?.getAttribute('data-state') === 'lacks'`,
+        "the card to say this pool lacks the reference payout",
+        30_000,
+      );
+      const cardText = (await t.text(section("landing-card-text"))).replace(/\s+/g, " ");
+      if (/Recomputed on this device just now/.test(cardText))
+        throw new Error(`the card claims a recompute with no pool answer: "${cardText}"`);
+      const primary = await t.evaluate<string>(
+        `(document.querySelector('${section("watch-refusal")}')?.textContent ?? '').trim()`,
+      );
+      if (!/^Now let the pool lie/.test(primary))
+        throw new Error(`the primary action says "${primary}"`);
       if (
         !(await t.waitForSelector(section("verify-input"), 5000)) ||
         !(await t.waitForSelector('input[type="file"]', 1000))
@@ -663,13 +688,41 @@ try {
         "/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
       )
         throw new Error(`the smart pack links are ${smartHrefs.join(", ")}`);
-      const shelf = (await t.text(section("reference-packs-smart-lead"))).replace(/\s+/g, " ");
-      if (
-        !/Soroban RPC/.test(shelf) ||
-        !/about seven days/.test(shelf) ||
-        !/cannot check/.test(shelf)
-      )
-        throw new Error(`the sentence under the smart packs does not say why they age: "${shelf}"`);
+      // The smart pair is shown as a pair to try only while the RPC still holds its creation ledger; otherwise it sits closed under "Kept as a record" with one sentence that says why. Either is true of the page; which one depends on the network's retention at the time of the run.
+      const health = (await (
+        await fetch("https://soroban-testnet.stellar.org", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getHealth" }),
+        })
+      ).json()) as { result?: { oldestLedger?: number } };
+      const oldest = health.result?.oldestLedger;
+      // The page asks the RPC after its first paint and keeps the pair closed until it has heard.
+      if (typeof oldest === "number") {
+        await t
+          .waitFor<boolean>(
+            `!!document.querySelector('${section("reference-packs-record")}') === ${oldest > 6_459_626}`,
+            "the smart pair to be shown the way the RPC's retention says",
+            30_000,
+          )
+          .catch(() => undefined);
+      }
+      const asRecord = await t.evaluate<boolean>(
+        `!!document.querySelector('${section("reference-packs-record")}')`,
+      );
+      if (typeof oldest === "number" && asRecord !== oldest > 6_459_626)
+        throw new Error(
+          `the smart pair is ${asRecord ? "kept as a record" : "offered"} but the RPC's oldest ledger is ${oldest}`,
+        );
+      if (asRecord) {
+        const shelf = (await t.text(section("reference-packs-smart-lead"))).replace(/\s+/g, " ");
+        if (
+          !/^Kept as a record/.test(shelf) ||
+          !/Soroban RPC/.test(shelf) ||
+          !/cannot check/.test(shelf)
+        )
+          throw new Error(`the sentence under the smart packs does not say why: "${shelf}"`);
+      }
       const lines = await t.text(section("reference-packs"));
       if (
         !lines.includes("an honest pack: Verify says it holds") ||
@@ -874,7 +927,7 @@ try {
         href === `https://motion-carried.vercel.app/proposal/${REFERENCE_PAYOUT}?watch=lying-pool`,
         `the landing link goes to ${href}`,
       );
-      must(/^Watch the device refuse a lying pool/.test(label), `the landing link says "${label}"`);
+      must(/^Now let the pool lie/.test(label), `the landing link says "${label}"`);
 
       // What the section holds, said once for the local classic proposal and the reference smart one.
       const run = async (
@@ -911,8 +964,24 @@ try {
           must(e.changed.test(changed), `${lie}: the changed line is "${changed.slice(0, 260)}"`);
           must(/altered copy/.test(changed + after), `${lie}: nothing says it is an altered copy`);
           must(
-            /does not check out, so it was refused/.test(found) && e.refused.test(found),
+            /does not match, so it refused the copy/.test(found) && e.refused.test(found),
             `${lie}: the refusal is "${found.slice(0, 300)}"`,
+          );
+          // The verdict is the first line of the result, and the three buttons are still on screen beside it.
+          const verdict = await read("lie-verdict");
+          const first = await t.evaluate<string>(
+            `(document.querySelector('${section("lie-result")}')?.firstElementChild?.getAttribute('data-testid') ?? '')`,
+          );
+          must(first === "lie-verdict", `${lie}: the result opens with ${first}, not the verdict`);
+          must(
+            /^Refused: the (payee|amount|stated digest) differs/.test(verdict),
+            `${lie}: the verdict says "${verdict}"`,
+          );
+          must(
+            await t.evaluate<boolean>(
+              `['payee','amount','digest'].every((x) => { const b = document.querySelector('[data-testid="lie-' + x + '"]'); return !!b && b.getBoundingClientRect().height > 0; })`,
+            ),
+            `${lie}: the three buttons are not all on screen with the result`,
           );
           must(/unaltered answer passes/.test(control), `${lie}: the control says "${control}"`);
           must(/would be refused/.test(approve), `${lie}: approve says "${approve}"`);
@@ -1024,6 +1093,131 @@ try {
         must(rt.problems.length === 0, rt.problems.slice(0, 3).join(" | "));
         must(local.problems.length === 0, local.problems.slice(0, 3).join(" | "));
         return `landing link ${href}; section closed by default, open with the link's query; local classic proposal: ${localHeard} refused naming the field, checker disagrees, no write sent (${local.requests.length} requests, all reads); reference payout through the hosted pool (reads only): ${smartHeard} refused naming the field, checker disagrees, ${rt.requests.length} requests, none writing`;
+      } finally {
+        await reader.close();
+      }
+    },
+  );
+
+  await step(
+    "the first page, built to read the hosted pool, recomputes the reference payout on its own after the first paint and ends with the done line only when the pool's bytes were recomputed on the device, the second check agreed on every comparison and the chain was compared, sending nothing but reads",
+    async () => {
+      const must = (ok: boolean, what: string): void => {
+        if (!ok) throw new Error(what);
+      };
+      const env = {
+        ...process.env,
+        VITE_POOL_URL: DEFAULT_TESTNET_POOL,
+        VITE_NETWORK: "testnet",
+        VITE_LAB: "off",
+      };
+      const dist = scratch.path("app-hosted-pool-landing");
+      await buildWebApp(dist, env);
+      const reader = await serveApp(dist, contentSecurityPolicy(webOrigins(env)));
+      try {
+        const home = await need(browser, "the browser").newIsolatedTab();
+        await home.goto(`${reader.url}/`);
+        // The page is on screen before the card has an answer: its first words are the waiting line or an already finished card, never blank.
+        await home.waitForSelector(section("landing-card"), 60_000);
+        const first = (await home.text(section("landing-card-text"))).replace(/\s+/g, " ");
+        must(first.length > 20, "the card had no words when it first appeared");
+        await home.waitFor<boolean>(
+          `['done','silent','lacks','chain','problem'].includes(document.querySelector('${section("landing-card")}')?.getAttribute('data-state') ?? '')`,
+          "the landing card to settle",
+          120_000,
+        );
+        const state = await home.evaluate<string>(
+          `document.querySelector('${section("landing-card")}').getAttribute('data-state')`,
+        );
+        const words = (await home.text(section("landing-card-text"))).replace(/\s+/g, " ");
+        must(state === "done", `the landing card ended as ${state}: "${words}"`);
+        must(
+          /Recomputed on this device just now, from the bytes the pool sent/.test(words) &&
+            /agrees on (\d+) of \1 comparisons/.test(words) &&
+            /compared with the chain: the payment is on the chain, in ledger \d+/.test(words),
+          `the done card says "${words}"`,
+        );
+        const sent = home.requests.filter((r) => {
+          if (["GET", "HEAD", "OPTIONS"].includes(r.method)) return false;
+          if (r.method !== "POST" || !/\/\/soroban[^/]*\//.test(r.url)) return true;
+          try {
+            const call = JSON.parse(r.body) as { method?: unknown };
+            return !(typeof call.method === "string" && /^(get|simulate)/.test(call.method));
+          } catch {
+            return true;
+          }
+        });
+        must(
+          sent.length === 0,
+          `the first page sent ${sent.map((r) => `${r.method} ${r.url}`).join(", ")}`,
+        );
+        must(home.problems.length === 0, home.problems.slice(0, 3).join(" | "));
+        return `card first said "${first.slice(0, 70)}...", then ended done: "${words.slice(0, 120)}..."; ${home.requests.length} requests, none writing`;
+      } finally {
+        await reader.close();
+      }
+    },
+  );
+
+  await step(
+    "the reference treasury's page, built to read the hosted pool, lists its proposals one line each right after the balance and books line, names the reference payout with its plain sentence and status, and the line's link opens that payout",
+    async () => {
+      const REFERENCE_TREASURY = "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H";
+      const REFERENCE_PAYOUT = "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2";
+      const must = (ok: boolean, what: string): void => {
+        if (!ok) throw new Error(what);
+      };
+      const env = {
+        ...process.env,
+        VITE_POOL_URL: DEFAULT_TESTNET_POOL,
+        VITE_NETWORK: "testnet",
+        VITE_LAB: "off",
+      };
+      const dist = scratch.path("app-hosted-pool-list");
+      await buildWebApp(dist, env);
+      const reader = await serveApp(dist, contentSecurityPolicy(webOrigins(env)));
+      try {
+        const page = await need(browser, "the browser").newIsolatedTab();
+        await page.goto(`${reader.url}/treasury/${REFERENCE_TREASURY}`);
+        await page.waitReady("main[data-state]", 180_000);
+        await page.waitFor<boolean>(
+          `document.querySelector('${section("proposals")}')?.getAttribute('data-state') === 'ready'`,
+          "the proposals list to be read",
+          180_000,
+        );
+        const rows = await page.evaluate<{ text: string; href: string }[]>(
+          `[...document.querySelectorAll('${section("proposals")} ${section("proposal-row")}')].map((li) => ({ text: li.textContent.replace(/\\s+/g, ' ').trim(), href: li.querySelector('a')?.getAttribute('href') ?? '' }))`,
+        );
+        must(rows.length >= 1, "the reference treasury's list has no line");
+        const mine = rows.find((r) => r.href === `/proposal/${REFERENCE_PAYOUT}`);
+        must(
+          mine !== undefined,
+          `no line links to the reference payout; links: ${rows.map((r) => r.href).join(", ")}`,
+        );
+        must(
+          /^#\d+ Send [\d.]+ XLM to G\S+.* \(executed\) [0-9a-f]{8}$/.test(mine?.text ?? ""),
+          `the payout's line reads "${mine?.text}"`,
+        );
+        // Right after the books line, before the actions and the other sections.
+        const order = await page.evaluate<string>(
+          `(() => { const at = (id) => document.querySelector('[data-testid="' + id + '"]'); const b = at('books'), p = at('proposals'), a = at('authority'); if (!b || !p || !a) return 'missing'; const follows = (x, y) => !!(x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING); return follows(b, p) && follows(p, a) ? 'ok' : 'wrong order'; })()`,
+        );
+        must(order === "ok", `the proposals list is out of place: ${order}`);
+        await page.evaluate<boolean>(
+          `(() => { document.querySelector('${section("proposals")} a[href="/proposal/${REFERENCE_PAYOUT}"]').click(); return true; })()`,
+        );
+        await page.waitFor<boolean>(
+          `location.pathname === '/proposal/${REFERENCE_PAYOUT}'`,
+          "the payout's own page",
+          15_000,
+        );
+        await page.waitReady("main[data-state]", 180_000);
+        must(
+          (await page.state("main")) !== "error",
+          `the payout page did not load: ${(await page.text("main")).slice(0, 200)}`,
+        );
+        must(page.problems.length === 0, page.problems.slice(0, 3).join(" | "));
+        return `${rows.length} line${rows.length === 1 ? "" : "s"}; the payout's reads "${mine?.text.slice(0, 110)}"; the list follows the books line and precedes the rest; its link opens the payout`;
       } finally {
         await reader.close();
       }

@@ -250,20 +250,20 @@ export async function sendRent(
     throw new Error(`The code does not match. Type ${plan.code} to confirm. Nothing was sent.`);
   }
   const rpc = readerOf(app);
-  const key = await pageKeyFor(
-    app.network,
-    note,
-    undefined,
-    app.readers.horizon ? pageKeyReads(app.readers.horizon) : undefined,
-  );
+  const key = await pageKeyFor(app.network, note, undefined, pageKeyReads(app.readers));
   const horizon = app.readers.horizon;
   if (horizon) {
-    const account = await horizon.loadAccount(key.publicKey());
-    const short = payerShortfall(
-      account as unknown as Parameters<typeof payerShortfall>[0],
-      plan.extendPlan?.total ?? plan.restorePlan?.total ?? 0n,
-      plan.mostCharged,
-    );
+    // The key was just funded from the faucet; the balance check is made when Horizon can show it.
+    // Horizon failing is not a reason to stop (the network itself refuses a short payer, and says so).
+    const account = await horizon.loadAccount(key.publicKey()).catch(() => undefined);
+    const short =
+      account === undefined
+        ? undefined
+        : payerShortfall(
+            account as unknown as Parameters<typeof payerShortfall>[0],
+            plan.extendPlan?.total ?? plan.restorePlan?.total ?? 0n,
+            plan.mostCharged,
+          );
     if (short !== undefined) throw new Error(short);
   }
   const sent: string[] = [];

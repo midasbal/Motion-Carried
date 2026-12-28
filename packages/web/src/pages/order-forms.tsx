@@ -1,7 +1,13 @@
+import { short } from "@motion-carried/core";
 import { useState } from "react";
 import type { AppEnv } from "../data/env.js";
 import type { GovernChange } from "../data/govern.js";
-import { isReferenceTreasury } from "../data/reference.js";
+import {
+  isReferenceTreasury,
+  REFERENCE_PAYEE,
+  SUGGESTED_AMOUNT,
+  SUGGESTED_LABEL,
+} from "../data/reference.js";
 import { GovernPanel } from "./govern-panel.js";
 import { ExampleOff } from "./parts.js";
 
@@ -89,6 +95,24 @@ export function NewOrderForm({ app, address }: { app: AppEnv; address: string })
         hint="native, or a token contract's C address"
       />
       <Field label="Payee" name="order-payee" value={to} set={setTo} hint="a G, C or M address" />
+      <p>
+        <button
+          type="button"
+          data-testid="order-suggest"
+          onClick={() => {
+            setToken("native");
+            setTo(REFERENCE_PAYEE);
+            setAmount(SUGGESTED_AMOUNT);
+            setName(SUGGESTED_LABEL);
+          }}
+        >
+          Suggest a first payment
+        </button>{" "}
+        <small>
+          {short(REFERENCE_PAYEE)}, {SUGGESTED_AMOUNT} XLM, named "{SUGGESTED_LABEL}": the payee of
+          the reference payout (an existing test network account). Replace any part of it.
+        </small>
+      </p>
       <Field
         label="Amount of each payment"
         name="order-amount"

@@ -1,4 +1,6 @@
 import {
+  type Decoded,
+  decodesOf,
   heldReasons,
   PoolError,
   type PoolProposal,
@@ -62,6 +64,10 @@ export interface ProposalPage {
   /** What that check guards against and what it does not. */
   readonly independentScope: string;
   readonly recomputed: string;
+  /** What the proposal does, one plain sentence for each payment or change (at most three), as the decode words it. */
+  readonly sentences: readonly string[];
+  /** How many more payments or changes the proposal holds than the sentences show. */
+  readonly moreSentences: number;
   /** The verified answer this page was made from: what "Watch this device refuse a lying pool" makes its altered copies of. Never sent anywhere. */
   readonly verified?: PoolProposal;
 }
@@ -74,6 +80,34 @@ export const STATE_TEXT = {
   consumed: "authorization used on the chain, no transaction shown for it",
 } as const;
 
+/** The screen of a proposal as this app reads it: against its own chain, or with a note when the proposal is of another network. */
+function screenFor(app: AppEnv, p: PoolProposal["proposal"]) {
+  const sameNetwork = p.network === app.network.name;
+  return screenOfProposal(
+    sameNetwork ? app.readers : undefined,
+    app.network,
+    p,
+    sameNetwork
+      ? {}
+      : {
+          notRead: `this app is built for the ${app.network.name} and the proposal is for the ${p.network}`,
+        },
+  );
+}
+
+/**
+ * What a proposal does in one line, as the top of its own page says it (the same screen and the
+ * same `sentencesOf`): the first sentence, and how many more there are.
+ */
+export async function sentenceOfProposal(app: AppEnv, verified: PoolProposal): Promise<string> {
+  const screen = await screenFor(app, verified.proposal);
+  const { sentences, moreSentences } = sentencesOf(decodesOf(screen.view));
+  const first = sentences[0] ?? "This proposal states nothing to read.";
+  return moreSentences > 0 || sentences.length > 1
+    ? `${first} (and ${sentences.length - 1 + moreSentences} more in it)`
+    : first;
+}
+
 /**
  * Show a proposal that was verified (by the pool client or by `parseBundle`) the way the command
  * line's verify does: the same screen text, the same notes. A proposal of another network than the
@@ -85,17 +119,7 @@ export async function pageOfProposal(
   source: string,
 ): Promise<ProposalPage> {
   const p = verified.proposal;
-  const sameNetwork = p.network === app.network.name;
-  const screen = await screenOfProposal(
-    sameNetwork ? app.readers : undefined,
-    app.network,
-    p,
-    sameNetwork
-      ? {}
-      : {
-          notRead: `this app is built for the ${app.network.name} and the proposal is for the ${p.network}`,
-        },
-  );
+  const screen = await screenFor(app, p);
   const independent = withCoverage(await app.independent(p), p);
   const number =
     verified.number === undefined
@@ -137,7 +161,29 @@ export async function pageOfProposal(
     independentCoverage: independent.coverage,
     independentScope: independent.scope,
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
+    ...sentencesOf(decodesOf(screen.view)),
     verified,
+  };
+}
+
+/** The most sentences the top of a proposal page states; the rest are counted and are in the details. */
+const SENTENCES_SHOWN = 3;
+
+/**
+ * What the proposal does in the decode's own words: each payment's line ("Send 1.2345678 XLM to
+ * ...") and each change's first line, or a chunk's first line when it has neither.
+ */
+export function sentencesOf(decodes: readonly Decoded[]): {
+  sentences: readonly string[];
+  moreSentences: number;
+} {
+  const all = decodes.flatMap((d) => {
+    const named = d.lines.filter((l) => l.pays !== undefined || l.change !== undefined);
+    return (named.length > 0 ? named : d.lines.slice(0, 1)).map((l) => plain(l.text));
+  });
+  return {
+    sentences: all.slice(0, SENTENCES_SHOWN),
+    moreSentences: Math.max(0, all.length - SENTENCES_SHOWN),
   };
 }
 

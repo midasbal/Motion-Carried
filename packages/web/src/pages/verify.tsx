@@ -74,7 +74,19 @@ export function VerifyPage({
   app,
   above,
   request,
-}: PageProps & { readonly above?: ReactNode; readonly request?: VerifyRequest }) {
+  heading = "Verify anything",
+  beforeForm,
+  suggest,
+}: PageProps & {
+  readonly above?: ReactNode;
+  readonly request?: VerifyRequest;
+  /** The heading over the checking part of the page. */
+  readonly heading?: string;
+  /** Shown between the heading and the form (the reference packs, on the first page). */
+  readonly beforeForm?: ReactNode;
+  /** A value the box offers to fill itself with when it is pressed. */
+  readonly suggest?: { readonly label: string; readonly value: string };
+}) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [recognised, setRecognised] = useState("");
   const [result, setResult] = useState<VerifyResult>();
@@ -138,7 +150,8 @@ export function VerifyPage({
   return (
     <main data-state={phase}>
       {above}
-      {above === undefined ? <h1>Verify anything</h1> : <h2>Verify anything</h2>}
+      {above === undefined ? <h1>{heading}</h1> : <h2>{heading}</h2>}
+      {beforeForm}
       <p>
         Give a proposal id, a transaction hash, a treasury address, a transaction, a proposal file
         or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
@@ -156,6 +169,25 @@ export function VerifyPage({
               spellCheck={false}
             />
           </label>
+          {suggest && (
+            <>
+              {" "}
+              <button
+                type="button"
+                data-testid="verify-suggest"
+                onClick={(e) => {
+                  const field = e.currentTarget.form?.elements.namedItem(
+                    "input",
+                  ) as HTMLInputElement | null;
+                  if (!field) return;
+                  field.value = suggest.value;
+                  field.focus();
+                }}
+              >
+                {suggest.label}
+              </button>
+            </>
+          )}
         </p>
         <p>
           <label>

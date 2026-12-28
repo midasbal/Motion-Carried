@@ -62,7 +62,7 @@ function NotFound() {
     <main data-state="error">
       <h1>Page not found</h1>
       <p>
-        <Link href="/">Back to verify</Link>
+        <Link href="/">Back to the first page</Link>
       </p>
     </main>
   );
@@ -112,15 +112,26 @@ function TreasuryBox() {
   );
 }
 
+/** Three items: where you are, a treasury you open by its address, and making one. */
 function Header() {
   return (
     <header>
       <nav>
-        <strong>Motion Carried</strong> <Link href="/">Home</Link>{" "}
+        <strong>Motion Carried</strong> <Link href="/">Home</Link> {"env" in app && <TreasuryBox />}{" "}
+        <Link href="/create">Create</Link>
+      </nav>
+    </header>
+  );
+}
+
+/** The pages that are not the way in, on a short list at the foot of every page. */
+function Footer() {
+  return (
+    <footer>
+      <nav aria-label="More pages" data-testid="more-pages">
         <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
-        <Link href="/create">Create a treasury</Link>{" "}
-        <Link href="/create/resume">Finish a creation</Link>{" "}
-        <Link href="/inspect">Inspect a mainnet account</Link>
+        <Link href="/inspect">Inspect a mainnet account</Link>{" "}
+        <Link href="/create/resume">Finish a creation</Link>
         {LAB_ENABLED && (
           <>
             {" "}
@@ -129,19 +140,11 @@ function Header() {
           </>
         )}
       </nav>
-      {"env" in app && <TreasuryBox />}
-    </header>
-  );
-}
-
-function Footer() {
-  if ("problem" in app) return null;
-  const { network, poolUrl } = app.env;
-  return (
-    <footer>
-      <p>
-        Network: {network.name}. Pool: {poolUrl ?? "none configured"}.
-      </p>
+      {"problem" in app ? null : (
+        <p>
+          Network: {app.env.network.name}. Pool: {app.env.poolUrl ?? "none configured"}.
+        </p>
+      )}
     </footer>
   );
 }

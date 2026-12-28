@@ -481,6 +481,19 @@ export async function watchRefusal(app: AppEnv, held: PoolProposal, lie: Lie): P
 }
 
 /** The sentence that says approving is stopped, from what the checks found. */
+/** What a refusal says it found, per alteration, as the verdict's first line. */
+const VERDICT_WHAT: Readonly<Record<Lie, string>> = {
+  payee: "the payee differs from what the entry authorizes",
+  amount: "the amount differs from what the entry authorizes",
+  digest: "the stated digest differs from the one recomputed from the bytes",
+};
+
+/** The first line of a result: whether the copy was refused, in one sentence, before any detail. */
+export const verdictLine = (r: Refusal): string =>
+  r.refusal !== undefined
+    ? `Refused: ${VERDICT_WHAT[r.lie]}.`
+    : "Not refused: the altered copy passed the check. That should not happen, so do not sign anything on this page.";
+
 export function approvalStopped(r: Refusal): string {
   if (r.refusal !== undefined) {
     return "Approving this copy would be refused before anything is shown to sign: the page would not show it at all.";

@@ -5,6 +5,7 @@ import {
   buildAuthorityMap,
   bundlesOf,
   describeAuditPack,
+  OPEN_STATUSES,
   POOL_OPENING_SAID,
   type PoolEvent,
   plain,
@@ -30,6 +31,8 @@ import {
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import { type rpc, StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
+import { sentenceOfProposal } from "./proposal.js";
+import { CLASSIC_REFERENCE_PROPOSALS_LINE, CLASSIC_REFERENCE_TREASURY } from "./reference.js";
 import { failureText, short, utcMinute } from "./text.js";
 import type { TreasuryReads } from "./treasury-read.js";
 
@@ -72,6 +75,9 @@ export async function loadOpenProposals(
   treasury: string,
   control?: { readonly report: (text: string) => void },
 ): Promise<OpenProposalsSection> {
+  if (treasury === CLASSIC_REFERENCE_TREASURY) {
+    return { rows: [], cut: false, empty: CLASSIC_REFERENCE_PROPOSALS_LINE };
+  }
   let read = 0;
   const { proposals, cut } = await readOpenProposals(app.client(), treasury, undefined, () => {
     read += 1;
@@ -92,6 +98,101 @@ export async function loadOpenProposals(
     cut,
     ...(rows.length === 0
       ? { empty: `No open proposals.${holdsTokenFor(app, treasury) ? "" : ` ${PRIVATE_HINT}`}` }
+      : {}),
+  };
+}
+
+/** One line of the treasury's proposals: its number, what it does, where it stands and the page that holds the rest. */
+export interface ProposalListRow {
+  readonly id: string;
+  readonly shortId: string;
+  /** The pool's running number for the treasury (the pool's, not signed); absent when the pool gave none. */
+  readonly number?: number;
+  /** One plain sentence, the one the proposal page leads with. */
+  readonly sentence: string;
+  readonly status: string;
+  readonly open: boolean;
+}
+
+export interface ProposalListSection {
+  readonly rows: readonly ProposalListRow[];
+  /** More proposals exist than were listed. */
+  readonly cut: boolean;
+  readonly empty?: string;
+}
+
+/** The statuses the pool calls open, which still take approvals or a send: listed before the others. */
+const LISTED_OPEN = new Set<string>(OPEN_STATUSES);
+
+/** How many proposals are read and decoded to a sentence; later ones are listed by number and status only. */
+export const SENTENCES_READ = 20;
+
+/**
+ * Every proposal of a treasury the pool lists, one line each, open ones first and then the rest
+ * newest first. The list is the pool's claim; each proposal that is described is fetched and
+ * verified by the pool client, and its sentence is the proposal page's own (`sentenceOfProposal`).
+ */
+export async function loadProposalList(
+  app: AppEnv,
+  treasury: string,
+  control?: { readonly report: (text: string) => void },
+): Promise<ProposalListSection> {
+  // The classic reference was never registered with the pool: there is nothing to ask it, and the
+  // private-reads hint would be wrong for it.
+  if (treasury === CLASSIC_REFERENCE_TREASURY) {
+    return { rows: [], cut: false, empty: CLASSIC_REFERENCE_PROPOSALS_LINE };
+  }
+  const listed = await app.client().listAll(treasury);
+  const ordered = [...listed.items].sort((a, b) => {
+    const open = Number(LISTED_OPEN.has(b.status)) - Number(LISTED_OPEN.has(a.status));
+    return open !== 0 ? open : (b.number ?? 0) - (a.number ?? 0) || b.createdAt - a.createdAt;
+  });
+  const rows: ProposalListRow[] = [];
+  let read = 0;
+  for (let i = 0; i < ordered.length; i += 4) {
+    const batch = await Promise.all(
+      ordered.slice(i, i + 4).map(async (item, j): Promise<ProposalListRow> => {
+        const base = {
+          id: item.id,
+          shortId: short(item.id),
+          ...(item.number === undefined ? {} : { number: item.number }),
+          open: LISTED_OPEN.has(item.status),
+        };
+        if (i + j >= SENTENCES_READ) {
+          return {
+            ...base,
+            sentence: "Open it to read what it does.",
+            status: plain(item.status),
+          };
+        }
+        try {
+          const verified = await app.client().fetch(item.id);
+          return {
+            ...base,
+            ...(base.number === undefined && verified.number !== undefined
+              ? { number: verified.number }
+              : {}),
+            sentence: plain(await sentenceOfProposal(app, verified)),
+            status: plain(statusWords(verified.proposal)),
+          };
+        } catch (e) {
+          return {
+            ...base,
+            sentence: `Could not be read here: ${failureText(e)}`,
+            status: plain(item.status),
+          };
+        }
+      }),
+    );
+    rows.push(...batch);
+    read += batch.length;
+    control?.report(`Read ${read} of ${ordered.length} proposals.`);
+  }
+  return {
+    rows,
+    cut: listed.truncated,
+    ...(rows.length === 0
+      ? { empty: `No proposals.${holdsTokenFor(app, treasury) ? "" : ` ${PRIVATE_HINT}`}` }
       : {}),
   };
 }

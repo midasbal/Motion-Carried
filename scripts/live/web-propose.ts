@@ -22,6 +22,7 @@ import {
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, keyLines, missingKeyLines } from "./decode-compare.js";
 import { startPool, stopPools } from "./localpool.js";
+import { waitApproved } from "./passkey-web.js";
 import { scratchDir } from "./scratch.js";
 import { confirmationAnswers } from "./signing-pages.js";
 import {
@@ -760,11 +761,7 @@ try {
       const button = `${section} ${tid("approve-passkey")}`;
       await second.waitEnabled(button, 10_000);
       await second.click(button);
-      await second.waitFor<boolean>(
-        `document.querySelector(${json(section)})?.dataset.state === 'done'`,
-        "the passkey's approval",
-        90_000,
-      );
+      await waitApproved(second, section, "the passkey's approval", 90_000);
       const held1 = (await client().fetch(id)).proposal;
       const approvers = new Set(held1.approvals.map((a) => a.signer));
       // One signature per chunk: the passkey approved every chunk of the payout, and only the passkey.

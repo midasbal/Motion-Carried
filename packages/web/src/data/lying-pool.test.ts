@@ -5,7 +5,14 @@ import { type PoolProposal, type Proposal, signProposer } from "@motion-carried/
 import type { Keypair } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { runIndependent } from "./independent.js";
-import { alterAnswer, approvalStopped, LIES, offers, watchRefusal } from "./lying-pool.js";
+import {
+  alterAnswer,
+  approvalStopped,
+  LIES,
+  offers,
+  verdictLine,
+  watchRefusal,
+} from "./lying-pool.js";
 import { REFERENCE_PAYOUT_PROPOSAL, REFERENCE_SITE } from "./reference.js";
 import { testChecker } from "./test-checker.js";
 import { classicTreasury, fakePool, testApp } from "./test-support.js";
@@ -164,4 +171,16 @@ test("the section can sign, post and send nothing: its two files import none of 
       /\b(?:sendTransaction|\.create\(|\.approve\(|\.execute\(|postApproval|method: "(?:POST|PUT|DELETE)")/,
     );
   }
+});
+
+test("a result opens with its verdict in one line: refused and what differs, or not refused and what to do", () => {
+  const r = (lie: "payee" | "amount" | "digest", refusal?: string) =>
+    ({ lie, refusal }) as unknown as Parameters<typeof verdictLine>[0];
+  assert.equal(
+    verdictLine(r("payee", "x")),
+    "Refused: the payee differs from what the entry authorizes.",
+  );
+  assert.match(verdictLine(r("amount", "x")), /^Refused: the amount differs/);
+  assert.match(verdictLine(r("digest", "x")), /^Refused: the stated digest differs/);
+  assert.match(verdictLine(r("payee")), /^Not refused: .*do not sign anything on this page\.$/);
 });

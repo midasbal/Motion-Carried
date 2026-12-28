@@ -37,9 +37,12 @@ export function LifecycleSection({
   revision,
   onChanged,
   example = false,
+  exampleTreasury,
 }: {
   app: AppEnv;
   id: string;
+  /** The example treasury's address, so its reason says "keys" or "passkeys" as its signers were. */
+  exampleTreasury?: string;
   revision: string;
   onChanged: () => void;
   /** The reference treasury: no signer can act, so both actions are shown off with the reason. */
@@ -109,10 +112,18 @@ export function LifecycleSection({
       <section data-testid="lifecycle" data-state="unavailable">
         <h3>Cancel the proposal or withdraw an approval</h3>
         <p>
-          <ExampleOff testid="lifecycle-cancel" label="Cancel the proposal" />
+          <ExampleOff
+            testid="lifecycle-cancel"
+            label="Cancel the proposal"
+            address={exampleTreasury}
+          />
         </p>
         <p>
-          <ExampleOff testid="lifecycle-withdraw" label="Withdraw an approval" />
+          <ExampleOff
+            testid="lifecycle-withdraw"
+            label="Withdraw an approval"
+            address={exampleTreasury}
+          />
         </p>
       </section>
     );

@@ -6,7 +6,7 @@ import {
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import { useRef, useState } from "react";
-import { confirmed, type Typed } from "../data/approve.js";
+import { confirmed, stillNeeded, type Typed } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import { goOnWithout, mayPost } from "../data/independent.js";
@@ -24,7 +24,12 @@ import {
   type ReadyDraft,
   ruleForAsset,
 } from "../data/propose.js";
-import { isReferenceTreasury } from "../data/reference.js";
+import {
+  isExampleTreasury,
+  REFERENCE_PAYEE,
+  SUGGESTED_AMOUNT,
+  SUGGESTED_LABEL,
+} from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import {
@@ -34,6 +39,7 @@ import {
   keyed,
   Screen,
   SecondCheckGate,
+  StillNeeded,
   WalletCaveat,
 } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -181,7 +187,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   return (
     <main data-state={pageState}>
       <h1>Propose a payout from {address}</h1>
-      {isReferenceTreasury(address) && <ExampleBanner />}
+      {isExampleTreasury(address) && <ExampleBanner address={address} />}
       {load.phase === "loading" && <p>Loading...</p>}
       {load.phase === "loading" && (
         <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
@@ -229,6 +235,23 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                 onChange={(e) => edit(setList)(e.target.value)}
               />
             </label>
+          </p>
+          <p>
+            <button
+              type="button"
+              data-testid="propose-suggest"
+              onClick={() => {
+                edit(setList)(`${REFERENCE_PAYEE},${SUGGESTED_AMOUNT},XLM`);
+                edit(setLabel)(SUGGESTED_LABEL);
+              }}
+            >
+              Suggest a first payout
+            </button>{" "}
+            <small>
+              {short(REFERENCE_PAYEE)}: {SUGGESTED_AMOUNT} XLM, labelled "{SUGGESTED_LABEL}", the
+              payee of the reference payout (an existing test network account). Replace any part of
+              it.
+            </small>
           </p>
           <p>
             <label>
@@ -353,7 +376,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               disabled={
                 phase === "working" ||
                 list.trim() === "" ||
-                isReferenceTreasury(address) ||
+                isExampleTreasury(address) ||
                 (!target.classic && rule === "")
               }
               onClick={() => void check(target)}
@@ -450,6 +473,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   </>
                 )}
               </p>
+              {phase !== "working" && (
+                <StillNeeded text={stillNeeded(ready.plan, typed, gated?.independent.blocked)} />
+              )}
               {ready.signer.kind === "g-key" && (
                 <p>
                   <WalletCaveat />

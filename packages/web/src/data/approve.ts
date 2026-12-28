@@ -57,6 +57,34 @@ export interface ApproveView {
   readonly state: RevalidationState | undefined;
   /** What the independent check found, run in this browser before anything is signed. */
   readonly independent: IndependentResult;
+  /** When this browser registered more than one of the passkeys that can still approve: each one by its key and name, so the person says which to ask for. Empty otherwise. */
+  readonly choices: readonly PasskeyChoice[];
+}
+
+/** One passkey this browser holds that can still approve: its identity (the whole key data) and how the page names it. */
+export interface PasskeyChoice {
+  readonly key: string;
+  readonly label: string;
+  /** This browser registered it. When no choice is held, the browser knows none of them and can be left to look. */
+  readonly held: boolean;
+}
+
+/**
+ * The passkeys to choose between. The browser is asked for one passkey at a time: a list of
+ * several makes it probe the device first, so each probe is one more prompt for the same approval.
+ * Two or more held here are offered by name; when none is held here, every one that can still
+ * approve is offered, and leaving the choice alone lets the browser look for the right one.
+ */
+export function passkeyChoices(app: AppEnv, left: readonly PasskeySigner[]): PasskeyChoice[] {
+  const names = app.signerNames();
+  const held = new Set(names.byKeyData?.keys() ?? []);
+  const mine = left.filter((k) => held.has(k.keyDataHex));
+  const offered = mine.length >= 2 ? mine : mine.length === 0 && left.length >= 2 ? left : [];
+  return offered.map((k) => ({
+    key: k.keyDataHex,
+    label: messageSignerLabelChecked({ kind: "passkey", passkey: k }, names),
+    held: held.has(k.keyDataHex),
+  }));
 }
 
 export type ApproveLoad =
@@ -129,6 +157,46 @@ export interface Typed {
   readonly yes: boolean;
 }
 
+/**
+ * What is still missing before a signing or posting button works, as one sentence beside the
+ * disabled button, or undefined when nothing is missing: the typed id or the box, the end of each
+ * first-time payee's address, and the second check (or the box that goes on without it).
+ */
+export function stillNeeded(
+  plan: ConfirmationPlan,
+  typed: Typed,
+  independentBlocked?: string,
+): string | undefined {
+  const parts: string[] = [];
+  if (plan.kind === "type-id") {
+    if (!checkTypedId(plan, typed.id)) parts.push(`the short id ${plan.token} typed in the box`);
+  } else if (!typed.yes) {
+    parts.push("the confirmation box ticked");
+  }
+  plan.firstPayees.forEach((a, i) => {
+    if (!checkTypedTail(a, typed.tails[i] ?? "")) {
+      parts.push(
+        `the last ${plan.typedTail} characters of ${a.slice(0, 6)}...${a.slice(-6)} typed`,
+      );
+    }
+  });
+  if (independentBlocked !== undefined) {
+    parts.push('the second check, or "Approve without the second check" ticked');
+  }
+  return parts.length === 0 ? undefined : `Still needed: ${parts.join("; ")}.`;
+}
+
+/**
+ * Whether the Approve section goes back to waiting for a signer: an approval was posted and the
+ * proposal has been read again since (its revision is another one), so the signers that have not yet
+ * approved can approve in turn on this device without a reload.
+ */
+export const approveRearms = (
+  phase: string,
+  postedAt: string | undefined,
+  revision: string,
+): boolean => phase === "done" && postedAt !== undefined && revision !== postedAt;
+
 /** Whether the typed text satisfies the plan: the id (or a yes), and the end of every first-time payee's address. */
 export function confirmed(plan: ConfirmationPlan, typed: Typed): boolean {
   const first = plan.kind === "type-id" ? checkTypedId(plan, typed.id) : typed.yes;
@@ -167,6 +235,7 @@ export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad>
       passkeyNote: passkeyNoteOf(app, passkeyCredentialsOf(state, p).length, passkeys),
       state,
       independent,
+      choices: passkeyChoices(app, passkeys),
     },
   };
 }
@@ -202,6 +271,8 @@ export async function approveWithPasskey(
   app: AppEnv,
   view: ApproveView,
   kit: PasskeyKit,
+  /** The key data of the held passkey to ask for, when this browser holds several that can approve; the first when none is named. */
+  chosen?: string,
 ): Promise<ApprovalSession> {
   assertIndependent(view);
   const p = view.proposal;
@@ -224,6 +295,14 @@ export async function approveWithPasskey(
     const signers =
       c.state === "executed" ? view.passkeys : passkeysToApprove(view.state, p, c.index);
     let only: readonly PasskeySigner[] = passkeysToAsk(signers, held);
+    // One passkey is asked for when the person named it, and when this browser registered several
+    // of them, the first: a list of several makes the browser probe the device, a second prompt.
+    // Left unnamed on a browser that registered none, the whole list goes and the browser looks.
+    if (only.length > 1) {
+      const named = chosen === undefined ? undefined : only.find((k) => k.keyDataHex === chosen);
+      if (named) only = [named];
+      else if (only.every((k) => held.has(k.keyDataHex))) only = [only[0] as PasskeySigner];
+    }
     // The passkey that answered signs the other chunks too: the same person is not asked to pick again.
     if (answered) {
       const id = answered;

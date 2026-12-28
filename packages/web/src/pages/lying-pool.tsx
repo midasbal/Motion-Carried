@@ -7,6 +7,7 @@ import {
   type Offer,
   offers,
   type Refusal,
+  verdictLine,
   watchRefusal,
 } from "../data/lying-pool.js";
 import { watchRequested } from "../data/reference.js";
@@ -98,6 +99,9 @@ function Found({ r }: { r: Refusal }) {
   const refused = r.refusal !== undefined;
   return (
     <div data-testid="lie-result" data-lie={r.lie} data-refused={refused}>
+      <p data-testid="lie-verdict" role="status">
+        <strong>{verdictLine(r)}</strong>
+      </p>
       <p data-testid="lie-changed">What was changed in the copy: {r.changed}.</p>
       <p data-testid="lie-found">
         {refused

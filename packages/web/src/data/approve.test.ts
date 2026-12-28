@@ -16,6 +16,7 @@ import { Address, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import {
   type ApproveView,
   approvalResultNow,
+  approveRearms,
   approveWithPasskey,
   approveWithPaste,
   approveWithWallet,
@@ -23,9 +24,12 @@ import {
   confirmFacts,
   confirmLines,
   loadApprove,
+  passkeyChoices,
   passkeyNoteOf,
   signingExport,
+  stillNeeded,
 } from "./approve.js";
+import type { AppEnv } from "./env.js";
 import { goOnWithout, runIndependent, withCoverage } from "./independent.js";
 import { checkerBytes, testChecker } from "./test-checker.js";
 import { classicTreasury, fakePool, ID, testApp } from "./test-support.js";
@@ -38,6 +42,74 @@ const plan = (over: Partial<ApproveView["plan"]> = {}): ApproveView["plan"] => (
   firstPayees: [],
   typedTail: 8,
   ...over,
+});
+
+test("a button that is off says which confirmation is still missing: the box or the id, each first payee's tail, the second check", () => {
+  const payee = "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4";
+  const needs = plan({ kind: "yes-no", firstPayees: [payee], typedTail: 8 });
+  const none = { id: "", tails: [], yes: false };
+  const first = stillNeeded(needs, none) ?? "";
+  assert.equal(
+    first,
+    "Still needed: the confirmation box ticked; the last 8 characters of GD3DWQ...5WECK4 typed.",
+  );
+  assert.equal(stillNeeded(needs, { id: "", tails: ["UK5WECK4"], yes: true }), undefined);
+  assert.match(
+    stillNeeded(needs, { id: "", tails: ["UK5WECK4"], yes: true }, "blocked") ?? "",
+    /the second check/,
+  );
+  assert.match(
+    stillNeeded(plan({ kind: "type-id", token: "ab12cd34" }), none) ?? "",
+    /the short id ab12cd34 typed/,
+  );
+  assert.equal(
+    stillNeeded(plan({ kind: "type-id", token: "ab12cd34" }), { ...none, id: "ab12cd34" }),
+    undefined,
+  );
+});
+
+test("a person is asked to choose between passkeys only when this browser holds two or more that can still approve, so the browser is asked for one at a time", () => {
+  const key = (n: number) =>
+    ({
+      kind: "passkey",
+      keyDataHex: `0${n}`.repeat(32),
+      credentialId: Uint8Array.of(n),
+      verifier: "C",
+    }) as unknown as PasskeySigner;
+  const app = (held: string[]) =>
+    ({
+      signerNames: () => ({
+        byKeyData: new Map(held.map((h) => [h, `name-${h.slice(0, 2)}`])),
+      }),
+    }) as unknown as AppEnv;
+  const left = [key(1), key(2), key(3)];
+  assert.deepEqual(
+    passkeyChoices(app([key(1).keyDataHex]), left),
+    [],
+    "one held: nothing to choose",
+  );
+  assert.deepEqual(passkeyChoices(app([]), [key(1)]), [], "one candidate: nothing to choose");
+  const two = passkeyChoices(app([key(1).keyDataHex, key(3).keyDataHex]), left);
+  assert.deepEqual(
+    two.map((c) => c.key),
+    [key(1).keyDataHex, key(3).keyDataHex],
+  );
+  assert.ok(two.every((c) => c.label !== "" && c.held));
+  // None registered here: every one that can still approve is offered, none of them held, so the page can say the browser will look.
+  const unknown = passkeyChoices(app([]), left);
+  assert.equal(unknown.length, 3);
+  assert.ok(unknown.every((c) => !c.held));
+});
+
+test("after one approval the Approve section arms again once the proposal has been read again, and not before, so a second signer on the same device can approve without a reload", () => {
+  // Posted at "ready:1": until the proposal reads differently the result stays and the section is done.
+  assert.equal(approveRearms("done", "ready:1", "ready:1"), false);
+  assert.equal(approveRearms("done", "ready:1", "ready:2"), true);
+  // Only a section that has posted something re-arms; a failed or running one never does.
+  assert.equal(approveRearms("error", "ready:1", "ready:2"), false);
+  assert.equal(approveRearms("working", "ready:1", "ready:2"), false);
+  assert.equal(approveRearms("idle", undefined, "ready:2"), false);
+  assert.equal(approveRearms("done", undefined, "ready:2"), false);
 });
 
 test("the buttons wait for what the plan asks: a yes, or the id, and the end of each first-time payee", () => {

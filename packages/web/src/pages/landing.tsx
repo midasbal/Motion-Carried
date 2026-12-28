@@ -1,9 +1,18 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { browserListStore, unfinishedCreation } from "../data/creation-record.js";
+import {
+  CARD_WAITING,
+  type CardOutcome,
+  cardReadsOf,
+  readReferenceCard,
+  smartPairCheckable,
+} from "../data/first-minute.js";
 import { explorerTx } from "../data/links.js";
 import {
   CLASSIC_REFERENCE_TRANSACTIONS,
   CLASSIC_REFERENCE_TREASURY,
   REFERENCE_PACKS,
+  REFERENCE_PAYOUT_PROPOSAL,
   type ReferencePack,
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
@@ -72,7 +81,7 @@ function PackList(props: {
   );
 }
 
-/** The sentence beside a pack when its check has ended. */
+/** The sentence beside a pack when its check has ended: the verdict first, then where the rest is. */
 function endedText(outcome: VerifyOutcome): string {
   switch (outcome.kind) {
     case "audit":
@@ -86,18 +95,132 @@ function endedText(outcome: VerifyOutcome): string {
   }
 }
 
+/** The state a card's outcome gives the page, as the attribute a claim reads. */
+const cardState = (card: CardOutcome | undefined): string =>
+  card === undefined
+    ? "waiting"
+    : card.kind === "pool-silent"
+      ? "silent"
+      : card.kind === "pool-lacks"
+        ? "lacks"
+        : card.kind === "chain-unread"
+          ? "chain"
+          : card.kind;
+
 /**
- * The front page: what the product is, the two ways in, the pack links, and below them the verify
- * box, which takes a proposal id, a transaction, an address, a file or a pack.
+ * The card under the name: the reference payout read from the pool and recomputed on this device,
+ * after the page has been drawn. It says whose bytes it used and whether the chain was asked, and
+ * only the `done` state is a success: a pool that did not answer, a chain that could not be read or
+ * a check that disagreed each say so and nothing more.
+ */
+function RecomputeCard({ app }: { app: PageProps["app"] }) {
+  const [card, setCard] = useState<CardOutcome | undefined>();
+  const [round, setRound] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the card is read once per page and again when "Try again" is pressed (`round`).
+  useEffect(() => {
+    let live = true;
+    setCard(undefined);
+    if (app.poolUrl === undefined) {
+      setCard({
+        kind: "pool-lacks",
+        text: "This copy of the app has no pool configured, so the reference payout cannot be read here and nothing was recomputed. Open it on the hosted site to watch it recomputed.",
+      });
+      return;
+    }
+    // After the first paint, so the text of the page never waits for it.
+    const timer = setTimeout(() => {
+      void readReferenceCard(cardReadsOf(app)).then((outcome) => {
+        if (live) setCard(outcome);
+      });
+    }, 0);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [round]);
+  return (
+    <section data-testid="landing-card" data-state={cardState(card)} aria-live="polite">
+      <p data-testid="landing-card-text">{card === undefined ? CARD_WAITING : card.text}</p>
+      {card !== undefined && (card.kind === "pool-silent" || card.kind === "chain-unread") && (
+        <p>
+          <button
+            type="button"
+            data-testid="landing-card-retry"
+            onClick={() => setRound(round + 1)}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** What the person does next, under the card: let the pool lie (the one main button), then the quieter two. */
+function NextSteps({ unfinished }: { unfinished: boolean }) {
+  const reference = referenceLink(window.location.origin);
+  const watch = watchRefusalLink(window.location.origin);
+  return (
+    <>
+      {watch && (
+        <p>
+          <a href={watch.href} data-testid="watch-refusal">
+            <strong>{watch.label}</strong>
+          </a>
+        </p>
+      )}
+      <p>
+        {reference && (
+          <a href={reference.href} data-testid="open-reference">
+            {reference.label}
+          </a>
+        )}
+        {reference && " "}
+        <Link href="/create" data-testid="make-your-own">
+          Make your own
+        </Link>
+        {unfinished && (
+          <>
+            {" "}
+            <Link href="/create/resume" data-testid="finish-creation">
+              Continue your creation
+            </Link>
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
+/**
+ * The front page: what the product is, the recompute card with the one main button under it, two
+ * quieter ways in, and one place to check a file yourself (the reference packs and the verify box,
+ * which takes a proposal id, a transaction, an address, a file or a pack).
  */
 export function LandingPage(props: PageProps) {
   const [request, setRequest] = useState<VerifyRequest>();
   const [problem, setProblem] = useState("");
   const [status, setStatus] = useState<PackStatus>();
+  /** Whether the smart pair's chain checks can still be made; undefined until the RPC has said. */
+  const [smartCheckable, setSmartCheckable] = useState<boolean | undefined>();
   /** A check is under way: a second press while it is does nothing, so one pack is never checked twice at once. */
   const running = useRef(false);
+  const unfinished = unfinishedCreation(browserListStore(), props.app.network.name) !== undefined;
   const reference = referenceLink(window.location.origin);
-  const watch = watchRefusalLink(window.location.origin);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once per page, after the first paint.
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => {
+      void smartPairCheckable(props.app.readers.rpc).then((ok) => {
+        if (live) setSmartCheckable(ok);
+      });
+    }, 0);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   async function checkPack(which: ReferencePack): Promise<void> {
     if (running.current) return;
@@ -108,6 +231,12 @@ export function LandingPage(props: PageProps) {
     const end = (text: string): void => {
       running.current = false;
       setStatus({ which, checking: false, text });
+      // The verdict stays beside the pack; the whole result is brought into view too, verdict first.
+      setTimeout(() => {
+        document
+          .querySelector('[data-testid="recognised"]')
+          ?.scrollIntoView({ block: "start", behavior: "auto" });
+      }, 50);
     };
     try {
       const text = await packText(REFERENCE_PACKS[which].file);
@@ -130,65 +259,70 @@ export function LandingPage(props: PageProps) {
         <strong>Approve what you can read.</strong>
       </p>
       <p data-testid="what-it-is">{WHAT_IT_IS}</p>
-      <p>
-        {reference && (
-          <a href={reference.href} data-testid="open-reference">
-            {reference.label}
-          </a>
-        )}
-        {reference && " "}
-        {watch && (
-          <a href={watch.href} data-testid="watch-refusal">
-            {watch.label}
-          </a>
-        )}
-        {watch && " "}
-        <Link href="/create" data-testid="make-your-own">
-          Make your own
-        </Link>{" "}
-        <Link href="/create/resume" data-testid="finish-creation">
-          Finish a creation
-        </Link>
-      </p>
-      {reference === undefined ? null : (
-        <>
-          <p data-testid="reference-packs-lead">
-            A classic multisig treasury on the test network, made with the command line: 2 of 3,
-            three payouts, two of them funding new accounts, each approved by two signers, its keys
-            discarded. {CLASSIC_REFERENCE_TREASURY}. Its audit pack is checked against Horizon,
-            which keeps the whole history, so these two files can be tried at any time.
-          </p>
-          <PackList
-            keys={["honest", "changed"]}
-            testid="reference-packs"
-            status={status}
-            check={checkPack}
-          />
-          <details data-testid="reference-transactions">
-            <summary>Its transactions</summary>
-            <ul>
-              {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
-                <li key={t.hash}>
-                  {t.what}:{" "}
-                  <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
-                    {t.hash}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </details>
-          <p data-testid="reference-packs-smart-lead">{SMART_PACKS_SHELF_LIFE}</p>
+      <RecomputeCard app={props.app} />
+      <NextSteps unfinished={unfinished} />
+    </section>
+  );
+
+  const packs =
+    reference === undefined ? null : (
+      <>
+        <p data-testid="reference-packs-lead">
+          Try it on a real one: a classic multisig treasury on the test network, 2 of 3, three
+          payouts, each approved by two signers, its keys discarded ({CLASSIC_REFERENCE_TREASURY}).
+          Its audit pack is checked against Horizon, which keeps the whole history, so these two
+          files can be tried at any time.
+        </p>
+        <PackList
+          keys={["honest", "changed"]}
+          testid="reference-packs"
+          status={status}
+          check={checkPack}
+        />
+        <details data-testid="reference-transactions">
+          <summary>Its transactions</summary>
+          <ul>
+            {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
+              <li key={t.hash}>
+                {t.what}:{" "}
+                <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
+                  {t.hash}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+        {smartCheckable === true ? (
           <PackList
             keys={["smart-honest", "smart-changed"]}
             testid="reference-packs-smart"
             status={status}
             check={checkPack}
           />
-        </>
-      )}
-      {problem && <p role="alert">{problem}</p>}
-    </section>
-  );
+        ) : (
+          <details data-testid="reference-packs-record">
+            <summary>Kept as a record</summary>
+            <p data-testid="reference-packs-smart-lead">{SMART_PACKS_SHELF_LIFE}</p>
+            <PackList
+              keys={["smart-honest", "smart-changed"]}
+              testid="reference-packs-smart"
+              status={status}
+              check={checkPack}
+            />
+          </details>
+        )}
+        {problem && <p role="alert">{problem}</p>}
+      </>
+    );
 
-  return <VerifyPage {...props} above={above} {...(request ? { request } : {})} />;
+  return (
+    <VerifyPage
+      {...props}
+      above={above}
+      heading="Check a file yourself"
+      beforeForm={packs}
+      suggest={{ label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }}
+      {...(request ? { request } : {})}
+    />
+  );
 }

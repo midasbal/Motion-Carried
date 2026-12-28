@@ -20,6 +20,10 @@ select {
   max-width: 100%;
   box-sizing: border-box;
 }
+/* A fieldset is as wide as its widest unbreakable content unless told otherwise: on a phone that made the create form 829 px wide. */
+fieldset {
+  min-width: 0;
+}
 img,
 svg,
 canvas,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type PoolProposal, signProposer } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
-import { loadProposal, missingProposalText, pageOfProposal } from "./proposal.js";
+import { loadProposal, missingProposalText, pageOfProposal, sentencesOf } from "./proposal.js";
 import { classicTreasury, fakePool, ID, POOL_ERROR, TOKEN, testApp } from "./test-support.js";
 
 test("a proposal the pool does not have is a sentence, with the pointer to the tokens page when none is held", async () => {
@@ -85,4 +85,29 @@ test("a pool that answers with a proposal changed after it was made is refused b
       `${name} took a changed proposal`,
     );
   }
+});
+
+test("a proposal page leads with what it does in plain sentences, one for each payment, at most three and the rest counted", () => {
+  const pay = (text: string) => ({ lines: [{ kind: "payout", text, pays: {} }] });
+  const decodes = (n: number) =>
+    Array.from({ length: n }, (_, i) => pay(`Send ${i + 1} XLM to GD3D`)) as unknown as Parameters<
+      typeof sentencesOf
+    >[0];
+  assert.deepEqual(sentencesOf(decodes(1)), {
+    sentences: ["Send 1 XLM to GD3D"],
+    moreSentences: 0,
+  });
+  const five = sentencesOf(decodes(5));
+  assert.equal(five.sentences.length, 3);
+  assert.equal(five.moreSentences, 2);
+  // A chunk with neither a payment nor a change is told by its first line.
+  const other = sentencesOf([
+    {
+      lines: [
+        { kind: "call", text: "Call something" },
+        { kind: "call", text: "second" },
+      ],
+    },
+  ] as unknown as Parameters<typeof sentencesOf>[0]);
+  assert.deepEqual(other.sentences, ["Call something"]);
 });

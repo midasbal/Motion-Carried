@@ -1,4 +1,7 @@
 import {
+  type AccountReaders,
+  accountExists,
+  accountSeenOnceCreated,
   type ChunkRecord,
   type ConfirmationPlan,
   checkTypedId,
@@ -12,12 +15,12 @@ import {
   executeNextClassicChunk,
   executeNextSmartChunk,
   executionReporter,
+  FaucetAlreadyFunded,
   feePayerProblem,
   finishClassicExecution,
   finishSmartExecution,
   fundFromFriendbot,
   keypairSigner,
-  loadAccountOnceCreated,
   NATIVE_UNITS,
   nextChunk,
   type PoolClient,
@@ -377,12 +380,7 @@ export async function executeWithPageKey(
   if (refused) throw new Error(refused);
   const run = await begin(app, id, typed);
   if (!nextChunk(run.p)) return conclude(app, run, id);
-  const key = await pageKeyFor(
-    app.network,
-    note,
-    undefined,
-    app.readers.horizon ? pageKeyReads(app.readers.horizon) : undefined,
-  );
+  const key = await pageKeyFor(app.network, note, undefined, pageKeyReads(app.readers));
   run.notes.push(`Fees paid by ${key.publicKey()}, a key made in this page for this load.`);
   return sendChunks(app, id, run, keypairSigner(key));
 }
@@ -392,6 +390,9 @@ let loadKey:
   | {
       readonly network: string;
       readonly key: Keypair;
+      /** The faucet answered for this key (200, or "already funded"): it is never asked again for it. */
+      faucetAnswered: boolean;
+      /** The funded account is readable and the key may be used. */
       funded: boolean;
       /** The funding in progress: a second call joins it instead of asking the faucet again. */
       funding?: Promise<void>;
@@ -404,32 +405,28 @@ export interface PageKeyReads {
   readonly seen: (address: string) => Promise<void>;
 }
 
-/** The reads of the paying key from a Horizon: an account that exists is not funded again, and a funded one is waited for. */
-export function pageKeyReads(
-  horizon: Parameters<typeof loadAccountOnceCreated>[0],
-  pacing?: ReadPacing,
-): PageKeyReads {
+/**
+ * The reads of the paying key: an account that exists is not funded again, and a funded one is
+ * waited for. Horizon is asked first and the Soroban RPC answers when Horizon fails; "does not
+ * exist" is only ever a real not-found answer, never a failed read.
+ */
+export function pageKeyReads(readers: AccountReaders, pacing?: ReadPacing): PageKeyReads {
   return {
-    exists: async (address) => {
-      try {
-        await horizon.loadAccount(address);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    seen: async (address) => {
-      await loadAccountOnceCreated(horizon, address, pacing);
-    },
+    exists: (address) => accountExists(readers, address),
+    seen: (address) => accountSeenOnceCreated(readers, address, pacing),
   };
 }
 
 /**
  * The key that pays fees for executions on this page load: made the first time it is needed, funded
  * from the faucet once, and used again by every retry on the same load, so a failed attempt does not
- * cost another faucet request. A key whose funding failed is funded again, never replaced, unless
- * its account already exists (the faucet did make it, and only the answer was lost). Two calls at
- * once fund once. With `reads`, the funded account is waited for before the key is handed out.
+ * cost another faucet request. The moment the faucet answers 200 (or says the account is already
+ * funded) the key is recorded as funded by it: a later failure to read the account, from any
+ * service, only waits for the account again and never asks the faucet a second time. A key whose
+ * funding failed before an answer is funded again, never replaced, unless its account already
+ * exists (the faucet did make it, and only the answer was lost). Two calls at once fund once. With
+ * `reads`, the funded account is waited for before the key is handed out, and a read that fails is
+ * raised with a sentence naming the service, never taken as "no account".
  */
 export async function pageKeyFor(
   network: AppEnv["network"],
@@ -438,7 +435,12 @@ export async function pageKeyFor(
   reads?: PageKeyReads,
 ): Promise<Keypair> {
   if (loadKey?.network !== network.name)
-    loadKey = { network: network.name, key: Keypair.random(), funded: false };
+    loadKey = {
+      network: network.name,
+      key: Keypair.random(),
+      faucetAnswered: false,
+      funded: false,
+    };
   const mine = loadKey;
   if (mine.funded) {
     note("Using the key this page already made and funded for this load.");
@@ -447,15 +449,26 @@ export async function pageKeyFor(
   const address = mine.key.publicKey();
   mine.funding ??= (async () => {
     try {
-      if (reads && (await reads.exists(address))) {
+      if (mine.faucetAnswered) {
+        note(
+          "The faucet already funded this load's key: it is not asked again, only the account is read.",
+        );
+      } else if (reads && (await reads.exists(address))) {
         note(
           "The key this page made for this load already has its account: the faucet is not asked again.",
         );
+        mine.faucetAnswered = true;
       } else {
         note("Asking the test network's faucet to fund a key made for this load.");
-        await fund(address);
-        await reads?.seen(address);
+        try {
+          await fund(address);
+        } catch (e) {
+          // "Already funded" means the account is there: only its being readable is left to wait for.
+          if (!(e instanceof FaucetAlreadyFunded)) throw e;
+        }
+        mine.faucetAnswered = true;
       }
+      await reads?.seen(address);
       mine.funded = true;
     } finally {
       mine.funding = undefined;

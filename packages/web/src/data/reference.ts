@@ -15,9 +15,31 @@ export const REFERENCE_TREASURY: string | undefined =
 export const REFERENCE_PAYOUT_PROPOSAL =
   "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2";
 
-/** True for the reference treasury: a real treasury on the test network whose passkeys were discarded. */
+/** The payee of the reference payout: an existing test network account, offered as the suggested payee on every page that asks for one. */
+export const REFERENCE_PAYEE = "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4";
+
+/** The amount and the label offered with the suggested payee. */
+export const SUGGESTED_AMOUNT = "1.5";
+export const SUGGESTED_LABEL = "First payout";
+
+/** The ledger the smart reference treasury was created in; its chain checks need the RPC to still hold it. */
+export const SMART_REFERENCE_CREATED_LEDGER = 6459626;
+
+/** True for the smart reference treasury: a real treasury on the test network whose passkeys were discarded. */
 export const isReferenceTreasury = (address: string): boolean =>
   REFERENCE_TREASURY !== undefined && address === REFERENCE_TREASURY;
+
+/** True for either reference treasury, the smart one and the classic one: read-only examples, no signer can act. */
+export const isExampleTreasury = (address: string): boolean =>
+  isReferenceTreasury(address) || address === CLASSIC_REFERENCE_TREASURY;
+
+/** Why the pool keeps no books for the classic reference treasury, in one sentence. */
+export const CLASSIC_REFERENCE_BOOKS_LINE =
+  "The pool keeps no books for this account: it is a classic multisig made with the command line and never registered with the pool, and Horizon keeps its whole history, so its audit pack is checked against Horizon on the first page instead.";
+
+/** Said where a list of proposals would be on the classic reference: the hosted pool never held them, and where they are instead. */
+export const CLASSIC_REFERENCE_PROPOSALS_LINE =
+  'The hosted pool holds no proposals for this account: it was made with the command line and never registered with the pool. Its three payouts are in its audit pack, and each transaction is linked on the first page under "Its transactions".';
 
 /** The line at the top of the reference treasury's pages, and on its proposals. */
 export const EXAMPLE_LINE =
@@ -26,6 +48,23 @@ export const EXAMPLE_LINE =
 /** Why a control that needs a signer is off on the reference treasury. */
 export const EXAMPLE_REASON =
   "Off on the read-only example: its passkeys were discarded, so nothing that needs a signer can be completed.";
+
+/**
+ * The same two lines in the words of the classic reference, whose signers were keys of a multisig
+ * account and never passkeys; the smart reference keeps its own lines.
+ */
+export const CLASSIC_EXAMPLE_LINE =
+  "This is a read-only example. The keys that approved its history were discarded, so no action that needs a signer can be completed here.";
+export const CLASSIC_EXAMPLE_REASON =
+  "Off on the read-only example: its keys were discarded, so nothing that needs a signer can be completed.";
+
+/** The example line for a treasury: the classic reference's own words, or the smart reference's. */
+export const exampleLineFor = (address: string | undefined): string =>
+  address === CLASSIC_REFERENCE_TREASURY ? CLASSIC_EXAMPLE_LINE : EXAMPLE_LINE;
+
+/** The reason a signer control is off, for a treasury. */
+export const exampleReasonFor = (address: string | undefined): string =>
+  address === CLASSIC_REFERENCE_TREASURY ? CLASSIC_EXAMPLE_REASON : EXAMPLE_REASON;
 
 /** Why the faucet button is off on the reference treasury: funding needs no signer, paying out of it does. */
 export const EXAMPLE_FUND_REASON =
@@ -88,9 +127,13 @@ export const REFERENCE_PACKS = {
   },
 } as const;
 
-/** One plain sentence under the smart pair: why its chain checks have a shelf life and the classic pair does not. */
+/** The one sentence in the disclosure that holds the smart pair once its chain checks can no longer be made. */
 export const SMART_PACKS_SHELF_LIFE =
-  "The smart treasury's packs read their chain checks from the public Soroban RPC, which keeps only about seven days of history. Once the treasury's first ledgers have left that window those checks say \"cannot check\" and the changed pack no longer fails; the arithmetic and the signatures still verify. The classic pair above is read from Horizon, which keeps a classic account's whole history.";
+  "Kept as a record: the smart treasury's chain checks read the public Soroban RPC, whose history no longer reaches back to this treasury's creation, so these packs now say \"cannot check\" and the changed one no longer fails; the arithmetic and signatures still verify.";
+
+/** Whether the smart pair's chain checks can still be made: the oldest ledger the RPC reports is not newer than the treasury's creation. */
+export const smartPacksCheckable = (oldestLedger: number): boolean =>
+  oldestLedger <= SMART_REFERENCE_CREATED_LEDGER;
 
 export type ReferencePack = keyof typeof REFERENCE_PACKS;
 
@@ -140,7 +183,7 @@ export const watchRequested = (search: string): boolean =>
 export function watchRefusalLink(origin: string): ReferenceLink | undefined {
   if (REFERENCE_TREASURY === undefined) return undefined;
   const path = `/proposal/${REFERENCE_PAYOUT_PROPOSAL}?${WATCH_QUERY}`;
-  const label = "Watch the device refuse a lying pool";
+  const label = "Now let the pool lie";
   return origin === REFERENCE_SITE
     ? { href: path, hosted: false, label }
     : {

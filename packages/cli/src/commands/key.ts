@@ -1,4 +1,8 @@
-import { assertSigningAllowed, fundFromFriendbot } from "@motion-carried/core";
+import {
+  assertSigningAllowed,
+  accountExists as coreAccountExists,
+  fundFromFriendbot,
+} from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { UsageError } from "../args.js";
 import type { Ctx } from "../context.js";
@@ -25,14 +29,13 @@ const store = {
   "passphrase-stdin": KEY_OPTIONS["passphrase-stdin"],
 } as const;
 
-/** True when the account already exists on the network; a failed read counts as "not known to", so the faucet is asked. */
-async function accountExists(ctx: Ctx, address: string): Promise<boolean> {
-  try {
-    await ctx.horizon().loadAccount(address);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * True when the account already exists on the network, false only when a service answered that it
+ * does not; a failed read (Horizon, then the RPC) is raised with its sentence, so the faucet is never
+ * asked on the strength of a read that did not work.
+ */
+function accountExists(ctx: Ctx, address: string): Promise<boolean> {
+  return coreAccountExists({ horizon: ctx.horizon(), rpc: ctx.rpc() }, address);
 }
 
 /** Ask the faucet for a key already in the keystore. A failure says the key is safe and what to type next. */

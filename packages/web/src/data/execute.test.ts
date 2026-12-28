@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TESTNET } from "@motion-carried/core";
+import { FaucetAlreadyFunded, serviceStatusSentence, TESTNET } from "@motion-carried/core";
 import {
   executeNotes,
   executeWithPageKey,
@@ -10,6 +10,7 @@ import {
   loadExecute,
   PAGE_KEY_SENTENCE,
   pageKeyFor,
+  pageKeyReads,
   pageKeyRefusal,
   prepareExecutorPaste,
   requireTypedId,
@@ -145,6 +146,104 @@ test("two calls at once fund the page key once, and a key whose account already 
   const key = await pageKeyFor(TESTNET, () => undefined, lost, existing);
   assert.equal(asked.length, 1, "the account exists, so the faucet was not asked again");
   assert.equal(key.publicKey(), asked[0]);
+  forgetPageKey();
+});
+
+test("a Horizon that fails then recovers never makes the page ask the faucet twice: a failed account read is not 'no account', and the funded key is recorded when the faucet answers", async () => {
+  forgetPageKey();
+  const asked: string[] = [];
+  let made = false;
+  let horizonUp = false;
+  const down = (): Error => new Error(serviceStatusSentence("The Horizon service", 500));
+  const notFound = (): Error =>
+    Object.assign(new Error("Not Found"), { name: "NotFoundError", response: { status: 404 } });
+  const readers = {
+    horizon: {
+      loadAccount: async () => {
+        if (!horizonUp) throw down();
+        if (!made) throw notFound();
+        return {} as never;
+      },
+    },
+    rpc: {
+      getAccount: async () => {
+        if (!made) throw new Error("Account not found: G");
+        throw new Error(serviceStatusSentence("The Soroban RPC", 502));
+      },
+    },
+  };
+  const faucet = async (address: string): Promise<void> => {
+    asked.push(address);
+    made = true;
+  };
+  const quick = { pausesMs: [1, 1], pause: async () => {} };
+  const reads = pageKeyReads(readers, quick);
+
+  // The RPC says the key has no account while Horizon is down: that is a real answer, so the faucet is asked once.
+  // The account is then made, Horizon is still down and the RPC fails too: the read raises its sentence.
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, faucet, reads),
+    /could not be read, and it is not taken as missing.*Horizon service answered HTTP 500/,
+  );
+  assert.equal(asked.length, 1, "the faucet answered once");
+
+  // The retry: still failing, then recovered. The faucet is never asked again for the key it funded.
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, faucet, reads),
+    /could not be read/,
+  );
+  assert.equal(asked.length, 1, "a retry while the services fail does not ask the faucet");
+  horizonUp = true;
+  const key = await pageKeyFor(TESTNET, () => undefined, faucet, reads);
+  assert.equal(asked.length, 1, "a retry after Horizon recovered does not ask the faucet");
+  assert.equal(key.publicKey(), asked[0]);
+  forgetPageKey();
+
+  // Both services failing before the faucet is asked: nothing is taken as "no account", so the faucet is not asked at all.
+  made = false;
+  horizonUp = false;
+  asked.length = 0;
+  const bothDown = pageKeyReads(
+    { horizon: readers.horizon, rpc: { getAccount: async () => Promise.reject(down()) } },
+    quick,
+  );
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, faucet, bothDown),
+    /not taken as missing/,
+  );
+  assert.deepEqual(asked, [], "no read answered, so no faucet request");
+  forgetPageKey();
+
+  // The faucet answered 200 but the node does not show the account yet (it says "no account" to every read): the retry waits for the account and never asks the faucet again.
+  asked.length = 0;
+  let shows = false;
+  const lagging = {
+    exists: async () => false,
+    seen: async () => {
+      if (!shows) throw new Error("The network does not show the account yet");
+    },
+  };
+  await assert.rejects(
+    pageKeyFor(TESTNET, () => undefined, faucet, lagging),
+    /does not show the account/,
+  );
+  shows = true;
+  await pageKeyFor(TESTNET, () => undefined, faucet, lagging);
+  assert.equal(asked.length, 1, "the faucet's answer was recorded, so the retry only waited");
+  forgetPageKey();
+
+  // "Already funded" is a funded key once its account can be read.
+  made = true;
+  horizonUp = true;
+  let already = 0;
+  const answeredAlready = async (): Promise<void> => {
+    already++;
+    throw new FaucetAlreadyFunded("already there");
+  };
+  const lateReads = { exists: async () => false, seen: async () => undefined };
+  const funded = await pageKeyFor(TESTNET, () => undefined, answeredAlready, lateReads);
+  assert.equal(already, 1);
+  assert.ok(funded.publicKey().startsWith("G"));
   forgetPageKey();
 });
 

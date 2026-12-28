@@ -24,6 +24,7 @@ import {
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE } from "./carried-driver.js";
 import { assertPayingKeysNotStored, faucetRequests } from "./key-scan.js";
 import { startPool, stopPools } from "./localpool.js";
+import { waitApproved, watchCeremonies } from "./passkey-web.js";
 import { scratchDir } from "./scratch.js";
 import { confirmationAnswers } from "./signing-pages.js";
 import {
@@ -461,11 +462,7 @@ try {
         }
         await x.waitEnabled(`${section} ${tid("approve-passkey")}`, 10_000);
         await x.click(`${section} ${tid("approve-passkey")}`);
-        await x.waitFor<boolean>(
-          `document.querySelector(${json(section)})?.dataset.state === 'done'`,
-          `passkey ${n + 1}'s approval`,
-          90_000,
-        );
+        await waitApproved(x, section, `passkey ${n + 1}'s approval`, 90_000);
       }
       const view = (await client().fetch(id)).proposal;
       const signers = new Set(view.approvals.map((a) => a.signer));
@@ -799,7 +796,9 @@ try {
         await t.fill(tid("create-limit"), "7");
         const limit = await t.value(tid("create-limit"));
         if (limit !== "100") throw new Error(`the limit changed while creating: ${limit}`);
-        await t.evaluate(`document.querySelector('header a[href="/tokens"]').click()`);
+        await t.evaluate(
+          `document.querySelector('[data-testid="more-pages"] a[href="/tokens"]').click()`,
+        );
         const asked = await t.evaluate<string[]>("window.__asked");
         const path = await t.evaluate<string>("window.location.pathname");
         if (asked.length === 0 || !/creation/.test(asked[0] ?? ""))
@@ -832,6 +831,118 @@ try {
         holding = false;
         await t.send("Fetch.disable").catch(() => undefined);
       }
+    },
+  );
+
+  await step(
+    "one browser that registered three of the passkeys approves a payout twice on the same open page with no reload: each approval asks the passkey once, the section arms again with its result line kept, the passkey that approved is no longer offered, and the pool then holds two approvals of two signers",
+    async () => {
+      const account = need(treasury, "the treasury");
+      const t = need(tab, "the browser tab");
+      const b = need(browser, "the browser");
+      const counter = watchCeremonies(b);
+      await t.goto(`${origin}/propose/${account}`);
+      await t.waitReady();
+      await t.waitForSelector(tid("propose-list"), 90_000);
+      const hex8 = passkeyFingerprint(parsePasskeySignerText(signerLines[0] ?? "").keyData);
+      const picked = await t.evaluate<boolean>(
+        `(() => {
+          const s = document.querySelector('select[name="signer"]');
+          const o = [...(s?.options ?? [])].find((x) => x.textContent.includes(${json(`passkey ${hex8}`)}));
+          if (!s || !o) return false;
+          s.value = o.value;
+          s.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`,
+      );
+      if (!picked) throw new Error(`the proposer list has no passkey ${hex8}`);
+      await t.fill(tid("propose-list"), `${payee.publicKey()},1`);
+      await t.waitEnabled(tid("propose-check"), 10_000);
+      await t.click(tid("propose-check"));
+      await t.waitForSelector(`${tid("propose-draft")}[data-state="ready"]`, 120_000);
+      const confirm = async (section: string, verb: string, fallback: string): Promise<void> => {
+        const said = await t.text(section);
+        const code = new RegExp(`Type (\\S+) to ${verb}`).exec(said)?.[1];
+        const tails = [...said.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
+        const names = await t.evaluate<string[]>(
+          `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,
+        );
+        for (const a of confirmationAnswers(names, code ?? fallback, tails)) {
+          const selector = `${section} input[name="${a.name}"]`;
+          if ("check" in a) await t.click(selector);
+          else await t.fill(selector, a.type);
+        }
+      };
+      await confirm(tid("propose-draft"), "post", "");
+      await t.waitEnabled(tid("propose-passkey"), 10_000);
+      await t.click(tid("propose-passkey"));
+      await t.waitForSelector(tid("propose-link"), 90_000);
+      const id = await t.evaluate<string>(
+        `document.querySelector(${json(tid("propose-link"))}).getAttribute('href').split('/').pop()`,
+      );
+
+      // One open page from here on: nothing below reloads it, and the marker says so.
+      await t.goto(`${origin}/proposal/${id}`);
+      await t.waitReady();
+      const section = tid("approve");
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(section)})?.dataset.state === 'idle'`,
+        "the approve section",
+        90_000,
+      );
+      await t.evaluate("window.__stay = true");
+      const options = async (): Promise<string[]> =>
+        t.evaluate<string[]>(
+          `[...document.querySelectorAll(${json(`${section} ${tid("approve-as")} option`)})].map((o) => o.textContent ?? '')`,
+        );
+      const firstChoices = await options();
+      if (firstChoices.length !== 3)
+        throw new Error(
+          `the page offers ${firstChoices.length} passkeys to approve as, not the 3 this browser registered`,
+        );
+
+      const approve = async (nth: number): Promise<number> => {
+        const from = counter.mark();
+        await confirm(section, "approve", id.slice(0, 12));
+        await t.waitEnabled(`${section} ${tid("approve-passkey")}`, 10_000);
+        await t.click(`${section} ${tid("approve-passkey")}`);
+        await waitApproved(t, section, `approval ${nth}`, 90_000);
+        const got = counter.since(from).assertions;
+        if (got !== 1) throw new Error(`approval ${nth} answered ${got} assertions, not 1`);
+        return got;
+      };
+      await approve(1);
+      await t.waitFor<boolean>(
+        `document.querySelector(${json(section)})?.dataset.state === 'idle'`,
+        "the approve section to arm again",
+        90_000,
+      );
+      const line = (await t.text(tid("approve-result"))).trim();
+      if (!/^Approved/.test(line))
+        throw new Error(`the result line was lost when the section armed again: "${line}"`);
+      const secondChoices = await options();
+      if (secondChoices.length !== 2)
+        throw new Error(
+          `after one approval the page offers ${secondChoices.length} passkeys, not 2: ${secondChoices.join(" | ")}`,
+        );
+      if (secondChoices.some((c) => firstChoices[0] !== undefined && c === firstChoices[0]))
+        throw new Error("the passkey that approved is still offered");
+      // The next one is named on the page, not left to the browser.
+      await t.evaluate(
+        `(() => {
+          const s = document.querySelector(${json(`${section} ${tid("approve-as")}`)});
+          s.value = s.options[1].value;
+          s.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`,
+      );
+      await approve(2);
+      const held = (await client().fetch(id)).proposal;
+      const signers = new Set(held.approvals.map((a) => a.signer));
+      if (signers.size !== 2)
+        throw new Error(`${signers.size} signers approved on one page, not 2`);
+      if (!(await t.evaluate<boolean>("window.__stay === true")))
+        throw new Error("the page was reloaded between the two approvals");
+      return `two approvals of two signers on one open page without a reload; each answered exactly 1 assertion; the page offered ${firstChoices.length}, then ${secondChoices.length} passkeys; the result line stayed ("${line.slice(0, 60)}")`;
     },
   );
 } finally {

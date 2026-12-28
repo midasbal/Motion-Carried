@@ -1118,7 +1118,7 @@ try {
   );
 
   await step(
-    "the landing, treasury, propose and proposal pages fit a 375 pixel wide screen with no sideways scrolling, with the walk's own long addresses and hashes on them",
+    "the landing, create, treasury, propose and proposal pages fit a 375 pixel wide screen with no sideways scrolling, with the walk's own long addresses and hashes on them",
     async () => {
       const t = need(tab, "the browser tab");
       const widths: string[] = [];
@@ -1149,6 +1149,7 @@ try {
             );
         };
         await fits("landing", "/");
+        await fits("create", "/create");
         await fits("treasury", `/treasury/${treasury}`);
         const link = walkProposal === undefined ? "" : `/proposal/${walkProposal}`;
         if (!/^\/proposal\/[0-9a-f]{64}$/.test(link))

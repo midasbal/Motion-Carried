@@ -1,6 +1,18 @@
 import { Horizon, Keypair } from "@stellar/stellar-sdk";
 import { assertSigningAllowed, type NetworkConfig } from "./network.js";
 import { holdHorizonReads } from "./read-after-write.js";
+import { httpStatusOf, isServiceFault, serviceStatusSentence } from "./service-answer.js";
+
+/** How a failed answer of the Horizon service names it. */
+export const HORIZON_NAME = "The Horizon service";
+
+/** Thrown by the faucet's "this account already exists" answer on the first try: the account is there, so the key is funded. */
+export class FaucetAlreadyFunded extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FaucetAlreadyFunded";
+  }
+}
 
 /** What the faucet is asked: how long one request may take, how often it is asked and how long it waits between tries. */
 export interface FaucetOptions {
@@ -33,6 +45,7 @@ export async function fundFromFriendbot(
   const attempts = opts.attempts ?? 4;
   const ask = opts.fetch ?? fetch;
   let last = "";
+  let alreadyThere = false;
   for (let i = 0; i < attempts; i++) {
     try {
       const res = await ask(`${network.friendbotUrl}/?addr=${encodeURIComponent(address)}`, {
@@ -40,9 +53,13 @@ export async function fundFromFriendbot(
       });
       if (res.ok) return;
       last = `HTTP ${res.status}`;
-      // An earlier try that timed out may have made the account after all: "already exists" on a later try is a success.
-      if (i > 0 && res.status === 400 && /op_already_exists|already exists/i.test(await res.text()))
-        return;
+      if (res.status === 400 && /op_already_exists|already exists/i.test(await res.text())) {
+        // An earlier try that timed out may have made the account after all: "already exists" on a later try is a success.
+        if (i > 0) return;
+        // On the first try the account was there before: a caller that made the key itself treats it as funded.
+        alreadyThere = true;
+        break;
+      }
       if (!FAUCET_RETRY_STATUS.has(res.status)) break;
     } catch (e) {
       last = e instanceof Error ? e.message : String(e);
@@ -52,7 +69,8 @@ export async function fundFromFriendbot(
       await new Promise((r) => setTimeout(r, (opts.waitMs ?? 1500) * (i + 1)));
     }
   }
-  throw new Error(`The test network's faucet did not fund ${address} (${last}).`);
+  const message = `The test network's faucet did not fund ${address} (${last}).`;
+  throw alreadyThere ? new FaucetAlreadyFunded(message) : new Error(message);
 }
 
 /** Create a fresh random key and fund it from Friendbot. Testnet only; the key lives in memory. */
@@ -73,7 +91,11 @@ export async function newFundedKeypair(
 export const HORIZON_TIMEOUT_MS = 30_000;
 
 export function createHorizon(network: NetworkConfig): Horizon.Server {
-  const server = new Horizon.Server(network.horizonUrl);
+  return holdHorizonReads(limitHorizon(new Horizon.Server(network.horizonUrl)));
+}
+
+/** A Horizon handle with the time limit and the sentences for a failed answer (exported for the tests that serve one on this machine). */
+export function limitHorizon(server: Horizon.Server): Horizon.Server {
   server.httpClient.defaults.timeout = HORIZON_TIMEOUT_MS;
   // A request that ran past the limit fails with one sentence, in words every caller already treats
   // as "the network did not answer" (a read fails closed; a send is never repeated by this).
@@ -92,10 +114,19 @@ export function createHorizon(network: NetworkConfig): Horizon.Server {
           { code: "ECONNABORTED", cause: e },
         );
       }
+      // A server error, a rate limit or a refusal is the service failing: the SDK takes the status
+      // text as the error's message, so it is the one shared sentence, never "Internal Server Error".
+      const status = httpStatusOf(e);
+      if (status !== undefined && isServiceFault(status)) {
+        (e as { response: { statusText?: string } }).response.statusText = serviceStatusSentence(
+          HORIZON_NAME,
+          status,
+        );
+      }
       throw e;
     },
   );
-  return holdHorizonReads(server);
+  return server;
 }
 
 /**

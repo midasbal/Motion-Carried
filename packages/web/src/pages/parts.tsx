@@ -2,7 +2,7 @@ import type { ConfirmationPlan } from "@motion-carried/core";
 import type { ReactNode } from "react";
 import type { Typed } from "../data/approve.js";
 import { type IndependentResult, WITHOUT_CHECK_SENTENCE } from "../data/independent.js";
-import { EXAMPLE_LINE, EXAMPLE_REASON } from "../data/reference.js";
+import { exampleLineFor, exampleReasonFor } from "../data/reference.js";
 import { Link } from "../router.js";
 import type { Loaded } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -172,6 +172,15 @@ export function SecondCheckGate({
   );
 }
 
+/** The line beside a button that is off because a confirmation is not complete: what is still missing. Nothing when nothing is. */
+export function StillNeeded({ text }: { text: string | undefined }) {
+  return text === undefined ? null : (
+    <p data-testid="still-needed" role="status">
+      {text}
+    </p>
+  );
+}
+
 /** One plain line that names the command for something this app leaves to the command line by design. */
 export function CommandNote({ children }: { children: ReactNode }) {
   return (
@@ -182,10 +191,10 @@ export function CommandNote({ children }: { children: ReactNode }) {
 }
 
 /** At the top of the reference treasury's pages: it is an example to read, and where to go to make one that works. */
-export function ExampleBanner() {
+export function ExampleBanner({ address }: { address?: string }) {
   return (
     <p data-testid="reference-readonly" role="note">
-      {EXAMPLE_LINE} To try what needs a signer,{" "}
+      {exampleLineFor(address)} To try what needs a signer,{" "}
       <Link href="/create" data-testid="reference-make-your-own">
         Make your own
       </Link>
@@ -198,10 +207,13 @@ export function ExampleBanner() {
 export function ExampleOff({
   testid,
   label,
-  reason = EXAMPLE_REASON,
+  address,
+  reason = exampleReasonFor(address),
 }: {
   testid: string;
   label: string;
+  /** The treasury, so the classic reference says "keys" where the smart one says "passkeys". */
+  address?: string;
   /** Its own reason, for a control that is off for another cause than needing a signer. */
   reason?: string;
 }) {

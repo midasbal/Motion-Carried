@@ -201,7 +201,7 @@ function Existing({
         )}
       </section>
       <p>
-        <Link href="/">Back to verify</Link>
+        <Link href="/">Back to the first page</Link>
       </p>
     </>
   );

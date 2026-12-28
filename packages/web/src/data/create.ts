@@ -1,6 +1,7 @@
 import {
   type Approval,
   type Approver,
+  accountExists,
   approvalFromAssertion,
   type BootstrapRemoval,
   type CreateEnv,
@@ -13,6 +14,7 @@ import {
   draftBootstrapRemoval,
   draftOf,
   explainStop,
+  FaucetAlreadyFunded,
   fundFromFriendbot,
   type PasskeyCredential,
   PERIOD_DAY_LEDGERS,
@@ -222,13 +224,14 @@ export const newCreator = (): Keypair => Keypair.random();
 export async function fundCreator(app: AppEnv, creator: Keypair): Promise<void> {
   const refused = createRefusal(app);
   if (refused) throw new Error(refused);
+  const env = createEnvOf(app);
+  // Only a real "no such account" asks the faucet; a read that failed (Horizon, then the RPC) is raised with its sentence.
+  if (await accountExists({ horizon: env.horizon, rpc: env.rpc }, creator.publicKey())) return;
   try {
-    await createEnvOf(app).horizon.loadAccount(creator.publicKey());
-    return;
-  } catch {
-    // Not there yet: ask the faucet.
+    await fundFromFriendbot(app.network, creator.publicKey());
+  } catch (e) {
+    if (!(e instanceof FaucetAlreadyFunded)) throw e;
   }
-  await fundFromFriendbot(app.network, creator.publicKey());
 }
 
 /**

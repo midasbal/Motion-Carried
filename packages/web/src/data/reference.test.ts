@@ -4,18 +4,29 @@ import { test } from "node:test";
 import { type AuditPack, parseAuditPack } from "@motion-carried/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
+  CLASSIC_EXAMPLE_LINE,
+  CLASSIC_EXAMPLE_REASON,
+  CLASSIC_REFERENCE_BOOKS_LINE,
   CLASSIC_REFERENCE_TRANSACTIONS,
   CLASSIC_REFERENCE_TREASURY,
   EXAMPLE_FUND_REASON,
   EXAMPLE_LINE,
   EXAMPLE_REASON,
+  exampleLineFor,
+  exampleReasonFor,
+  isExampleTreasury,
   isReferenceTreasury,
   REFERENCE_PACKS,
+  REFERENCE_PAYEE,
   REFERENCE_PAYOUT_PROPOSAL,
   REFERENCE_SITE,
   REFERENCE_TREASURY,
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
+  SMART_REFERENCE_CREATED_LEDGER,
+  SUGGESTED_AMOUNT,
+  SUGGESTED_LABEL,
+  smartPacksCheckable,
   WATCH_QUERY,
   watchRefusalLink,
   watchRequested,
@@ -51,6 +62,18 @@ test("each pack is a static file of the app with one line of its own", () => {
     assert.match(pack.file, /^\/reference\/[a-z-]+\.json$/);
     assert.ok(pack.line.length > 10 && !pack.line.includes("\n"));
   }
+});
+
+test("the classic reference says its keys were discarded, never passkeys, and the smart one keeps its own words", () => {
+  assert.match(exampleLineFor(CLASSIC_REFERENCE_TREASURY), /The keys that approved its history/);
+  assert.match(exampleReasonFor(CLASSIC_REFERENCE_TREASURY), /its keys were discarded/);
+  for (const text of [CLASSIC_EXAMPLE_LINE, CLASSIC_EXAMPLE_REASON]) {
+    assert.doesNotMatch(text, /passkey/);
+    assert.doesNotMatch(text, /[\u2013\u2014]/);
+  }
+  assert.equal(exampleLineFor(TREASURY), EXAMPLE_LINE);
+  assert.equal(exampleReasonFor(undefined), EXAMPLE_REASON);
+  assert.match(EXAMPLE_LINE, /passkeys/);
 });
 
 test("only the reference treasury is the read-only example, and its two sentences say passkeys were discarded", () => {
@@ -105,10 +128,32 @@ test("the smart pair is still shipped, and the sentence under it says why its ch
   assert.equal(packFile(REFERENCE_PACKS["smart-honest"].file).statement.kind, "smart");
   assert.equal(packFile(REFERENCE_PACKS["smart-changed"].file).statement.kind, "smart");
   assert.match(SMART_PACKS_SHELF_LIFE, /Soroban RPC/);
-  assert.match(SMART_PACKS_SHELF_LIFE, /about seven days/);
   assert.match(SMART_PACKS_SHELF_LIFE, /cannot check/);
-  assert.match(SMART_PACKS_SHELF_LIFE, /classic pair/);
+  assert.match(SMART_PACKS_SHELF_LIFE, /^Kept as a record/);
+  assert.equal(SMART_PACKS_SHELF_LIFE.split(". ").length, 1, "one sentence");
   assert.doesNotMatch(SMART_PACKS_SHELF_LIFE, /[\u2013\u2014]/);
+});
+
+test("the smart pair shows only while the RPC still holds the treasury's creation ledger", () => {
+  assert.equal(SMART_REFERENCE_CREATED_LEDGER, 6459626);
+  assert.equal(smartPacksCheckable(6459626), true, "the oldest ledger is the creation ledger");
+  assert.equal(smartPacksCheckable(6000000), true);
+  assert.equal(smartPacksCheckable(6459627), false, "one ledger too late");
+  assert.equal(smartPacksCheckable(7000000), false);
+});
+
+test("both reference treasuries are read-only examples, and a payee is suggested for every page that asks for one", () => {
+  assert.equal(isExampleTreasury(REFERENCE_TREASURY ?? ""), true);
+  assert.equal(isExampleTreasury(CLASSIC_REFERENCE_TREASURY), true);
+  assert.equal(
+    isExampleTreasury("CC5MW2BD726WNLVCKBEQ6LGMQFCLX26J4O3XP3YIDYJXNHHXANMNSXR3"),
+    false,
+  );
+  assert.equal(REFERENCE_PAYEE, "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4");
+  assert.equal(SUGGESTED_AMOUNT, "1.5");
+  assert.equal(SUGGESTED_LABEL, "First payout");
+  assert.doesNotMatch(CLASSIC_REFERENCE_BOOKS_LINE, /[\u2013\u2014]/);
+  assert.equal(CLASSIC_REFERENCE_BOOKS_LINE.split(". ").length, 1, "one sentence");
 });
 
 test("the link to watch the device refuse a lying pool opens the reference payout proposal with the section open, on the hosted site from any other copy", () => {
@@ -121,7 +166,7 @@ test("the link to watch the device refuse a lying pool opens the reference payou
     local?.href,
     `${REFERENCE_SITE}/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`,
   );
-  assert.match(local?.label ?? "", /^Watch the device refuse a lying pool/);
+  assert.match(local?.label ?? "", /^Now let the pool lie/);
   assert.match(REFERENCE_PAYOUT_PROPOSAL, /^00188b1a[0-9a-f]{56}$/);
   // The page opens its section for exactly the query the link carries, and for no other.
   assert.equal(watchRequested(`?${WATCH_QUERY}`), true);

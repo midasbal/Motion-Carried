@@ -448,6 +448,27 @@ async function cliDecode(proposal: string): Promise<string> {
   return decodeBlock(r.stdout);
 }
 
+/**
+ * Waits until the approve section's result line says an approval was posted. The section arms again
+ * once the proposal has been read after the approval, so it may already be idle by the time this looks:
+ * the line is what stays, and an error state stops the wait.
+ */
+async function awaitApproved(t: Tab, timeoutMs = 90_000): Promise<void> {
+  const answer = await t.waitFor<string>(
+    `(() => {
+      const section = document.querySelector(${json(APPROVE)});
+      const line = document.querySelector(${json(`${APPROVE} ${tid("approve-result")}`)})?.textContent ?? '';
+      if (/^Approved/.test(line.trim())) return 'ok';
+      const s = section?.dataset.state;
+      if (s === 'error' || s === 'unavailable') return 'STOP:' + s + ': ' + line.slice(0, 300);
+      return false;
+    })()`,
+    `${APPROVE} to say an approval was posted`,
+    timeoutMs,
+  );
+  if (answer.startsWith("STOP:")) throw new Error(`${APPROVE} is in the state ${answer.slice(5)}`);
+}
+
 /** The facts the approve section shows before any signature, against the key lines of the command line's decode. */
 async function compareFacts(t: Tab, proposal: string, payee: string): Promise<string> {
   const facts = await linesOf(t, tid("confirm-facts"));
@@ -492,7 +513,7 @@ try {
       if (typed.length === 0) throw new Error("the page asks for no typed confirmation");
       await t.waitEnabled(button, 10_000);
       await t.click(button);
-      await awaitState(t, APPROVE, ["done"]);
+      await awaitApproved(t);
       const said = await wordsOf(t, tid("approve-result"));
       if (!/Approved/.test(said) || !/\b1\b/.test(said))
         throw new Error(`the page does not say one signer approved: ${said.slice(0, 200)}`);
@@ -951,7 +972,7 @@ try {
       if (!(await t.click(box))) throw new Error("there is no box to approve without the check");
       await t.waitEnabled(button, 10_000);
       await t.click(button);
-      await awaitState(t, APPROVE, ["done"]);
+      await awaitApproved(t);
       if ((await approvalsInPool(proposal)) !== 1)
         throw new Error("the pool does not hold the one approval made with the box ticked");
 

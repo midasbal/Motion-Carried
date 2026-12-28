@@ -1,5 +1,9 @@
 import { Networks, rpc } from "@stellar/stellar-sdk";
 import { holdRpcReads, type ReadPacing } from "./read-after-write.js";
+import { asServiceFailure } from "./service-answer.js";
+
+/** How a failed answer of the Soroban RPC names it. */
+export const RPC_NAME = "The Soroban RPC";
 
 export type NetworkName = "testnet" | "mainnet";
 
@@ -270,7 +274,9 @@ export function retryingReads(
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.
             const lagging = prop === "getAccount" && attempt < 3 && NOT_FOUND.test(messageOf(e));
-            if (!lagging && (attempt >= RPC_READ_RETRIES || !isTransient(e))) throw e;
+            if (!lagging && (attempt >= RPC_READ_RETRIES || !isTransient(e))) {
+              throw asServiceFailure(RPC_NAME, e);
+            }
             await new Promise((r) => setTimeout(r, waitMs * 2 ** attempt));
           }
         }

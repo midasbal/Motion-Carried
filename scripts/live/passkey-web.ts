@@ -226,6 +226,31 @@ export async function answerConfirmation(
 }
 
 /**
+ * Waits until the approve section's result line says an approval was posted. The section arms again
+ * once the proposal has been read after the approval, so a wait on its "done" state can miss it: the
+ * line stays, and an error state stops the wait.
+ */
+export async function waitApproved(
+  t: Tab,
+  section: string,
+  what: string,
+  timeoutMs: number,
+): Promise<void> {
+  const answer = await t.waitFor<string>(
+    `(() => {
+      const line = document.querySelector(${json(`${section} ${tid("approve-result")}`)})?.textContent ?? '';
+      if (/^Approved/.test(line.trim())) return 'ok';
+      if (document.querySelector(${json(section)})?.dataset.state === 'error')
+        return 'STOP:' + line.slice(0, 300);
+      return false;
+    })()`,
+    what,
+    timeoutMs,
+  );
+  if (answer.startsWith("STOP:")) throw new Error(`${what}: the page said ${answer.slice(5)}`);
+}
+
+/**
  * The proposal page of `id`, approved by the signer whose passkey this tab holds: the typed id, the
  * passkey, and the wait until the approval is recorded.
  */
@@ -252,11 +277,7 @@ export async function approveOnPage(
   await answerConfirmation(t, section, code ?? id.slice(0, 12), tails);
   await t.waitEnabled(`${section} ${tid("approve-passkey")}`, 10_000);
   await t.click(`${section} ${tid("approve-passkey")}`);
-  await t.waitFor<boolean>(
-    `document.querySelector(${json(section)})?.dataset.state === 'done'`,
-    "the passkey's approval",
-    240_000,
-  );
+  await waitApproved(t, section, "the passkey's approval", 240_000);
   if (asked) asked.push(...(await t.evaluate<string[]>("window.__passkeyRequests ?? []")));
   return text;
 }

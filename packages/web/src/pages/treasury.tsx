@@ -11,7 +11,12 @@ import {
   sendOrderPayment,
 } from "../data/orders.js";
 import { rememberedPasskeys } from "../data/passkey.js";
-import { EXAMPLE_FUND_REASON, isReferenceTreasury } from "../data/reference.js";
+import {
+  CLASSIC_REFERENCE_BOOKS_LINE,
+  CLASSIC_REFERENCE_TREASURY,
+  EXAMPLE_FUND_REASON,
+  isExampleTreasury,
+} from "../data/reference.js";
 import { failureLines, failureText } from "../data/text.js";
 import {
   type AuditPackFile,
@@ -25,6 +30,7 @@ import {
   loadEvents,
   loadHealth,
   loadOpenProposals,
+  loadProposalList,
   type SpendingFiles,
 } from "../data/treasury.js";
 import { newTreasuryReads } from "../data/treasury-read.js";
@@ -285,7 +291,7 @@ function OrderItem({
 /** The standing order form, shown when a person asks for it: it reads the treasury's signers again to say who can propose. */
 function NewOrder({ app, address }: { app: PageProps["app"]; address: string }) {
   const [open, setOpen] = useState(false);
-  if (isReferenceTreasury(address)) {
+  if (isExampleTreasury(address)) {
     return (
       <div data-testid="new-order">
         <p>
@@ -328,7 +334,7 @@ function FundTreasury({
     "The treasury is being funded from this page. If you leave now, the funding may still go through with nothing on screen to show whether it did; read the treasury's balances afterwards.",
   );
   if (createRefusal(app) !== undefined || isClassic(address)) return null;
-  if (isReferenceTreasury(address)) {
+  if (isExampleTreasury(address)) {
     return (
       <p>
         <ExampleOff
@@ -388,10 +394,18 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   const reads = useMemo(() => newTreasuryReads(app, address), [app, address]);
   const attention = useAsync(`attention:${address}`, () => loadAttention(app, address, reads));
   const open = useAsync(`open:${address}`, (control) => loadOpenProposals(app, address, control));
+  const list = useAsync(`proposals:${address}`, (control) =>
+    loadProposalList(app, address, control),
+  );
   const authority = useAsync(`authority:${address}`, () => loadAuthority(app, reads));
   const health = useAsync(`health:${address}`, () => loadHealth(reads));
   const bootstrapHolder = useAsync(`bootstrap:${address}`, () => loadBootstrapHolder(app, reads));
-  const books = useAsync(`books:${address}`, (control) => loadBooksSection(app, address, control));
+  // The classic reference account was never registered with the pool, which keeps no books for it: the section says so.
+  const books = useAsync(`books:${address}`, (control) =>
+    address === CLASSIC_REFERENCE_TREASURY
+      ? Promise.resolve(undefined)
+      : loadBooksSection(app, address, control),
+  );
   const events = useAsync(`events:${address}`, () => loadEvents(app, address));
   // Standing orders are a smart account's: a classic multisig has none.
   const orders = useAsync(`orders:${address}`, () =>
@@ -422,7 +436,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
     }, wait);
     return () => clearTimeout(timer);
   }, [ordersNow, reads]);
-  const example = isReferenceTreasury(address);
+  const example = isExampleTreasury(address);
   const keptStore = browserListStore();
   const [made, setMade] = useState(() =>
     keptStore ? creationOfAccount(keptStore, app.network.name, address) : undefined,
@@ -449,8 +463,165 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
   // read says so itself. The books read the whole history of the treasury and prove it against the
   // chain, which takes much longer on a treasury the pool has only just started to keep, so they
   // settle on their own (`data-books`) and show their own syncing line until they do.
-  const settled = [attention, open, authority, health, events, orders, bootstrapHolder].every(
+  const settled = [attention, open, list, authority, health, events, orders, bootstrapHolder].every(
     (s) => s.phase !== "loading",
+  );
+  // The books: the proved line first; on the example the statement, spending and pack are folded under it.
+  const booksEl = (
+    <section data-testid="books" data-state={books.phase}>
+      <h2>Books</h2>
+      {books.phase === "loading" && (
+        <p data-testid="books-syncing">
+          Syncing the books: the pool and the chain are being read for every movement and balance,
+          then checked against each other. The rest of this page is ready to use while this goes on.{" "}
+          {books.progress ?? ""}{" "}
+          <button type="button" onClick={books.stop}>
+            Stop
+          </button>
+        </p>
+      )}
+      {books.phase === "loading" && (
+        <StillWaiting
+          active
+          what="the books from the pool and the Soroban RPC"
+          onRetry={books.retry}
+        />
+      )}
+      {books.phase === "error" && (
+        <>
+          <p role="alert">{books.error}</p>
+          <p>
+            <Retry onRetry={books.retry} />
+          </p>
+        </>
+      )}
+      {books.phase === "ready" && books.value === undefined && (
+        <p data-testid="books-none">{CLASSIC_REFERENCE_BOOKS_LINE}</p>
+      )}
+      {books.phase === "ready" && books.value !== undefined && (
+        <>
+          <p data-testid="proof">{books.value.headline}</p>
+          <ul>
+            {keyed(books.value.proofs).map(({ key, line }) => (
+              <li key={key}>{line}</li>
+            ))}
+          </ul>
+          <p>Read from {books.value.source}.</p>
+          {example ? (
+            <details data-testid="books-more">
+              <summary>The statement, spending by payee and the audit pack</summary>
+              <Screen testid="statement" text={books.value.statement} />
+              <LookAlikes pending={books.value.lookAlikes} />
+              <Spending files={books.value.spending} treasury={address} />
+              <AuditPackPart make={books.value.makeAuditPack} />
+            </details>
+          ) : (
+            <>
+              <Screen testid="statement" text={books.value.statement} />
+              <LookAlikes pending={books.value.lookAlikes} />
+              <Spending files={books.value.spending} treasury={address} />
+              <AuditPackPart make={books.value.makeAuditPack} />
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+  // Every proposal the pool lists for the treasury, one line each: open ones first, then the executed and cancelled.
+  const proposalsEl = (
+    <Section title="Proposals" from="the pool" testid="proposals" load={list}>
+      {(v) =>
+        v.rows.length === 0 ? (
+          <p>{v.empty}</p>
+        ) : (
+          <>
+            <ul>
+              {v.rows.map((r) => (
+                <li key={r.id} data-testid="proposal-row">
+                  {r.number === undefined ? "" : `#${r.number} `}
+                  {r.sentence} ({r.status}) <Link href={`/proposal/${r.id}`}>{r.shortId}</Link>
+                </li>
+              ))}
+            </ul>
+            {v.cut && <p>More proposals exist than are listed here.</p>}
+          </>
+        )
+      }
+    </Section>
+  );
+  const openEl = (
+    <Section title="Open proposals" from="the pool" testid="open-proposals" load={open}>
+      {(v) =>
+        v.rows.length === 0 ? (
+          <p>{v.empty}</p>
+        ) : (
+          <>
+            <ul>
+              {v.rows.map((r) => (
+                <li key={r.id}>
+                  <Link href={`/proposal/${r.id}`}>{r.shortId}</Link> {r.status}, {r.chunks} chunk
+                  {r.chunks === 1 ? "" : "s"}, created {r.createdAt}
+                  {r.label ? `, label: ${r.label}` : ""}
+                </li>
+              ))}
+            </ul>
+            {v.cut && <p>More proposals are open than are shown here.</p>}
+          </>
+        )
+      }
+    </Section>
+  );
+  const attentionEl = (
+    <Section title="Needs attention" testid="attention" load={attention}>
+      {(text) => <Screen text={text} />}
+    </Section>
+  );
+  const ordersEl = isClassic(address) ? null : (
+    <Section title="Standing orders" from="the Soroban RPC" testid="orders" load={orders}>
+      {(v) =>
+        v === undefined ? null : (
+          <>
+            {v.rows.length === 0 ? (
+              <p>{v.empty}</p>
+            ) : (
+              <>
+                {v.sendRefusal && <p data-testid="orders-send-refusal">{v.sendRefusal}</p>}
+                <ul>
+                  {v.rows.map((r) => (
+                    <OrderItem
+                      key={r.rule}
+                      app={app}
+                      treasury={address}
+                      row={r}
+                      canSend={v.sendRefusal === undefined}
+                      onDone={reloadOrders}
+                    />
+                  ))}
+                </ul>
+              </>
+            )}
+            <NewOrder app={app} address={address} />
+          </>
+        )
+      }
+    </Section>
+  );
+  const eventsEl = (
+    <Section title="Recent events" from="the pool" testid="events" load={events}>
+      {(v) =>
+        v.rows.length === 0 ? (
+          <p>{v.empty}</p>
+        ) : (
+          <ul>
+            {v.rows.map((e) => (
+              <li key={e.seq}>
+                {e.at}: {e.type}, {e.text}
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    </Section>
   );
   return (
     <main data-state={settled ? "ready" : "loading"} data-books={books.phase}>
@@ -460,10 +631,12 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           {creationLine(made)} (Kept in this browser as public data only.)
         </p>
       )}
-      {example && <ExampleBanner />}
+      {example && <ExampleBanner address={address} />}
+      {example && booksEl}
+      {example && proposalsEl}
       <p>
         {example ? (
-          <ExampleOff testid="propose-link" label="Propose a payout" />
+          <ExampleOff testid="propose-link" label="Propose a payout" address={address} />
         ) : (
           <Link href={`/propose/${address}`} data-testid="propose-link">
             Propose a payout
@@ -483,59 +656,10 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
         address={address}
         bootstrapHolder={bootstrapHolder.phase === "ready" ? bootstrapHolder.value : undefined}
       />
-      <Section title="Needs attention" testid="attention" load={attention}>
-        {(text) => <Screen text={text} />}
-      </Section>
-      <Section title="Open proposals" from="the pool" testid="open-proposals" load={open}>
-        {(v) =>
-          v.rows.length === 0 ? (
-            <p>{v.empty}</p>
-          ) : (
-            <>
-              <ul>
-                {v.rows.map((r) => (
-                  <li key={r.id}>
-                    <Link href={`/proposal/${r.id}`}>{r.shortId}</Link> {r.status}, {r.chunks} chunk
-                    {r.chunks === 1 ? "" : "s"}, created {r.createdAt}
-                    {r.label ? `, label: ${r.label}` : ""}
-                  </li>
-                ))}
-              </ul>
-              {v.cut && <p>More proposals are open than are shown here.</p>}
-            </>
-          )
-        }
-      </Section>
-      {!isClassic(address) && (
-        <Section title="Standing orders" from="the Soroban RPC" testid="orders" load={orders}>
-          {(v) =>
-            v === undefined ? null : (
-              <>
-                {v.rows.length === 0 ? (
-                  <p>{v.empty}</p>
-                ) : (
-                  <>
-                    {v.sendRefusal && <p data-testid="orders-send-refusal">{v.sendRefusal}</p>}
-                    <ul>
-                      {v.rows.map((r) => (
-                        <OrderItem
-                          key={r.rule}
-                          app={app}
-                          treasury={address}
-                          row={r}
-                          canSend={v.sendRefusal === undefined}
-                          onDone={reloadOrders}
-                        />
-                      ))}
-                    </ul>
-                  </>
-                )}
-                <NewOrder app={app} address={address} />
-              </>
-            )
-          }
-        </Section>
-      )}
+      {!example && attentionEl}
+      {!example && openEl}
+      {!example && proposalsEl}
+      {!example && ordersEl}
       <Section title="Who can do what" from="the Soroban RPC" testid="authority" load={authority}>
         {(text) => (
           <>
@@ -568,50 +692,8 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
           </>
         )}
       </Section>
-      <DrillSection app={app} address={address} reads={reads} />
-      <section data-testid="books" data-state={books.phase}>
-        <h2>Books</h2>
-        {books.phase === "loading" && (
-          <p data-testid="books-syncing">
-            Syncing the books: the pool and the chain are being read for every movement and balance,
-            then checked against each other. The rest of this page is ready to use while this goes
-            on. {books.progress ?? ""}{" "}
-            <button type="button" onClick={books.stop}>
-              Stop
-            </button>
-          </p>
-        )}
-        {books.phase === "loading" && (
-          <StillWaiting
-            active
-            what="the books from the pool and the Soroban RPC"
-            onRetry={books.retry}
-          />
-        )}
-        {books.phase === "error" && (
-          <>
-            <p role="alert">{books.error}</p>
-            <p>
-              <Retry onRetry={books.retry} />
-            </p>
-          </>
-        )}
-        {books.phase === "ready" && (
-          <>
-            <p data-testid="proof">{books.value.headline}</p>
-            <ul>
-              {keyed(books.value.proofs).map(({ key, line }) => (
-                <li key={key}>{line}</li>
-              ))}
-            </ul>
-            <p>Read from {books.value.source}.</p>
-            <Screen testid="statement" text={books.value.statement} />
-            <LookAlikes pending={books.value.lookAlikes} />
-            <Spending files={books.value.spending} treasury={address} />
-            <AuditPackPart make={books.value.makeAuditPack} />
-          </>
-        )}
-      </section>
+      {!example && <DrillSection app={app} address={address} reads={reads} />}
+      {!example && booksEl}
       <CommandNote>
         keys kept on your machine (<code>carried key</code>), classic multisig treasuries (
         <code>carried treasury create classic</code>, <code>carried govern classic</code>), runs
@@ -620,21 +702,20 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
         <code>carried books export</code>), and a list of treasuries on this machine (
         <code>carried treasury list</code>).
       </CommandNote>
-      <Section title="Recent events" from="the pool" testid="events" load={events}>
-        {(v) =>
-          v.rows.length === 0 ? (
-            <p>{v.empty}</p>
-          ) : (
-            <ul>
-              {v.rows.map((e) => (
-                <li key={e.seq}>
-                  {e.at}: {e.type}, {e.text}
-                </li>
-              ))}
-            </ul>
-          )
-        }
-      </Section>
+      {!example && eventsEl}
+      {example && (
+        <details data-testid="example-more">
+          <summary>
+            More about this treasury: open proposals, what needs attention, standing orders, the
+            signer-loss drill and recent events
+          </summary>
+          {openEl}
+          {attentionEl}
+          {ordersEl}
+          <DrillSection app={app} address={address} reads={reads} />
+          {eventsEl}
+        </details>
+      )}
     </main>
   );
 }

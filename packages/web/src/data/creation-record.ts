@@ -99,6 +99,21 @@ export const creationOfAccount = (
   account: string,
 ): CreationRecord | undefined => creationsOf(store, network).find((r) => r.account === account);
 
+/**
+ * The newest creation this browser began and did not finish whose account exists (created without
+ * setup rule 0 removed, or stopped after that), if any: something there is to continue. A record of
+ * a creation that never made an account has nothing to continue.
+ */
+export const unfinishedCreation = (
+  store: ListStore | undefined,
+  network: string,
+): CreationRecord | undefined =>
+  store === undefined
+    ? undefined
+    : creationsOf(store, network)
+        .filter((r) => r.stage !== "finished" && r.account !== undefined)
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+
 /** Begin a record for a plan about to run. Returns whether it was kept. */
 export function startCreation(
   store: ListStore,
