@@ -1,3 +1,4 @@
+import { announceGuide } from "../data/guide.js";
 import { loadProposal } from "../data/proposal.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
@@ -24,7 +25,16 @@ export function ProposalPageView({ app, params }: PageProps) {
       )}
       {load.phase === "ready" && !load.value.found && <p role="alert">{load.value.message}</p>}
       {load.phase === "ready" && load.value.found && (
-        <ProposalDetail page={load.value.page} signing={{ app, onChanged: load.reload }} />
+        <ProposalDetail
+          page={load.value.page}
+          signing={{
+            app,
+            onChanged: () => {
+              load.reload();
+              announceGuide();
+            },
+          }}
+        />
       )}
     </main>
   );

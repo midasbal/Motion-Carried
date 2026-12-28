@@ -1,0 +1,577 @@
+import {
+  bootstrapHeldOutside,
+  ContractNotFound,
+  fetchContractWasmHash,
+  jsonRpc,
+  readAccountRules,
+  readSmartBalances,
+  TESTNET_POLICIES,
+  TESTNET_READ_SOURCE,
+} from "@motion-carried/core";
+import type { AppEnv } from "./env.js";
+import { explorerTx } from "./links.js";
+import type { ListStore } from "./passkey.js";
+import { loadProposal } from "./proposal.js";
+import { REFERENCE_PAYOUT_PROPOSAL, REFERENCE_TREASURY } from "./reference.js";
+import { failureText, short } from "./text.js";
+
+/**
+ * The guided route: a step bar over the real pages. This file holds what the route knows (its
+ * seven steps, what each says is real, the small public record this browser keeps) and how the true
+ * step is worked out. It holds no key and asks nothing of the faucet: the faucet is reached only by
+ * the buttons of the pages themselves, each pressed by the person.
+ */
+
+export const STEP_COUNT = 7;
+export type Step = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export const STEP_NAMES: Readonly<Record<Step, string>> = {
+  1: "See the claim",
+  2: "Look at a real treasury",
+  3: "Make your own",
+  4: "Fund it",
+  5: "Propose a payout",
+  6: "Approve and run",
+  7: "See the books prove it",
+};
+
+/** What each step says is real, one line, shown in the bar. */
+export const STEP_HONESTY: Readonly<Record<Step, string>> = {
+  1: "Nothing is signed or sent here. The pool and the chain are only read.",
+  2: "A real treasury on the test network. Read only.",
+  3: "Test network only. Your passkeys stay on this device; the button names its passkey prompts and its one faucet request.",
+  4: "Test XLM is worth nothing. The faucet is asked twice, only when you press the button.",
+  5: "The pool holds the proposal and cannot sign it. One passkey prompt posts it.",
+  6: "Two passkeys approve. The key this page makes for fees only pays them: it holds nothing of the treasury's and signs nothing for it.",
+  7: "Opening balance plus every movement equals the balance the chain reports.",
+};
+
+/** What the route costs, said where it starts. */
+export const GUIDE_COST_LINE =
+  "7 steps, about 8 minutes, 4 test faucet requests, test network only.";
+
+/** The walk on the reference treasury for a device that cannot make a passkey. */
+export const TWIN_LINE =
+  "This device is walking the reference treasury's real history instead: steps 3 to 6 make a treasury with passkeys, so they are not run here. Nothing is sent and the faucet is not asked.";
+
+/** The names of the previews offered after the books, in both walks. */
+export const PREVIEW_GOVERN = "Preview a governance change";
+export const PREVIEW_ORDER = "Preview a standing order";
+
+// ------------------------------------------------------------------ the browser's record
+
+/** What this browser keeps about a guided route: public data only, never a key. */
+export interface GuideRecord {
+  readonly network: string;
+  /** "own": a treasury made by the visitor; "twin": the read-only walk on the reference treasury. */
+  readonly mode: "own" | "twin";
+  /** The bar is shown while this is true; leaving the guide sets it false and keeps the rest. */
+  readonly active: boolean;
+  /** The treasury this guide made, once its account exists. A hint only: the chain says what is true. */
+  readonly treasury?: string;
+  /** The payout proposal this guide posted. A hint only: the pool says what is true. */
+  readonly proposal?: string;
+  /** Transactions of the creation, kept for the end of the route: public hashes. */
+  readonly txs?: readonly { readonly what: string; readonly hash: string }[];
+  readonly startedAt: number;
+  readonly updatedAt: number;
+}
+
+export const GUIDE_KEY = "motion-carried.guide";
+
+const isHash = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+
+function readAll(store: ListStore): Record<string, GuideRecord> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(store.getItem(GUIDE_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const out: Record<string, GuideRecord> = {};
+  for (const [network, r] of Object.entries(raw as Record<string, Partial<GuideRecord>>)) {
+    if (
+      !r ||
+      r.network !== network ||
+      (r.mode !== "own" && r.mode !== "twin") ||
+      typeof r.active !== "boolean" ||
+      typeof r.startedAt !== "number" ||
+      typeof r.updatedAt !== "number"
+    ) {
+      continue;
+    }
+    out[network] = {
+      network,
+      mode: r.mode,
+      active: r.active,
+      ...(typeof r.treasury === "string" && /^C[A-Z2-7]{55}$/.test(r.treasury)
+        ? { treasury: r.treasury }
+        : {}),
+      ...(isHash(r.proposal) ? { proposal: r.proposal } : {}),
+      ...(Array.isArray(r.txs)
+        ? {
+            txs: r.txs
+              .filter(
+                (t): t is { what: string; hash: string } =>
+                  typeof t?.what === "string" && isHash(t?.hash),
+              )
+              .slice(0, 20),
+          }
+        : {}),
+      startedAt: r.startedAt,
+      updatedAt: r.updatedAt,
+    };
+  }
+  return out;
+}
+
+function write(store: ListStore, all: Record<string, GuideRecord>): boolean {
+  try {
+    store.setItem(GUIDE_KEY, JSON.stringify(all));
+    return true;
+  } catch {
+    // Storage is a convenience: the guide goes on from the chain without it.
+    return false;
+  }
+}
+
+/** The guide this browser keeps for a network, if any. */
+export const readGuide = (
+  store: ListStore | undefined,
+  network: string,
+): GuideRecord | undefined => (store === undefined ? undefined : readAll(store)[network]);
+
+/**
+ * Begin a guide. "own" starts a new one (the previous treasury of an earlier guide stays where it
+ * is, in the creation record); "twin" turns the bar on for the read-only walk and keeps what an own
+ * guide held, so it can be carried on after.
+ */
+export function startGuide(
+  store: ListStore | undefined,
+  network: string,
+  mode: "own" | "twin",
+  now: number,
+): GuideRecord | undefined {
+  if (store === undefined) return undefined;
+  const all = readAll(store);
+  const before = all[network];
+  const record: GuideRecord =
+    mode === "twin" && before
+      ? { ...before, mode: "twin", active: true, updatedAt: now }
+      : { network, mode, active: true, startedAt: now, updatedAt: now };
+  all[network] = record;
+  write(store, all);
+  return record;
+}
+
+/** Carry on an earlier own guide: the bar comes back, everything it kept stays. */
+export function resumeGuide(
+  store: ListStore | undefined,
+  network: string,
+  now: number,
+): GuideRecord | undefined {
+  if (store === undefined) return undefined;
+  const all = readAll(store);
+  const before = all[network];
+  if (!before) return undefined;
+  const record: GuideRecord = { ...before, mode: "own", active: true, updatedAt: now };
+  all[network] = record;
+  write(store, all);
+  return record;
+}
+
+/** Leave the guide: the bar goes, and what was made and kept stays. */
+export function leaveGuide(
+  store: ListStore | undefined,
+  network: string,
+  now: number,
+): GuideRecord | undefined {
+  if (store === undefined) return undefined;
+  const all = readAll(store);
+  const before = all[network];
+  if (!before) return undefined;
+  const record: GuideRecord = { ...before, active: false, updatedAt: now };
+  all[network] = record;
+  write(store, all);
+  return record;
+}
+
+/**
+ * Note something the route made (the treasury, the proposal, creation transactions). Only a guide
+ * that is on takes notes: a creation made without the guide leaves it alone. Returns whether a note
+ * was kept.
+ */
+export function noteGuide(
+  store: ListStore | undefined,
+  network: string,
+  change: Partial<Pick<GuideRecord, "treasury" | "proposal" | "txs">>,
+  now: number,
+): boolean {
+  if (store === undefined) return false;
+  const all = readAll(store);
+  const before = all[network];
+  if (!before?.active || before.mode !== "own") return false;
+  all[network] = { ...before, ...change, updatedAt: now };
+  return write(store, all);
+}
+
+/** Tell the bar that something it shows may have changed (a creation landed, a proposal was posted). */
+export const GUIDE_EVENT = "motion-carried:guide";
+export function announceGuide(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(GUIDE_EVENT));
+}
+
+// ------------------------------------------------------------------ the true step
+
+/** What the chain and the pool show about a guide's treasury. A read that failed is "unread", never a guess. */
+export type TreasuryFact = "absent" | "unfinished" | "finished" | "unread";
+
+export interface ListedProposal {
+  readonly id: string;
+  readonly status: string;
+  readonly number?: number;
+}
+
+export interface GuideFacts {
+  readonly treasury: TreasuryFact;
+  readonly funded: boolean | "unread";
+  /** The treasury's proposals as the pool lists them, newest first. */
+  readonly proposals: readonly ListedProposal[] | "unread";
+  /** Why a read was "unread", in a sentence. */
+  readonly why?: string;
+}
+
+export type Derived =
+  | {
+      readonly step: Step;
+      /** One sentence on why this is the step. */
+      readonly because: string;
+      /** The proposal the step is about (steps 6 and 7). */
+      readonly proposal?: string;
+      /** The record names something the chain or the pool does not show. */
+      readonly stale?: string;
+    }
+  | {
+      readonly step: undefined;
+      readonly because: string;
+      readonly proposal?: undefined;
+      readonly stale?: undefined;
+    };
+
+/** Statuses of a proposal that still wait for approvals or a send. */
+const WAITING = new Set(["draft", "collecting", "ready", "executing", "partially-executed"]);
+
+/**
+ * The step a guide is truly at, from the record's hints and what the chain and the pool show. The
+ * record only names which treasury to look at; every step from 3 on is decided by the facts, so a
+ * stale record (a treasury the chain no longer has, a proposal the pool no longer lists) can never
+ * put the person at a step the facts do not support, and a read that failed claims no step at all.
+ *
+ * | treasury        | funded  | proposals                         | step |
+ * | none in record  |         |                                   | 3    |
+ * | absent          |         |                                   | 3 (stale) |
+ * | unread          |         |                                   | none |
+ * | unfinished      |         |                                   | 3    |
+ * | finished        | false   | none waiting or executed          | 4    |
+ * | finished        | true    | none waiting or executed          | 5    |
+ * | finished        | any     | one waiting                       | 6    |
+ * | finished        | any     | one executed                      | 7    |
+ * | finished        | unread  | none waiting or executed          | none |
+ * | finished        | any     | unread                            | 4 if unfunded, else none |
+ */
+export function deriveGuideStep(record: GuideRecord | undefined, facts: GuideFacts): Derived {
+  const treasury = record?.treasury;
+  if (treasury === undefined) {
+    return { step: 3, because: "No treasury has been made by this guide yet." };
+  }
+  const named = short(treasury);
+  if (facts.treasury === "unread") {
+    return {
+      step: undefined,
+      because: `This browser remembers ${named}..., but the chain could not be read${facts.why ? ` (${facts.why})` : ""}, so no step is claimed.`,
+    };
+  }
+  if (facts.treasury === "absent") {
+    return {
+      step: 3,
+      because: `This browser remembers ${named}..., but the chain has no contract there (a test network reset, or another network).`,
+      stale: `The record names ${named}..., which the chain does not have. Start again to make a new treasury.`,
+    };
+  }
+  if (facts.treasury === "unfinished") {
+    return {
+      step: 3,
+      because: `${named}... exists but its creation is not finished: the setup rule is still in place.`,
+    };
+  }
+  const listed = facts.proposals;
+  if (listed !== "unread") {
+    // The proposal this guide posted when the pool lists it and it still counts, else the newest
+    // the pool lists that does; one that expired or was cancelled counts for nothing.
+    const counts = (p: ListedProposal): boolean => p.status === "executed" || WAITING.has(p.status);
+    const mine =
+      listed.find((p) => p.id === record?.proposal && counts(p)) ?? listed.find((p) => counts(p));
+    if (mine?.status === "executed") {
+      return {
+        step: 7,
+        because: `The pool shows the payout ${short(mine.id)} as executed.`,
+        proposal: mine.id,
+      };
+    }
+    if (mine && WAITING.has(mine.status)) {
+      return {
+        step: 6,
+        because: `The pool holds the payout ${short(mine.id)}, ${mine.status}.`,
+        proposal: mine.id,
+      };
+    }
+    if (facts.funded === "unread") {
+      return {
+        step: undefined,
+        because: `The treasury is finished and has no payout yet, but its balance could not be read${facts.why ? ` (${facts.why})` : ""}, so no step is claimed.`,
+      };
+    }
+    return facts.funded
+      ? { step: 5, because: "The treasury is finished and funded and the pool holds no payout." }
+      : { step: 4, because: "The treasury is finished and its balance is zero." };
+  }
+  if (facts.funded === false) {
+    return {
+      step: 4,
+      because: "The treasury is finished and its balance is zero (the pool was not read).",
+    };
+  }
+  return {
+    step: undefined,
+    because: `The pool could not be read${facts.why ? ` (${facts.why})` : ""}, so no step after funding is claimed.`,
+  };
+}
+
+/** What a guide reads. The page gives it the app's own readers; a test gives it canned answers. */
+export interface GuideReads {
+  treasury(account: string): Promise<"absent" | "unfinished" | "finished">;
+  funded(account: string): Promise<boolean>;
+  proposals(account: string): Promise<readonly ListedProposal[]>;
+}
+
+/** The reads of an app: the chain through the RPC, the proposals through the pool client. Reads only. */
+export function guideReadsOf(app: AppEnv): GuideReads {
+  return {
+    async treasury(account) {
+      const rpc = app.readers.rpc;
+      if (!rpc) throw new Error("this app has no Soroban RPC configured");
+      try {
+        await fetchContractWasmHash(rpc, account);
+      } catch (e) {
+        if (e instanceof ContractNotFound) return "absent";
+        throw e;
+      }
+      const rules = await readAccountRules(
+        rpc,
+        app.network,
+        TESTNET_POLICIES,
+        account,
+        TESTNET_READ_SOURCE,
+      );
+      return bootstrapHeldOutside(rules) === undefined ? "finished" : "unfinished";
+    },
+    async funded(account) {
+      const url = app.network.rpcUrl;
+      if (!url) throw new Error("this app has no Soroban RPC configured");
+      const read = await readSmartBalances(jsonRpc(url), app.network.passphrase, account, [
+        "native",
+      ]);
+      const native = read.balances[0];
+      if (!native || native.error) throw new Error(native?.error ?? "no balance was read");
+      return BigInt(native.balance) > 0n;
+    },
+    async proposals(account) {
+      const listed = await app.client().listAll(account);
+      return [...listed.items]
+        .sort((a, b) => (b.number ?? 0) - (a.number ?? 0) || b.createdAt - a.createdAt)
+        .map((p) => ({
+          id: p.id,
+          status: p.status,
+          ...(p.number === undefined ? {} : { number: p.number }),
+        }));
+    },
+  };
+}
+
+/**
+ * Read what a guide's treasury shows. Reads nothing when the record names no treasury (nothing to
+ * look at) or when it is the read-only walk. Never throws: a failed read is "unread" with its
+ * reason.
+ */
+export async function readGuideFacts(
+  reads: GuideReads,
+  record: GuideRecord | undefined,
+): Promise<GuideFacts> {
+  const treasury = record?.treasury;
+  if (treasury === undefined) return { treasury: "unread", funded: "unread", proposals: "unread" };
+  const reasons: string[] = [];
+  const attempt = async <T>(read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await read();
+    } catch (e) {
+      reasons.push(failureText(e));
+      return undefined;
+    }
+  };
+  const state = await attempt(() => reads.treasury(treasury));
+  if (state === undefined) {
+    return { treasury: "unread", funded: "unread", proposals: "unread", why: reasons[0] ?? "" };
+  }
+  if (state !== "finished") return { treasury: state, funded: "unread", proposals: "unread" };
+  const [funded, proposals] = await Promise.all([
+    attempt(() => reads.funded(treasury)),
+    attempt(() => reads.proposals(treasury)),
+  ]);
+  return {
+    treasury: state,
+    funded: funded === undefined ? "unread" : funded,
+    proposals: proposals === undefined ? "unread" : proposals,
+    ...(reasons.length > 0 ? { why: reasons[0] as string } : {}),
+  };
+}
+
+// ------------------------------------------------------------------ the end of the route
+
+/** What the visitor did, read from the pool and the record: the words and the transactions behind them. */
+export interface GuideEnd {
+  /** What the payout does, in the proposal page's own sentence. */
+  readonly sentence: string;
+  /** How many signers approved it. */
+  readonly approvals: number;
+  /** Every transaction this browser can name, each with where to read it. */
+  readonly transactions: readonly { readonly what: string; readonly href: string }[];
+}
+
+/**
+ * Read the end of a route: the payout's sentence and approvals from the pool (verified there by the
+ * pool client, as the proposal page does), its transactions, and the creation transactions the
+ * record kept. Throws when the pool cannot give the proposal.
+ */
+export async function loadGuideEnd(
+  app: AppEnv,
+  record: GuideRecord,
+  proposal: string,
+): Promise<GuideEnd> {
+  const read = await loadProposal(app, proposal);
+  if (!read.found) throw new Error(read.message);
+  const { page } = read;
+  const made = (record.txs ?? []).map((t) => ({
+    what: t.what,
+    href: explorerTx(app.network.name, t.hash),
+  }));
+  const paid = page.chunks.flatMap((c) =>
+    c.explorer === undefined ? [] : [{ what: `Payout, chunk ${c.number}`, href: c.explorer }],
+  );
+  return {
+    sentence: page.sentences[0] ?? "A payout.",
+    approvals: page.approvals.length,
+    transactions: [...made, ...paid],
+  };
+}
+
+/** The sentence at the end of the route, said only for what is true: the books clause only when they proved. */
+export function endSentence(end: GuideEnd, treasury: string, booksProved: boolean): string {
+  const signers = end.approvals === 1 ? "1 signer" : `${end.approvals} signers`;
+  const head = `You made a treasury (${treasury}), funded it and paid out of it: ${end.sentence} It was approved by ${signers}`;
+  return booksProved
+    ? `${head}, and the books prove it.`
+    : `${head}. The books are not proved yet: see the line above.`;
+}
+
+// ------------------------------------------------------------------ which step a page is
+
+/** What the bar says a page is: a numbered step, a preview after the books, or nothing of the route. */
+export type PageStep =
+  | { readonly kind: "step"; readonly step: Step }
+  | { readonly kind: "preview"; readonly what: string }
+  | { readonly kind: "none" };
+
+/**
+ * The step a page belongs to. The reference treasury's pages and the first page are steps 1 and 2
+ * (and 7 when the route asks for it with `?step=7`); in the read-only walk that is all there is.
+ * In the own route every other page of the route is the true step, which the caller derived.
+ */
+export function pageStepOf(
+  mode: "own" | "twin",
+  path: string,
+  search: string,
+  truth: Step | undefined,
+): PageStep {
+  const asked = new URLSearchParams(search).get("step");
+  const named = asked !== null && /^[1-7]$/.test(asked) ? (Number(asked) as Step) : undefined;
+  if (asked === "orders") return { kind: "preview", what: "a standing order (nothing is posted)" };
+  const onReference =
+    REFERENCE_TREASURY !== undefined &&
+    (path === `/treasury/${REFERENCE_TREASURY}` ||
+      path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`);
+  if (path === "/") return { kind: "step", step: named ?? 1 };
+  if (onReference) return { kind: "step", step: named ?? 2 };
+  if (REFERENCE_TREASURY !== undefined && path === `/govern/${REFERENCE_TREASURY}`) {
+    return { kind: "preview", what: "a governance change on the reference treasury" };
+  }
+  if (mode === "twin") return { kind: "none" };
+  const own =
+    path === "/create" ||
+    path.startsWith("/create/") ||
+    path.startsWith("/treasury/") ||
+    path.startsWith("/propose/") ||
+    path.startsWith("/proposal/") ||
+    path.startsWith("/govern/");
+  if (!own) return { kind: "none" };
+  if (named !== undefined) return { kind: "step", step: named };
+  return truth === undefined ? { kind: "none" } : { kind: "step", step: truth };
+}
+
+/** The page that does the true step, for the bar's pointer. */
+export function stepHref(step: Step, record: GuideRecord | undefined, proposal?: string): string {
+  const t = record?.treasury;
+  switch (step) {
+    case 1:
+      return "/";
+    case 2:
+      return REFERENCE_TREASURY === undefined ? "/" : `/treasury/${REFERENCE_TREASURY}`;
+    case 3:
+      return t === undefined ? "/create" : `/create/resume/${t}`;
+    case 4:
+      return t === undefined ? "/create" : `/treasury/${t}`;
+    case 5:
+      return t === undefined ? "/create" : `/propose/${t}`;
+    case 6:
+      return proposal === undefined
+        ? t === undefined
+          ? "/create"
+          : `/treasury/${t}`
+        : `/proposal/${proposal}`;
+    default:
+      return t === undefined ? "/create" : `/treasury/${t}?step=7`;
+  }
+}
+
+/** The pages the read-only walk may send a visitor to: all of them only read. */
+export function twinRoutes(): readonly string[] {
+  if (REFERENCE_TREASURY === undefined) return ["/"];
+  return [
+    "/",
+    `/treasury/${REFERENCE_TREASURY}`,
+    `/treasury/${REFERENCE_TREASURY}?step=7`,
+    `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`,
+    `/govern/${REFERENCE_TREASURY}`,
+    "/?step=7",
+  ];
+}
+
+/** True when this browser can make a passkey at all. */
+export const canMakePasskeys = (): boolean =>
+  typeof window !== "undefined" && typeof window.PublicKeyCredential === "function";
+
+/** The names of the three passkeys the one press makes. */
+export const GUIDE_PASSKEY_NAMES: readonly string[] = ["laptop one", "laptop two", "laptop three"];
+
+/** The plan the guide suggests: a limit of 100 XLM a day, the thresholds left at their defaults. */
+export const GUIDE_LIMIT = "100";

@@ -19,7 +19,7 @@ import {
   postProposal,
   proveProposer,
 } from "../data/propose.js";
-import { EXAMPLE_REASON, isReferenceTreasury } from "../data/reference.js";
+import { EXAMPLE_PREVIEW_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
 import { Confirmation, keyed, Screen, SecondCheckGate, WalletCaveat } from "./parts.js";
@@ -95,7 +95,12 @@ export function GovernPanel({
     drafted_ !== undefined && skipCheck
       ? { ...drafted_, independent: goOnWithout(drafted_.independent) }
       : drafted_;
-  const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
+  // The reference treasury's signers were discarded: a change can be drafted and read here, never posted.
+  const ok =
+    ready !== undefined &&
+    !isReferenceTreasury(address) &&
+    confirmed(ready.plan, typed) &&
+    phase !== "working";
 
   async function check(t: ProposeTarget, c: GovernChange): Promise<void> {
     const signer = t.signers[Number(signerIndex)];
@@ -188,13 +193,15 @@ export function GovernPanel({
               </select>
             </label>
           </p>
-          {isReferenceTreasury(address) && <p data-testid="govern-example">{EXAMPLE_REASON}</p>}
+          {isReferenceTreasury(address) && (
+            <p data-testid="govern-example">{EXAMPLE_PREVIEW_REASON}</p>
+          )}
           {problem !== undefined && <p data-testid="govern-problem">{problem}</p>}
           <p>
             <button
               type="button"
               data-testid="govern-check"
-              disabled={phase === "working" || change === undefined || isReferenceTreasury(address)}
+              disabled={phase === "working" || change === undefined}
               onClick={() => change && void check(target, change)}
             >
               Check the change and draft the proposal

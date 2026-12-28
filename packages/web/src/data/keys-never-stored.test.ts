@@ -70,6 +70,7 @@ test("only the storage modules and the passkey page write to a storage at all", 
   assert.deepEqual(writers, [
     "data/app.ts",
     "data/creation-record.ts",
+    "data/guide.ts",
     "data/passkey.ts",
     "data/sent-notes.ts",
     "data/tokens.ts",

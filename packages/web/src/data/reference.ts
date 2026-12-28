@@ -66,6 +66,10 @@ export const exampleLineFor = (address: string | undefined): string =>
 export const exampleReasonFor = (address: string | undefined): string =>
   address === CLASSIC_REFERENCE_TREASURY ? CLASSIC_EXAMPLE_REASON : EXAMPLE_REASON;
 
+/** What a change drafted on the read-only example can and cannot do: it is read, never posted. */
+export const EXAMPLE_PREVIEW_REASON =
+  "Preview only on the read-only example: you can draft a change and read exactly what it would do, but its passkeys were discarded, so nobody can sign it and it is never posted.";
+
 /** Why the faucet button is off on the reference treasury: funding needs no signer, paying out of it does. */
 export const EXAMPLE_FUND_REASON =
   "Off on the read-only example: funding it needs no signer, but nobody can pay out of it, so more test XLM sent here would only be locked up. Make your own treasury to fund one you can use.";

@@ -226,7 +226,7 @@ export function ExecuteSection({
                   disabled={phase === "working" || !checkTypedId(load.value.plan, typed)}
                   onClick={() => void pageKey()}
                 >
-                  Pay the fees with a key made in this page
+                  Pay the fees with a key made in this page (1 faucet request)
                 </button>
               </>
             )}

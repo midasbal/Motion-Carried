@@ -7,8 +7,10 @@ import {
 } from "@motion-carried/core";
 import { useRef, useState } from "react";
 import { confirmed, stillNeeded, type Typed } from "../data/approve.js";
+import { browserListStore } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
+import { announceGuide, noteGuide } from "../data/guide.js";
 import { goOnWithout, mayPost } from "../data/independent.js";
 import {
   creatorOf,
@@ -168,6 +170,8 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       const proof = await proveProposer(app, draft, await how());
       const done = await postProposal(app, draft, proof);
       setPosted(done);
+      noteGuide(browserListStore(), app.network.name, { proposal: done.id }, app.now());
+      announceGuide();
       setMessage(done.text);
       setDrafted(undefined);
       setPasting(false);

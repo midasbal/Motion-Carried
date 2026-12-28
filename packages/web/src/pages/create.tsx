@@ -13,8 +13,10 @@ import type { Keypair } from "@stellar/stellar-sdk";
 import { useEffect, useRef, useState } from "react";
 import {
   type CreateForm,
+  createButtonLabel,
   createRefusal,
   draftRemoval,
+  FUND_BUTTON_LABEL,
   FUND_NOTE,
   fundTreasury,
   newCreator,
@@ -36,10 +38,18 @@ import {
   creationsOf,
 } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
+import {
+  announceGuide,
+  canMakePasskeys,
+  GUIDE_LIMIT,
+  GUIDE_PASSKEY_NAMES,
+  noteGuide,
+} from "../data/guide.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
 import { linesOf } from "../data/signing.js";
 import { failureLines } from "../data/text.js";
 import { Link, useNavigationHold } from "../router.js";
+import { useGuide } from "./guide.js";
 import { loadKit } from "./kit.js";
 import { CommandNote, Screen, WalletCaveat } from "./parts.js";
 import type { PageProps } from "./props.js";
@@ -60,11 +70,15 @@ type Phase = "idle" | "planning" | "ready" | "creating" | "done" | "stopped";
 export function CreatePage({ app }: PageProps) {
   const store = browserStore() ?? noStore;
   const host = window.location.hostname;
+  const guide = useGuide();
+  // The guided route suggests a limit and leaves the thresholds at their defaults; a creation reached
+  // any other way starts from an empty form.
+  const guided = guide.record?.active === true && guide.record.mode === "own";
   const [held, setHeld] = useState<RegisteredLine[]>(() => rememberedPasskeys(store, host));
   const [form, setForm] = useState<CreateForm>({
     name: "",
     signers: "",
-    limit: "",
+    limit: guided ? GUIDE_LIMIT : "",
     noLimit: false,
     period: "day",
     governance: "",
@@ -146,6 +160,33 @@ export function CreatePage({ app }: PageProps) {
     }
   }
 
+  const [making, setMaking] = useState(false);
+
+  /** The guide's one press: three passkeys with their names, each a prompt of the device, added as signers. */
+  async function makeThreePasskeys(): Promise<void> {
+    setMessage("");
+    setMaking(true);
+    const made: RegisteredLine[] = [];
+    try {
+      const { passkeyMaker } = await import("../signers/kits.js");
+      for (const name of GUIDE_PASSKEY_NAMES) {
+        made.push(await registerPasskeyLine(app, passkeyMaker(app.network), store, name));
+      }
+    } catch (e) {
+      setMessage(
+        `${failureLines(e)}\n${made.length === 0 ? "No passkey was made." : `${made.length} of ${GUIDE_PASSKEY_NAMES.length} passkeys were made and are added below.`} Press the button again to make the rest.`,
+      );
+    }
+    if (made.length > 0) {
+      setHeld((rows) => [...rows, ...made]);
+      edit(
+        "signers",
+        `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${made.map((m) => m.line).join("\n")}`,
+      );
+    }
+    setMaking(false);
+  }
+
   async function addWallet(): Promise<void> {
     setMessage("");
     try {
@@ -224,9 +265,20 @@ export function CreatePage({ app }: PageProps) {
       return;
     }
     let ended: Awaited<ReturnType<typeof runPlan>>;
+    // What the guide keeps of this creation: the account as soon as it exists, and the transactions.
+    const landed: { what: string; hash: string }[] = [];
     try {
       ended = await runPlan(app, p, key, kit, {
-        onStep: (s) => setSteps((rows) => [...rows, s]),
+        onStep: (s) => {
+          setSteps((rows) => [...rows, s]);
+          if (s.txHash && /^[0-9a-f]{64}$/.test(s.txHash)) {
+            landed.push({ what: s.step.slice(0, 80), hash: s.txHash });
+          }
+          if (s.id === "deploy" && s.detail && /^C[A-Z2-7]{55}$/.test(s.detail)) {
+            noteGuide(store, app.network.name, { treasury: s.detail }, app.now());
+            announceGuide();
+          }
+        },
         onPrompt: (info) => setPromptText(promptLine(info)),
         store,
         signerLines: linesOf(form.signers),
@@ -255,6 +307,16 @@ export function CreatePage({ app }: PageProps) {
     }
     setPromptText("");
     setKept(creationsOf(store, app.network.name));
+    noteGuide(
+      store,
+      app.network.name,
+      {
+        ...(ended.outcome ? { treasury: ended.outcome.result.account } : {}),
+        txs: landed.slice(-20),
+      },
+      app.now(),
+    );
+    announceGuide();
     if (ended.outcome) {
       setOutcome(ended.outcome);
       setPhase("done");
@@ -271,6 +333,7 @@ export function CreatePage({ app }: PageProps) {
     setFunding(true);
     try {
       setFunded(await fundTreasury(app, account));
+      announceGuide();
     } catch (e) {
       setMessage(failureLines(e));
     } finally {
@@ -332,6 +395,16 @@ export function CreatePage({ app }: PageProps) {
             </Link>{" "}
             (a reload, a closed tab, another day: the chain shows what is done and what is left).
           </p>
+          <p data-testid="guide-twin-offer">
+            {canMakePasskeys() ? (
+              "No passkey on this device? "
+            ) : (
+              <strong>This browser offers no passkeys. </strong>
+            )}
+            <Link href="/" onClick={() => guide.start("twin")} data-testid="guide-twin-start">
+              Walk the same route on the reference treasury.
+            </Link>
+          </p>
           <CommandNote>
             a classic multisig treasury (<code>carried treasury create classic</code>) and a smart
             treasury with <code>ed25519:</code> signers (<code>carried treasury create smart</code>
@@ -350,6 +423,25 @@ export function CreatePage({ app }: PageProps) {
               a backup is the default; with three, the plan warns you. A passkey registered here can
               approve here.
             </p>
+            {guided && (
+              <p data-testid="guide-passkeys">
+                <button
+                  type="button"
+                  data-testid="guide-make-passkeys"
+                  disabled={making || !canMakePasskeys()}
+                  onClick={() => void makeThreePasskeys()}
+                >
+                  {making
+                    ? "Making passkeys..."
+                    : "Make 3 passkeys on this device (3 passkey prompts)"}
+                </button>{" "}
+                <small>
+                  {canMakePasskeys()
+                    ? 'Named "laptop one", "laptop two" and "laptop three", added below as your signers.'
+                    : "Off: this browser offers no passkeys. Walk the route on the reference treasury instead (above)."}
+                </small>
+              </p>
+            )}
             <p>
               <textarea
                 name="signers"
@@ -463,6 +555,16 @@ export function CreatePage({ app }: PageProps) {
                 />{" "}
                 no limit
               </label>
+              {guided && (
+                <>
+                  {" "}
+                  <small data-testid="guide-limit-note">
+                    Suggested: {GUIDE_LIMIT} XLM a day, filled in. The approval thresholds below are
+                    left empty on purpose: the default for your signers applies, and the plan shows
+                    it.
+                  </small>
+                </>
+              )}
             </p>
             <p>
               <label>
@@ -595,7 +697,7 @@ export function CreatePage({ app }: PageProps) {
                   disabled={!canCreate}
                   onClick={() => void create(prepared)}
                 >
-                  Create the treasury
+                  {createButtonLabel(prepared.plan)}
                 </button>
               </p>
             </div>
@@ -686,7 +788,7 @@ export function CreatePage({ app }: PageProps) {
                       disabled={funding}
                       onClick={() => void fund(result.account)}
                     >
-                      {funding ? "Asking the faucet..." : "Fund it from the test network's faucet"}
+                      {funding ? "Asking the faucet..." : FUND_BUTTON_LABEL}
                     </button>{" "}
                     {funded}
                   </p>

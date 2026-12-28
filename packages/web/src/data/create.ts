@@ -339,6 +339,8 @@ export interface CreateEnded {
 
 /** A step as the page lists it. */
 export interface ShownStep {
+  /** The core's name for the step, when it has one (the deploy step carries the new account in `detail`). */
+  readonly id?: string;
   readonly step: string;
   readonly txHash?: string;
   readonly detail?: string;
@@ -422,6 +424,20 @@ export async function runPlan(
     };
   }
 }
+
+/**
+ * The Create button's words: what pressing it costs, before it is pressed (the passkey prompts the
+ * plan asks for and the one faucet request that funds the paying key).
+ */
+export function createButtonLabel(plan: CreatePlan): string {
+  const { total } = setupApprovals(plan);
+  const prompts =
+    total === 0 ? "no passkey prompt now" : `${total} passkey prompt${total === 1 ? "" : "s"}`;
+  return `Create the treasury (${prompts}, 1 faucet request)`;
+}
+
+/** The funding button's words: what pressing it costs. */
+export const FUND_BUTTON_LABEL = "Fund it from the test network's faucet (2 faucet requests)";
 
 /** How long the new balance entry is kept alive by the funding flow. */
 export const FUND_KEEP_DAYS = 90;

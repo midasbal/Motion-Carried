@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  deriveGuideStep,
+  endSentence,
+  GUIDE_KEY,
+  type GuideFacts,
+  type GuideReads,
+  type GuideRecord,
+  guideReadsOf,
+  type ListedProposal,
+  leaveGuide,
+  noteGuide,
+  pageStepOf,
+  readGuide,
+  readGuideFacts,
+  resumeGuide,
+  startGuide,
+  stepHref,
+  twinRoutes,
+} from "./guide.js";
+import { REFERENCE_PAYOUT_PROPOSAL, REFERENCE_TREASURY } from "./reference.js";
+import { fakePool, memoryStore, testApp } from "./test-support.js";
+
+const NETWORK = "testnet";
+const T = REFERENCE_TREASURY as string;
+const P1 = "ab".repeat(32);
+const P2 = "cd".repeat(32);
+
+const own = (extra: Partial<GuideRecord> = {}): GuideRecord => ({
+  network: NETWORK,
+  mode: "own",
+  active: true,
+  treasury: T,
+  startedAt: 1,
+  updatedAt: 1,
+  ...extra,
+});
+
+const facts = (f: Partial<GuideFacts> = {}): GuideFacts => ({
+  treasury: "finished",
+  funded: true,
+  proposals: [],
+  ...f,
+});
+
+const listed = (id: string, status: string, number = 1): ListedProposal => ({ id, status, number });
+
+// ------------------------------------------------------------------ the derivation, every state
+
+test("a record with no treasury is at step 3, whatever the facts say", () => {
+  assert.equal(deriveGuideStep(undefined, facts()).step, 3);
+  assert.equal(deriveGuideStep(own({ treasury: undefined }), facts()).step, 3);
+});
+
+test("the step comes from the facts: every state of the chain and the pool", () => {
+  const cases: [string, GuideRecord, GuideFacts, number | undefined][] = [
+    ["the chain has no such treasury (a stale record)", own(), facts({ treasury: "absent" }), 3],
+    ["the setup rule is still in place", own(), facts({ treasury: "unfinished" }), 3],
+    ["the chain could not be read", own(), facts({ treasury: "unread", why: "x" }), undefined],
+    ["finished, no balance, no payout", own(), facts({ funded: false }), 4],
+    ["finished, funded, no payout", own(), facts({ funded: true }), 5],
+    [
+      "a payout is collecting",
+      own({ proposal: P1 }),
+      facts({ proposals: [listed(P1, "collecting")] }),
+      6,
+    ],
+    ["a payout is ready", own({ proposal: P1 }), facts({ proposals: [listed(P1, "ready")] }), 6],
+    ["a payout ran", own({ proposal: P1 }), facts({ proposals: [listed(P1, "executed")] }), 7],
+    [
+      "a payout ran and the balance is back at zero",
+      own({ proposal: P1 }),
+      facts({ funded: false, proposals: [listed(P1, "executed")] }),
+      7,
+    ],
+    [
+      "the payout the record names expired and nothing else is listed: propose again",
+      own({ proposal: P1 }),
+      facts({ proposals: [listed(P1, "expired")] }),
+      5,
+    ],
+    [
+      "the payout the record names is not listed, another one is waiting",
+      own({ proposal: P1 }),
+      facts({ proposals: [listed(P2, "collecting", 2)] }),
+      6,
+    ],
+    [
+      "the pool could not be read, the balance is zero",
+      own(),
+      facts({ funded: false, proposals: "unread" }),
+      4,
+    ],
+    [
+      "the pool could not be read, the balance is not zero",
+      own(),
+      facts({ funded: true, proposals: "unread" }),
+      undefined,
+    ],
+    [
+      "the balance could not be read and no payout is listed",
+      own(),
+      facts({ funded: "unread" }),
+      undefined,
+    ],
+    [
+      "the balance could not be read but a payout ran",
+      own({ proposal: P1 }),
+      facts({ funded: "unread", proposals: [listed(P1, "executed")] }),
+      7,
+    ],
+  ];
+  for (const [what, record, f, step] of cases) {
+    assert.equal(deriveGuideStep(record, f).step, step, what);
+  }
+});
+
+test("a stale record is said to be stale and never put at a step the facts do not support", () => {
+  // The record claims a proposal and a treasury; the chain has no such treasury.
+  const stale = deriveGuideStep(own({ proposal: P1 }), facts({ treasury: "absent" }));
+  assert.equal(stale.step, 3);
+  assert.match(stale.stale ?? "", /does not have/);
+  // The record names a payout that ran; the pool lists none of it: not step 7.
+  const unlisted = deriveGuideStep(own({ proposal: P1 }), facts({ proposals: [] }));
+  assert.equal(unlisted.step, 5);
+  assert.equal(unlisted.proposal, undefined);
+  // The step the record would have said (the one the browser last showed) is never read at all.
+  const hinted = { ...own(), step: 7 } as unknown as GuideRecord;
+  assert.equal(deriveGuideStep(hinted, facts({ funded: false })).step, 4);
+});
+
+test("a read that failed claims no step and says why", () => {
+  const d = deriveGuideStep(own(), facts({ treasury: "unread", why: "Horizon answered 500" }));
+  assert.equal(d.step, undefined);
+  assert.match(d.because, /Horizon answered 500/);
+  assert.match(d.because, /no step is claimed/);
+});
+
+test("the facts are read only for a record that names a treasury, and a failed read is unread with its reason", async () => {
+  let asked = 0;
+  const reads: GuideReads = {
+    treasury: async () => {
+      asked += 1;
+      return "finished";
+    },
+    funded: async () => {
+      asked += 1;
+      throw new Error("the node did not answer");
+    },
+    proposals: async () => {
+      asked += 1;
+      return [listed(P1, "ready")];
+    },
+  };
+  const none = await readGuideFacts(reads, own({ treasury: undefined }));
+  assert.equal(asked, 0);
+  assert.equal(none.treasury, "unread");
+  const some = await readGuideFacts(reads, own());
+  assert.equal(some.treasury, "finished");
+  assert.equal(some.funded, "unread");
+  assert.deepEqual(some.proposals, [listed(P1, "ready")]);
+  assert.match(some.why ?? "", /did not answer/);
+  const broken: GuideReads = {
+    ...reads,
+    treasury: async () => {
+      throw new Error("Horizon is down");
+    },
+  };
+  const down = await readGuideFacts(broken, own());
+  assert.equal(down.treasury, "unread");
+  assert.match(down.why ?? "", /Horizon is down/);
+});
+
+test("the end of the route says the books prove it only when they did", () => {
+  const end = { sentence: "Send 1.5 XLM to GD3D.", approvals: 2, transactions: [] };
+  assert.match(endSentence(end, T, true), /and the books prove it\.$/);
+  assert.doesNotMatch(endSentence(end, T, false), /books prove it/);
+  assert.match(endSentence(end, T, false), /not proved yet/);
+  assert.match(endSentence({ ...end, approvals: 1 }, T, true), /1 signer,/);
+});
+
+// ------------------------------------------------------------------ the record
+
+test("the record starts, notes, leaves and resumes, and keeps only public data", () => {
+  const store = memoryStore();
+  assert.equal(readGuide(store, NETWORK), undefined);
+  const started = startGuide(store, NETWORK, "own", 10);
+  assert.equal(started?.active, true);
+  assert.equal(started?.mode, "own");
+  assert.equal(noteGuide(store, NETWORK, { treasury: T }, 11), true);
+  assert.equal(
+    noteGuide(store, NETWORK, { proposal: P1, txs: [{ what: "deploy", hash: P2 }] }, 12),
+    true,
+  );
+  const noted = readGuide(store, NETWORK);
+  assert.equal(noted?.treasury, T);
+  assert.equal(noted?.proposal, P1);
+  assert.deepEqual(noted?.txs, [{ what: "deploy", hash: P2 }]);
+  // Leaving removes the bar and keeps everything done.
+  assert.equal(leaveGuide(store, NETWORK, 13)?.active, false);
+  assert.equal(readGuide(store, NETWORK)?.treasury, T);
+  // A guide that was left takes no notes: a creation made later is not the guide's.
+  assert.equal(noteGuide(store, NETWORK, { proposal: P2 }, 14), false);
+  assert.equal(readGuide(store, NETWORK)?.proposal, P1);
+  // Resuming brings the bar back with everything it kept.
+  const back = resumeGuide(store, NETWORK, 15);
+  assert.equal(back?.active, true);
+  assert.equal(back?.treasury, T);
+  // Starting a new route begins from nothing.
+  const fresh = startGuide(store, NETWORK, "own", 16);
+  assert.equal(fresh?.treasury, undefined);
+  // No secret field can be stored: the record has no place for one, and what is read back is a fixed set.
+  const raw = JSON.parse(store.getItem(GUIDE_KEY) ?? "{}");
+  assert.deepEqual(
+    Object.keys(raw[NETWORK]).sort(),
+    ["active", "mode", "network", "startedAt", "updatedAt"].sort(),
+  );
+});
+
+test("a record that was changed by hand or kept by a mistake is not believed", () => {
+  const store = memoryStore();
+  store.setItem(
+    GUIDE_KEY,
+    JSON.stringify({
+      testnet: {
+        network: "testnet",
+        mode: "own",
+        active: true,
+        startedAt: 1,
+        updatedAt: 1,
+        treasury: "not an address",
+        proposal: "short",
+        txs: [
+          { what: "x", hash: "nope" },
+          { what: "y", hash: P1 },
+        ],
+        secret: "S".repeat(56),
+      },
+      mainnet: { network: "testnet", mode: "own", active: true, startedAt: 1, updatedAt: 1 },
+      futurenet: { network: "futurenet", mode: "other", active: true, startedAt: 1, updatedAt: 1 },
+    }),
+  );
+  const r = readGuide(store, "testnet");
+  assert.equal(r?.treasury, undefined);
+  assert.equal(r?.proposal, undefined);
+  assert.deepEqual(r?.txs, [{ what: "y", hash: P1 }]);
+  assert.equal("secret" in (r ?? {}), false);
+  assert.equal(readGuide(store, "mainnet"), undefined);
+  assert.equal(readGuide(store, "futurenet"), undefined);
+  assert.equal(readGuide(memoryStore(), "testnet"), undefined);
+  const junk = memoryStore();
+  junk.setItem(GUIDE_KEY, "{not json");
+  assert.equal(readGuide(junk, "testnet"), undefined);
+  assert.equal(readGuide(undefined, "testnet"), undefined);
+});
+
+test("the read-only walk keeps what an own route held and takes no notes of its own", () => {
+  const store = memoryStore();
+  startGuide(store, NETWORK, "own", 1);
+  noteGuide(store, NETWORK, { treasury: T }, 2);
+  const twin = startGuide(store, NETWORK, "twin", 3);
+  assert.equal(twin?.mode, "twin");
+  assert.equal(twin?.treasury, T);
+  assert.equal(noteGuide(store, NETWORK, { proposal: P1 }, 4), false);
+  assert.equal(readGuide(store, NETWORK)?.proposal, undefined);
+});
+
+// ------------------------------------------------------------------ no faucet without a press
+
+/** Run something with the network recorded, and say what was asked. */
+async function recorded(run: () => Promise<void> | void): Promise<{ url: string; body: string }[]> {
+  const asked: { url: string; body: string }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    asked.push({ url: String(input), body: typeof init?.body === "string" ? init.body : "" });
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+  return asked;
+}
+
+test("nothing the guide does by itself reaches the faucet: starting, noting, leaving, resuming and reading the facts", async () => {
+  const store = memoryStore();
+  // An app with no node of its own (nothing here is sent to the test network); the balance read goes
+  // through the global fetch, which is recorded.
+  const app = testApp(fakePool({}), {});
+  const asked = await recorded(async () => {
+    startGuide(store, NETWORK, "own", 1);
+    noteGuide(store, NETWORK, { treasury: T }, 2);
+    const record = readGuide(store, NETWORK);
+    // The reads of a real app, with a pool that has nothing and a node that cannot be reached.
+    await guideReadsOf(app)
+      .funded(T)
+      .catch(() => undefined);
+    const facts = await readGuideFacts(guideReadsOf(app), record);
+    deriveGuideStep(record, facts);
+    leaveGuide(store, NETWORK, 3);
+    resumeGuide(store, NETWORK, 4);
+    startGuide(store, NETWORK, "twin", 5);
+    stepHref(4, record);
+  });
+  assert.deepEqual(
+    asked.filter((a) => /friendbot|faucet/i.test(a.url)),
+    [],
+    "the faucet was asked",
+  );
+  // Whatever was asked of the node is a read.
+  for (const a of asked) {
+    if (a.body === "") continue;
+    const call = JSON.parse(a.body) as { method?: string };
+    assert.match(call.method ?? "", /^(get|simulate)/, `${a.url} was sent ${call.method}`);
+  }
+});
+
+test("the guide's own files hold no way to the faucet or to a key", () => {
+  // The faucet is reached only by the buttons of the pages, each pressed by the person: the files of
+  // the guide (its data and its bar) name none of the functions that ask for it or hold a key.
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const files = [`${here}guide.ts`, `${here.replace("/data/", "/pages/")}guide.tsx`];
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    for (const word of [
+      /friendbot/i,
+      /fundFromFriendbot/,
+      /fundTreasury/,
+      /fundCreator/,
+      /fundSteps/,
+      /Keypair/,
+      /\.sign\(/,
+      /secret/i,
+    ]) {
+      assert.doesNotMatch(text.replace(/never a key|holds no key|secret field/g, ""), word, file);
+    }
+  }
+});
+
+// ------------------------------------------------------------------ the read-only walk sends nothing
+
+test("the read-only walk goes only to pages that read: the first page, the reference treasury, its payout and the governance preview", () => {
+  const routes = twinRoutes();
+  assert.ok(routes.length >= 5);
+  for (const r of routes) {
+    const path = r.split("?")[0] as string;
+    const ok =
+      path === "/" ||
+      path === `/treasury/${T}` ||
+      path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}` ||
+      path === `/govern/${T}`;
+    assert.ok(ok, `${r} is not a page of the read-only walk`);
+    assert.doesNotMatch(path, /^\/(create|propose|rent|tokens|passkey|inspect)/);
+  }
+});
+
+test("in the read-only walk no page of the own route is a step, and the walk reads nothing of its own", async () => {
+  for (const path of [
+    "/create",
+    `/propose/${T}`,
+    "/proposal/" + P1,
+    `/treasury/${"C" + "A".repeat(55)}`,
+  ]) {
+    assert.equal(pageStepOf("twin", path, "", 5).kind, "none", path);
+  }
+  assert.deepEqual(pageStepOf("twin", "/", "", undefined), { kind: "step", step: 1 });
+  assert.deepEqual(pageStepOf("twin", `/treasury/${T}`, "", undefined), { kind: "step", step: 2 });
+  assert.deepEqual(pageStepOf("twin", `/treasury/${T}`, "?step=7", undefined), {
+    kind: "step",
+    step: 7,
+  });
+  assert.equal(pageStepOf("twin", `/govern/${T}`, "", undefined).kind, "preview");
+  assert.equal(pageStepOf("twin", `/treasury/${T}`, "?step=orders", undefined).kind, "preview");
+  // A twin record names no treasury, so the facts are never read for it.
+  let asked = 0;
+  const reads: GuideReads = {
+    treasury: async () => {
+      asked += 1;
+      return "finished";
+    },
+    funded: async () => {
+      asked += 1;
+      return true;
+    },
+    proposals: async () => {
+      asked += 1;
+      return [];
+    },
+  };
+  const store = memoryStore();
+  const twin = startGuide(store, NETWORK, "twin", 1);
+  await readGuideFacts(reads, twin);
+  assert.equal(asked, 0);
+  // And the guide's data layer sends no request that writes, while starting the walk and reading its record.
+  const asks = await recorded(async () => {
+    startGuide(store, NETWORK, "twin", 2);
+    await readGuideFacts(guideReadsOf(testApp(fakePool({}), {})), readGuide(store, NETWORK));
+  });
+  assert.deepEqual(
+    asks.filter((a) => a.body !== "" && !/^\{"jsonrpc"/.test(a.body)),
+    [],
+  );
+  assert.equal(asks.length, 0, "the read-only walk asked something of the network by itself");
+});
+
+test("on the own route the pages of the route are the true step, and a step named in the address wins", () => {
+  assert.deepEqual(pageStepOf("own", "/create", "", 3), { kind: "step", step: 3 });
+  assert.deepEqual(pageStepOf("own", `/propose/${T}`, "", 5), { kind: "step", step: 5 });
+  assert.deepEqual(pageStepOf("own", `/treasury/${T}`, "?step=7", 4), { kind: "step", step: 7 });
+  assert.equal(pageStepOf("own", "/create", "", undefined).kind, "none");
+  assert.equal(pageStepOf("own", "/tokens", "", 5).kind, "none");
+  assert.deepEqual(pageStepOf("own", "/", "", 5), { kind: "step", step: 1 });
+});

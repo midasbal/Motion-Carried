@@ -19,6 +19,7 @@ import {
   watchRefusalLink,
 } from "../data/reference.js";
 import { Link } from "../router.js";
+import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
 import { type VerifyOutcome, VerifyPage, type VerifyRequest } from "./verify.js";
 
@@ -160,6 +161,7 @@ function RecomputeCard({ app }: { app: PageProps["app"] }) {
 function NextSteps({ unfinished }: { unfinished: boolean }) {
   const reference = referenceLink(window.location.origin);
   const watch = watchRefusalLink(window.location.origin);
+  const guide = useGuide();
   return (
     <>
       {watch && (
@@ -176,7 +178,7 @@ function NextSteps({ unfinished }: { unfinished: boolean }) {
           </a>
         )}
         {reference && " "}
-        <Link href="/create" data-testid="make-your-own">
+        <Link href="/create" data-testid="make-your-own" onClick={() => guide.start("own")}>
           Make your own
         </Link>
         {unfinished && (
@@ -187,7 +189,10 @@ function NextSteps({ unfinished }: { unfinished: boolean }) {
             </Link>
           </>
         )}
+        <br />
+        <GuideCostNote />
       </p>
+      <GuideContinue />
     </>
   );
 }
@@ -205,6 +210,7 @@ export function LandingPage(props: PageProps) {
   const [smartCheckable, setSmartCheckable] = useState<boolean | undefined>();
   /** A check is under way: a second press while it is does nothing, so one pack is never checked twice at once. */
   const running = useRef(false);
+  const guide = useGuide();
   const unfinished = unfinishedCreation(browserListStore(), props.app.network.name) !== undefined;
   const reference = referenceLink(window.location.origin);
 
@@ -321,7 +327,11 @@ export function LandingPage(props: PageProps) {
       above={above}
       heading="Check a file yourself"
       beforeForm={packs}
-      suggest={{ label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }}
+      suggest={
+        guide.record?.active && guide.record.mode === "own" && guide.record.proposal !== undefined
+          ? { label: "Use your payout's id", value: guide.record.proposal }
+          : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
+      }
       {...(request ? { request } : {})}
     />
   );

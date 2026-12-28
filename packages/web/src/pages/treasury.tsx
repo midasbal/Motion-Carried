@@ -1,9 +1,10 @@
 import { recognise } from "@motion-carried/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createRefusal, FUND_NOTE, fundTreasury } from "../data/create.js";
+import { createRefusal, FUND_BUTTON_LABEL, FUND_NOTE, fundTreasury } from "../data/create.js";
 import { recordFollowingChain } from "../data/create-resume.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
+import { announceGuide } from "../data/guide.js";
 import {
   loadOrders,
   type OrderPageRow,
@@ -16,6 +17,7 @@ import {
   CLASSIC_REFERENCE_TREASURY,
   EXAMPLE_FUND_REASON,
   isExampleTreasury,
+  isReferenceTreasury,
 } from "../data/reference.js";
 import { failureLines, failureText } from "../data/text.js";
 import {
@@ -36,6 +38,7 @@ import {
 import { newTreasuryReads } from "../data/treasury-read.js";
 import { Link, useLeaveGuard } from "../router.js";
 import { DrillSection } from "./drill.js";
+import { GuideEnd } from "./guide.js";
 import { CancelOrder, NewOrderForm } from "./order-forms.js";
 import { CommandNote, ExampleBanner, ExampleOff, keyed, Screen, Section } from "./parts.js";
 import type { PageProps } from "./props.js";
@@ -290,13 +293,29 @@ function OrderItem({
 
 /** The standing order form, shown when a person asks for it: it reads the treasury's signers again to say who can propose. */
 function NewOrder({ app, address }: { app: PageProps["app"]; address: string }) {
-  const [open, setOpen] = useState(false);
+  // The guided route's preview link opens the form: nothing is posted by opening it.
+  const [open, setOpen] = useState(
+    () => new URLSearchParams(window.location.search).get("step") === "orders",
+  );
   if (isExampleTreasury(address)) {
+    // The example's passkeys were discarded, so proposing is off. On the reference smart treasury the
+    // form can still be opened to draft an order and read what it would do: the page never posts it.
     return (
       <div data-testid="new-order">
         <p>
           <ExampleOff testid="order-new" label="Propose a standing order" />
         </p>
+        {isReferenceTreasury(address) &&
+          (open ? (
+            <NewOrderForm app={app} address={address} />
+          ) : (
+            <p>
+              <button type="button" data-testid="order-preview" onClick={() => setOpen(true)}>
+                Preview a standing order
+              </button>{" "}
+              <small>Drafted and read here, never posted.</small>
+            </p>
+          ))}
       </div>
     );
   }
@@ -362,6 +381,7 @@ function FundTreasury({
     setProgress("");
     try {
       setText(await fundTreasury(app, address, setProgress));
+      announceGuide();
     } catch (e) {
       setText(failureLines(e));
     }
@@ -377,7 +397,7 @@ function FundTreasury({
           disabled={busy}
           onClick={() => void fund()}
         >
-          Fund it from the test network's faucet
+          {FUND_BUTTON_LABEL}
         </button>{" "}
         <span data-testid="treasury-fund-result">{text}</span>
       </p>
@@ -501,6 +521,7 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
       {books.phase === "ready" && books.value !== undefined && (
         <>
           <p data-testid="proof">{books.value.headline}</p>
+          {!example && <GuideEnd app={app} treasury={address} booksProved={books.value.proven} />}
           <ul>
             {keyed(books.value.proofs).map(({ key, line }) => (
               <li key={key}>{line}</li>
@@ -704,7 +725,10 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
       </CommandNote>
       {!example && eventsEl}
       {example && (
-        <details data-testid="example-more">
+        <details
+          data-testid="example-more"
+          open={new URLSearchParams(window.location.search).get("step") === "orders"}
+        >
           <summary>
             More about this treasury: open proposals, what needs attention, standing orders, the
             signer-loss drill and recent events

@@ -15,10 +15,12 @@ import {
 } from "./browser.js";
 import { carried, carriedOk, keystoreAs, LIVE_PASSPHRASE, text } from "./carried-driver.js";
 import { decodeBlock, firstDifference, keyLines, missingKeyLines } from "./decode-compare.js";
+import { faucetRequests } from "./key-scan.js";
 import { startPool, stopPools } from "./localpool.js";
 import { LOCKED_ISSUER } from "./mainnet-accounts.js";
 import { repoPath } from "./repo.js";
 import { scratchDir } from "./scratch.js";
+import { confirmationAnswers } from "./signing-pages.js";
 import {
   allOnChain,
   createAccounts,
@@ -67,6 +69,285 @@ const PASS = LIVE_PASSPHRASE;
 const pool = await startPool(scratch.dir);
 const where = ["--pool", pool.url];
 const as = keystoreAs(keys);
+
+// ------------------------------------------------------------------ what a page only reading looks like
+
+// The Soroban RPC is asked with POST for every read too (the JSON-RPC method is in the body), so a request is a write when it is not a GET, or when it is a POST whose JSON-RPC method sends or changes something.
+const READS = new Set([
+  "getLedgerEntries",
+  "getLatestLedger",
+  "getHealth",
+  "getNetwork",
+  "getLedgers",
+  "getEvents",
+  "getTransaction",
+  "getTransactions",
+  "getVersionInfo",
+  "simulateTransaction",
+]);
+const isRead = (r: { method: string; url: string; body: string }): boolean => {
+  if (["GET", "HEAD", "OPTIONS"].includes(r.method)) return true;
+  if (r.method !== "POST" || !/\/\/soroban[^/]*\//.test(r.url)) return false;
+  try {
+    const call = JSON.parse(r.body) as { method?: unknown };
+    return typeof call.method === "string" && READS.has(call.method);
+  } catch {
+    return false;
+  }
+};
+/** The requests a page sent from the n-th on that write: none of a page that only reads. */
+const writes = (t: Tab, from: number): string[] =>
+  t.requests
+    .slice(from)
+    .filter((r) => !isRead(r))
+    .map((r) => `${r.method} ${r.url} ${r.body.slice(0, 80)}`);
+
+/**
+ * The read-only twin of the guided route, walked as a person without a passkey walks it: from the
+ * creation page's offer, on the reference treasury, in a copy of the app built for the hosted pool
+ * (read only here). Nothing in it signs, posts or asks a faucet.
+ */
+const TWIN_CLAIM =
+  "a person with no passkey can walk the guided route on the reference treasury: the creation page offers the walk, steps 1, 2 and 7 are the real refusal, the real payout in the list, and the real books with the payout's id verified, the governance change and the standing order can be drafted and read but cannot be posted, the bar fits 360 px, and the page sent no request that writes and none to a faucet";
+
+async function twinClaim(): Promise<string> {
+  const must = (ok: boolean, what: string): void => {
+    if (!ok) throw new Error(what);
+  };
+  const REFERENCE_TREASURY = "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H";
+  const REFERENCE_PAYOUT = "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2";
+  const at = (name: string): string => `[data-testid="${name}"]`;
+  const env = {
+    ...process.env,
+    VITE_POOL_URL: DEFAULT_TESTNET_POOL,
+    VITE_NETWORK: "testnet",
+    VITE_LAB: "off",
+  };
+  const dist = scratch.path("app-twin");
+  await buildWebApp(dist, env);
+  const served = await serveApp(dist, contentSecurityPolicy(webOrigins(env)));
+  const b = await launchBrowser(chrome);
+  try {
+    const page = await b.newIsolatedTab();
+    const stepLine = async (): Promise<string> => (await page.text(at("guide-step"))).trim();
+    const here = async (what: string, path: RegExp): Promise<void> => {
+      await page.waitFor<boolean>(
+        `${path}.test(location.pathname + location.search)`,
+        what,
+        30_000,
+      );
+    };
+
+    // 1. The offer on the creation page, with a passkey-capable browser: the walk is offered, not forced.
+    await page.goto(`${served.url}/create`);
+    await page.waitReady();
+    await page.waitForSelector(at("guide-twin-offer"), 30_000);
+    const offer = (await page.text(at("guide-twin-offer"))).replace(/\s+/g, " ").trim();
+    must(
+      /^No passkey on this device\? Walk the same route on the reference treasury\.$/.test(offer),
+      `the offer says "${offer}"`,
+    );
+    must(
+      !(await page.evaluate<boolean>(
+        `!!document.querySelector(${JSON.stringify(at("guide-bar"))})`,
+      )),
+      "a bar is shown before any guide was begun",
+    );
+    await page.click(at("guide-twin-start"));
+    await here("the first page", /^\/(\?.*)?$/);
+    await page.waitForSelector(`${at("guide-bar")}[data-mode="twin"]`, 30_000);
+    must(/^Step 1 of 7: See the claim$/.test(await stepLine()), `step: ${await stepLine()}`);
+    const honest = await page.text(at("guide-honest"));
+    must(/reference treasury/i.test(honest), `the step says "${honest}"`);
+    must(
+      /Nothing is sent and the faucet is not asked/.test(await page.text(at("guide-bar"))),
+      "the bar does not say it sends nothing and asks no faucet",
+    );
+
+    // 2. The reference treasury, its list, and the payout through the list.
+    await page.click(at("guide-twin-next"));
+    await here("the reference treasury", new RegExp(`^/treasury/${REFERENCE_TREASURY}`));
+    await page.waitFor<boolean>(
+      `document.querySelector('${at("proposals")}')?.getAttribute('data-state') === 'ready'`,
+      "the proposals list to be read",
+      120_000,
+    );
+    must(/^Step 2 of 7/.test(await stepLine()), `step: ${await stepLine()}`);
+    await page.click(`${at("proposals")} a[href="/proposal/${REFERENCE_PAYOUT}"]`);
+    await here("the payout", new RegExp(`^/proposal/${REFERENCE_PAYOUT}`));
+    await page.waitReady("main[data-state]", 120_000);
+    must(/^Step 2 of 7/.test(await stepLine()), `step on the payout: ${await stepLine()}`);
+
+    // 7. The books, then the verify box with the payout's id.
+    await page.click(at("guide-twin-next"));
+    await here("the books step", new RegExp(`^/treasury/${REFERENCE_TREASURY}\\?step=7`));
+    await page.waitFor<boolean>(
+      `!!document.querySelector('${at("proof")}')`,
+      "the books to be read",
+      180_000,
+    );
+    must(/^Step 7 of 7/.test(await stepLine()), `step: ${await stepLine()}`);
+    const proof = (await page.text(at("proof"))).trim();
+    must(proof.length > 20, `the books headline is "${proof}"`);
+    await page.click(at("guide-twin-next"));
+    await here("the first page", /^\/\?step=7/);
+    await page.waitForSelector(at("verify-suggest"), 30_000);
+    must(
+      /reference payout/i.test(await page.text(at("verify-suggest"))),
+      "the suggestion does not name the reference payout",
+    );
+    await page.click(at("verify-suggest"));
+    await page.click('button[type="submit"]');
+    await page.waitFor<boolean>(
+      `/proposal/i.test(document.querySelector('${at("recognised")}')?.textContent ?? '') && !!document.querySelector('${at("result")} ${at("decode")}')`,
+      "the verify page to show the payout's decode",
+      90_000,
+    );
+
+    // The previews: drafted and read, never posted.
+    await page.click(at("guide-preview-govern"));
+    await here("the governance preview", new RegExp(`^/govern/${REFERENCE_TREASURY}`));
+    await page.waitForSelector(`${at("govern-panel")} select[name="govern-signer"]`, 120_000);
+    must(
+      /^Preview only on the read-only example/.test((await page.text(at("govern-example"))).trim()),
+      "the governance page does not say it is a preview",
+    );
+    const picked = await page.evaluate<string>(
+      `(() => {
+        const s = document.querySelector('select[name="rule"]');
+        if (!s) return 'no rule list';
+        const o = [...s.options].find((x) => /payout/i.test(x.textContent)) ?? s.options[0];
+        if (!o) return 'no rules';
+        s.value = o.value;
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return o.textContent;
+      })()`,
+    );
+    const needs = /needs (\d+) of (\d+)/.exec(picked);
+    const threshold = needs && Number(needs[1]) > 1 ? String(Number(needs[1]) - 1) : "2";
+    await page.fill('input[name="threshold"]', threshold);
+    await page.waitEnabled(at("govern-check"), 10_000);
+    await page.click(at("govern-check"));
+    await page.waitFor<boolean>(
+      `!!document.querySelector('${at("govern-draft")}') || !!document.querySelector('${at("govern-refused")}')`,
+      "the change to be drafted or refused",
+      120_000,
+    );
+    must(
+      await page.evaluate<boolean>(`!!document.querySelector('${at("govern-draft")}')`),
+      `the change was not drafted for "${picked}" threshold ${threshold}: ${(await page.text(at("govern-refused"))).slice(0, 200)}`,
+    );
+    // Everything the page asks for is answered, as a signer would: the buttons that post stay off all the same.
+    const changeId = /Change id (\S+?)\./.exec(await page.text(at("govern-change-id")))?.[1] ?? "";
+    const draftSection = at("govern-draft");
+    const confirmNames = await page.evaluate<string[]>(
+      `[...document.querySelectorAll('${draftSection} input[name^="confirm-"]')].map((e) => e.name)`,
+    );
+    const draftText = await page.text(draftSection);
+    const tails = [...draftText.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
+    for (const a of confirmationAnswers(confirmNames, changeId, tails)) {
+      const selector = `${draftSection} input[name="${a.name}"]`;
+      if ("check" in a) await page.click(selector);
+      else await page.fill(selector, a.type);
+    }
+    const postButtons = await page.evaluate<{ id: string; disabled: boolean }[]>(
+      `[...document.querySelectorAll('[data-testid="govern-passkey"], [data-testid="govern-key"], [data-testid="govern-wallet"], [data-testid="govern-post"]')].map((e) => ({ id: e.getAttribute('data-testid'), disabled: e.disabled }))`,
+    );
+    must(
+      confirmNames.length > 0 && changeId !== "",
+      `the draft asked for no confirmation (${confirmNames.length} fields, id "${changeId}")`,
+    );
+    must(
+      postButtons.length > 0 && postButtons.every((p) => p.disabled),
+      `a button that posts is enabled on the reference treasury: ${JSON.stringify(postButtons)}`,
+    );
+
+    await page
+      .click(`${at("guide-bar")} a[href="/treasury/${REFERENCE_TREASURY}?step=7"]`)
+      .catch(() => false);
+    await page.goto(`${served.url}/treasury/${REFERENCE_TREASURY}?step=orders`);
+    await page.waitReady();
+    await page.waitForSelector(at("order-form"), 120_000);
+    await page.click(at("order-suggest"));
+    const payee = await page.value('input[name="order-payee"]');
+    must(/^G[A-Z2-7]{55}$/.test(payee), `the suggested payee is "${payee}"`);
+
+    // 360 px: the bar and the page fit without sideways scrolling.
+    await page.send("Emulation.setDeviceMetricsOverride", {
+      width: 360,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    const widths: string[] = [];
+    for (const path of ["/", `/treasury/${REFERENCE_TREASURY}`, "/create"]) {
+      await page.goto(`${served.url}${path}`);
+      await page.waitForSelector(at("guide-bar"), 60_000);
+      const wide = await page.evaluate<number>(
+        "Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)",
+      );
+      widths.push(`${path === "/" ? "/" : path.split("/")[1]} ${wide}`);
+      must(wide <= 360, `${path} is ${wide} px wide at 360`);
+    }
+
+    // A browser that offers no passkeys: the guided route's own button is off with its reason, and the walk is the main action.
+    const bare = await b.newIsolatedTab();
+    await bare.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: "delete window.PublicKeyCredential;",
+    });
+    await bare.goto(`${served.url}/`);
+    await bare.waitForSelector(at("make-your-own"), 60_000);
+    await bare.click(at("make-your-own"));
+    await bare.waitForSelector(at("guide-make-passkeys"), 60_000);
+    must(
+      await bare.evaluate<boolean>(
+        `document.querySelector('${at("guide-make-passkeys")}').disabled === true`,
+      ),
+      "the passkey button is on in a browser with no passkeys",
+    );
+    const reason = (await bare.text(at("guide-passkeys"))).replace(/\s+/g, " ");
+    must(/no passkeys/i.test(reason), `the reason says "${reason}"`);
+    const bareOffer = (await bare.text(at("guide-twin-offer"))).replace(/\s+/g, " ").trim();
+    must(
+      /^This browser offers no passkeys\. Walk the same route on the reference treasury\.$/.test(
+        bareOffer,
+      ),
+      `the offer without passkeys says "${bareOffer}"`,
+    );
+    // The own route's bar and the creation page it sits on also fit 360 px.
+    await bare.send("Emulation.setDeviceMetricsOverride", {
+      width: 360,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    await bare.goto(`${served.url}/create`);
+    await bare.waitForSelector(at("guide-bar"), 60_000);
+    const bareWide = await bare.evaluate<number>(
+      "Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)",
+    );
+    must(bareWide <= 360, `the own route's creation page is ${bareWide} px wide at 360`);
+    const bareSent = writes(bare, 0);
+    must(bareSent.length === 0 && faucetRequests(bare) === 0, `no passkey page sent ${bareSent}`);
+
+    const sent = writes(page, 0);
+    must(sent.length === 0, `the read-only walk sent: ${sent.join(" | ")}`);
+    must(faucetRequests(page) === 0, "the read-only walk asked a faucet");
+    must(page.problems.length === 0, page.problems.slice(0, 3).join(" | "));
+    return `offer on /create, steps 1, 2 and 7 on the reference treasury (payout through the list, books "${proof.slice(0, 60)}...", verify with the payout's id), governance change "${picked.slice(0, 40)}" drafted with every posting button off, standing order form suggested ${payee.slice(0, 6)}..., widths at 360: ${widths.join(", ")}; ${page.requests.length} requests, none writing, none to a faucet`;
+  } finally {
+    await b.close();
+    await served.close();
+  }
+}
+
+if (process.env.LIVE_ONLY_TWIN === "1") {
+  // For working on the walk alone: it needs no account of its own and asks the faucet for nothing.
+  await step(TWIN_CLAIM, twinClaim);
+  stopPools();
+  scratch.remove();
+  finish(TITLE);
+}
 
 const bank = await funded("small");
 const treasury = bank.publicKey();
@@ -878,35 +1159,6 @@ try {
       const must = (ok: boolean, what: string): void => {
         if (!ok) throw new Error(what);
       };
-      // The Soroban RPC is asked with POST for every read too (the JSON-RPC method is in the body), so a request is a write when it is not a GET, or when it is a POST whose JSON-RPC method sends or changes something.
-      const READS = new Set([
-        "getLedgerEntries",
-        "getLatestLedger",
-        "getHealth",
-        "getNetwork",
-        "getLedgers",
-        "getEvents",
-        "getTransaction",
-        "getTransactions",
-        "getVersionInfo",
-        "simulateTransaction",
-      ]);
-      const isRead = (r: { method: string; url: string; body: string }): boolean => {
-        if (["GET", "HEAD", "OPTIONS"].includes(r.method)) return true;
-        if (r.method !== "POST" || !/\/\/soroban[^/]*\//.test(r.url)) return false;
-        try {
-          const call = JSON.parse(r.body) as { method?: unknown };
-          return typeof call.method === "string" && READS.has(call.method);
-        } catch {
-          return false;
-        }
-      };
-      const writes = (t: Tab, from: number): string[] =>
-        t.requests
-          .slice(from)
-          .filter((r) => !isRead(r))
-          .map((r) => `${r.method} ${r.url} ${r.body.slice(0, 80)}`);
-
       // The claim before this one left the treasury private: the signers turn that off, so the page reads the proposal as a first visitor would.
       const turnOff = as("t1");
       await carriedOk(
@@ -1223,6 +1475,8 @@ try {
       }
     },
   );
+
+  await step(TWIN_CLAIM, twinClaim);
 } finally {
   await browser?.close();
   await app?.close();

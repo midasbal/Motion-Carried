@@ -5,6 +5,7 @@ import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
 import { GovernPage } from "./pages/govern.js";
+import { GuideBar, GuideProvider } from "./pages/guide.js";
 import { InspectPage } from "./pages/inspect.js";
 import { LandingPage } from "./pages/landing.js";
 import { PasskeyPage } from "./pages/passkey.js";
@@ -168,10 +169,11 @@ export function App() {
       page = <route.Page key={pageKey(route, found.params)} app={app.env} params={found.params} />;
   }
   return (
-    <>
+    <GuideProvider app={"env" in app ? app.env : undefined}>
       <Header />
+      <GuideBar />
       <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
       <Footer />
-    </>
+    </GuideProvider>
   );
 }
