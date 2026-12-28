@@ -16,7 +16,9 @@ import {
   REFERENCE_TREASURY,
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
+  WATCH_QUERY,
   watchRefusalLink,
+  watchRequested,
 } from "./reference.js";
 
 const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 3));
@@ -121,4 +123,9 @@ test("the link to watch the device refuse a lying pool opens the reference payou
   );
   assert.match(local?.label ?? "", /^Watch the device refuse a lying pool/);
   assert.match(REFERENCE_PAYOUT_PROPOSAL, /^00188b1a[0-9a-f]{56}$/);
+  // The page opens its section for exactly the query the link carries, and for no other.
+  assert.equal(watchRequested(`?${WATCH_QUERY}`), true);
+  assert.equal(watchRequested(`?other=1&${WATCH_QUERY}`), true);
+  assert.equal(watchRequested("?watch=something-else"), false);
+  assert.equal(watchRequested(""), false);
 });

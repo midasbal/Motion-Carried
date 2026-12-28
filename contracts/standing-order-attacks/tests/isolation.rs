@@ -98,7 +98,7 @@ fn the_default_rule_and_rules_that_do_not_exist_authorize_nothing() {
     let evil: MuxedAddress = w.attacker.clone().into();
     let c = w.transfer_ctx(&w.token, &w.account, &evil, 10_000);
     // Rule 0 is the account's admin rule: it needs the admin signer.
-    assert_eq!(w.check(&w.account, &[c.clone()], &[0]), Out::Code(UNVALIDATED));
+    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[0]), Out::Code(UNVALIDATED));
     // Claiming the admin signer with empty proof: the admin's own authorization is missing.
     let payload = AuthPayload {
         signers: {
@@ -112,15 +112,15 @@ fn the_default_rule_and_rules_that_do_not_exist_authorize_nothing() {
         &w.account,
         &soroban_sdk::BytesN::from_array(&w.env, &[7; 32]),
         payload.into_val(&w.env),
-        &Vec::from_slice(&w.env, &[c.clone()]),
+        &Vec::from_slice(&w.env, core::slice::from_ref(&c)),
     );
     assert!(r.is_err());
     for id in [99, rule + 1, u32::MAX] {
-        assert_eq!(w.check(&w.account, &[c.clone()], &[id]), Out::Code(RULE_NOT_FOUND));
+        assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[id]), Out::Code(RULE_NOT_FOUND));
     }
     // Wrong number of rule ids.
-    assert_eq!(w.check(&w.account, &[c.clone()], &[rule, rule]), Out::Code(3014));
-    assert_eq!(w.check(&w.account, &[c.clone()], &[]), Out::Code(3014));
+    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[rule, rule]), Out::Code(3014));
+    assert_eq!(w.check(&w.account, core::slice::from_ref(&c), &[]), Out::Code(3014));
     assert_eq!(w.balance(&w.token, &w.attacker), 0);
 }
 

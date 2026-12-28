@@ -239,6 +239,12 @@ pub fn policy_address(env: &Env) -> Address {
     env.register(policy::WASM, ())
 }
 
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl World {
     pub fn new() -> World {
         let env = Env::default();
@@ -420,7 +426,12 @@ pub struct OpenPolicy;
 
 #[contractimpl]
 impl OpenPolicy {
+    /// Called by the account when a rule carrying this policy is added: accepts any parameters and
+    /// stores nothing. Nobody authorizes, nothing is returned, it never fails and publishes no event.
     pub fn install(_e: Env, _p: Val, _rule: account::ContextRule, _account: Address) {}
+    /// Called by the account for every context the rule is named for: allows every call, whatever
+    /// the context, the signers or the rule, by returning without a panic. It never fails.
     pub fn enforce(_e: Env, _ctx: Context, _s: Vec<Signer>, _rule: account::ContextRule, _account: Address) {}
+    /// Called by the account when the rule is removed: does nothing and never fails.
     pub fn uninstall(_e: Env, _rule: account::ContextRule, _account: Address) {}
 }

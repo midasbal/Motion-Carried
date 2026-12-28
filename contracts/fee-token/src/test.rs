@@ -15,9 +15,9 @@ fn a_transfer_delivers_less_than_the_decode_says() {
         Address::generate(&env),
     );
     client.init(&collector, &100);
-    client.mint(&from, &1_000_0000000);
-    client.transfer(&from, &MuxedAddress::from(to.clone()), &100_0000000);
-    assert_eq!(client.balance(&to), 99_0000000);
+    client.mint(&from, &10_000_000_000);
+    client.transfer(&from, MuxedAddress::from(to.clone()), &1_000_000_000);
+    assert_eq!(client.balance(&to), 990_000_000);
     assert_eq!(client.balance(&collector), 1_0000000);
     assert_eq!(client.balance(&from), 900_0000000);
 }
@@ -32,7 +32,7 @@ fn overdrawing_is_refused() {
     let (from, to) = (Address::generate(&env), Address::generate(&env));
     client.init(&Address::generate(&env), &100);
     client.mint(&from, &10);
-    client.transfer(&from, &MuxedAddress::from(to), &11);
+    client.transfer(&from, MuxedAddress::from(to), &11);
 }
 
 #[test]
@@ -48,10 +48,10 @@ fn the_fee_can_be_switched_off_and_on() {
     );
     client.init(&collector, &0);
     client.mint(&from, &1_000);
-    client.transfer(&from, &MuxedAddress::from(to.clone()), &100);
+    client.transfer(&from, MuxedAddress::from(to.clone()), &100);
     assert_eq!(client.balance(&to), 100);
     client.set_fee(&100);
-    client.transfer(&from, &MuxedAddress::from(to.clone()), &100);
+    client.transfer(&from, MuxedAddress::from(to.clone()), &100);
     assert_eq!(client.balance(&to), 199);
     assert_eq!(client.balance(&collector), 1);
 }

@@ -397,6 +397,10 @@ export function independentNotRead(r: IndependentReport): string | undefined {
 
 // ---------------------------------------------------------------- what the second implementation read
 
+/** What the checker never covers, said at the end of every chunk's line. */
+export const CHECKER_SCOPE =
+  "The checker does not read the sentences above and does not work out how an amount displays in a token's decimals.";
+
 /**
  * One line for each chunk saying what the second implementation recomputed and compared, and what
  * it did not read, both from the rows it returned and never from the kind of proposal. A chunk it
@@ -422,10 +426,7 @@ export function independentCoverage(p: Proposal, report: IndependentReport): str
         : good.length === 0
           ? "it compared nothing"
           : `it recomputed and compared ${good.join(", ")}`;
-    const tail = [
-      ...notRead.map((c) => `${c.what}: ${c.detail}`),
-      "the sentences above and how an amount reads in a token's decimals",
-    ];
-    return `${at}${read}; it did not read ${tail.join("; ")}.`;
+    const unread = notRead.map((c) => `${c.what}: ${c.detail}`);
+    return `${at}${read}${unread.length > 0 ? `; it did not read ${unread.join("; ")}` : ""}. ${CHECKER_SCOPE}`;
   });
 }

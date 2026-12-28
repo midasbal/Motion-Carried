@@ -39,7 +39,7 @@ import {
 } from "./approvals.js";
 import { type BalanceCheckSummary, checkSimulatedBalances } from "./balances.js";
 import { callsPolicySetter, setterRuleProblems } from "./decode-governance.js";
-import { FALLBACK_EXECUTION_LIMITS, readExecutionLimits } from "./execution-limits.js";
+import { readExecutionLimits } from "./execution-limits.js";
 import {
   assertPinned,
   chainReader,
@@ -100,14 +100,6 @@ export function contractEventBytes(events: readonly xdr.DiagnosticEvent[]): numb
   }
   return total;
 }
-
-/**
- * The network's cap on contract event bytes in one transaction. The simulation does
- * not enforce it: a transaction over the cap simulates fine and then fails on
- * submission with resource_limit_exceeded (seen on testnet at 16892 of 16384 bytes),
- * so prepareExecution checks it itself.
- */
-export const EVENT_BYTES_LIMIT = FALLBACK_EXECUTION_LIMITS.eventBytes;
 
 export class ReadyToSubmit {
   readonly mode = "enforce" as const;
@@ -351,6 +343,9 @@ export async function prepareExecution(
   );
   if (!bal.ok) throw new ReconciliationFailed("execution", bal.mismatches);
   // The network's own limits, read now; the testnet values this was written with only when it cannot be read.
+  // The simulation does not enforce the cap on contract event bytes: a transaction over it simulates
+  // fine and then fails on submission with resource_limit_exceeded (seen on testnet at 16892 of
+  // 16384 bytes), so it is checked here.
   const { limits } = await readExecutionLimits(server);
   const eventBytes = contractEventBytes(sim.events);
   if (eventBytes > limits.eventBytes) {

@@ -103,9 +103,9 @@ fn many_calls_in_one_ledger_pay_once_at_most() {
     root.subs.push(node1.clone());
     let e = entry(&w.env, &w.account, &root, &[rule, rule], 11);
     w.env.set_auths(&[e]);
-    let r = AttackerClient::new(&w.env, &att).try_pay_many(&w.token, &w.account, &to, &AMOUNT, &2);
-    // The call fails as a whole (the declared tree is refused) or pays at most once.
-    println!("pay twice with a doubled tree: {:?}", r);
+    // The call fails as a whole (the declared tree is refused) or pays at most once; either answer
+    // is acceptable, so only what it left behind is asserted.
+    let _ = AttackerClient::new(&w.env, &att).try_pay_many(&w.token, &w.account, &to, &AMOUNT, &2);
     assert!(w.balance(&w.token, &w.payee) <= AMOUNT);
     assert!(w.order(rule).payments_left >= 2);
 }
@@ -119,8 +119,8 @@ fn a_contract_cannot_pay_twice_with_one_entry() {
     let e = entry(&w.env, &w.account, &node, &[rule], 12);
     w.env.set_auths(&[e]);
     // The attacker contract is the invoker; the entry authorizes exactly one transfer.
-    let ok = AttackerClient::new(&w.env, &att).try_pay_many(&w.token, &w.account, &to, &AMOUNT, &3);
-    println!("three attempts under one entry (successful calls): {:?}", ok);
+    // Whether the call fails as a whole or pays once, nothing but one payment may remain.
+    let _ = AttackerClient::new(&w.env, &att).try_pay_many(&w.token, &w.account, &to, &AMOUNT, &3);
     assert!(w.balance(&w.token, &w.payee) <= AMOUNT);
     assert!(w.order(rule).payments_left >= 2);
 }
@@ -141,7 +141,7 @@ fn a_used_entry_cannot_be_replayed() {
     w.set_ledger_and_time(FIRST_DUE);
     let node = transfer_node(&w.env, &w.token, &w.account, &to, AMOUNT);
     let e = entry(&w.env, &w.account, &node, &[rule], 31);
-    w.env.set_auths(&[e.clone()]);
+    w.env.set_auths(core::slice::from_ref(&e));
     let c = soroban_sdk::token::TokenClient::new(&w.env, &w.token);
     assert!(c.try_transfer(&w.account, &to, &AMOUNT).is_ok());
     // Next period, the very same entry again.

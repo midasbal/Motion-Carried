@@ -51,6 +51,13 @@ test("a classic proposal's copy is refused for each of the three changes, naming
     assert.match(r.refusal, /transaction hash does not match the stored transaction/);
     assert.equal(r.unalteredPasses, true, `${lie}: the unaltered answer must pass`);
     assert.match(r.changed, /in chunk 1: the pool's answer has .+; this altered copy has /);
+    if (lie === "amount") {
+      // A classic payment's amount reads in the asset's own units next to the stroops.
+      assert.match(
+        r.changed,
+        /has \d+ stroops \([\d.]+ \S+\); this altered copy has \d+ stroops \([\d.]+ \S+\)/,
+      );
+    }
     assert.ok(r.independent.report.failed > 0, `${lie}: the independent check did not disagree`);
     assert.match(r.independent.text, /DISAGREE/);
     assert.ok(r.independentDiffers.some((l) => /transaction hash: recorded/.test(l)));
@@ -96,6 +103,16 @@ test("the reference payout, a smart transfer: each copy is refused by the real c
   const amount = await watchRefusal(app, held, "amount");
   assert.match(amount.refusal ?? "", /The stated call differs from what the entry authorizes/);
   assert.match(amount.changed, /an amount in the signed authorization \(transfer\), in chunk 1/);
+  // The altered amount is shown in base units and in the token's own units, side by side.
+  const shown =
+    /has (\d+) base units \(([\d.]+) XLM\); this altered copy has (\d+) base units \(([\d.]+) XLM\)/.exec(
+      amount.changed,
+    );
+  assert.ok(shown, amount.changed);
+  const [, wasBase, wasXlm, nowBase, nowXlm] = shown as unknown as string[];
+  assert.equal(BigInt(nowBase as string), BigInt(wasBase as string) * 10n);
+  assert.equal(Number(wasXlm) * 1e7, Number(wasBase));
+  assert.equal(Number(nowXlm) * 1e7, Number(nowBase));
   assert.ok(amount.independent.report.failed > 0);
   const digest = await watchRefusal(app, held, "digest");
   assert.match(digest.refusal ?? "", /The digest does not match the entry/);

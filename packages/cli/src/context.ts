@@ -8,6 +8,7 @@ import {
   type PasskeyOrigins,
   PoolClient,
   passkeyOriginsWith,
+  RPC_SILENT_RETRIES,
 } from "@motion-carried/core";
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
 import { UsageError } from "./args.js";
@@ -116,7 +117,7 @@ export function makeContext(
     stateDir,
     now: overrides.now ?? (() => Math.floor(Date.now() / 1000)),
     pause: overrides.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
-    rpc: overrides.rpc ?? (() => (r ??= createRpc(network))),
+    rpc: overrides.rpc ?? (() => (r ??= createRpc(network, RPC_SILENT_RETRIES))),
     horizon: overrides.horizon ?? (() => (h ??= createHorizon(network))),
     client:
       overrides.client ??

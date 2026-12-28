@@ -154,15 +154,21 @@ export class PoolClient {
 
   /**
    * The read tokens for a request: with a read (and a book registration, whose answer for a kept
-   * book is a read), the tokens held for the treasury it names, or all of them when it names none.
+   * book is a read, and a post about a proposal, which the pool answers only to a reader of its
+   * treasury), the tokens held for the treasury it names, or all of them when it names none.
    * Never on the health route.
    */
   private authFor(path: string, init: RequestInit): Record<string, string> {
     if (!this.readTokens || path.startsWith("/v1/health")) return {};
     const method = init.method ?? "GET";
-    // A proposal posted again is answered only to someone who may read its treasury, so a post
-    // carries the tokens held too (the pool reads them only to decide that, never to allow a write).
-    const carries = path === "/v1/treasuries" || path === "/v1/proposals";
+    // A proposal posted again, and an approval, an execution record, a cancel or a withdrawal of a
+    // proposal, are answered only to someone who may read its treasury (to anyone else the pool
+    // says no proposal has the id), so these posts carry the tokens held too. The pool reads them
+    // only to decide that, never to allow a write: every write still needs its own proof.
+    const carries =
+      path === "/v1/treasuries" ||
+      path === "/v1/proposals" ||
+      /^\/v1\/proposals\/[^/?]+\/(?:approvals|executions|cancel|withdraw)$/.test(path);
     if (method !== "GET" && !(method === "POST" && carries)) return {};
     const named = /\/treasuries\/([^/?]+)\//.exec(path) ?? /[?&]treasury=([^&]+)/.exec(path);
     const tokens = this.readTokens(named?.[1]).slice(0, READ_TOKENS_PER_REQUEST);

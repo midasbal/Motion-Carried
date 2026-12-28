@@ -8,6 +8,7 @@ import { buildClassicProposal } from "./classic/proposal.js";
 import { proposalFromFixture } from "./fixtures.js";
 import {
   type AskChecker,
+  CHECKER_SCOPE,
   type ChunkDecoder,
   compareGovernance,
   compareIndependent,
@@ -291,6 +292,14 @@ test("the coverage line of a chunk names what the checker returned and what it d
     /standing order rule changes/,
     "a row the checker did not return is not claimed",
   );
+
+  // What the checker never covers is said plainly at the end of the line, in one sentence.
+  assert.ok((none[0] ?? "").endsWith(`. ${CHECKER_SCOPE}`));
+  assert.equal(
+    CHECKER_SCOPE,
+    "The checker does not read the sentences above and does not work out how an amount displays in a token's decimals.",
+  );
+  assert.doesNotMatch(none[0] ?? "", /how an amount reads/);
 
   const notRun = independentCoverage(p, independentNotRun("no wasm"));
   assert.match(notRun[0] ?? "", /did not run: nothing in this chunk was recomputed by it/);

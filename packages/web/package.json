@@ -11,8 +11,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@motion-carried/core": "0.0.0",
-    "@motion-carried/indexer": "0.0.0",
+    "@motion-carried/core": "*",
+    "@motion-carried/indexer": "*",
     "@stellar/stellar-sdk": "17.5.0",
     "@stellar/varial-sdk": "7.0.0",
     "react": "19.3.1",

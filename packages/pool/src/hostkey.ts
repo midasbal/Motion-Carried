@@ -54,9 +54,6 @@ export function pathKey(host: string, pathname: string, box?: SecretBox): string
 /** True for a key that still holds a path as text (stored before paths were hashed). */
 export const isClearHostKey = (key: string): boolean => key.includes("/");
 
-/** True for a plain-hash key, which a pool that has a secret key replaces with a keyed one. */
-export const isPlainHostKey = (key: string): boolean => /~[0-9a-f]{16}$/.test(key);
-
 /** A stored URL digest: kept as the client's SHA-256 without a key, as a keyed hash of it with one. */
 export const KEYED_DIGEST = "h1:";
 export const storedDigestOf = (digest: string, box?: SecretBox): string =>

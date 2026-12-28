@@ -9,6 +9,7 @@ import {
   type Refusal,
   watchRefusal,
 } from "../data/lying-pool.js";
+import { watchRequested } from "../data/reference.js";
 import { failureText } from "../data/text.js";
 
 /** The sentence before the buttons: what a press does and what it does not. */
@@ -23,12 +24,8 @@ export const LYING_POOL_AFTER =
 export const LYING_POOL_SCOPE =
   "This shows the check on this device refusing an altered pool answer. It does not prove that this site itself was not changed: carried verify --full from a clone and the independent checker's recorded hash cover that.";
 
-/** The address query that opens the section, for the link on the first page. */
-export const WATCH_QUERY = "watch=lying-pool";
-
 const asked = (): boolean =>
-  typeof window !== "undefined" &&
-  new URLSearchParams(window.location.search).get("watch") === "lying-pool";
+  typeof window !== "undefined" && watchRequested(window.location.search);
 
 type Shown =
   | { readonly phase: "idle" }

@@ -12,7 +12,8 @@
  *   FAIL      the check asserted something and it did not hold, or it could not run;
  *   OBSERVED  an experiment that records what the network did and asserts nothing about it;
  *   SKIP      a tool or condition the check needs was missing (the reason is printed).
- * Only FAIL changes the exit status. Setup steps (fund an account, deploy a contract) are not
+ * FAIL changes the exit status. So does a SKIP that is `blocked`: a claim that could not run because
+ * a claim or setup step it needs did not pass, which is never a quiet pass. Setup steps (fund an account, deploy a contract) are not
  * claims: they print as `setup` lines, are listed apart, and a broken one fails the run.
  */
 export const EXPLORER = "https://stellar.expert/explorer/testnet/tx/";
@@ -37,9 +38,13 @@ export interface ClaimResult {
   readonly status: Status;
   readonly evidence: Evidence;
   readonly ms: number;
+  /** A SKIP because a claim or setup step this one needs did not pass; such a run does not exit 0. */
+  readonly blocked?: boolean;
 }
 
 export interface SetupResult {
+  /** `<set>.<number>`: a setup step takes a number in the order too. */
+  readonly id: string;
   readonly set: string;
   readonly title: string;
   readonly ok: boolean;
@@ -96,6 +101,7 @@ export function record(
   status: Status,
   detail: string | Evidence,
   ms: number,
+  blocked = false,
 ): ClaimResult {
   const result: ClaimResult = {
     id: nextId(set),
@@ -104,14 +110,14 @@ export function record(
     status,
     evidence: typeof detail === "string" ? evidenceOf(detail) : detail,
     ms,
+    ...(blocked ? { blocked: true } : {}),
   };
   results.push(result);
   return result;
 }
 
 export function recordSetup(set: string, title: string, ok: boolean, note: string): SetupResult {
-  nextId(set);
-  const result: SetupResult = { set, title, ok, note };
+  const result: SetupResult = { id: nextId(set), set, title, ok, note };
   setups.push(result);
   return result;
 }
@@ -124,6 +130,8 @@ export interface Counts {
   readonly failed: number;
   readonly observed: number;
   readonly skipped: number;
+  /** Of the skipped, those that could not run because a claim or setup step they need did not pass. */
+  readonly blocked: number;
 }
 
 export function countStatuses(all: readonly ClaimResult[]): Counts {
@@ -134,17 +142,23 @@ export function countStatuses(all: readonly ClaimResult[]): Counts {
     failed: n("FAIL"),
     observed: n("OBSERVED"),
     skipped: n("SKIP"),
+    blocked: all.filter((r) => r.blocked === true).length,
   };
 }
 
 /** The one summary line, each status counted apart. */
 export function summaryLine(c: Counts, setupFailures = 0): string {
-  return `${c.total} claims: ${c.passed} passed, ${c.failed} failed, ${c.observed} observed, ${c.skipped} skipped${setupFailures ? `; ${setupFailures} setup steps FAILED` : ""}`;
+  const why =
+    c.blocked > 0 ? ` (${c.blocked} of them because a claim or step they need did not pass)` : "";
+  return `${c.total} claims: ${c.passed} passed, ${c.failed} failed, ${c.observed} observed, ${c.skipped} skipped${why}${setupFailures ? `; ${setupFailures} setup steps FAILED` : ""}`;
 }
 
-/** The exit status: 0 only when no claim failed and no setup step broke. SKIP and OBSERVED never fail a run. */
+/**
+ * The exit status: 0 only when no claim failed, no setup step broke and no claim was left unrun
+ * because one it needs did not pass. A SKIP for a missing tool and OBSERVED never fail a run.
+ */
 export const exitCode = (c: Counts, setupFailures = 0): number =>
-  c.failed === 0 && setupFailures === 0 ? 0 : 1;
+  c.failed === 0 && setupFailures === 0 && c.blocked === 0 ? 0 : 1;
 
 /** The one table. Returns the exit status: 0 when nothing failed. */
 export function report(
@@ -169,7 +183,7 @@ export function report(
       e.proposal ? `proposal ${e.proposal.slice(0, 12)}` : "",
     ].filter(Boolean);
     const note = clip(e.note, 200);
-    const label = r.status === "SKIP" ? "skipped because" : "evidence";
+    const label = r.blocked ? "skipped" : r.status === "SKIP" ? "skipped because" : "evidence";
     if (note || extra.length > 0)
       lines.push(`          ${label}: ${[note, ...extra].filter(Boolean).join("; ")}`);
     for (const tx of e.txs) lines.push(`          tx ${EXPLORER}${tx}`);

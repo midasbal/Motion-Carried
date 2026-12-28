@@ -10,6 +10,7 @@ import {
   measurePriceFactor,
   type NetworkConfig,
   newFundedKeypair,
+  RPC_SILENT_RETRIES,
   type SmartProposal,
   signEd25519,
   TESTNET,
@@ -41,7 +42,7 @@ import { noteRefusalIn, priceSkipFor } from "./price-block.js";
 import { ClassicOutcomeUnknown, setupFee, submitClassic } from "./submit.js";
 
 export const network: NetworkConfig = TESTNET;
-export const server = createRpc(network);
+export const server = createRpc(network, RPC_SILENT_RETRIES);
 
 export { describeError };
 

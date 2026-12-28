@@ -19,6 +19,18 @@
 //! authorization but never executed would still use its slot; the guard below allows one
 //! standing order payment per account per ledger, which closes that for an authorization that
 //! declares payments of two orders.
+//!
+//! The public items of this crate are described with plain `//` comments, not `///` doc
+//! comments, on purpose: `soroban-sdk` embeds doc attributes in the contract spec inside the
+//! wasm, so a changed doc line changes the code hash of the deployed contract (sha256
+//! 855c61b7dd0ab3f9a8865b8b1420563079aca861f76cfa698530add8bb02865a). The `///` lines that were
+//! already here are part of that hash and stay exactly as they are.
+//!
+//! Storage in one place: persistent storage holds one `Order` per account and rule under
+//! `StorageKey::Order`, kept alive by `keep_alive` (the entry is extended on install and on every
+//! payment, to the span until the next due time plus a margin; a read never extends it).
+//! Temporary storage holds the ledger of an account's last payment under `StorageKey::LastPayment`
+//! for the one-payment-per-ledger guard. Instance storage is not used.
 
 use soroban_sdk::{
     auth::{Context, ContractContext},
@@ -60,6 +72,14 @@ pub struct StandingOrderParams {
     pub first_due: u64,
 }
 
+// The stored order of one account and rule. Written by install and enforce, read by enforce and
+// get_order, removed by uninstall. The fields below that have no `///` line of their own:
+//   token           the token contract the rule is scoped to; the only contract a payment may call.
+//   payee           the only recipient, matched exactly (a memo id included); copied from the params.
+//   amount          the exact amount of every payment, in the token's base units; always above zero.
+//   period_seconds  the least time between two payments, at least MIN_PERIOD_SECONDS (60).
+//   payments_left   how many payments remain; it counts down from `payments` to zero, and at zero
+//                   enforce refuses with Finished.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Order {
@@ -74,6 +94,11 @@ pub struct Order {
     pub next_due: u64,
 }
 
+// Storage keys and their lifetimes. Order is PERSISTENT storage (its counters must survive), kept
+// alive by keep_alive: on install for the longer of the wait until the first payment and one
+// period, after every payment for one period, each at two seconds per ledger plus fourteen days of
+// margin, never beyond the network's maximum. LastPayment is TEMPORARY storage and is allowed to
+// expire. INSTANCE storage is unused: the contract has no admin and no setting.
 #[contracttype]
 pub enum StorageKey {
     /// One order per account and rule. Persistent: the counters must survive.
@@ -118,6 +143,11 @@ pub enum Error {
     BeyondEntryLifetimeLimit = 3313,
 }
 
+// Event StandingOrderAdded: published by install, once, after the order is stored.
+// Topics: the event name (standing_order_added), smart_account, context_rule_id.
+// Data (a map by field name): token (the token contract), payee, amount (base units),
+// period_seconds, payments (how many in all), first_due (close time from which the first payment
+// may be sent).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandingOrderAdded {
@@ -133,6 +163,12 @@ pub struct StandingOrderAdded {
     pub first_due: u64,
 }
 
+// Event StandingOrderPaid: published by enforce, once per authorized payment, after the order's
+// counters are updated (so it is rolled back with the transaction if the transfer fails).
+// Topics: the event name (standing_order_paid), smart_account, context_rule_id.
+// Data (a map by field name): payee, amount (base units), payment_number (1 for the first
+// payment), payments_left (after this one), next_due (close time from which the next payment may be
+// sent; it is only meaningful while payments_left is above zero).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandingOrderPaid {
@@ -147,6 +183,9 @@ pub struct StandingOrderPaid {
     pub next_due: u64,
 }
 
+// Event StandingOrderRemoved: published by uninstall, only when an order was stored.
+// Topics: the event name (standing_order_removed), smart_account, context_rule_id.
+// Data (a map by field name): payments_made (how many payments ran before the order ended).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandingOrderRemoved {
@@ -193,8 +232,37 @@ fn read_order(e: &Env, key: &StorageKey) -> Order {
 #[contract]
 pub struct StandingOrder;
 
+// The four entry points of the policy. The account calls install, enforce and uninstall; anyone
+// may call get_order. Every failure is a contract error of Error (a panic with that code, so the
+// transaction fails and nothing it did is kept). No function calls another contract.
 #[contractimpl]
 impl StandingOrder {
+    // install(e, params, context_rule, smart_account)
+    //
+    // What it does: stores a new order for this account and rule and publishes StandingOrderAdded.
+    // Who authorizes: smart_account (smart_account.require_auth()); the account does this when its
+    // own governance rule has added the context rule that names this policy.
+    // Arguments:
+    //   e             the contract environment, passed by the host.
+    //   params        the order: payee, amount (base units), period_seconds, payments, first_due
+    //                 (see StandingOrderParams).
+    //   context_rule  the rule being installed. It must be scoped to one token contract
+    //                 (CallContract), have no signers and have this policy as its only policy.
+    //   smart_account the account the order belongs to.
+    // Returns: nothing.
+    // Errors, in the order they are checked:
+    //   OnlyCallContractAllowed (3302)  the rule is not scoped to one token's contract.
+    //   InvalidOrder (3306)             the token is the account itself or this policy.
+    //   RuleHasSigners (3307)           the rule lists signers.
+    //   RuleHasOtherPolicies (3308)     the rule has any policy besides this one, or none.
+    //   AlreadyInstalled (3301)         an order is stored for this account and rule already.
+    //   InvalidOrder (3306)             the amount is zero or less, payments is zero or above
+    //                                   MAX_PAYMENTS (1000), or the period is under MIN_PERIOD_SECONDS (60).
+    //   BeyondEntryLifetimeLimit (3313) the wait until the first payment, or the period, is longer
+    //                                   than the network lets an entry live.
+    //   MathOverflow (3312)             the last due time or the whole order's total overflows.
+    // Events: StandingOrderAdded, after the order is stored.
+    // Storage: writes Order(smart_account, rule id) in persistent storage and extends its life.
     /// Called by the account when a rule carrying this policy is added.
     pub fn install(
         e: Env,
@@ -274,6 +342,39 @@ impl StandingOrder {
         .publish(&e);
     }
 
+    // enforce(e, context, _authenticated_signers, context_rule, smart_account)
+    //
+    // What it does: decides whether one authorized call may run under the order and, if so, counts
+    // it: one payment less, the next one due a full period after this ledger's close time.
+    // Who authorizes: smart_account (smart_account.require_auth()). The account calls it from its
+    // own __check_auth for every context the rule is named for, so a stranger who sends the
+    // transaction needs no key of the policy's.
+    // Arguments:
+    //   e                       the contract environment, passed by the host.
+    //   context                 the call being authorized; it must be a contract call of
+    //                           transfer(from, to, amount) on the order's token, with from equal
+    //                           to smart_account, to equal to the payee and amount equal to the order's.
+    //   _authenticated_signers  the signers the account verified; ignored on purpose, because a
+    //                           signer may pay nothing a stranger may not.
+    //   context_rule            the rule the call is made under; it must still be scoped to the
+    //                           order's token. Its id selects the stored order.
+    //   smart_account           the account paying.
+    // Returns: nothing (it refuses by panicking).
+    // Errors:
+    //   NotInstalled (3300)     no order is stored for this account and rule.
+    //   NotAllowed (3303)       the context is not a contract call, or is not transfer of the
+    //                           order's token with three arguments, or the rule is not scoped to
+    //                           that token, or the sender is not the account, or an argument is
+    //                           not of the expected type.
+    //   WrongPayee (3304)       the recipient is not the order's payee.
+    //   WrongAmount (3305)      the amount is not the order's amount.
+    //   Finished (3309)         no payment is left.
+    //   NotDue (3310)           the ledger's close time is before next_due.
+    //   OncePerLedger (3311)    this account already made a standing order payment in this ledger.
+    //   MathOverflow (3312)     the next due time would overflow.
+    // Events: StandingOrderPaid, after the counters are updated.
+    // Storage: rewrites the Order (persistent, life extended by one period plus the margin) and
+    // writes LastPayment(smart_account) (temporary) with this ledger's number.
     /// Called by the account, from its `__check_auth`, for every context the rule is named for.
     /// Refuses by panicking. The signers are ignored on purpose: a signer pays nothing a stranger
     /// cannot.
@@ -353,6 +454,20 @@ impl StandingOrder {
         .publish(&e);
     }
 
+    // uninstall(e, context_rule, smart_account)
+    //
+    // What it does: removes the order of this account and rule, if there is one.
+    // Who authorizes: smart_account (smart_account.require_auth()); the account calls it when the
+    // rule or the policy is removed.
+    // Arguments:
+    //   e             the contract environment, passed by the host.
+    //   context_rule  the rule being removed; its id selects the order.
+    //   smart_account the account the order belongs to.
+    // Returns: nothing.
+    // Errors: none of its own. A missing order is not an error.
+    // Events: StandingOrderRemoved, only when an order was stored and is now removed.
+    // Storage: removes Order(smart_account, rule id) from persistent storage; LastPayment is left
+    // to expire on its own.
     /// Called by the account when the rule or the policy is removed. Never fails for a missing
     /// order: the account ignores a failure here anyway.
     pub fn uninstall(e: Env, context_rule: ContextRule, smart_account: Address) {
@@ -371,6 +486,17 @@ impl StandingOrder {
         }
     }
 
+    // get_order(e, context_rule_id, smart_account) -> Order
+    //
+    // What it does: returns the stored order of an account's rule.
+    // Who authorizes: nobody; anyone may call it, and it needs no authorization.
+    // Arguments:
+    //   e                the contract environment, passed by the host.
+    //   context_rule_id  the id of the account's context rule that carries the order.
+    //   smart_account    the account the order belongs to.
+    // Returns: the Order (token, payee, amount, period_seconds, payments, payments_left, next_due).
+    // Errors: NotInstalled (3300) when no order is stored for this account and rule.
+    // Events: none. Storage: reads Order (persistent) and writes nothing, not even a life extension.
     /// The stored order of an account's rule. A pure read: it writes nothing, not even a time to
     /// live extension. Anyone can extend the entry with the network's own extend operation.
     pub fn get_order(e: Env, context_rule_id: u32, smart_account: Address) -> Order {

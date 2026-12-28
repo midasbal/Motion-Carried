@@ -154,9 +154,9 @@ export function LandingPage(props: PageProps) {
         <>
           <p data-testid="reference-packs-lead">
             A classic multisig treasury on the test network, made with the command line: 2 of 3,
-            three payments, each approved by two signers, its keys discarded.{" "}
-            {CLASSIC_REFERENCE_TREASURY}. Its audit pack is checked against Horizon, which keeps the
-            whole history, so these two files can be tried at any time.
+            three payouts, two of them funding new accounts, each approved by two signers, its keys
+            discarded. {CLASSIC_REFERENCE_TREASURY}. Its audit pack is checked against Horizon,
+            which keeps the whole history, so these two files can be tried at any time.
           </p>
           <PackList
             keys={["honest", "changed"]}

@@ -89,17 +89,3 @@ export function teamRuleRows(state: TreasuryState, treasury: string): GovernRule
   const rules = rulesOf(state);
   return wholeTeamRules(rules, treasury).map((r) => ({ id: r.id, text: ruleText(r) }));
 }
-
-/** The rules that have this signer, as the rows a person can name to remove it from some only. */
-export function rowsHaving(state: TreasuryState, ref: SignerRef): GovernRuleRow[] {
-  const id = signerId(ref);
-  return rulesOf(state)
-    .filter((r) => r.signers.some((x) => signerId(x) === id))
-    .map((r) => ({ id: r.id, text: ruleText(r) }));
-}
-
-/** The approvals each rule needs now, for the rules with a plain threshold policy (the rows `governRows` lists). */
-export const thresholdNow = (state: TreasuryState, rule: number): number | undefined => {
-  const r = rulesOf(state).find((x) => x.id === rule);
-  return r ? thresholdOf(r) : undefined;
-};

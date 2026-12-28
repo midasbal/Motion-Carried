@@ -48,7 +48,7 @@ import {
 import { beginSet } from "./claims.js";
 import { settleBooks, startLyingPool, startPool, stopPools } from "./localpool.js";
 import { scratchDir } from "./scratch.js";
-import { Lane, recordLanes } from "./story-lanes.js";
+import { type Entry, Lane, recordLanes } from "./story-lanes.js";
 import { setupFee, submitClassic } from "./submit.js";
 import {
   allOnChain,
@@ -140,8 +140,11 @@ async function ok(
   const r = await carried([...args, "--json"], { stdin, env: envOf(lane) });
   if (r.code !== 0) {
     const e = r.json.error as { code: string; message: string } | undefined;
+    // The command is named, so a refusal such as "No proposal has this id" says which step of a claim met it.
     throw new Error(
-      e ? `${e.code}: ${e.message}` : `carried ${args[0]} exited ${r.code}: ${text(r).slice(-300)}`,
+      e
+        ? `carried ${args[0]} said ${e.code}: ${e.message}`
+        : `carried ${args[0]} exited ${r.code}: ${text(r).slice(-300)}`,
     );
   }
   return r;
@@ -197,6 +200,15 @@ let T = "";
 let readToken = "";
 let payoutRule = 0;
 let proposalId = "";
+/** The entries later claims need: a claim that needs one that did not pass is not run (see story-lanes.ts). */
+let created: Entry | undefined;
+let treasuryFunded: Entry | undefined;
+let payoutRan: Entry | undefined;
+let dustSent: Entry | undefined;
+let booksProved: Entry | undefined;
+let auditRan: Entry | undefined;
+const gate = (...entries: (Entry | undefined)[]): Entry[] =>
+  entries.filter((e): e is Entry => e !== undefined);
 let payoutTxs: string[] = [];
 let statement: Statement | undefined;
 let packFile = "";
@@ -243,7 +255,7 @@ async function tampered(what: string, forge: string, pattern: RegExp): Promise<v
       }),
     pattern,
     // A read through the proxy: nothing is sent, so a dropped request may be asked again.
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(payoutRan) },
   );
 }
 
@@ -403,6 +415,7 @@ async function smartLane(): Promise<void> {
       return `the plan run exited 2 and left the payer's sequence at ${before}; ${T} created with ${state.rules.length} rules, no Default rule, payout rule ${payoutRule} limited to 10 XLM, books registered at creation ledger ${book.fromLedger}; ${rent.entries} own entries extended, the least has ${least.toFixed(1)} days left; private reads turned on and token ${String(issued.id)} issued by alice, kept in a mode 600 file of this lane and refused to a reader without it, so every later read of this treasury in this lane goes with the token; ${links(hashes)}`;
     },
   );
+  created = smart.last();
   await smart.setup(
     "fund the new treasury with 15 XLM and give the balance entry that makes the same rent",
     async () => {
@@ -429,14 +442,16 @@ async function smartLane(): Promise<void> {
         throw new Error(`after funding an entry of the treasury has ${least.toFixed(1)} days left`);
       return `${explorer(funded)}; every entry of the treasury has ${least.toFixed(1)} days or more`;
     },
+    gate(created),
   );
+  treasuryFunded = smart.last();
 
   // Refusals against this treasury, by simulation: nothing is deployed or sent.
   await smart.refusal(
     "a payout declared under the removed Default rule is refused: the treasury has no Default rule to bypass its own",
     () => simulate(0, 3),
     /The chosen context rule does not exist on this account/,
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(created) },
   );
   await smart.refusal(
     "a payout above the payout rule's limit (12 XLM against 10 XLM) is refused when it is created, naming the limit",
@@ -471,12 +486,13 @@ async function smartLane(): Promise<void> {
       throw new Error(`${r.json.error?.message ?? text(r).slice(-200)} ${why}`.trim());
     },
     /more than the whole limit of 10 XLM/,
+    { needs: gate(created) },
   );
   await smart.refusal(
     "a payout with one signature where the rule needs two is refused with a plain reason, simulated",
     () => simulate(payoutRule, 1),
     THRESHOLD_REFUSED,
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(created) },
   );
 
   // One payout, from propose to execute.
@@ -541,7 +557,9 @@ async function smartLane(): Promise<void> {
         throw new Error(`the payees received ${got.join(" and ")} stroops, not 2 and 3 XLM`);
       return `proposal ${shortId(proposalId)}; the second signer saw: ${decodeEvidence(shown)}; payees received 2 and 3 XLM; ${links(payoutTxs)}`;
     },
+    { needs: gate(created, treasuryFunded) },
   );
+  payoutRan = smart.last();
   await smart.step(
     "`carried verify` recomputes the executed proposal from the pool's copy and shows the independent check's result",
     async () => {
@@ -562,7 +580,7 @@ async function smartLane(): Promise<void> {
         throw new Error(`the independent check's comparisons: ${JSON.stringify(ind.checks)}`);
       return `verified; the independent Rust check ran ${ind.checks.length} comparisons and agrees`;
     },
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(payoutRan) },
   );
 
   // The pool lies about this payout.
@@ -579,9 +597,12 @@ async function smartLane(): Promise<void> {
   await tampered("a changed digest", "digest", /tampered: .*digest does not match/s);
 
   // The books.
-  await smart.setup("a stranger sends one stroop of dust to the treasury", async () =>
-    explorer(await sendNative(payees[2] as Keypair, need(T, "the treasury"), 1n)),
+  await smart.setup(
+    "a stranger sends one stroop of dust to the treasury",
+    async () => explorer(await sendNative(payees[2] as Keypair, need(T, "the treasury"), 1n)),
+    gate(created),
   );
+  dustSent = smart.last();
   await smart.step(
     "the books of this treasury, registered at its creation, prove: opening zero plus every movement equals the chain's balance at the same ledger",
     async () => {
@@ -598,8 +619,9 @@ async function smartLane(): Promise<void> {
       const into = xlm.lines.filter((l) => BigInt(l.movement.delta) > 0n).length;
       return `ledger ${xlm.proof.chain?.ledger}: opening from the creation, ${xlm.lines.length} movements (${into} in, ${xlm.lines.length - into} out), closing ${xlm.closing} equals the chain; ${links(payoutTxs)}`;
     },
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(created) },
   );
+  booksProved = smart.last();
   await smart.step(
     "the one-stroop transfer shows in its own dust bucket with its sender named, and still counts in the proof",
     async () => {
@@ -614,6 +636,7 @@ async function smartLane(): Promise<void> {
       await addedUp(xlm);
       return `1 transfer of 1 stroop from ${sender}, flagged on its line and inside the closing balance ${xlm.closing}`;
     },
+    { needs: gate(booksProved, dustSent) },
   );
   await smart.step(
     "an audit pack is written and `carried audit verify` re-checks it against the chain",
@@ -653,24 +676,31 @@ async function smartLane(): Promise<void> {
           throw new Error(`held ${held.join(",")}; cannot ${cannot.join(",")}`);
       return `holds: ${held.join(", ")}${cannot.length > 0 ? `; cannot check: ${cannot.join(", ")}` : ""}`;
     },
+    { needs: gate(created, payoutRan) },
   );
-  await smart.step("the same pack with one amount changed by one stroop is refused", async () => {
-    const pack = JSON.parse(readFileSync(need(packFile, "the audit pack"), "utf8"));
-    const line = pack.statement.assets[0].lines.find(
-      (l: StatementLine) => BigInt(l.movement.delta) < 0n,
-    );
-    line.movement.delta = String(BigInt(line.movement.delta) + 1n);
-    const edited = scratch.path("story-audit-edited.json");
-    writeFileSync(edited, JSON.stringify(pack));
-    const r = await carried(["audit", "verify", edited, "--json"], { env: envOf("smart") });
-    const failed =
-      (r.json.checks as AuditCheck[] | undefined)
-        ?.filter((c) => c.status === "failed")
-        .map((c) => c.id) ?? [];
-    if (r.code !== 1 || !failed.includes("pack-unchanged") || !failed.includes("arithmetic"))
-      throw new Error(`exit ${r.code}, failed: ${failed.join(",")}`);
-    return `one amount changed by one stroop: exit ${r.code}, failed checks: ${failed.join(", ")}`;
-  });
+  auditRan = smart.last();
+  await smart.step(
+    "the same pack with one amount changed by one stroop is refused",
+    async () => {
+      const pack = JSON.parse(readFileSync(need(packFile, "the audit pack"), "utf8"));
+      const line = pack.statement.assets[0].lines.find(
+        (l: StatementLine) => BigInt(l.movement.delta) < 0n,
+      );
+      if (!line) throw new Error("the pack holds no outgoing movement to change by one stroop");
+      line.movement.delta = String(BigInt(line.movement.delta) + 1n);
+      const edited = scratch.path("story-audit-edited.json");
+      writeFileSync(edited, JSON.stringify(pack));
+      const r = await carried(["audit", "verify", edited, "--json"], { env: envOf("smart") });
+      const failed =
+        (r.json.checks as AuditCheck[] | undefined)
+          ?.filter((c) => c.status === "failed")
+          .map((c) => c.id) ?? [];
+      if (r.code !== 1 || !failed.includes("pack-unchanged") || !failed.includes("arithmetic"))
+        throw new Error(`exit ${r.code}, failed: ${failed.join(",")}`);
+      return `one amount changed by one stroop: exit ${r.code}, failed checks: ${failed.join(", ")}`;
+    },
+    { needs: gate(auditRan) },
+  );
 }
 
 // ------------------------------------------------------------------ the classic lane
@@ -748,34 +778,33 @@ async function classicLane(): Promise<void> {
       return `account ${ops}: 4 signers, thresholds ${got}, no warning; ${explorer(made.transaction as string)}`;
     },
   );
+  const classicMade = classic.last();
   let id = "";
-  await classic.setup(
-    "a payout of 2 XLM is proposed and signed by the first of two needed signers",
-    async () => {
-      const a = as("c1");
-      const made = await ok(
+  await classic.setup("a payout of 2 XLM is proposed and signed by the first of two needed signers", async () => {
+    const a = as("c1");
+    const made = await ok(
+      "classic",
+      [
+        "propose",
         "classic",
-        [
-          "propose",
-          "classic",
-          ...where,
-          "--treasury",
-          ops,
-          "--payee",
-          `${(payees[2] as Keypair).publicKey()}:2`,
-          "--label",
-          "story classic payout",
-          ...a.args,
-          "--yes",
-        ],
-        a.stdin,
-      );
-      id = made.json.id as string;
-      const one = await ok("classic", ["approve", id, ...where, ...a.args, "--yes"], a.stdin);
-      onScreen("classic", shownDecode(one.stderr));
-      return `proposal ${shortId(id)}, status ${one.json.status}`;
-    },
-  );
+        ...where,
+        "--treasury",
+        ops,
+        "--payee",
+        `${(payees[2] as Keypair).publicKey()}:2`,
+        "--label",
+        "story classic payout",
+        ...a.args,
+        "--yes",
+      ],
+      a.stdin,
+    );
+    id = made.json.id as string;
+    const one = await ok("classic", ["approve", id, ...where, ...a.args, "--yes"], a.stdin);
+    onScreen("classic", shownDecode(one.stderr));
+    return `proposal ${shortId(id)}, status ${one.json.status}`;
+  }, [classicMade]);
+  const classicProposed = classic.last();
   await classic.refusal(
     "the network refuses the payout signed by one signer",
     async () => {
@@ -787,7 +816,9 @@ async function classicLane(): Promise<void> {
       await submitClassic(horizon, one);
     },
     /tx_bad_auth/,
+    { needs: [classicProposed] },
   );
+  const classicRefused = classic.last();
   await classic.step(
     "the second signer approves and two signatures pay, through a fee-bump paid by another account, the treasury paying nothing for the fee",
     async () => {
@@ -824,6 +855,7 @@ async function classicLane(): Promise<void> {
         throw new Error(`the treasury fell by ${before - after} stroops, not only the 2 XLM paid`);
       return `fee-bump paid by the executor (charged ${tx.fee_charged} stroops), the treasury fell by exactly the 2 XLM paid; ${links(hashes)}`;
     },
+    { needs: [classicProposed, classicRefused] },
   );
 }
 
@@ -846,7 +878,7 @@ async function readingLane(): Promise<void> {
         throw new Error("a single key acts alone or stops something");
       return `rule ${payoutRule} needs ${payout.need} approvals with a limit of ${payout.limit.amount} stroops, governance needs ${governance.fewest} signers, ${(j.signers as unknown[]).length} signers, no key alone, no key whose loss stops anything`;
     },
-    { retry: "read-only" },
+    { retry: "read-only", needs: gate(created) },
   );
 }
 

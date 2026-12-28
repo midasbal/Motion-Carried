@@ -33,7 +33,7 @@ function Line({ made }: { made: RegisteredLine }) {
       <p>
         Your signer line. It holds only public data. Paste all of it as a signer line into{" "}
         <Link href="/create">Create a treasury</Link> (a line each for the other signers), or into a
-        governance proposal on the Govern page of a treasury you already have, to add this signer.
+        governance proposal on the Govern page of a treasury you already have, to add this signer.{" "}
         {made.fingerprint} is only this passkey's name.
       </p>
       <p data-testid="passkey-check">

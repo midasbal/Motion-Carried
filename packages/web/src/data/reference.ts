@@ -33,8 +33,8 @@ export const EXAMPLE_FUND_REASON =
 
 /**
  * The classic reference treasury: a 2 of 3 multisig account on the test network, made with the
- * product's own command line, whose three payments went through proposals approved by two signers
- * each. Its signing keys were discarded. Horizon keeps a classic account's whole history, so the
+ * product's own command line, whose three payouts (two of them fund new accounts) went through
+ * proposals approved by two signers each. Its signing keys were discarded. Horizon keeps a classic account's whole history, so the
  * packs of it can be re-checked against the chain whenever they are opened.
  */
 export const CLASSIC_REFERENCE_TREASURY =
@@ -122,6 +122,16 @@ export function referenceLink(
   };
 }
 
+const WATCH_PARAM = "watch";
+const WATCH_VALUE = "lying-pool";
+
+/** The address query that opens the lying pool section on a proposal page, for the link on the first page. */
+export const WATCH_QUERY = `${WATCH_PARAM}=${WATCH_VALUE}`;
+
+/** Whether an address query (the part of a URL from the question mark) asks for the lying pool section to be open. */
+export const watchRequested = (search: string): boolean =>
+  new URLSearchParams(search).get(WATCH_PARAM) === WATCH_VALUE;
+
 /**
  * Where "Watch the device refuse a lying pool" goes from the site the page is served from: the
  * reference payout proposal's page with the section open, on the hosted site (whose pool holds it)
@@ -129,7 +139,7 @@ export function referenceLink(
  */
 export function watchRefusalLink(origin: string): ReferenceLink | undefined {
   if (REFERENCE_TREASURY === undefined) return undefined;
-  const path = `/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`;
+  const path = `/proposal/${REFERENCE_PAYOUT_PROPOSAL}?${WATCH_QUERY}`;
   const label = "Watch the device refuse a lying pool";
   return origin === REFERENCE_SITE
     ? { href: path, hosted: false, label }

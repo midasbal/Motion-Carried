@@ -1061,12 +1061,14 @@ export async function checkLinks(
       `${unread} line${unread === 1 ? "" : "s"} could not be matched to a proposal's transaction: the transaction could not be read.`,
     );
   } else {
-    // A transaction that made a payment also paid its network fee, and the books list the fee as a
+    // A transaction that made a payout also paid its network fee, and the books list the fee as a
     // line of its own that names the same proposal: both are counted, and each is named as what it is.
+    // A payout is the word for what a proposal pays: a line of the statement does not say whether the
+    // operation was a payment or an account creation that funds a new account, and either is a payout.
     const fees = linked.filter((l) => l.movement.kind === "fee").length;
-    const payments = linked.length - fees;
+    const payouts = linked.length - fees;
     const what = [
-      ...(payments > 0 ? [`${payments} payment${payments === 1 ? "" : "s"}`] : []),
+      ...(payouts > 0 ? [`${payouts} payout${payouts === 1 ? "" : "s"}`] : []),
       ...(fees > 0 ? [`${fees} network fee${fees === 1 ? "" : "s"}`] : []),
     ].join(" and ");
     add(

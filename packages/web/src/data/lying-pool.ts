@@ -1,15 +1,20 @@
 import {
+  formatUnits,
   independentDisagreement,
   isClassicChunk,
   isSmartChunk,
+  NATIVE_UNITS,
   PoolClient,
   type PoolProposal,
   type Proposal,
   parseAccountEntry,
   plain,
+  readTokenUnits,
   summarizeContexts,
+  TESTNET_READ_SOURCE,
+  type UnitFormat,
 } from "@motion-carried/core";
-import { Address, nativeToScVal, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, nativeToScVal, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import type { IndependentResult } from "./independent.js";
 import { failureText } from "./text.js";
@@ -28,6 +33,16 @@ export type Lie = "payee" | "amount" | "digest";
 
 export const LIES: readonly Lie[] = ["payee", "amount", "digest"];
 
+/** An amount that was changed: the token it is in (or the asset's code) and both values in base units. */
+interface AmountChange {
+  /** The token contract of a smart transfer; absent for a classic payment. */
+  readonly token?: string;
+  /** The code of a classic payment's asset ("XLM" for the native one), whose amounts have seven decimals. */
+  readonly asset?: string;
+  readonly was: bigint;
+  readonly now: bigint;
+}
+
 /** A change made to the copy, and what it changed. */
 interface Change {
   readonly lie: Lie;
@@ -37,6 +52,8 @@ interface Change {
   readonly field: string;
   readonly was: string;
   readonly now: string;
+  /** Set for a changed amount, so it can be shown in the token's own units next to base units. */
+  readonly amount?: AmountChange;
   /** The copy of the pool's answer, changed. */
   readonly answer: PoolProposal;
 }
@@ -78,6 +95,7 @@ interface Edited {
   readonly kind: "address" | "key" | "rule" | "amount";
   readonly was: string;
   readonly now: string;
+  readonly amount?: AmountChange;
 }
 
 type Edit = (v: xdr.ScVal) => Edited | undefined;
@@ -150,6 +168,8 @@ const amountEdit: Edit = (v) => {
     kind: "amount",
     was: `${was} base units`,
     now: `${now} base units`,
+    // The token is the contract the transfer is a call on, put in by `editEntry`.
+    amount: { was, now },
   };
 };
 
@@ -157,7 +177,7 @@ const amountEdit: Edit = (v) => {
 function editEntry(
   entry: xdr.SorobanAuthorizationEntry,
   edits: readonly Edit[],
-): (Edited & { readonly fn: string }) | undefined {
+): (Edited & { readonly fn: string; readonly contract: string }) | undefined {
   const contexts = summarizeContexts(entry);
   for (const edit of edits) {
     for (const ctx of contexts) {
@@ -166,7 +186,7 @@ function editEntry(
         if (done) {
           // The arguments of the context are the entry's own: putting the new value in changes the entry.
           (ctx.args as xdr.ScVal[])[i] = done.value;
-          return { ...done, fn: ctx.function };
+          return { ...done, fn: ctx.function, contract: ctx.contract };
         }
       }
     }
@@ -185,7 +205,7 @@ function alterSmart(
   signable: Record<string, unknown> & { account: string },
   lie: "payee" | "amount",
   treasury: string,
-): Pick<Change, "field" | "was" | "now"> | undefined {
+): Pick<Change, "field" | "was" | "now" | "amount"> | undefined {
   const entry = parseAccountEntry(signable as never);
   const edits: Edit[] =
     lie === "amount"
@@ -199,6 +219,7 @@ function alterSmart(
     field: payee ? "the payee in the signed authorization" : `${NAMES[done.kind]} (${done.fn})`,
     was: done.was,
     now: done.now,
+    ...(done.amount ? { amount: { ...done.amount, token: done.contract } } : {}),
   };
 }
 
@@ -217,10 +238,20 @@ function flipKey(holder: KeyHolder): { was: string; now: string } | undefined {
   return { was, now: StrKey.encodeEd25519PublicKey(copy) };
 }
 
+/** The code of a payment's asset, or undefined when it cannot be read; the native asset is XLM. */
+function assetCode(asset: unknown): string | undefined {
+  try {
+    const read = Asset.fromOperation(asset as xdr.Asset);
+    return read.isNative() ? "XLM" : read.getCode();
+  } catch {
+    return undefined;
+  }
+}
+
 function alterClassic(
   signable: Record<string, unknown>,
   lie: "payee" | "amount",
-): Pick<Change, "field" | "was" | "now"> | undefined {
+): Pick<Change, "field" | "was" | "now" | "amount"> | undefined {
   const envelope = xdr.TransactionEnvelope.fromXDR(String(signable.txXdr), "base64");
   if (envelope.type !== "envelopeTypeTx") return undefined;
   for (const op of envelope.v1.tx.operations) {
@@ -242,6 +273,11 @@ function alterClassic(
           field: "an amount in the signed transaction",
           was: `${was} stroops`,
           now: `${holder[key]} stroops`,
+          amount: {
+            asset: assetCode(holder[key === "amount" ? "asset" : "destAsset"]),
+            was,
+            now: holder[key] as bigint,
+          },
         };
       }
       continue;
@@ -294,7 +330,7 @@ export function alterAnswer(
   const p = answer.proposal;
   for (const chunk of p.chunks) {
     const signable = chunk.signable as unknown as Record<string, unknown> & { account: string };
-    let made: Pick<Change, "field" | "was" | "now"> | undefined;
+    let made: Pick<Change, "field" | "was" | "now" | "amount"> | undefined;
     if (lie === "digest") {
       if (isSmartChunk(chunk.signable)) {
         const was = String(signable.digest);
@@ -385,6 +421,37 @@ async function throughThePagePath(
 }
 
 /**
+ * An altered amount next to what it reads as in the token's own units, for example
+ * "12345678 base units (1.2345678 XLM)", with the product's own amount formatting. A token whose
+ * decimals cannot be read stays in base units only: nothing is guessed.
+ */
+async function amountShown(
+  app: AppEnv,
+  made: Pick<Change, "was" | "now" | "amount">,
+): Promise<{ was: string; now: string } | undefined> {
+  const amount = made.amount;
+  if (!amount) return undefined;
+  let unit: UnitFormat | undefined;
+  if (amount.asset !== undefined) unit = { symbol: amount.asset, decimals: 7 };
+  else if (amount.token !== undefined) {
+    unit = NATIVE_UNITS[amount.token];
+    const rpc = app.readers.rpc;
+    if (!unit && rpc) {
+      try {
+        unit = (await readTokenUnits(rpc, app.network, TESTNET_READ_SOURCE, [amount.token])).units[
+          amount.token
+        ];
+      } catch {
+        unit = undefined;
+      }
+    }
+  }
+  if (!unit || unit.decimals === undefined) return undefined;
+  const at = (base: string, n: bigint): string => `${base} (${formatUnits(n, unit)})`;
+  return { was: at(made.was, amount.was), now: at(made.now, amount.now) };
+}
+
+/**
  * Make the copy, put it through the real check and the independent check, and say what was found.
  * Throws nothing for a refusal (that is the result); a change that cannot be made is a plain error.
  */
@@ -395,6 +462,7 @@ export async function watchRefusal(app: AppEnv, held: PoolProposal, lie: Lie): P
   const refusal = await throughThePagePath(app, made.answer, counter);
   const unalteredPasses = (await throughThePagePath(app, held, counter)) === undefined;
   const independent = await app.independent(made.answer.proposal);
+  const shown = made.amount ? await amountShown(app, made) : undefined;
   const differs = independent.report.available
     ? independent.report.checks
         .filter((c) => !c.ok && !c.unread)
@@ -403,7 +471,7 @@ export async function watchRefusal(app: AppEnv, held: PoolProposal, lie: Lie): P
   return {
     lie,
     changed: plain(
-      `${made.field}, in chunk ${made.chunk}: the pool's answer has ${made.was}; this altered copy has ${made.now}`,
+      `${made.field}, in chunk ${made.chunk}: the pool's answer has ${shown?.was ?? made.was}; this altered copy has ${shown?.now ?? made.now}`,
     ),
     refusal,
     unalteredPasses,

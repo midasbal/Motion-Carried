@@ -1,0 +1,5 @@
+# The compiler the deployed contracts were built with (see the toolchain json files in
+# artifacts/). rustup uses this file for every cargo and stellar build run in this folder.
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32v1-none"]

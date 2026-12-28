@@ -1031,7 +1031,11 @@ fn many_calls_every_ledger_never_exceed_the_schedule() {
     let mut n = 0u32;
     while w.env.ledger().timestamp() < end {
         n += 1;
-        let amount = if n % 7 == 0 { AMOUNT + 1 } else { AMOUNT };
+        let amount = if n.is_multiple_of(7) {
+            AMOUNT + 1
+        } else {
+            AMOUNT
+        };
         if w.pay_direct(&rule, &w.payee, amount) == Outcome::Paid {
             paid_at.push(w.env.ledger().timestamp());
         }

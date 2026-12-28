@@ -26,10 +26,6 @@ export const passkeyLongCheck = (keyData: Uint8Array): string => {
   return [0, 5, 10, 15].map((i) => hex.slice(i, i + 5)).join(" ");
 };
 
-/** The sentence that goes next to a passkey's name where people compare passkeys. */
-export const passkeyCheckText = (keyData: Uint8Array): string =>
-  `check to compare with its owner on another channel: ${passkeyLongCheck(keyData)}`;
-
 export function passkeySignerText(c: PasskeyCredential): string {
   const keyData = webAuthnKeyData(c.publicKey65, c.credentialId);
   return `${PREFIX}${toHex(keyData)}-${passkeyFingerprint(keyData)}`;

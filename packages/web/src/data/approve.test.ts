@@ -279,5 +279,11 @@ test("what the independent check recomputed is said once in the facts a signer c
   const facts = confirmFacts(screen, independent);
   assert.equal(facts.filter((f) => /recomputed/i.test(f)).length, proposal.chunks.length);
   assert.equal(facts.filter((f) => /^Independent check in this browser/.test(f)).length, 1);
-  assert.ok(facts.some((f) => /it recomputed and compared .*; it did not read/.test(f)));
+  assert.ok(
+    facts.some((f) =>
+      /it recomputed and compared .*\. The checker does not read the sentences above and does not work out how an amount displays in a token's decimals\.$/.test(
+        f,
+      ),
+    ),
+  );
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { claimResults, setupResults } from "./claims.js";
+import { claimResults, countStatuses, exitCode, setupResults } from "./claims.js";
 import { Lane, recordLanes } from "./story-lanes.js";
 import { Skip } from "./support.js";
 
@@ -98,4 +98,70 @@ test("a failed setup is kept as a failed setup, and the lane goes on", async () 
   );
   assert.equal(lane.entries[0]?.kind, "setup");
   assert.equal((lane.entries[0] as { ok: boolean }).ok, false);
+});
+
+test("a claim that needs one that failed is not run, says which one, and fails the run", async () => {
+  const lane = new Lane("t", quiet);
+  await lane.step("made", async () => {
+    throw new Error("the creation stopped");
+  });
+  const made = lane.last();
+  let ran = 0;
+  await lane.step(
+    "pays",
+    async () => {
+      ran++;
+      return "paid";
+    },
+    { needs: [made] },
+  );
+  await lane.refusal(
+    "refused",
+    async () => {
+      ran++;
+    },
+    /x/,
+    { needs: [made] },
+  );
+  assert.equal(await lane.setup("funds", async () => "funded", [made]), false);
+  const pays = lane.entries[1];
+  await lane.step(
+    "verifies",
+    async () => {
+      ran++;
+      return "verified";
+    },
+    { needs: [pays as never] },
+  );
+  await lane.step("stands alone", async () => "fine");
+  assert.equal(ran, 0, "nothing that needs the failed claim ran");
+  recordLanes("needs", [lane]);
+  const rows = claimResults().filter((r) => r.set === "needs");
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.status, r.blocked === true, r.evidence.note]),
+    [
+      ["needs.01", "FAIL", false, "the creation stopped"],
+      ["needs.02", "SKIP", true, "needs needs.01, which failed"],
+      ["needs.03", "SKIP", true, "needs needs.01, which failed"],
+      ["needs.05", "SKIP", true, "needs needs.02, which was skipped"],
+      ["needs.06", "PASS", false, "fine"],
+    ],
+  );
+  const bad = setupResults().filter((r) => r.set === "needs");
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]?.note ?? "", /^skipped: needs needs\.01, which failed$/);
+  assert.equal(exitCode(countStatuses(rows.filter((r) => r.status !== "FAIL"))), 1);
+});
+
+test("a claim skipped for a missing tool does not stop the claims that need it", async () => {
+  const lane = new Lane("t", quiet);
+  await lane.step("needs a tool", async () => {
+    throw new Skip("no cargo");
+  });
+  const tool = lane.last();
+  await lane.step("goes on", async () => "ok", { needs: [tool] });
+  assert.deepEqual(
+    lane.entries.map((e) => (e.kind === "claim" ? e.status : "setup")),
+    ["SKIP", "PASS"],
+  );
 });

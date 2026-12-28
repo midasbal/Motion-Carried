@@ -276,3 +276,49 @@ test("the time limit is on each raw ask inside the hold for a node that is behin
     (e) => e instanceof RpcDidNotAnswer && e.method === "getLedgerEntries",
   );
 });
+
+test("a read the node never answers is asked again as often as the caller allows, never a send, and the last failure says how often", async () => {
+  let asked = 0;
+  let sent = 0;
+  let silentFor = 1;
+  const node = {
+    async getLatestLedger() {
+      asked++;
+      if (silentFor-- > 0) return new Promise(() => undefined);
+      return { sequence: 7 };
+    },
+    async sendTransaction() {
+      sent++;
+      return new Promise(() => undefined);
+    },
+  } as unknown as rpc.Server;
+  const patient = retryingReads(node, 1, {}, 30, 1) as unknown as {
+    getLatestLedger(): Promise<{ sequence: number }>;
+  };
+  assert.deepEqual(await patient.getLatestLedger(), { sequence: 7 });
+  assert.equal(asked, 2, "silent once, answered the second time");
+  // Silent every time: two asks in all, then one sentence that says so.
+  asked = 0;
+  silentFor = 99;
+  await assert.rejects(
+    patient.getLatestLedger(),
+    (e) =>
+      e instanceof RpcDidNotAnswer &&
+      e.asks === 2 &&
+      /did not answer getLatestLedger within 0 seconds \(asked 2 times\), so the read was stopped/.test(
+        e.message,
+      ),
+  );
+  assert.equal(asked, 2);
+  // Without the allowance a silent node is asked once, as before.
+  asked = 0;
+  const strict = retryingReads(node, 1, {}, 30) as unknown as {
+    getLatestLedger(): Promise<unknown>;
+  };
+  await assert.rejects(
+    strict.getLatestLedger(),
+    (e) => e instanceof RpcDidNotAnswer && e.asks === 1,
+  );
+  assert.equal(asked, 1);
+  assert.equal(sent, 0);
+});

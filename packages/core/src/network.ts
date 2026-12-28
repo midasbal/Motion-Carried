@@ -76,12 +76,27 @@ export function signingNetwork(name: string): NetworkConfig {
   return network;
 }
 
-export function createRpc(network: NetworkConfig): rpc.Server {
+/**
+ * The Soroban RPC of a network, with the retrying reads below. `silentRetries` is how many more
+ * times a read is asked when the node took it and never answered (see `retryingReads`); the
+ * program that waits for a person, such as the command line, passes it, a pool that fails over to
+ * another node does not.
+ */
+export function createRpc(network: NetworkConfig, silentRetries = 0): rpc.Server {
   if (network.rpcUrl === undefined) {
     throw new Error(`No Soroban RPC endpoint is configured for ${network.name}.`);
   }
-  return retryingReads(new rpc.Server(network.rpcUrl));
+  return retryingReads(
+    new rpc.Server(network.rpcUrl),
+    RPC_READ_WAIT_MS,
+    {},
+    RPC_CALL_TIMEOUT_MS,
+    silentRetries,
+  );
 }
+
+/** How many more times the command line and the live checks ask a read that the node took and never answered: one, so two asks in all and at most a minute of silence. */
+export const RPC_SILENT_RETRIES = 1;
 
 /**
  * Refuse an RPC that serves another network than the one named. An address from `--rpc` is the
@@ -183,9 +198,11 @@ export class RpcDidNotAnswer extends Error {
   constructor(
     readonly method: string,
     readonly seconds: number,
+    /** How many times the read was asked before it was given up on. */
+    readonly asks = 1,
   ) {
     super(
-      `The Soroban RPC did not answer ${method} within ${seconds} seconds, so the read was stopped. A read changes nothing; if a transaction was sent just before it, check whether that landed before sending again. Try again, or use another Soroban RPC.`,
+      `The Soroban RPC did not answer ${method} within ${seconds} seconds${asks > 1 ? ` (asked ${asks} times)` : ""}, so the read was stopped. A read changes nothing; if a transaction was sent just before it, check whether that landed before sending again. Try again, or use another Soroban RPC.`,
     );
     this.name = "RpcDidNotAnswer";
   }
@@ -212,13 +229,15 @@ function answeredWithin<T>(method: string, call: () => Promise<T>, ms: number): 
  * Retry a transient failure of a read a few times with a growing wait, then give up with the original
  * error. Each ask of a read or simulation is also limited to `callMs` (30 seconds): a node that takes
  * the request and never answers fails the read with one sentence naming the method, instead of
- * keeping the program waiting for good. A send is never limited or repeated here.
+ * keeping the program waiting for good. A send is never limited or repeated here. A node that
+ * never answers is asked again only up to `silentRetries` more times (none by default).
  */
 export function retryingReads(
   server: rpc.Server,
   waitMs = RPC_READ_WAIT_MS,
   pacing: ReadPacing = {},
   callMs = RPC_CALL_TIMEOUT_MS,
+  silentRetries = 0,
 ): rpc.Server {
   // Each raw ask of a held read has its own limit; the hold between the asks waits on purpose.
   const eachAsk = holdRpcReads(server, {
@@ -232,12 +251,22 @@ export function retryingReads(
         return typeof value === "function" ? value.bind(target) : value;
       }
       return async (...args: unknown[]) => {
+        let silent = 0;
         for (let attempt = 0; ; attempt++) {
           try {
             return await (eachAsk.has(prop)
               ? value.apply(target, args)
               : answeredWithin(prop, () => value.apply(target, args), callMs));
           } catch (e) {
+            // A node that took the read and never answered is asked again only where the caller
+            // allows it, a bounded number of times; the last failure then says how often it was asked.
+            if (e instanceof RpcDidNotAnswer) {
+              if (silent >= silentRetries) {
+                throw silent === 0 ? e : new RpcDidNotAnswer(e.method, e.seconds, silent + 1);
+              }
+              silent++;
+              continue;
+            }
             // A node that lags behind answers "Account not found" for an account that exists; it is there a
             // moment later. An account that really does not exist costs three short waits before the error.
             const lagging = prop === "getAccount" && attempt < 3 && NOT_FOUND.test(messageOf(e));

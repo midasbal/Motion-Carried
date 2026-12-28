@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  PoolClient,
+  type PoolError,
   READ_TOKEN_MAX_SECONDS,
   type ReadAccessAction,
   readAccessMessage,
@@ -541,6 +543,44 @@ test("a proposal id of a private treasury gets the unknown-id answer from every 
   assert.notEqual(seen.status, 404, seen.body);
   const approved = await send("approvals", proposal.id, bearer(token));
   assert.equal(approved.status, 200, approved.body);
+});
+
+test("a signer's client approves and records an execution of a proposal of a private treasury with the token it holds, and is refused without one", async () => {
+  const h = open();
+  const { proposal, draft } = h.world.smartDraft();
+  const [a, b] = h.world.keys as [Keypair, Keypair];
+  assert.equal(
+    (await call(h.pool, "POST", "/v1/proposals", { draft, proof: h.world.proof(proposal, a) }))
+      .status,
+    201,
+  );
+  assert.equal((await turnOn(h, proposal.treasury)).status, 200);
+  const token = (await issue(h, proposal.treasury)).json.token as string;
+  const through: typeof fetch = async (input, init) =>
+    h.pool.handle(new Request(String(input), init), { ip: "10.0.0.3" });
+  const clientWith = (tokens: string[]) =>
+    new PoolClient({
+      baseUrl: "http://pool.test",
+      fetch: through,
+      chain: false,
+      readTokens: () => tokens,
+    });
+  const holder = clientWith([token]);
+  const stranger = clientWith([]);
+  const session = h.world.smartSession(proposal, b);
+  await assert.rejects(
+    stranger.postApprovals(proposal.id, session),
+    (e: Error) => (e as PoolError).code === "not_found",
+  );
+  const approved = await holder.postApprovals(proposal.id, session);
+  assert.equal(approved.proposal.approvals.length, 1);
+  // A hint that a transaction ran the chunk reaches the proposal too (the chain does not show it, so it stays pending).
+  const hint = await holder.recordExecution(proposal.id, 0, "ab".repeat(32));
+  assert.equal(hint.settled, false);
+  await assert.rejects(
+    stranger.recordExecution(proposal.id, 0, "ab".repeat(32)),
+    (e: Error) => (e as PoolError).code === "not_found",
+  );
 });
 
 test("every read route that names a treasury, a proposal or a transaction is one the byte-for-byte test above covers", () => {

@@ -73,6 +73,24 @@ test("health never carries a token, a write carries none, and a book registratio
   assert.deepEqual(asked, [undefined, undefined]);
 });
 
+test("every post about a proposal carries the tokens held, because the pool answers it only to a reader of the treasury", async () => {
+  const { client, sent, asked } = rig(() => ["mcr_one"]);
+  const proof = {} as never;
+  await swallow(client.postApprovals(id, {} as never));
+  await swallow(client.recordExecution(id, 0, "cd".repeat(32)));
+  await swallow(client.cancel(id, proof, 1));
+  await swallow(client.withdraw(id, "G", proof, 1));
+  assert.deepEqual(
+    sent.map((s) => [s.method, s.path, s.authorization]),
+    ["approvals", "executions", "cancel", "withdraw"].map((route) => [
+      "POST",
+      `/v1/proposals/${id}/${route}`,
+      "Bearer mcr_one",
+    ]),
+  );
+  assert.deepEqual(asked, [undefined, undefined, undefined, undefined]);
+});
+
 test("no token means no header, and no more than eight are sent", async () => {
   const none = rig(() => []);
   await none.client.list(treasury);

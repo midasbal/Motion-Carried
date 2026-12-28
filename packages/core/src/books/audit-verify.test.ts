@@ -254,14 +254,14 @@ test("a payment that names a proposal must find it in the pack, and the proposal
     createdAt: 1,
   });
   assert.equal(by(await verifyAuditPack(right, w.deps), "links"), "holds");
-  // The sentence counts what it linked as what each line is: payments, and the network fee of the same transactions.
+  // The sentence counts what it linked as what each line is: payouts, and the network fee of the same transactions.
   const linkedLines = annotated.assets.flatMap((a) => a.lines).filter((l) => l.proposal);
   const feeLines = linkedLines.filter((l) => l.movement.kind === "fee").length;
   const payLines = linkedLines.length - feeLines;
   assert.ok(payLines >= 1);
   const said =
     (await verifyAuditPack(right, w.deps)).checks.find((c) => c.id === "links")?.text ?? "";
-  assert.match(said, new RegExp(`^${payLines} payments? `));
+  assert.match(said, new RegExp(`^${payLines} payouts? `));
   if (feeLines > 0) assert.match(said, new RegExp(` and ${feeLines} network fees? link`));
   else assert.doesNotMatch(said, /fee/);
   assert.doesNotMatch(said, /is that payment/);
@@ -793,7 +793,7 @@ test("a statement names the node it read by its host only, never a path or a key
   assert.doesNotMatch(JSON.stringify(read), /SECRET/);
 });
 
-test("the classic reference pack says what its links are: three payments and the three network fees of the same transactions, not six payments", async () => {
+test("the classic reference pack says what its links are: three payouts (two of them fund new accounts) and the three network fees of the same transactions, not six payouts", async () => {
   const text = readFileSync(
     new URL("../../../web/public/reference/audit-pack-classic.json", import.meta.url),
     "utf8",
@@ -815,6 +815,6 @@ test("the classic reference pack says what its links are: three payments and the
   assert.equal(links?.status, "holds", JSON.stringify(checks));
   assert.equal(
     links?.text,
-    "3 payments and 3 network fees link to a proposal in the pack whose executed transaction is the one that made them.",
+    "3 payouts and 3 network fees link to a proposal in the pack whose executed transaction is the one that made them.",
   );
 });

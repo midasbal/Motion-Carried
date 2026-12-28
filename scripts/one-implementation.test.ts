@@ -623,8 +623,9 @@ test("a send to Horizon and a node client are made in one place each: the sender
   // Every node client is wrapped where it is made, so none skips the read limit and the held read.
   for (const f of files) {
     for (const m of f.text.matchAll(/new rpc\.Server\(/g)) {
-      const before = f.text.slice(Math.max(0, (m.index ?? 0) - 20), m.index);
-      assert.match(before, /retryingReads\($/, `a bare rpc.Server in ${f.name}`);
+      // The wrapper's opening may be followed by a line break when its call is long.
+      const before = f.text.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
+      assert.match(before, /retryingReads\(\s*$/, `a bare rpc.Server in ${f.name}`);
     }
   }
 });
