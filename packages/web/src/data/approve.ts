@@ -517,6 +517,8 @@ export interface PostedApprovals {
   readonly text: string;
   /** The sentence inside `text` that says whether the next chunk can run. */
   readonly standing: string;
+  /** The proposal's status as the pool answered the post, in the words the proposal page's status line uses. */
+  readonly status: string;
 }
 
 /** The result as it reads now: once every chunk has run, "Chunk 1 can run now" is replaced by what is true. */
@@ -554,5 +556,6 @@ export async function postApprovals(
       [approvedText(q, standing, "the Execute section below"), ...took, ...taken.notes].join(" "),
     ),
     standing: plain(standingLine(standing, "the Execute section below")),
+    status: plain(statusWords(q)),
   };
 }

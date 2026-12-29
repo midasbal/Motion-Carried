@@ -47,7 +47,8 @@ export function ApproveSection({
   revision: string;
   /** What the page read of the proposal: this section shows from it and reads only the payee guard. */
   shared: SharedRead;
-  onChanged: () => void;
+  /** Asks the page to read the proposal again; the status the pool answered, when there is one, is shown at once. */
+  onChanged: (status?: string) => void;
   /** The reference treasury: what is signed is shown, and no way to approve is on. */
   example?: boolean;
   /** Every chunk of the proposal has run: what the box said about the next chunk is no longer true. */
@@ -105,10 +106,12 @@ export function ApproveSection({
     setPosted(undefined);
     setProblem("");
     try {
-      setPosted(await postApprovals(app, view, await make()));
+      const result = await postApprovals(app, view, await make());
+      setPosted(result);
       setPostedAt(revision);
       setPhase("done");
-      onChanged();
+      // The pool's answer is the newest read of the proposal: the page's status line takes it now.
+      onChanged(result.status);
     } catch (e) {
       setProblem(failureText(e));
       setPhase("error");

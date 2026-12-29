@@ -39,7 +39,7 @@ export const STEP_NAMES: Readonly<Record<Step, string>> = {
 export const STEP_HONESTY: Readonly<Record<Step, string>> = {
   1: "Nothing is signed or sent here. The pool and the chain are only read.",
   2: "A real treasury on the test network. Read only.",
-  3: "Test network only. Your passkeys stay on this device; the button names its passkey prompts and its one faucet request.",
+  3: "Test network only. Your passkeys (three people and a backup) stay on this device; each button names its passkey prompts, and the creation button its one faucet request.",
   4: "Test XLM is worth nothing. The faucet is asked twice, only when you press the button.",
   5: "The pool holds the proposal and cannot sign it. One passkey prompt posts it.",
   6: "Two passkeys approve. The key this page makes for fees only pays them: it holds nothing of the treasury's and signs nothing for it.",
@@ -639,8 +639,53 @@ export function twinRoutes(): readonly string[] {
 export const canMakePasskeys = (): boolean =>
   typeof window !== "undefined" && typeof window.PublicKeyCredential === "function";
 
-/** The names of the three passkeys the one press makes. */
-export const GUIDE_PASSKEY_NAMES: readonly string[] = ["laptop one", "laptop two", "laptop three"];
+/**
+ * The names of the passkeys the one press makes on the creation page, however the page was reached:
+ * three people and a backup, so the plan's defaults for four signers apply (governance 3 of 4,
+ * payouts 2 of 4) and one lost key locks nobody out.
+ */
+export const GUIDE_PASSKEY_NAMES: readonly string[] = [
+  "laptop one",
+  "laptop two",
+  "laptop three",
+  "backup",
+];
 
-/** The plan the guide suggests: a limit of 100 XLM a day, the thresholds left at their defaults. */
+/** The words of the one-press button: how many passkeys it makes, and that each is a prompt of the device. */
+export function makePasskeysLabel(count: number): string {
+  return `Make ${count} passkeys on this device (${count} passkey prompts)`;
+}
+
+/** The line under the button: the names it gives, and what they are for. */
+export function passkeyNamesLine(names: readonly string[]): string {
+  const quoted = names.map((n) => `"${n}"`);
+  const last = quoted.pop();
+  return `Named ${quoted.join(", ")} and ${last}, added below as your signers: three people and a backup.`;
+}
+
+/** The limit the creation page suggests: 100 XLM a day, the thresholds left at their defaults. */
 export const GUIDE_LIMIT = "100";
+
+/**
+ * What the bar says on a page that is not the page of the true step: where the next step is, and a
+ * link to it. The step's name is the link, so the sentence never claims a step "is done on another
+ * page".
+ */
+export function nextStepWords(
+  step: Step,
+  href: string,
+): { readonly lead: string; readonly name: string; readonly href: string } {
+  return { lead: "Next: ", name: STEP_NAMES[step], href };
+}
+
+/**
+ * The step the bar may state: what was read for the current announcement of a change, or nothing.
+ * A read made before a change (the creation finished, a payout posted) describes the world before
+ * it, so it is never shown as the present; the bar says it is reading instead.
+ */
+export function derivedNow<T>(
+  read: { readonly generation: number; readonly value: T } | undefined,
+  generation: number,
+): T | undefined {
+  return read !== undefined && read.generation === generation ? read.value : undefined;
+}

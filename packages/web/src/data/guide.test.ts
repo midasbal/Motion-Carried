@@ -1,22 +1,29 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { defaultThresholds } from "@motion-carried/core";
 import {
+  derivedNow,
   deriveGuideStep,
   endSentence,
   GUIDE_KEY,
+  GUIDE_PASSKEY_NAMES,
   type GuideFacts,
   type GuideReads,
   type GuideRecord,
   guideReadsOf,
   type ListedProposal,
   leaveGuide,
+  makePasskeysLabel,
+  nextStepWords,
   noteGuide,
   pageStepOf,
+  passkeyNamesLine,
   pointerOf,
   readGuide,
   readGuideFacts,
   resumeGuide,
+  STEP_NAMES,
   startGuide,
   stepHref,
   twinRoutes,
@@ -317,6 +324,65 @@ test("nothing the guide does by itself reaches the faucet: starting, noting, lea
     const call = JSON.parse(a.body) as { method?: string };
     assert.match(call.method ?? "", /^(get|simulate)/, `${a.url} was sent ${call.method}`);
   }
+});
+
+test("a page that is not the step's page says Next, with the step's name as the link, and never that a step is done on another page", () => {
+  const next = nextStepWords(4, "/treasury/CT");
+  assert.deepEqual(next, { lead: "Next: ", name: STEP_NAMES[4], href: "/treasury/CT" });
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
+  assert.doesNotMatch(bar, /is done on another page|Go there|Your next step is/);
+  assert.match(bar, /nextStepWords\(to\.step, to\.href\)/);
+});
+
+test("a read made before a change is never shown as the present", () => {
+  const before = { generation: 1, value: { step: 3 } };
+  assert.equal(derivedNow(before, 1), before.value);
+  assert.equal(derivedNow(before, 2), undefined, "the creation finished after this read");
+  assert.equal(derivedNow(undefined, 2), undefined);
+  // The bar takes its step through this rule and not from the last read it happened to hold.
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
+  assert.match(bar, /const derived = derivedNow\(read, tick\)/);
+  assert.match(bar, /setRead\(\{ generation, value: deriveGuideStep\(record, facts\) \}\)/);
+});
+
+test("the creation page is one page: the one-press button and the suggested limit do not depend on how it was reached", () => {
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const page = readFileSync(`${here.replace("/data/", "/pages/")}create.tsx`, "utf8");
+  assert.doesNotMatch(page, /\bguided\b/, "no control of the page is conditional on the guide");
+  assert.match(page, /limit: GUIDE_LIMIT,/);
+  assert.match(page, /data-testid="guide-make-passkeys"/);
+  assert.match(page, /makePasskeysLabel\(GUIDE_PASSKEY_NAMES\.length\)/);
+  // A press that stops part way says so: the message is set after the signers are, because setting
+  // the signers clears the page's message.
+  const press = page.slice(page.indexOf("async function makeNamedPasskeys"));
+  const stopAt = press.indexOf('if (problem !== "") setMessage(problem)');
+  const signersAt = press.indexOf('edit(\n        "signers"');
+  assert.ok(
+    signersAt > 0 && stopAt > signersAt,
+    "the stop is said after the signers are set, or setting them wipes it",
+  );
+});
+
+test("the one press makes three people and a backup, whose plan defaults are 3 of 4 for governance and 2 of 4 for payouts with no lockout warning", () => {
+  assert.deepEqual(GUIDE_PASSKEY_NAMES, ["laptop one", "laptop two", "laptop three", "backup"]);
+  assert.equal(
+    makePasskeysLabel(GUIDE_PASSKEY_NAMES.length),
+    "Make 4 passkeys on this device (4 passkey prompts)",
+  );
+  assert.equal(
+    passkeyNamesLine(GUIDE_PASSKEY_NAMES),
+    'Named "laptop one", "laptop two", "laptop three" and "backup", added below as your signers: three people and a backup.',
+  );
+  assert.deepEqual(defaultThresholds(GUIDE_PASSKEY_NAMES.length), { payout: 2, governance: 3 });
+  // The plan's lockout warning is for a team of three only.
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const plan = readFileSync(
+    `${here.replace("/web/src/data/", "/core/src/accounts/")}create-plan.ts`,
+    "utf8",
+  );
+  assert.match(plan, /if \(n === 3\) \{\s+findings\.push\(\{\s+code: "three-signers"/);
 });
 
 test("the guide's own files hold no way to the faucet or to a key", () => {

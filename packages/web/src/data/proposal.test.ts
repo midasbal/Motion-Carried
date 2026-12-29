@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type PoolProposal, signProposer } from "@motion-carried/core";
+import { type PoolProposal, signProposer, TESTNET_CONTRACTS } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
-import { loadProposal, missingProposalText, pageOfProposal, sentencesOf } from "./proposal.js";
+import {
+  limitTokensOf,
+  loadProposal,
+  missingProposalText,
+  pageOfProposal,
+  sentencesOf,
+  statusShown,
+} from "./proposal.js";
 import { classicTreasury, fakePool, ID, POOL_ERROR, TOKEN, testApp } from "./test-support.js";
 
 test("a proposal the pool does not have is a sentence, with the pointer to the tokens page when none is held", async () => {
@@ -110,6 +118,92 @@ test("a proposal page leads with what it does in plain sentences, one for each p
     },
   ] as unknown as Parameters<typeof sentencesOf>[0]);
   assert.deepEqual(other.sentences, ["Call something"]);
+});
+
+const hex = (s: string): string => Buffer.from(s, "utf8").toString("hex");
+const NATIVE = TESTNET_CONTRACTS.nativeAsset;
+
+/** A change of a spending limit as the decode records it: the text it writes and the data the text is made from. */
+function limitLine(text: string, limit: bigint, token: string = NATIVE, name = "payout XLM") {
+  return {
+    kind: "governance",
+    text,
+    change: {
+      kind: "set-limit",
+      policy: "CPOLICY",
+      limit,
+      account: "CTREASURY",
+      rule: { id: 2, scope: { kind: "call", contract: token }, nameHex: hex(name) },
+    },
+  };
+}
+
+test("a spending limit change leads in the token's units, whether or not the treasury's own rules were read, and keeps the decode's aside out of the lead", () => {
+  const notRead = limitLine(
+    'Change the spending limit of rule 2 (the call calls it "payout XLM"; the treasury\'s own rules were not read here) to 3000000000 base units per period.',
+    3_000_000_000n,
+  );
+  const read = limitLine(
+    'Change the spending limit of rule 2 "payout XLM" to 300 XLM per period.',
+    3_000_000_000n,
+  );
+  const lead = 'Change the spending limit of rule 2 "payout XLM" to 300 XLM per period.';
+  for (const line of [notRead, read]) {
+    const said = sentencesOf([{ lines: [line] }] as unknown as Parameters<typeof sentencesOf>[0]);
+    assert.deepEqual(said.sentences, [lead]);
+  }
+  assert.doesNotMatch(lead, /were not read here/);
+  // The decode's own line is not changed: it still carries the aside and the base units.
+  assert.match(notRead.text, /were not read here\) to 3000000000 base units per period/);
+});
+
+test("a spending limit of a token whose decimals are not known stays in the decode's own words, in base units, and a limit in another token's decimals is written in them", () => {
+  const OTHER: string = "CBTOKENWITHSIXDECIMALS";
+  const text =
+    'Change the spending limit of rule 2 (the call calls it "payout XLM"; the treasury\'s own rules were not read here) to 3000000000 base units per period.';
+  const line = limitLine(text, 3_000_000_000n, OTHER);
+  const asked = (units?: Parameters<typeof sentencesOf>[1]) =>
+    sentencesOf([{ lines: [line] }] as unknown as Parameters<typeof sentencesOf>[0], units)
+      .sentences;
+  assert.deepEqual(
+    asked(),
+    [text],
+    "no decimals read: a guessed unit would be wrong by a power of ten",
+  );
+  assert.deepEqual(asked({ [OTHER]: { symbol: "USDC", decimals: 6 } }), [
+    'Change the spending limit of rule 2 "payout XLM" to 3000 USDC per period.',
+  ]);
+  assert.deepEqual(
+    limitTokensOf([{ lines: [line] }] as unknown as Parameters<typeof limitTokensOf>[0]),
+    [OTHER],
+  );
+});
+
+test("the status line shows the newest read: the pool's answer to an approval until the page has been read again", () => {
+  const page = { status: "collecting" } as unknown as Parameters<typeof statusShown>[0];
+  const reread = { status: "ready" } as unknown as Parameters<typeof statusShown>[0];
+  assert.equal(statusShown(page, undefined), "collecting");
+  assert.equal(statusShown(page, { status: "ready", on: page }), "ready");
+  // After the page was read again it is another page, and what it read stands.
+  assert.equal(statusShown(reread, { status: "collecting", on: page }), "ready");
+  // The proposal page takes the pool's answer and shows it through this rule.
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const detail = readFileSync(`${here.replace("/data/", "/pages/")}proposal-detail.tsx`, "utf8");
+  assert.match(detail, /Status: \{statusShown\(page, signing\?\.later\)\}/);
+  const view = readFileSync(`${here.replace("/data/", "/pages/")}proposal.tsx`, "utf8");
+  assert.match(view, /setLater\(\{ status, on: shown \}\)/);
+  const approve = readFileSync(`${here.replace("/data/", "/pages/")}approve.tsx`, "utf8");
+  assert.match(approve, /onChanged\(result\.status\)/);
+});
+
+test("the payee check is waited for once on the page: the lifecycle section adds no second still-waiting line for it", () => {
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const approve = readFileSync(`${here.replace("/data/", "/pages/")}approve.tsx`, "utf8");
+  const lifecycle = readFileSync(`${here.replace("/data/", "/pages/")}lifecycle.tsx`, "utf8");
+  assert.equal(approve.match(/<StillWaiting active what="the chain and the pool"/g)?.length, 1);
+  assert.doesNotMatch(lifecycle, /<StillWaiting active what="the chain and the pool"/);
+  // The signers read is a different wait and keeps its own line.
+  assert.match(lifecycle, /<StillWaiting active what="the chain"/);
 });
 
 test("a rule that creates a standing order leads as a standing order with its terms, and any other new rule keeps the decode's own first line", () => {

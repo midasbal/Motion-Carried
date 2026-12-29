@@ -1,5 +1,5 @@
 import type { AppEnv } from "../data/env.js";
-import type { ProposalPage } from "../data/proposal.js";
+import { type LaterStatus, type ProposalPage, statusShown } from "../data/proposal.js";
 import { isExampleTreasury } from "../data/reference.js";
 import { Link } from "../router.js";
 import { ApproveSection } from "./approve.js";
@@ -8,10 +8,16 @@ import { LifecycleSection } from "./lifecycle.js";
 import { LyingPoolSection } from "./lying-pool.js";
 import { CommandNote, ExampleBanner, keyed, Screen } from "./parts.js";
 
-/** What the proposal page adds to the screen: the signing sections, which read the proposal again when `onChanged` is called. */
+/**
+ * What the proposal page adds to the screen: the signing sections, which read the proposal again
+ * when `onChanged` is called (with the status the pool answered, when the change gave one, so the
+ * status line is the newest read before the page has been read again).
+ */
 export interface Signing {
   readonly app: AppEnv;
-  readonly onChanged: () => void;
+  readonly onChanged: (status?: string) => void;
+  /** A status learned after this page was read; shown only while it is about this very page. */
+  readonly later?: LaterStatus;
 }
 
 /**
@@ -45,7 +51,7 @@ export function ProposalDetail({
         {page.moreSentences > 0 && <li>and {page.moreSentences} more, in the details below</li>}
       </ul>
       <p data-testid="independent">{page.independent}</p>
-      <p data-testid="status">Status: {page.status}</p>
+      <p data-testid="status">Status: {statusShown(page, signing?.later)}</p>
       {page.held.length > 0 && (
         <ul data-testid="held" data-state="held">
           {keyed(page.held).map(({ key, line }) => (

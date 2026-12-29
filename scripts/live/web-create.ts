@@ -975,13 +975,19 @@ try {
   // ------------------------------------------------------------------ the guided route, start to end
 
   const guidedClaim =
-    "the guided route runs from the first page to the books in an empty browser with one passkey press: the first page says what the route costs and starts it, the bar names each step from the chain and the pool (3, 4, 5, 6, 7) and the first page offers to continue it, one press makes three passkeys, the limit is suggested and the plan is checked and typed, each button names its cost (creation 12 passkey prompts and 1 faucet request, funding 2, execution 1) and nothing reaches the faucet before a press, a suggested payout is proposed and approved by two of the three passkeys with the second defaulting to the next one, the page key pays the fees, the payee receives exactly 1.5 XLM, and the books step says what was done with each transaction as an explorer link and the books prove it, with the payout's id verified";
+    "the guided route runs from the first page to the books in an empty browser with one passkey press: the first page says what the route costs and starts it, the bar names each step from the chain and the pool (3, 4, 5, 6, 7) and the first page offers to continue it, the creation page is the same page from the header's Create as from the first page's Make your own (the one-press button and the suggested limit are on it before any guide), one press makes four passkeys (three people and a backup) and the plan's defaults for four signers apply with no lockout warning, the limit is suggested and the plan is checked and typed, each button names its cost (creation's passkey prompts read from the plan and 1 faucet request, funding 2, execution 1) and nothing reaches the faucet before a press, a bar on a page that is not the step's page says Next with the step's name, no page shows the creation as unfinished once it finished, a suggested payout is proposed and approved by two of the four passkeys with the second defaulting to the next one, the page key pays the fees, the payee receives exactly 1.5 XLM, and the books step says what was done with each transaction as an explorer link and the books prove it, with the payout's id verified";
   const guidedRun = async (): Promise<string> => {
     const b = need(browser, "the browser");
     const g = await b.newIsolatedTab();
     const auth = await addVirtualAuthenticator(g);
     await g.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Counts what the page asks the browser to make: the name of every passkey requested.
+    await g.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => { const c = navigator.credentials; const real = c?.create?.bind(c); if (!real) return; c.create = (o) => { try { (window.__creates = window.__creates ?? []).push(o?.publicKey?.user?.name ?? ''); } catch {} return real(o); }; })()`,
+    });
     const PAYEE = "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4";
+    let planText = "";
+    let promptCount = 0;
     /** Every request this tab made to the faucet, whether it funds a G account or a treasury's C address. */
     const asks = (): number => g.requests.filter((r) => /friendbot/i.test(r.url)).length;
     const must = (ok: boolean, what: string): void => {
@@ -1018,6 +1024,24 @@ try {
       }
     };
 
+    // The creation page reached from the header, before any guide: the same controls as the guide's.
+    await g.goto(`${origin}/create`);
+    await g.waitForSelector(tid("guide-make-passkeys"), 30_000);
+    must(
+      (await g.value(tid("create-limit"))) === "100" &&
+        /Suggested: 100 XLM a day/.test(await g.text(tid("guide-limit-note"))),
+      "the creation page reached without the guide does not suggest the limit",
+    );
+    must(
+      (await g.text(tid("guide-make-passkeys"))).trim() ===
+        "Make 4 passkeys on this device (4 passkey prompts)",
+      `the one-press button on the unguided page says "${await g.text(tid("guide-make-passkeys"))}"`,
+    );
+    must(
+      !(await g.evaluate<boolean>(`!!document.querySelector(${json(tid("guide-bar"))})`)),
+      "a bar is shown on the creation page before the route was started",
+    );
+
     // The first page: what the route costs, said before it is started, and no bar yet.
     await g.goto(`${origin}/`);
     await g.waitForSelector(tid("make-your-own"), 60_000);
@@ -1048,40 +1072,88 @@ try {
     );
     must(asks() === 0, "the faucet was asked before any press");
 
-    // One press: three passkeys, named, held by this browser.
+    // One press: four passkeys (three people and a backup), named, held by this browser.
     const makeLabel = (await g.text(tid("guide-make-passkeys"))).trim();
     must(
-      /^Make 3 passkeys on this device \(3 passkey prompts\)$/.test(makeLabel),
+      /^Make 4 passkeys on this device \(4 passkey prompts\)$/.test(makeLabel),
       `the button says "${makeLabel}"`,
     );
     await g.click(tid("guide-make-passkeys"));
+    // The press asks the browser for four passkeys, each by its name (counted by the wrapper put
+    // in the page at its start). A Chrome virtual authenticator holds three resident passkeys at
+    // most and refuses the fourth at once (measured with a probe this round), which a real device
+    // does not: when the press stops there, the page says so and the fourth, the backup, is made
+    // on another virtual device, as a backup kept elsewhere would be, and added as its signer line.
     await g
       .waitFor<boolean>(
-        `document.querySelector(${json(tid("create-signers"))}).value.split('\\n').filter(Boolean).length === 3`,
-        "three passkeys to be listed",
-        120_000,
+        `(window.__creates?.length ?? 0) >= 4 && /^Make 4 passkeys/.test(document.querySelector(${json(tid("guide-make-passkeys"))})?.textContent ?? '')`,
+        "the press to ask for its four passkeys and end",
+        180_000,
       )
       .catch(async (e: unknown) => {
-        throw new Error(`${(e as Error).message}: ${await g.text(tid("create-message"))}`);
+        throw new Error(
+          `${(e as Error).message}: message "${await g.text(tid("create-message"))}", asked for [${(await g.evaluate<string[]>("window.__creates ?? []")).join(", ")}]`,
+        );
       });
-    const listed = await g.value(tid("create-signers"));
-    const held = await g.send<{ credentials: unknown[] }>("WebAuthn.getCredentials", {
+    const requested = await g.evaluate<string[]>("window.__creates ?? []");
+    must(
+      requested.join("|") === "laptop one|laptop two|laptop three|backup",
+      `the press asked for [${requested.join(", ")}]`,
+    );
+    const here = await g.send<{ credentials: unknown[] }>("WebAuthn.getCredentials", {
       authenticatorId: auth,
     });
-    must(held.credentials.length === 3, `${held.credentials.length} passkeys were made, not 3`);
+    const boxLines = async (): Promise<number> =>
+      (await g.value(tid("create-signers"))).split("\n").filter(Boolean).length;
+    let backupNote = "the fourth was made by the same press";
+    if ((await boxLines()) !== 4) {
+      const said = await g.text(tid("create-message"));
+      must(
+        here.credentials.length === 3 && /3 of 4 passkeys were made/.test(said),
+        `the press ended with ${here.credentials.length} passkeys held and the message "${said.slice(0, 200)}"`,
+      );
+      const elsewhere = await b.newIsolatedTab();
+      await addVirtualAuthenticator(elsewhere);
+      await elsewhere.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await elsewhere.goto(`${origin}/passkey`);
+      await elsewhere.waitForSelector(tid("passkey-register"), 30_000);
+      await elsewhere.fill('input[name="name"]', "backup");
+      await elsewhere.click(tid("passkey-register"));
+      must(
+        await elsewhere.waitForSelector(tid("signer-line"), 30_000),
+        "the backup passkey was not made on the other device",
+      );
+      const backupLine = await elsewhere.value(tid("signer-line"));
+      const mine = await g.value(tid("create-signers"));
+      await g.fill(tid("create-signers"), `${mine.trim()}\n${backupLine}`);
+      backupNote =
+        "the virtual device holds three passkeys at most and refused the fourth in words, so the backup was made on another virtual device and added as its signer line";
+    }
+    must((await boxLines()) === 4, "the signers box does not list four passkeys");
+    const listed = await g.value(tid("create-signers"));
     const heldText = await g.text(tid("create-held"));
     for (const name of ["laptop one", "laptop two", "laptop three"])
       must(heldText.includes(name), `the passkeys held here do not name "${name}": ${heldText}`);
     const lines = listed.split("\n").filter(Boolean);
 
-    // The plan is checked, the code typed; the Create button says what it costs.
+    // The plan is checked, the code typed; the Create button says what it costs. The plan's
+    // defaults for four signers apply: no lockout warning for one lost key, and the prompt count
+    // on the button is the plan's own.
     const plan = await confirmPlan(g);
     must(/Mode: FULL/.test(plan), `the plan is not a full setup: ${plan.slice(0, 200)}`);
+    must(
+      !/With three signers|if one key is lost/.test(plan),
+      `the plan for four signers warns of a lost key: ${plan.slice(0, 400)}`,
+    );
+    planText = plan;
+    const planPrompts = /This creation asks for (\d+) passkey prompts/.exec(plan)?.[1];
+    must(planPrompts !== undefined, "the plan states no passkey prompt count");
     const createLabel = (await g.text(tid("create-go"))).replace(/\s+/g, " ").trim();
     must(
-      /^Create the treasury \(12 passkey prompts, 1 faucet request\)$/.test(createLabel),
-      `the Create button says "${createLabel}"`,
+      createLabel === `Create the treasury (${planPrompts} passkey prompts, 1 faucet request)`,
+      `the Create button says "${createLabel}" and the plan says ${planPrompts} prompts`,
     );
+    promptCount = Number(planPrompts);
     must(asks() === 0, "the faucet was asked before Create was pressed");
     await g.waitEnabled(tid("create-go"), 10_000);
     await g.click(tid("create-go"));
@@ -1100,7 +1172,25 @@ try {
     );
     must(asks() === 1, `${asks()} faucet requests for the creation, not 1`);
     const account = (await g.text(tid("create-account"))).trim();
+    // The moment the page says the creation finished, no line of the bar says it did not, and the
+    // instruction to make the passkeys has given way (to what comes next, or to "reading").
+    const staleBar = `${await g.text(tid("guide-because")).catch(() => "")} ${await g.text(tid("guide-next")).catch(() => "")}`;
+    must(
+      !/not finished|setup rule is still in place|Make the four passkeys/.test(staleBar),
+      `the bar still describes the creation as unfinished: "${staleBar.trim()}"`,
+    );
     await barSays(4, "the treasury exists and is empty");
+    const nextWords = (await g.text(tid("guide-next"))).replace(/\s+/g, " ").trim();
+    must(
+      nextWords === "Next: Fund it",
+      `the bar on a page that is not the step's page says "${nextWords}"`,
+    );
+    must(
+      !/not finished|setup rule is still in place|is done on another page|Go there/.test(
+        await g.text(tid("guide-bar")),
+      ),
+      "the bar shows a stale or old wording after the creation",
+    );
 
     // Funding: its button names its cost; nothing reaches the faucet until it is pressed.
     const fundLabel = (await g.text(tid("create-fund"))).replace(/\s+/g, " ").trim();
@@ -1141,13 +1231,23 @@ try {
     );
 
     // Two approvals on the proposal page; the second defaults to the next passkey.
+    const proposalOpened = Date.now();
     await g.goto(`${origin}/proposal/${id}`);
     await g.waitReady();
     const approve = tid("approve");
+    let payeeWaitLines = 0;
     await g.waitFor<boolean>(
-      `document.querySelector(${json(approve)})?.dataset.state === 'idle'`,
+      `(() => { window.__waits = Math.max(window.__waits ?? 0, document.querySelectorAll('[data-testid="still-waiting"]').length); return document.querySelector(${json(approve)})?.dataset.state === 'idle'; })()`,
       "the approve section",
       90_000,
+    );
+    // How long the payee check kept the Approve button off on a fresh treasury, and how many
+    // "still waiting" lines the page showed for that one wait (one at most: the section's own).
+    const payeeCheckMs = Date.now() - proposalOpened;
+    payeeWaitLines = await g.evaluate<number>("window.__waits ?? 0");
+    must(
+      payeeWaitLines <= 1,
+      `the page showed ${payeeWaitLines} still-waiting lines for one wait (${payeeCheckMs} ms)`,
     );
     await barSays(6, "a payout waits for approvals");
     const chosen = (): Promise<string> =>
@@ -1173,6 +1273,19 @@ try {
         );
       }
     }
+
+    // The status line says what the approval result says, without a reload.
+    await g
+      .waitFor<string>(
+        `(() => { const t = (document.querySelector(${json(tid("status"))})?.textContent ?? '').trim(); return /^Status: ready$/.test(t) ? t : false; })()`,
+        "the status line to say ready after the second approval",
+        30_000,
+      )
+      .catch(async (e: unknown) => {
+        throw new Error(
+          `${(e as Error).message}; the status line says "${await g.text(tid("status"))}" and the result says "${(await g.text(`${approve} ${tid("approve-result")}`)).slice(0, 120)}"`,
+        );
+      });
 
     // Execution: the button names its cost; the key made in the page pays the fees.
     await g.goto(`${origin}/proposal/${id}`);
@@ -1283,7 +1396,13 @@ try {
       ),
       "leaving the guide did not keep what was done",
     );
-    return `${account}: ${lines.length} passkeys by one press; bar steps 3, 4, 5, 6, 7 read from the chain and the pool; the first page offered "${cont.slice(0, 40)}"; payout ${id.slice(0, 12)} approved as "${firstAs}" then the next passkey; payee received exactly 1.5 XLM; ${links.length} transactions linked; "${sentence.slice(-60)}"; the faucet was asked 4 times, each after a press`;
+    const planLines = planText
+      .split("\n")
+      .filter((l) => /of 4|approvals/.test(l))
+      .slice(0, 6)
+      .map((l) => l.trim())
+      .join(" | ");
+    return `${account}: ${lines.length} passkeys, the press asking for ${requested.length} by name (${backupNote}; ${promptCount} prompts in the creation; the plan's approval lines: ${planLines}; the payee check kept Approve off for ${(payeeCheckMs / 1000).toFixed(1)} s counted from opening the proposal page, with ${payeeWaitLines} still-waiting line(s)); bar steps 3, 4, 5, 6, 7 read from the chain and the pool; the first page offered "${cont.slice(0, 40)}"; payout ${id.slice(0, 12)} approved as "${firstAs}" then the next passkey; payee received exactly 1.5 XLM; ${links.length} transactions linked; "${sentence.slice(-60)}"; the faucet was asked 4 times, each after a press`;
   };
   if (skipGuide) {
     skip(

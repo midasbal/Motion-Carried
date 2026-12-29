@@ -45,7 +45,9 @@ import {
   canMakePasskeys,
   GUIDE_LIMIT,
   GUIDE_PASSKEY_NAMES,
+  makePasskeysLabel,
   noteGuide,
+  passkeyNamesLine,
 } from "../data/guide.js";
 import { type RegisteredLine, registerPasskeyLine, rememberedPasskeys } from "../data/passkey.js";
 import { linesOf } from "../data/signing.js";
@@ -73,14 +75,14 @@ export function CreatePage({ app }: PageProps) {
   const store = browserStore() ?? noStore;
   const host = window.location.hostname;
   const guide = useGuide();
-  // The guided route suggests a limit and leaves the thresholds at their defaults; a creation reached
-  // any other way starts from an empty form.
-  const guided = guide.record?.active === true && guide.record.mode === "own";
+  // The page is the same however it was reached: the header's Create and the first page's Make your
+  // own open the same controls, a limit is suggested and the thresholds are left at their defaults.
+  // The guide adds only its bar.
   const [held, setHeld] = useState<RegisteredLine[]>(() => rememberedPasskeys(store, host));
   const [form, setForm] = useState<CreateForm>({
     name: "",
     signers: "",
-    limit: guided ? GUIDE_LIMIT : "",
+    limit: GUIDE_LIMIT,
     noLimit: false,
     period: "day",
     governance: "",
@@ -164,20 +166,19 @@ export function CreatePage({ app }: PageProps) {
 
   const [making, setMaking] = useState(false);
 
-  /** The guide's one press: three passkeys with their names, each a prompt of the device, added as signers. */
-  async function makeThreePasskeys(): Promise<void> {
+  /** The one press: the named passkeys (three people and a backup), each a prompt of the device, added as signers. */
+  async function makeNamedPasskeys(): Promise<void> {
     setMessage("");
     setMaking(true);
     const made: RegisteredLine[] = [];
+    let problem = "";
     try {
       const { passkeyMaker } = await import("../signers/kits.js");
       for (const name of GUIDE_PASSKEY_NAMES) {
         made.push(await registerPasskeyLine(app, passkeyMaker(app.network), store, name));
       }
     } catch (e) {
-      setMessage(
-        `${failureLines(e)}\n${made.length === 0 ? "No passkey was made." : `${made.length} of ${GUIDE_PASSKEY_NAMES.length} passkeys were made and are added below.`} Press the button again to make the rest.`,
-      );
+      problem = `${failureLines(e)}\n${made.length === 0 ? "No passkey was made." : `${made.length} of ${GUIDE_PASSKEY_NAMES.length} passkeys were made and are added below. Make the missing ones one at a time with "Name of a new passkey" below, or press the button again for a whole new set.`}`;
     }
     if (made.length > 0) {
       setHeld((rows) => [...rows, ...made]);
@@ -186,6 +187,8 @@ export function CreatePage({ app }: PageProps) {
         `${form.signers.trim()}${form.signers.trim() ? "\n" : ""}${made.map((m) => m.line).join("\n")}`,
       );
     }
+    // Said after the signers were set: setting them clears the page's message, and a stop must stay said.
+    if (problem !== "") setMessage(problem);
     setMaking(false);
   }
 
@@ -427,25 +430,21 @@ export function CreatePage({ app }: PageProps) {
               a backup is the default; with three, the plan warns you. A passkey registered here can
               approve here.
             </p>
-            {guided && (
-              <p data-testid="guide-passkeys">
-                <button
-                  type="button"
-                  data-testid="guide-make-passkeys"
-                  disabled={making || !canMakePasskeys()}
-                  onClick={() => void makeThreePasskeys()}
-                >
-                  {making
-                    ? "Making passkeys..."
-                    : "Make 3 passkeys on this device (3 passkey prompts)"}
-                </button>{" "}
-                <small>
-                  {canMakePasskeys()
-                    ? 'Named "laptop one", "laptop two" and "laptop three", added below as your signers.'
-                    : "Off: this browser offers no passkeys. Walk the route on the reference treasury instead (above)."}
-                </small>
-              </p>
-            )}
+            <p data-testid="guide-passkeys">
+              <button
+                type="button"
+                data-testid="guide-make-passkeys"
+                disabled={making || !canMakePasskeys()}
+                onClick={() => void makeNamedPasskeys()}
+              >
+                {making ? "Making passkeys..." : makePasskeysLabel(GUIDE_PASSKEY_NAMES.length)}
+              </button>{" "}
+              <small>
+                {canMakePasskeys()
+                  ? passkeyNamesLine(GUIDE_PASSKEY_NAMES)
+                  : "Off: this browser offers no passkeys. Walk the route on the reference treasury instead (above)."}
+              </small>
+            </p>
             <p>
               <textarea
                 name="signers"
@@ -558,17 +557,11 @@ export function CreatePage({ app }: PageProps) {
                   onChange={(e) => edit("noLimit", e.target.checked)}
                 />{" "}
                 no limit
-              </label>
-              {guided && (
-                <>
-                  {" "}
-                  <small data-testid="guide-limit-note">
-                    Suggested: {GUIDE_LIMIT} XLM a day, filled in. The approval thresholds below are
-                    left empty on purpose: the default for your signers applies, and the plan shows
-                    it.
-                  </small>
-                </>
-              )}
+              </label>{" "}
+              <small data-testid="guide-limit-note">
+                Suggested: {GUIDE_LIMIT} XLM a day, filled in. The approval thresholds below are
+                left empty on purpose: the default for your signers applies, and the plan shows it.
+              </small>
             </p>
             <p>
               <label>

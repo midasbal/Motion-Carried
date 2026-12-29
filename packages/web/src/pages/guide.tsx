@@ -12,6 +12,7 @@ import type { AppEnv } from "../data/env.js";
 import {
   announceGuide,
   type Derived,
+  derivedNow,
   deriveGuideStep,
   endSentence,
   GUIDE_COST_LINE,
@@ -20,6 +21,7 @@ import {
   guideReadsOf,
   leaveGuide,
   loadGuideEnd,
+  nextStepWords,
   type PageStep,
   PREVIEW_GOVERN,
   PREVIEW_ORDER,
@@ -79,9 +81,13 @@ export function GuideProvider({ app, children }: { app: AppEnv | undefined; chil
   const [record, setRecord] = useState<GuideRecord | undefined>(() =>
     app ? readGuide(store, network) : undefined,
   );
-  const [derived, setDerived] = useState<Derived | undefined>();
+  // What was read, and for which announcement of a change (`tick`). A read made before the latest
+  // change describes the world before it (the creation not yet finished, the payout not yet posted),
+  // so the bar never shows it as the present: until the new read lands it says it is reading.
+  const [read, setRead] = useState<{ generation: number; value: Derived } | undefined>();
   const [reading, setReading] = useState(false);
   const [tick, setTick] = useState(0);
+  const derived = derivedNow(read, tick);
 
   const sync = useCallback(() => {
     if (!app) return;
@@ -104,15 +110,16 @@ export function GuideProvider({ app, children }: { app: AppEnv | undefined; chil
       record.treasury !== undefined &&
       (record.active || path === "/");
     if (!wanted || !app) {
-      setDerived(undefined);
+      setRead(undefined);
       setReading(false);
       return;
     }
     let live = true;
+    const generation = tick;
     setReading(true);
     void readGuideFacts(guideReadsOf(app), record).then((facts) => {
       if (!live) return;
-      setDerived(deriveGuideStep(record, facts));
+      setRead({ generation, value: deriveGuideStep(record, facts) });
       setReading(false);
     });
     return () => {
@@ -138,7 +145,7 @@ export function GuideProvider({ app, children }: { app: AppEnv | undefined; chil
       leave() {
         if (!app) return;
         setRecord(leaveGuide(store, network, app.now()));
-        setDerived(undefined);
+        setRead(undefined);
         announceGuide();
       },
       refresh: () => setTick((t) => t + 1),
@@ -152,7 +159,7 @@ const stepLabel = (n: Step): string => `Step ${n} of ${STEP_COUNT}: ${STEP_NAMES
 
 /** What to do on the page that does the true step, one sentence. */
 const HERE: Readonly<Partial<Record<Step, string>>> = {
-  3: "Make the three passkeys, check the plan, type its code and press Create.",
+  3: "Make the four passkeys, check the plan, type its code and press Create.",
   4: "Press the faucet button below.",
   5: "Press the suggested payout, then check the list and post it.",
   6: "Approve with the next passkey this browser holds, then execute with the page's fee key.",
@@ -202,14 +209,13 @@ export function GuideBar() {
 
   const proposal = guide.derived?.step ? guide.derived.proposal : undefined;
   const to = pointerOf(truth, page, record, path, proposal);
+  const next = to.kind === "go" ? nextStepWords(to.step, to.href) : undefined;
   const pointer =
-    to.kind === "go" ? (
+    next !== undefined ? (
       <>
-        {to.sameStep
-          ? `Step ${to.step} of ${STEP_COUNT}, ${STEP_NAMES[to.step]}, is done on another page.`
-          : `Your next step is step ${to.step} of ${STEP_COUNT}, ${STEP_NAMES[to.step]}.`}{" "}
-        <Link href={to.href} data-testid="guide-goto">
-          Go there
+        {next.lead}
+        <Link href={next.href} data-testid="guide-goto">
+          {next.name}
         </Link>
       </>
     ) : to.kind === "here" ? (

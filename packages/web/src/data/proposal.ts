@@ -1,8 +1,11 @@
 import {
   checkProposalPayees,
   type Decoded,
+  type DecodedChange,
   decodesOf,
+  formatUnits,
   heldReasons,
+  KNOWN_TOKEN_UNITS,
   PoolError,
   type PoolProposal,
   type Proposal,
@@ -10,11 +13,14 @@ import {
   type ProposalScreen,
   plain,
   poolKey,
+  readTokenUnits,
   recomputedSummary,
   renderView,
   screenOfProposal,
   statusWords,
   storedSignerLabel,
+  TESTNET_READ_SOURCE,
+  type TokenUnits,
   withStoredCheck,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
@@ -84,6 +90,24 @@ export async function sharedOf(app: AppEnv, p: Proposal, early = false): Promise
   return { proposal: p, screen, independent, payees };
 }
 
+/**
+ * A status learned after the page was read: the pool's own answer to an approval or a send, which
+ * is newer than the page it was made on. `on` is the page that read was made against.
+ */
+export interface LaterStatus {
+  readonly status: string;
+  readonly on: ProposalPage;
+}
+
+/**
+ * The status the page shows: the latest read wins. An answer made against this very page is newer
+ * than the page, so it is shown (the result line and the status line then say the same thing without
+ * a reload); once the page has been read again it is a different page and its own status stands.
+ */
+export function statusShown(page: ProposalPage, later: LaterStatus | undefined): string {
+  return later !== undefined && later.on === page ? later.status : page.status;
+}
+
 /** One proposal, verified and ready to show. Every string is already plain. */
 export interface ProposalPage {
   /** What the signing sections of this page work from, so they read nothing the page has read. */
@@ -143,12 +167,39 @@ function screenFor(app: AppEnv, p: PoolProposal["proposal"]) {
 }
 
 /**
+ * The decimals of the tokens whose spending limit the proposal changes: the network's own asset is
+ * known, any other token is asked of the chain. A token that cannot be read is left out, and its
+ * limit stays in base units in the decode's own words.
+ */
+async function limitUnits(
+  app: AppEnv,
+  p: PoolProposal["proposal"],
+  decodes: readonly Decoded[],
+): Promise<TokenUnits> {
+  const others = limitTokensOf(decodes).filter((t) => KNOWN_TOKEN_UNITS[t] === undefined);
+  const rpc = app.readers.rpc;
+  if (others.length === 0 || !rpc || p.network !== app.network.name || p.network !== "testnet") {
+    return KNOWN_TOKEN_UNITS;
+  }
+  try {
+    const got = await readTokenUnits(rpc, app.network, TESTNET_READ_SOURCE, others);
+    return { ...KNOWN_TOKEN_UNITS, ...got.units };
+  } catch {
+    return KNOWN_TOKEN_UNITS;
+  }
+}
+
+/**
  * What a proposal does in one line, as the top of its own page says it (the same screen and the
  * same `sentencesOf`): the first sentence, and how many more there are.
  */
 export async function sentenceOfProposal(app: AppEnv, verified: PoolProposal): Promise<string> {
   const screen = await screenFor(app, verified.proposal);
-  const { sentences, moreSentences } = sentencesOf(decodesOf(screen.view));
+  const decodes = decodesOf(screen.view);
+  const { sentences, moreSentences } = sentencesOf(
+    decodes,
+    await limitUnits(app, verified.proposal, decodes),
+  );
   const first = sentences[0] ?? "This proposal states nothing to read.";
   return moreSentences > 0 || sentences.length > 1
     ? `${first} (and ${sentences.length - 1 + moreSentences} more in it)`
@@ -211,7 +262,7 @@ export async function pageOfProposal(
     independentCoverage: independent.coverage,
     independentScope: independent.scope,
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
-    ...sentencesOf(decodesOf(screen.view)),
+    ...sentencesOf(decodesOf(screen.view), await limitUnits(app, p, decodesOf(screen.view))),
     verified,
   };
 }
@@ -231,14 +282,68 @@ export function orderSentence(lines: readonly { readonly text: string }[]): stri
   return `Add a standing order${name ? ` ${name}` : ""}: ${terms}`;
 }
 
+const LIMIT_LINE = /^Change the spending limit of /;
+
+/** The rule's name as the call spells it: the bytes of the name, read as text when they are plain text. */
+function ruleNameOf(nameHex: string): string | undefined {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(nameHex)) return undefined;
+  try {
+    const bytes = Uint8Array.from(nameHex.match(/../g) ?? [], (h) => Number.parseInt(h, 16));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return /^[\x20-\x7e]{1,64}$/.test(text) ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The tokens whose spending limit a proposal changes, from the decode's own data on its lines. */
+export function limitTokensOf(decodes: readonly Decoded[]): string[] {
+  const tokens = new Set<string>();
+  for (const d of decodes) {
+    for (const l of d.lines) {
+      const c = l.change;
+      if (c?.kind === "set-limit" && c.rule.scope.kind === "call") {
+        tokens.add(c.rule.scope.contract);
+      }
+    }
+  }
+  return [...tokens];
+}
+
+/**
+ * A change of a spending limit, said in the token's own units: the rule's number and name from the
+ * call, and the limit in the token's decimals ("Change the spending limit of rule 2 "payout XLM"
+ * to 300 XLM per period."). It is made from the decode's data on the line, not from its text, so it
+ * reads the same whether or not the treasury's own rules were read when the decode was made; the
+ * aside about that stays in the details. When the token's decimals are not known the decode's own
+ * line stands, in base units, because a guessed unit would be wrong by a power of ten.
+ */
+export function limitSentence(
+  line: { readonly text: string; readonly change?: DecodedChange },
+  units: TokenUnits,
+): string | undefined {
+  const c = line.change;
+  if (c?.kind !== "set-limit" || !LIMIT_LINE.test(line.text)) return undefined;
+  if (c.rule.scope.kind !== "call") return undefined;
+  const unit = units[c.rule.scope.contract];
+  if (unit?.decimals === undefined) return undefined;
+  const name = ruleNameOf(c.rule.nameHex);
+  return `Change the spending limit of rule ${c.rule.id}${name ? ` "${name}"` : ""} to ${formatUnits(c.limit, unit)} per period.`;
+}
+
 /** The most sentences the top of a proposal page states; the rest are counted and are in the details. */
 const SENTENCES_SHOWN = 3;
 
 /**
  * What the proposal does in the decode's own words: each payment's line ("Send 1.2345678 XLM to
- * ...") and each change's first line, or a chunk's first line when it has neither.
+ * ...") and each change's first line, or a chunk's first line when it has neither. A new standing
+ * order and a change of a spending limit are said in the page's own sentence (made from the same
+ * data); `units` are the decimals of the tokens a limit change names.
  */
-export function sentencesOf(decodes: readonly Decoded[]): {
+export function sentencesOf(
+  decodes: readonly Decoded[],
+  units: TokenUnits = KNOWN_TOKEN_UNITS,
+): {
   sentences: readonly string[];
   moreSentences: number;
 } {
@@ -246,7 +351,9 @@ export function sentencesOf(decodes: readonly Decoded[]): {
     const named = d.lines.filter((l) => l.pays !== undefined || l.change !== undefined);
     const order = orderSentence(d.lines);
     return (named.length > 0 ? named : d.lines.slice(0, 1)).map((l) =>
-      plain(order !== undefined && ADDS_RULE.test(l.text) ? order : l.text),
+      plain(
+        order !== undefined && ADDS_RULE.test(l.text) ? order : (limitSentence(l, units) ?? l.text),
+      ),
     );
   });
   return {

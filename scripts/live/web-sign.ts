@@ -1895,6 +1895,56 @@ try {
       return `Back asked ${t.dialogs.length} time(s) ("${(t.dialogs[0] ?? "").slice(0, 80)}"), a no kept ${path} (the section was ${working}), a yes left to ${left}; the payee gained exactly 1 XLM from one transaction, the pool says executed, and the page opened again said: "${said.slice(0, 160)}"`;
     },
   );
+
+  await step(
+    "the proposal page's status line says what the approval result says without a reload: after the passkey's approval completes a second approval of a payout, the status reads ready on the same open page, the result line says the proposal is ready, and no reload happened between",
+    async () => {
+      const treasury = need(smartTreasury, "the smart treasury");
+      const bob = as("bob");
+      const proposed = await run(
+        [
+          "propose",
+          "smart",
+          ...where,
+          "--treasury",
+          treasury,
+          "--rule",
+          String(need(payoutRule, "the payout rule")),
+          "--payee",
+          `${payees.smart.publicKey()}:1`,
+          "--label",
+          "status line",
+          ...bob.args,
+          "--yes",
+        ],
+        bob.stdin,
+      );
+      const proposal = proposed.id as string;
+      const first = await run(["approve", proposal, ...where, ...bob.args, "--yes"], bob.stdin);
+      if (first.status === "ready") throw new Error("one approval already made it ready");
+      const t = await proposalPage(proposal);
+      await awaitState(t, APPROVE, ["idle"]);
+      const before = (await wordsOf(t, tid("status"))).toLowerCase();
+      if (before.includes("ready"))
+        throw new Error(`the page says "${before}" before the second approval`);
+      await t.evaluate("window.__stay = true");
+      await confirmTyped(t, APPROVE, proposal.slice(0, 12), [payees.smart.publicKey()]);
+      const button = `${APPROVE} ${tid("approve-passkey")}`;
+      await t.waitEnabled(button, 10_000);
+      await t.click(button);
+      await awaitApproved(t);
+      const result = await wordsOf(t, tid("approve-result"));
+      const shown = await t.waitFor<string>(
+        `(() => { const s = (document.querySelector(${json(tid("status"))})?.textContent ?? '').trim(); return /ready/i.test(s) ? s : false; })()`,
+        "the status line to say ready",
+        30_000,
+      );
+      if (!/ready/i.test(result)) throw new Error(`the result line says "${result.slice(0, 120)}"`);
+      if (!(await t.evaluate<boolean>("window.__stay === true")))
+        throw new Error("the page was reloaded between the approval and the status");
+      return `before the second approval the page said "${before}"; after it, on the same open page and with no reload, the result said "${result.slice(0, 80)}" and the status line "${shown}"`;
+    },
+  );
 } finally {
   await browser?.close();
   await app?.close();

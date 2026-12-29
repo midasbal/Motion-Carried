@@ -188,22 +188,18 @@ export function LifecycleSection({
           </p>
         </>
       )}
+      {/* The payee check is one read for the whole page: the Approve section says what it is waiting
+          for, with its "still waiting" line and its retry, once. This section only says that its
+          buttons wait for the same check. */}
       {checking && (
-        <>
-          <p data-testid="lifecycle-reading">
-            Reading what this treasury has paid before, to know whether the proposal's short id must
-            be typed. The buttons below wait for it.
-          </p>
-          <StillWaiting active what="the chain and the pool" onRetry={payees.retry} />
-        </>
+        <p data-testid="lifecycle-reading">
+          The buttons below wait for the same payee check as the Approve section.
+        </p>
       )}
       {payees.phase === "error" && (
-        <>
-          <p role="alert">{payees.error}</p>
-          <p>
-            <Retry onRetry={payees.retry} />
-          </p>
-        </>
+        <p data-testid="lifecycle-reading">
+          The payee check did not answer, so the buttons below stay off.
+        </p>
       )}
       {load?.kind === "unavailable" && <p>{load.why}</p>}
       {load?.kind === "ready" && (

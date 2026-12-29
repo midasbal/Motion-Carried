@@ -336,6 +336,7 @@ test("the sentence about the next chunk is replaced once every chunk has run, an
   const posted = {
     text: "Approved. The proposal is ready; 2 signers have approved. Chunk 1 can run now: the Execute section below runs it. Took in 2 approvals from signed transactions.",
     standing: "Chunk 1 can run now: the Execute section below runs it.",
+    status: "ready",
   };
   assert.equal(approvalResultNow(posted, false), posted.text);
   const later = approvalResultNow(posted, true);
