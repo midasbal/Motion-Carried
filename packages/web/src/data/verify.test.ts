@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { recognise } from "@motion-carried/core";
+import { type ChainReaders, recognise } from "@motion-carried/core";
 import { horizonFetch, tamperedPackPair } from "@motion-carried/core/fixtures";
+import { Address, xdr } from "@stellar/stellar-sdk";
 import { ACCOUNT, emptyHorizon, fakePool, ID, POOL_ERROR, testApp } from "./test-support.js";
 import { loadVerify, recognisedSentence, verifySource } from "./verify.js";
 
@@ -21,6 +22,45 @@ test("a treasury address leads to its page", async () => {
   const app = testApp(fakePool({}));
   const out = await loadVerify(app, recognise(ACCOUNT));
   assert.deepEqual(out, { kind: "treasury", address: ACCOUNT, href: `/treasury/${ACCOUNT}` });
+});
+
+/** A node that holds one contract instance with the executable given. */
+function nodeHolding(executable: xdr.ContractExecutable): ChainReaders {
+  const instance = new xdr.ScContractInstance({ executable, storage: null });
+  const val = xdr.LedgerEntryData.contractData(
+    new xdr.ContractDataEntry({
+      ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4)),
+      contract: new Address(CONTRACT).toScAddress(),
+      key: xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: xdr.ContractDataDurability.persistent,
+      val: xdr.ScVal.scvContractInstance(instance),
+    }),
+  );
+  return {
+    rpc: { getLedgerEntries: async () => ({ entries: [{ val }] }) },
+  } as unknown as ChainReaders;
+}
+
+const CONTRACT = Address.contract(Buffer.alloc(32, 9)).toString();
+
+test("a token contract is called a token contract, and a contract with code is left to the treasury page", async () => {
+  const token = await loadVerify(
+    testApp(fakePool({}), nodeHolding(xdr.ContractExecutable.contractExecutableStellarAsset())),
+    recognise(CONTRACT),
+  );
+  assert.equal(token.kind, "message");
+  const said = token.kind === "message" ? token.text : "";
+  assert.match(said, /is a token contract/);
+  assert.doesNotMatch(said, /smart treasury/);
+  const code = await loadVerify(
+    testApp(
+      fakePool({}),
+      nodeHolding(xdr.ContractExecutable.contractExecutableWasm(Buffer.alloc(32, 1))),
+    ),
+    recognise(CONTRACT),
+  );
+  assert.deepEqual(code, { kind: "treasury", address: CONTRACT, href: `/treasury/${CONTRACT}` });
+  assert.doesNotMatch(recognisedSentence(recognise(CONTRACT)), /, a smart treasury\.$/);
 });
 
 test("something unrecognised gets its reason and nothing else", async () => {

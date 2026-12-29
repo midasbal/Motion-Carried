@@ -249,6 +249,12 @@ export function annotateStatement(
           out && !link
             ? p?.ruleIds?.map((id) => orderSentences.get(id)).find((x) => x !== undefined)
             : undefined;
+        // A payment authorized by a rule with no signers that the treasury no longer holds: a
+        // standing order that finished or was cancelled. It has no proposal and needed none.
+        const goneRules =
+          out && !link && underOrder === undefined && p && p.approvers.length === 0
+            ? (p.ruleIds ?? [])
+            : [];
         const approvers: ApproverSummary[] | undefined = p?.approvers.map((x) => ({
           signer: x.signer,
           kind: x.kind,
@@ -261,9 +267,13 @@ export function annotateStatement(
           ...(link ? { proposal: link } : {}),
           ...(underOrder !== undefined
             ? { approversNote: underOrder }
-            : out && !link && proposalsLookedUp
-              ? { approversNote: `no proposal found in ${poolName}` }
-              : {}),
+            : goneRules.length > 0
+              ? {
+                  approversNote: `sent under rule ${goneRules.join(", ")}, which the treasury no longer holds; it had no signers, so no approval was needed (a standing order that finished or was cancelled)`,
+                }
+              : out && !link && proposalsLookedUp
+                ? { approversNote: `no proposal found in ${poolName}` }
+                : {}),
         };
       }),
     })),

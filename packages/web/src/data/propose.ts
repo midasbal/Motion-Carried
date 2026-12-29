@@ -37,7 +37,7 @@ import {
 } from "@motion-carried/core";
 import { parseSignature, readTreasury } from "./access.js";
 import { confirmFacts } from "./approve.js";
-import type { AppEnv } from "./env.js";
+import { type AppEnv, forOneDraft } from "./env.js";
 import { type IndependentResult, withCoverage } from "./independent.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
 import { passkeyHostSentence, signingRefusal } from "./signing.js";
@@ -277,12 +277,13 @@ export const placeholderProof = (s: MessageSigner): ProposerProof =>
  * and say what a signer confirms on. A blocked list comes back as its report; nothing is signed here.
  */
 export async function draftPayout(
-  app: AppEnv,
+  page: AppEnv,
   target: ProposeTarget,
   input: DraftInput,
   /** Called as the reads go on, so a long list is not cut off by the page's time limit while it is moving. */
   progress?: () => void,
 ): Promise<Drafted> {
+  const app = forOneDraft(page);
   const kind = target.classic ? "classic" : "smart";
   const { lines, warnings } = readList(input.list, kind, input.asset);
   const label = input.label.trim();
@@ -317,7 +318,11 @@ export async function draftPayout(
       `${creatorOf(input.signer)} is not a current signer of ${kind === "smart" ? `rule ${input.rule}, the rule this payout is approved under` : "this treasury"}, so it cannot propose this payout. Nothing was signed.`,
     );
   }
-  const screen = await screenOfProposal(app.readers, app.network, proposal, {});
+  // The screen of the drafted proposal and the browser's independent check need only the proposal: they go at once.
+  const [screen, independent] = await Promise.all([
+    screenOfProposal(app.readers, app.network, proposal, {}),
+    app.independent(proposal).then((found) => withCoverage(found, proposal)),
+  ]);
   const plan = confirmationPlan({
     token: screen.view.shortId,
     decodes: decodesOf(screen.view),
@@ -326,7 +331,6 @@ export async function draftPayout(
     alwaysTyped: false,
     firstPayees: prepared.firstPayees,
   });
-  const independent = withCoverage(await app.independent(proposal), proposal);
   const confirm: ConfirmScreen = {
     view: screen.view,
     stateFailed: screen.stateFailed,
@@ -382,7 +386,7 @@ export async function proveProposer(
     try {
       response = await how.kit.forMessage(draft.message, [signer.passkey]);
     } catch (e) {
-      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e)));
+      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e), [signer.passkey]));
     }
     const same =
       signer.passkey.credentialId.length === response.credentialId.length &&

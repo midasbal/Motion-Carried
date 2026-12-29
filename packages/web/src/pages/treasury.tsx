@@ -4,7 +4,7 @@ import { createRefusal, FUND_BUTTON_LABEL, FUND_NOTE, fundTreasury } from "../da
 import { recordFollowingChain } from "../data/create-resume.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
-import { announceGuide } from "../data/guide.js";
+import { addGuideTransactions, announceGuide } from "../data/guide.js";
 import {
   loadOrders,
   type OrderPageRow,
@@ -380,7 +380,9 @@ function FundTreasury({
     setText("");
     setProgress("");
     try {
-      setText(await fundTreasury(app, address, setProgress));
+      const made = await fundTreasury(app, address, setProgress);
+      setText(made.text);
+      addGuideTransactions(browserListStore(), app.network.name, made.transactions, app.now());
       announceGuide();
     } catch (e) {
       setText(failureLines(e));

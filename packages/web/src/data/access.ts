@@ -269,7 +269,7 @@ export async function proveAccess(
   try {
     response = await proof.kit.forMessage(request.message, passkeys);
   } catch (e) {
-    throw new Error(passkeyHostSentence(app, proof.kit.rpId, failureText(e)));
+    throw new Error(passkeyHostSentence(app, proof.kit.rpId, failureText(e), passkeys));
   }
   const credential = passkeys.find(
     (k) =>
@@ -278,7 +278,7 @@ export async function proveAccess(
   );
   if (!credential) {
     throw new Error(
-      "This passkey is not one of the treasury's signers. Pick one of the passkeys registered for it.",
+      "A passkey answered, but it is not one of this treasury's signers. Nothing was signed; use one of the passkeys registered for it.",
     );
   }
   return readAccessBodyFromPasskey(request, credential, response, {

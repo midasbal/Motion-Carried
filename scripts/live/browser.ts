@@ -246,6 +246,10 @@ export interface SentRequest {
   readonly url: string;
   readonly method: string;
   readonly body: string;
+  /** When the page sent it (milliseconds since the epoch). */
+  readonly at: number;
+  /** When its answer was complete or it failed; absent while it is still open. */
+  ended?: number;
 }
 
 export class Tab {
@@ -255,6 +259,10 @@ export class Tab {
   readonly statusErrors: string[] = [];
   /** Every request the page sent since the tab opened, with its body. */
   readonly requests: SentRequest[] = [];
+  /** What each question the page asked before it was left said (a confirm or a leave prompt). */
+  readonly dialogs: string[] = [];
+  /** Answer no to those questions instead of yes. */
+  refuseDialogs = false;
 
   private targetOf = "";
 
@@ -302,16 +310,35 @@ export class Tab {
       const d = p.exceptionDetails as { text?: string; exception?: { description?: string } };
       this.problems.push(`exception: ${d.exception?.description ?? d.text ?? "unknown"}`);
     });
-    // A page that asks before it is left shows a dialog; the check leaves it, so the dialog is accepted.
-    this.cdp.on("Page.javascriptDialogOpening", (_p, id) => {
-      if (mine(id))
-        void this.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => undefined);
+    // A page that asks before it is left shows a dialog; the check leaves it, so the dialog is accepted
+    // (unless a claim set refuseDialogs: it is answering no, as a person pressing Cancel does). What it said is kept.
+    this.cdp.on("Page.javascriptDialogOpening", (p, id) => {
+      if (!mine(id)) return;
+      this.dialogs.push(String(p.message ?? ""));
+      void this.send("Page.handleJavaScriptDialog", { accept: !this.refuseDialogs }).catch(
+        () => undefined,
+      );
     });
+    const open = new Map<string, SentRequest>();
     this.cdp.on("Network.requestWillBeSent", (p, id) => {
       if (!mine(id)) return;
       const r = p.request as { url: string; method: string; postData?: string };
-      this.requests.push({ url: r.url, method: r.method, body: r.postData ?? "" });
+      const sent: SentRequest = {
+        url: r.url,
+        method: r.method,
+        body: r.postData ?? "",
+        at: Date.now(),
+      };
+      this.requests.push(sent);
+      if (typeof p.requestId === "string") open.set(p.requestId, sent);
     });
+    const ended = (p: Record<string, unknown>, id?: string): void => {
+      if (!mine(id)) return;
+      const sent = typeof p.requestId === "string" ? open.get(p.requestId) : undefined;
+      if (sent && sent.ended === undefined) sent.ended = Date.now();
+    };
+    this.cdp.on("Network.loadingFinished", ended);
+    this.cdp.on("Network.loadingFailed", ended);
     this.cdp.on("Log.entryAdded", (p, id) => {
       const e = p.entry as { level: string; source: string; text: string; url?: string };
       if (!mine(id) || e.level !== "error") return;

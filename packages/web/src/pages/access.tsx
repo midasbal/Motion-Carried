@@ -12,10 +12,11 @@ import {
   proveAccess,
   sendAccess,
 } from "../data/access.js";
+import { neededLine } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import { signingRefusal } from "../data/signing.js";
 import { failureText } from "../data/text.js";
-import { WalletCaveat } from "./parts.js";
+import { StillNeeded, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 
@@ -236,6 +237,14 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
                 {accessConfirmLabel(target.treasury, Number(days))}
               </label>
             </p>
+          )}
+          {!busy && (
+            <StillNeeded
+              text={neededLine([
+                ...(target ? [] : ["the treasury loaded above"]),
+                ...(target && !confirmed ? ["the confirmation box above ticked"] : []),
+              ])}
+            />
           )}
           <p>
             <button

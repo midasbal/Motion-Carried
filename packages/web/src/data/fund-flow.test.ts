@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type RuleView, type SignerRef, TESTNET_CONTRACTS } from "@motion-carried/core";
+import {
+  FaucetAlreadyFunded,
+  type RuleView,
+  type SignerRef,
+  TESTNET_CONTRACTS,
+} from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { FUND_KEEP_DAYS, fundSteps, fundTreasury } from "./create.js";
 import { fakePool, testApp } from "./test-support.js";
@@ -68,7 +73,7 @@ test("funding keeps the new balance entry alive for 90 days in the same flow, pa
     order.push(`send ${p.code === typed}`);
     return { daysAfter: 90.2 } as never;
   });
-  const said = await fundTreasury(app, ACCOUNT);
+  const said = (await fundTreasury(app, ACCOUNT)).text;
   assert.deepEqual(order, [`fund ${ACCOUNT}`, `plan ${ACCOUNT} ${FUND_KEEP_DAYS}`, "send true"]);
   assert.match(said, /faucet funded/);
   assert.match(
@@ -79,7 +84,7 @@ test("funding keeps the new balance entry alive for 90 days in the same flow, pa
   t.mock.method(fundSteps, "send", async () => {
     throw new Error("the network refused");
   });
-  const failed = await fundTreasury(app, ACCOUNT);
+  const failed = (await fundTreasury(app, ACCOUNT)).text;
   assert.match(failed, /faucet funded/);
   assert.match(
     failed,
@@ -93,7 +98,60 @@ test("funding keeps the new balance entry alive for 90 days in the same flow, pa
     looks += 1;
     return { code: "x", nothing: "Nothing to extend" } as never;
   });
-  const waiting = await fundTreasury(app, ACCOUNT);
+  const waiting = (await fundTreasury(app, ACCOUNT)).text;
   assert.ok(looks > 1);
   assert.match(waiting, /not shown by the node yet.*Extend or restore rent/);
+});
+
+const HASH = "a".repeat(64);
+const RENT_HASH = "b".repeat(64);
+
+test("a funding that worked names the transactions it made: the faucet's and the rent extension's", async (t) => {
+  const app = testApp(fakePool({}), undefined, {});
+  t.mock.method(fundSteps, "fund", async () => ({ hash: HASH }));
+  t.mock.method(fundSteps, "plan", async () => ({ code: "x", nothing: undefined }) as never);
+  t.mock.method(fundSteps, "send", async () => ({ daysAfter: 90, hashes: [RENT_HASH] }) as never);
+  const made = await fundTreasury(app, ACCOUNT);
+  assert.deepEqual(
+    made.transactions.map((x) => x.hash),
+    [HASH, RENT_HASH],
+  );
+});
+
+test("the faucet's answer that the account is already funded is a funded treasury, not a failure", async (t) => {
+  const app = testApp(fakePool({}), undefined, {});
+  t.mock.method(fundSteps, "fund", async () => {
+    throw new FaucetAlreadyFunded(
+      `The test network's faucet did not fund ${ACCOUNT} (HTTP 400). account already funded to starting balance`,
+    );
+  });
+  t.mock.method(fundSteps, "held", async () => 100_000_000_000n);
+  t.mock.method(fundSteps, "plan", async () => ({ code: "x", nothing: undefined }) as never);
+  t.mock.method(fundSteps, "send", async () => ({ daysAfter: 90, hashes: [] }) as never);
+  const said = (await fundTreasury(app, ACCOUNT)).text;
+  assert.match(said, /already holds 10000 XLM, so it is funded/);
+  assert.doesNotMatch(said, /did not fund/);
+  // The balance cannot be read, but the faucet itself said the account is funded: still funded.
+  t.mock.method(fundSteps, "held", async () => {
+    throw new Error("no node");
+  });
+  assert.match((await fundTreasury(app, ACCOUNT)).text, /says .* is already funded/);
+});
+
+test("before any failure is reported the balance is read: a funded treasury is a success, an unfunded one is still the faucet's failure", async (t) => {
+  const app = testApp(fakePool({}), undefined, {});
+  t.mock.method(fundSteps, "fund", async () => {
+    throw new Error(`The test network's faucet did not fund ${ACCOUNT} (HTTP 503).`);
+  });
+  t.mock.method(fundSteps, "plan", async () => ({ code: "x", nothing: undefined }) as never);
+  t.mock.method(fundSteps, "send", async () => ({ daysAfter: 90, hashes: [] }) as never);
+  t.mock.method(fundSteps, "held", async () => 5_000_000n);
+  const said = (await fundTreasury(app, ACCOUNT)).text;
+  assert.match(said, /already holds 0\.5 XLM, so it is funded \(the faucet answered: .*HTTP 503/);
+  t.mock.method(fundSteps, "held", async () => 0n);
+  await assert.rejects(fundTreasury(app, ACCOUNT), /did not fund .* \(HTTP 503\)/);
+  t.mock.method(fundSteps, "held", async () => {
+    throw new Error("no node");
+  });
+  await assert.rejects(fundTreasury(app, ACCOUNT), /did not fund .* \(HTTP 503\)/);
 });

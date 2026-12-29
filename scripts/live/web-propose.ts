@@ -356,7 +356,7 @@ const linesOf = (t: Tab, selector: string): Promise<string> =>
 /** Type what the draft's confirmation asks for, read from the page's own words. */
 async function confirmDraft(t: Tab): Promise<string> {
   const shown = await t.text(DRAFT);
-  const token = /Type (\S+) to post/.exec(shown)?.[1];
+  const token = /Type (?:the change id )?([^\s,]+),?[^.]*? to post/.exec(shown)?.[1];
   const firstPayees = [...shown.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
   const names = await t.evaluate<string[]>(
     `[...document.querySelectorAll(${json(`${DRAFT} input[name^="confirm-"]`)})].map((e) => e.name)`,
@@ -748,7 +748,10 @@ try {
         90_000,
       );
       const shown = await second.text(section);
-      const token = /Type (\S+) to approve/.exec(shown)?.[1];
+      const token =
+        /Type the proposal's short id (\S+), the one in the heading of this page, to approve/.exec(
+          shown,
+        )?.[1];
       const tails = [...shown.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
       const names = await second.evaluate<string[]>(
         `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,

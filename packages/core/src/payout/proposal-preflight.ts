@@ -19,6 +19,7 @@ import {
   renderPreflight,
 } from "./preflight.js";
 import {
+  askBookStatus,
   createdLedgerOf,
   dustCheck,
   knownPayeesRead,
@@ -60,22 +61,22 @@ export async function preflightProposal(
   if (open.lines.length === 0) return undefined;
   if (!readers.rpc)
     throw new ReadRefused("No Soroban RPC is configured, so the payments were not checked.");
-  const facts = await gatherFacts(readers.rpc, {
-    lines: open.lines,
-    treasury: p.treasury,
-    kind: p.kind,
-    network,
-    source: TESTNET_READ_SOURCE,
-  });
-  const known = await knownPayeesRead(
-    readers,
-    network,
-    p.treasury,
-    p.kind,
-    opts.book,
-    await createdLedgerOf(client, p.treasury),
-  );
-  const dust = await dustCheck(client, p.treasury);
+  // The reads of the lines, of what the treasury has paid, and of the pool's dust record do not
+  // depend on one another: they go at once, and the pool is asked once about the books.
+  const status = askBookStatus(client, p.treasury);
+  const [facts, known, dust] = await Promise.all([
+    gatherFacts(readers.rpc, {
+      lines: open.lines,
+      treasury: p.treasury,
+      kind: p.kind,
+      network,
+      source: TESTNET_READ_SOURCE,
+    }),
+    createdLedgerOf(client, p.treasury, status).then((created) =>
+      knownPayeesRead(readers, network, p.treasury, p.kind, opts.book, created),
+    ),
+    dustCheck(client, p.treasury, status),
+  ]);
   const notes = [...known.notes];
   for (const u of known.unavailable) {
     notes.push(

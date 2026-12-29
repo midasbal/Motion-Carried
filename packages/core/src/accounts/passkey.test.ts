@@ -221,7 +221,7 @@ test("answers from the wrong passkey, site, digest or flags are refused before p
   const go = (a: ReturnType<typeof answer>, signers: PasskeyCredential[] = [reg]) =>
     approvalFromAssertion(p, signers, VERIFIER, a, { rpId: RP, origin: ORIGIN });
   const stranger = makePasskey(0x45, Buffer.alloc(32, 9));
-  await assert.rejects(go(answer(stranger, digest)), /not one of the treasury's signers/);
+  await assert.rejects(go(answer(stranger, digest)), /not one of this treasury's signers/);
   await assert.rejects(go(answer(pk, digest, { rp: "other.example" })), /relying party/);
   await assert.rejects(go(answer(pk, new Uint8Array(32).fill(1))), /challenge/);
   await assert.rejects(go(answer(pk, digest, { flags: 0x01 })), /verification/);

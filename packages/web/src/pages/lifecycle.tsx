@@ -1,24 +1,29 @@
-import { useState } from "react";
-import { confirmed, type Typed } from "../data/approve.js";
+import { useMemo, useState } from "react";
+import { confirmed, lifecycleStillNeeded, type Typed } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import {
   type Actor,
   CANCEL_SENTENCE,
   defaultActor,
   type LifecycleKind,
+  type LifecycleLoad,
   type LifecycleView,
-  loadLifecycle,
+  lifecycleFrom,
+  lifecycleVerdict,
   NO_SIGNER_HERE,
   offersFor,
   type PreparedAction,
   type Proving,
   prepareAction,
   proveAction,
+  readSignersState,
   sendAction,
   WITHDRAW_SENTENCE,
 } from "../data/lifecycle.js";
+import type { SharedRead } from "../data/proposal.js";
+import { ProposalMovedOn } from "../data/signing.js";
 import { failureText } from "../data/text.js";
-import { ExampleOff, keyed, WalletCaveat } from "./parts.js";
+import { ExampleOff, keyed, StillNeeded, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -35,6 +40,7 @@ export function LifecycleSection({
   app,
   id,
   revision,
+  shared,
   onChanged,
   example = false,
   exampleTreasury,
@@ -43,12 +49,45 @@ export function LifecycleSection({
   id: string;
   /** The example treasury's address, so its reason says "keys" or "passkeys" as its signers were. */
   exampleTreasury?: string;
+  /** Names the proposal as it stands, so the reads that follow it are asked again when it changes. */
   revision: string;
+  /** What the page read of the proposal: the section shows from it and reads only what the page does not hold. */
+  shared: SharedRead;
   onChanged: () => void;
   /** The reference treasury: no signer can act, so both actions are shown off with the reason. */
   example?: boolean;
 }) {
-  const load = useAsync(`lifecycle:${id}:${revision}`, () => loadLifecycle(app, id));
+  // The reason nothing can be done, from the proposal the page holds: no read.
+  const verdict = lifecycleVerdict(app, shared.proposal);
+  const open = verdict === undefined && !example;
+  const known = shared.screen.state;
+  // What truly needs a read: the payee guard (one read for the whole page, already under way) and, only when the page could not read the treasury, its signers.
+  const payees = useAsync(
+    `lifecycle-payees:${id}:${revision}`,
+    () => (open ? shared.payees() : Promise.resolve(undefined)),
+    "the chain and the pool",
+  );
+  const signers = useAsync(
+    `lifecycle-signers:${id}:${revision}`,
+    () =>
+      open && known === undefined
+        ? readSignersState(app, shared.proposal)
+        : Promise.resolve(undefined),
+    "the chain",
+  );
+  const signersState = known ?? (signers.phase === "ready" ? signers.value : undefined);
+  const payeeCheck = payees.phase === "ready" ? payees.value : undefined;
+  const load = useMemo<LifecycleLoad | undefined>(
+    () =>
+      verdict !== undefined
+        ? { kind: "unavailable", why: verdict }
+        : signersState === undefined
+          ? undefined
+          : lifecycleFrom(app, shared, signersState, payeeCheck),
+    [app, shared, verdict, signersState, payeeCheck],
+  );
+  /** The payee guard has not answered: the plan may still change, so nothing is offered yet. */
+  const checking = open && payees.phase === "loading";
   const [phase, setPhase] = useState<Phase>("idle");
   // "" until the person chooses: then the first signer this browser holds, and none when it holds none.
   const [chosen, setChosen] = useState("");
@@ -60,12 +99,12 @@ export function LifecycleSection({
   const [result, setResult] = useState("");
 
   const state =
-    load.phase === "loading"
-      ? "working"
-      : load.phase === "error"
+    load?.kind === "unavailable"
+      ? "unavailable"
+      : payees.phase === "error" || signers.phase === "error"
         ? "error"
-        : load.value.kind === "unavailable"
-          ? "unavailable"
+        : checking || (open && signersState === undefined)
+          ? "working"
           : phase;
 
   const whoOf = (view: LifecycleView): number =>
@@ -91,6 +130,8 @@ export function LifecycleSection({
     } catch (e) {
       setResult(failureText(e));
       setPhase("error");
+      // The proposal moved on elsewhere: read it again, so the status line says what it is now.
+      if (e instanceof ProposalMovedOn) onChanged();
     }
   }
 
@@ -131,23 +172,45 @@ export function LifecycleSection({
   return (
     <section data-testid="lifecycle" data-state={state}>
       <h3>Cancel the proposal or withdraw an approval</h3>
-      {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && (
-        <StillWaiting active what="the proposal and the treasury's signers" onRetry={load.retry} />
-      )}
-      {load.phase === "error" && (
+      {open && signers.phase === "loading" && (
         <>
-          <p role="alert">{load.error}</p>
+          <p data-testid="lifecycle-reading">
+            Reading the treasury's signers from the chain, to list who can act.
+          </p>
+          <StillWaiting active what="the chain" onRetry={signers.retry} />
+        </>
+      )}
+      {signers.phase === "error" && (
+        <>
+          <p role="alert">{signers.error}</p>
           <p>
-            <Retry onRetry={load.retry} />
+            <Retry onRetry={signers.retry} />
           </p>
         </>
       )}
-      {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
-      {load.phase === "ready" && load.value.kind === "ready" && (
+      {checking && (
+        <>
+          <p data-testid="lifecycle-reading">
+            Reading what this treasury has paid before, to know whether the proposal's short id must
+            be typed. The buttons below wait for it.
+          </p>
+          <StillWaiting active what="the chain and the pool" onRetry={payees.retry} />
+        </>
+      )}
+      {payees.phase === "error" && (
+        <>
+          <p role="alert">{payees.error}</p>
+          <p>
+            <Retry onRetry={payees.retry} />
+          </p>
+        </>
+      )}
+      {load?.kind === "unavailable" && <p>{load.why}</p>}
+      {load?.kind === "ready" && (
         <Body
-          view={load.value.view}
-          who={whoOf(load.value.view)}
+          view={load.view}
+          who={whoOf(load.view)}
+          checking={checking || payees.phase === "error"}
           setWho={(v) => {
             setChosen(String(v));
             setPasting(undefined);
@@ -176,6 +239,8 @@ export function LifecycleSection({
 
 function Body(props: {
   view: LifecycleView;
+  /** The payee guard has not answered (or failed): the plan may change, so the buttons stay off. */
+  checking: boolean;
   who: number;
   setWho: (v: number) => void;
   reason: string;
@@ -205,7 +270,7 @@ function Body(props: {
   }
   const typedId = view.plan.kind === "type-id";
   const confirmedNow = typedId ? confirmed(view.plan, { ...typed, tails: [] }) : typed.yes;
-  const ready = actor !== undefined && confirmedNow && phase !== "working";
+  const ready = actor !== undefined && confirmedNow && phase !== "working" && !props.checking;
   const canWithdraw = ready && actor.approval !== undefined;
   const pick = (kind: LifecycleKind, ok: boolean) => (
     <p>
@@ -305,7 +370,8 @@ function Body(props: {
       {typedId ? (
         <p>
           <label>
-            Type {view.plan.token} to cancel or withdraw{" "}
+            Type the proposal's short id {view.plan.token}, the one in the heading of this page, to
+            cancel or withdraw{" "}
             <input
               name="lifecycle-id"
               type="text"
@@ -328,6 +394,16 @@ function Body(props: {
             I have read what cancelling or withdrawing does to this proposal in the pool
           </label>
         </p>
+      )}
+      {phase !== "working" && (
+        <StillNeeded
+          text={lifecycleStillNeeded({
+            actorChosen: actor !== undefined,
+            plan: view.plan,
+            typed,
+            checking: props.checking,
+          })}
+        />
       )}
       <h4>Cancel the proposal</h4>
       {pick("cancel", ready)}

@@ -618,7 +618,10 @@ try {
         if (!/does not unsign anything/.test(said) || !/not revocation/.test(said))
           throw new Error(`the section does not say what the actions do: ${said.slice(0, 500)}`);
         if (reason) await y.fill('input[name="lifecycle-reason"]', reason);
-        const code = /Type (\S+) to cancel or withdraw/.exec(said)?.[1];
+        const code =
+          /Type the proposal's short id (\S+), the one in the heading of this page, to cancel or withdraw/.exec(
+            said,
+          )?.[1];
         if (code) await y.fill('input[name="lifecycle-id"]', code);
         else await y.click('input[name="lifecycle-yes"]');
         await y.waitEnabled(`${section} ${tid(`lifecycle-${kind}-passkey`)}`, 10_000);

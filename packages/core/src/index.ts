@@ -109,6 +109,7 @@ export * from "./soroban-send.js";
 export * from "./testnet.js";
 export * from "./testnet-contracts.js";
 export * from "./text.js";
+export * from "./vocabulary.js";
 export {
   DEFAULT_TESTNET_POOL,
   DEFAULT_TESTNET_SECOND_RPC,

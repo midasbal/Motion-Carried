@@ -20,6 +20,14 @@ export const usePath = (): string =>
     () => "/",
   );
 
+/** The query string of the address, read through the router: a move that changes only the query (`?step=7`) is seen too. */
+export const useSearch = (): string =>
+  useSyncExternalStore(
+    subscribe,
+    () => window.location.search,
+    () => "",
+  );
+
 const holds = createNavigationHolds();
 
 /**

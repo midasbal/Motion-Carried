@@ -216,6 +216,24 @@ export function noteGuide(
   return write(store, all);
 }
 
+/**
+ * Add transactions the route made to what it already kept (the funding's, after the creation's),
+ * each once, the newest twenty. Only a guide that is on takes them. Returns whether any was kept.
+ */
+export function addGuideTransactions(
+  store: ListStore | undefined,
+  network: string,
+  txs: readonly { readonly what: string; readonly hash: string }[],
+  now: number,
+): boolean {
+  if (store === undefined || txs.length === 0) return false;
+  const before = readAll(store)[network];
+  if (!before?.active || before.mode !== "own") return false;
+  const have = before.txs ?? [];
+  const merged = [...have, ...txs.filter((t) => !have.some((h) => h.hash === t.hash))];
+  return noteGuide(store, network, { txs: merged.slice(-20) }, now);
+}
+
 /** Tell the bar that something it shows may have changed (a creation landed, a proposal was posted). */
 export const GUIDE_EVENT = "motion-carried:guide";
 export function announceGuide(): void {
@@ -526,6 +544,57 @@ export function pageStepOf(
   if (!own) return { kind: "none" };
   if (named !== undefined) return { kind: "step", step: named };
   return truth === undefined ? { kind: "none" } : { kind: "step", step: truth };
+}
+
+/** Where each step is done: whether the person is already on that page. */
+export function onStepPage(
+  step: Step,
+  record: GuideRecord | undefined,
+  path: string,
+  proposal?: string,
+): boolean {
+  const t = record?.treasury;
+  switch (step) {
+    case 3:
+      return path === "/create" || path.startsWith("/create/");
+    case 4:
+      return t !== undefined && path === `/treasury/${t}`;
+    case 5:
+      return t !== undefined && path === `/propose/${t}`;
+    case 6:
+      return proposal !== undefined && path === `/proposal/${proposal}`;
+    case 7:
+      return t !== undefined && path === `/treasury/${t}`;
+    default:
+      return false;
+  }
+}
+
+/** What the bar points at: the page of the true step, a line for the page that is it, or nothing. */
+export type Pointer =
+  | { readonly kind: "go"; readonly step: Step; readonly href: string; readonly sameStep: boolean }
+  | { readonly kind: "here"; readonly step: Step }
+  | { readonly kind: "none" };
+
+/**
+ * The bar's pointer in the own route. A page that names another step than the true one points at
+ * the true step. A page that names the true step but is not the page that does it (the proposal
+ * page, once the payout ran, names step 7 and the books are on the treasury page) points there too,
+ * so a step the bar names is always one the person can reach.
+ */
+export function pointerOf(
+  truth: Step | undefined,
+  page: PageStep,
+  record: GuideRecord | undefined,
+  path: string,
+  proposal: string | undefined,
+): Pointer {
+  if (truth === undefined) return { kind: "none" };
+  const href = stepHref(truth, record, proposal);
+  const sameStep = page.kind === "step" && page.step === truth;
+  if (!sameStep) return { kind: "go", step: truth, href, sameStep: false };
+  if (onStepPage(truth, record, path, proposal)) return { kind: "here", step: truth };
+  return { kind: "go", step: truth, href, sameStep: true };
 }
 
 /** The page that does the true step, for the bar's pointer. */

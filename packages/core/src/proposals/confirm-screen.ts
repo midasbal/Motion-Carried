@@ -26,6 +26,8 @@ export interface ConfirmScreenOptions {
   readonly payees?: { readonly book?: PayeeBook; readonly lookalike?: LookalikeWindow };
   /** Why nothing is read when there are no readers, in a few words. */
   readonly notRead?: string;
+  /** A screen of this same proposal that was just made (by `screenOfProposal`): used as it is, so the treasury is not read a second time. */
+  readonly screen?: ProposalScreen;
 }
 
 /** Everything a person sees and is asked before signing or sending a proposal. */
@@ -52,12 +54,27 @@ export async function confirmScreen(
   p: Proposal,
   opts: ConfirmScreenOptions = {},
 ): Promise<ConfirmScreen> {
-  const screen: ProposalScreen = await screenOfProposal(readers, network, p, {
-    ...(opts.notRead ? { notRead: opts.notRead } : {}),
-  });
+  const screen: ProposalScreen =
+    opts.screen ??
+    (await screenOfProposal(readers, network, p, {
+      ...(opts.notRead ? { notRead: opts.notRead } : {}),
+    }));
   const payeeCheck = opts.payees
     ? await checkProposalPayees(client, readers ?? {}, p, opts.payees)
     : undefined;
+  return confirmScreenFrom(screen, opts, payeeCheck);
+}
+
+/**
+ * The confirm screen made from a screen and the payee guard's answer (absent: the payees are not
+ * checked, or not yet). Reads nothing: `confirmScreen` is this after its reads, so the page can show
+ * what needs no read first and the payee check once it has answered.
+ */
+export function confirmScreenFrom(
+  screen: ProposalScreen,
+  opts: ConfirmScreenOptions,
+  payeeCheck?: ProposalPayeeCheck,
+): ConfirmScreen {
   const critical = payeeCheck?.critical ?? [];
   const plan = confirmationPlan({
     token: opts.token ?? screen.view.shortId,

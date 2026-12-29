@@ -117,6 +117,7 @@ export function ProposalDetail({
             app={signing.app}
             id={page.id}
             revision={revision}
+            shared={page.shared}
             onChanged={signing.onChanged}
             example={example}
             exampleTreasury={page.treasury}
@@ -125,13 +126,14 @@ export function ProposalDetail({
           <ExecuteSection
             app={signing.app}
             id={page.id}
-            revision={revision}
+            shared={page.shared}
             onChanged={signing.onChanged}
           />
           <LifecycleSection
             app={signing.app}
             id={page.id}
             revision={revision}
+            shared={page.shared}
             onChanged={signing.onChanged}
             example={example}
             exampleTreasury={page.treasury}

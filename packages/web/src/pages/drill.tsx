@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
+import { neededLine } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import { type DrillAnswer, loadDrillChoices, runDrill, runDrillEach } from "../data/drill.js";
 import type { AppEnv } from "../data/env.js";
 import { failureText } from "../data/text.js";
 import type { TreasuryReads } from "../data/treasury-read.js";
-import { Screen } from "./parts.js";
+import { Screen, StillNeeded } from "./parts.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
 
@@ -156,6 +157,11 @@ export function DrillSection({
               Drill every key in turn
             </button>
           </p>
+          {phase !== "working" && (
+            <StillNeeded
+              text={neededLine(lost.length === 0 ? ["at least one key marked as lost above"] : [])}
+            />
+          )}
           <StillWaiting
             active={phase === "working"}
             what="the chain to work out what would remain (nothing is sent)"

@@ -22,6 +22,27 @@ export interface KnownPayeeRead {
 /** The span of ledgers one request of the scan reads: about two days. */
 const WINDOW_LEDGERS = 34_560;
 
+/** How many windows of the scan are read at the same time. */
+const WINDOWS_AT_ONCE = 4;
+
+/** The answers of `read` for every item, in the order of the items, with at most `limit` reads going at once; the first failure is the failure of all. */
+export async function readSideBySide<T, R>(
+  items: readonly T[],
+  limit: number,
+  read: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const at = next++;
+      out[at] = await read(items[at] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 /**
  * The transfers out of a treasury, newest first: the node's history is read in windows from the
  * latest ledger backwards, each window forwards (the node pages only that way), under one budget of
@@ -42,22 +63,45 @@ export async function scanNewestFirst(
   const health = await rpc.call<{ latestLedger: number; oldestLedger: number }>("getHealth");
   const deadline = Date.now() + KNOWN_EVENT_SECONDS * 1000;
   const movements: Movement[] = [];
-  let pages = KNOWN_EVENT_PAGES;
-  let high = health.latestLedger;
-  let oldestCovered = health.latestLedger + 1;
-  while (high >= health.oldestLedger && pages > 0 && Date.now() <= deadline) {
+  // The windows, newest first. Each is paged forwards one request after another (the node's cursor
+  // only goes that way), but the windows do not depend on one another, so several are read side by
+  // side: the same ledgers are read in a fraction of the time, and the budget of seconds reaches
+  // further back than it did when they were read one after another.
+  const windows: { from: number; to: number }[] = [];
+  for (
+    let high = health.latestLedger;
+    high >= health.oldestLedger && windows.length < KNOWN_EVENT_PAGES;
+  ) {
     const from = Math.max(health.oldestLedger, high - WINDOW_LEDGERS + 1);
-    const scan = await scanTreasuryEvents(rpc, treasury, passphrase, from, {
-      to: high,
-      maxPages: pages,
+    windows.push({ from, to: high });
+    high = from - 1;
+  }
+  // A window is not started once the windows already read have used the budget of pages, so the
+  // node is not asked for history the read will not count.
+  let spent = 0;
+  const scans = await readSideBySide(windows, WINDOWS_AT_ONCE, async (w) => {
+    if (spent >= KNOWN_EVENT_PAGES || Date.now() > deadline) return undefined;
+    const scan = await scanTreasuryEvents(rpc, treasury, passphrase, w.from, {
+      to: w.to,
+      maxPages: KNOWN_EVENT_PAGES,
       deadline,
       outgoingOnly: true,
     });
+    spent += Math.max(1, scan.pagesRead ?? 1);
+    return scan;
+  });
+  // They are taken in order, newest first, as they were: the read reaches back as far as the first
+  // window that was not read completely, and says so.
+  let pages = KNOWN_EVENT_PAGES;
+  let oldestCovered = health.latestLedger + 1;
+  for (const [i, w] of windows.entries()) {
+    if (pages <= 0) break;
+    const scan = scans[i];
+    if (scan === undefined) break;
     movements.push(...scan.movements);
     pages -= Math.max(1, scan.pagesRead ?? 1);
-    if (scan.throughLedger < high) break;
-    oldestCovered = from;
-    high = from - 1;
+    if (scan.throughLedger < w.to) break;
+    oldestCovered = w.from;
   }
   return {
     movements,

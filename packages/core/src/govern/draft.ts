@@ -2,11 +2,13 @@
 // treasury, compose the operations, plan them, preview, and draft. The command line and the web app
 // both run these, so a change is planned, previewed and drafted once.
 import type { Horizon, rpc } from "@stellar/stellar-sdk";
+import { amountText, tokenAmount } from "../accounts/decode-support.js";
 import { liveLintContext } from "../accounts/pins.js";
 import type { RuleView } from "../accounts/rules.js";
 import type { SignerRef } from "../accounts/signers.js";
 import { TESTNET_POLICIES } from "../accounts/template.js";
 import type { NetworkConfig } from "../network.js";
+import { durationText } from "../orders/describe.js";
 import { lifetimeAdvice } from "../orders/plan.js";
 import type { PoolClient } from "../pool/client.js";
 import { type OpenProposalsOrWhy, openProposalsOrWhy } from "../pool/open-proposals.js";
@@ -56,6 +58,8 @@ export interface GovernPlanInput {
   readonly labelOf?: (named: ReadonlyMap<string, string>) => (s: SignerRef) => string;
   /** Told, once, what a new standing order is judged against, before the proposals are read. */
   readonly onLifetimeAdvice?: (text: string) => void;
+  /** Whose words the hints and findings use: the command line's flags (default) or a page's fields. */
+  readonly vocabulary?: "command-line" | "web";
 }
 
 /** A planned change: the treasury as read, the plan, and the id a person types to confirm it. */
@@ -106,6 +110,7 @@ export async function planGovernanceChange(
       units: NATIVE_UNITS,
       ...(maxEntryTtl === undefined ? {} : { maxEntryTtl }),
       ...(input.via !== undefined ? { via: input.via } : {}),
+      ...(input.vocabulary ? { vocabulary: input.vocabulary } : {}),
     },
     label,
   );
@@ -132,6 +137,26 @@ export const governReasons = (plan: SmartGovernPlan): string[] =>
 /** The label a governance proposal gets when a person gives none. */
 export const defaultGovernLabel = (verb: string, plan: SmartGovernPlan): string =>
   `${verb.replace("-", " ")} (${plan.steps.length} call${plan.steps.length === 1 ? "" : "s"})`;
+
+/**
+ * The label a governance proposal gets on a page when a person gives none: a standing order reads as
+ * a standing order with its terms, a spending limit in the units of its token, any other change as
+ * its kind and its number of calls (the same label the command line uses for them).
+ */
+export function readableGovernLabel(verb: string, plan: SmartGovernPlan): string {
+  const only = plan.steps.length === 1 ? plan.steps[0]?.op : undefined;
+  let label: string | undefined;
+  if (only?.kind === "add-order") {
+    const t = only.terms;
+    const payee = `${t.payee.slice(0, 6)}...${t.payee.slice(-6)}`;
+    label = `Standing order: ${amountText(only.token, t.amount, NATIVE_UNITS)} to ${payee} every ${durationText(t.periodSeconds)}, ${t.payments} payment${t.payments === 1 ? "" : "s"}`;
+  } else if (only?.kind === "set-limit") {
+    const rule = plan.before.find((r) => r.id === only.ruleId);
+    const token = rule?.scope.kind === "call" ? rule.scope.contract : undefined;
+    label = `Spending limit of rule ${only.ruleId}${rule ? ` "${rule.name}"` : ""}: ${tokenAmount(token, only.limit, NATIVE_UNITS)} per period`;
+  }
+  return label === undefined ? defaultGovernLabel(verb, plan) : label.slice(0, 200);
+}
 
 /** How many calls the change makes, in words. */
 export const governCallsText = (plan: SmartGovernPlan): string =>

@@ -5,16 +5,18 @@ import {
   type ConfirmationPlan,
   cancelMessage,
   checkActionProof,
-  confirmScreen,
+  confirmScreenFrom,
   type MessageSigner,
   messageSignerLabel,
   messageSignersOf,
   OPEN_STATUSES,
   ownApprovalOf,
   type Proposal,
+  type ProposalPayeeCheck,
   plain,
   recognise,
   statusWords,
+  type TreasuryState,
   toHex,
   whyText,
   withdrawMessage,
@@ -22,8 +24,9 @@ import {
 import { StrKey } from "@stellar/stellar-sdk";
 import { parseSignature, readTreasury } from "./access.js";
 import type { AppEnv } from "./env.js";
+import { type SharedRead, sharedOf } from "./proposal.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
-import { passkeyHostSentence, signingRefusal } from "./signing.js";
+import { assertStillOpen, passkeyHostSentence, signingRefusal } from "./signing.js";
 
 export type LifecycleKind = "cancel" | "withdraw";
 
@@ -114,18 +117,52 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
   const refusal = signingRefusal(app);
   if (refusal) return unavailable(refusal);
   const { proposal: p } = await app.client().fetch(id);
+  const why = lifecycleVerdict(app, p);
+  if (why !== undefined) return unavailable(why);
+  const shared = await sharedOf(app, p);
+  return lifecycleFrom(app, shared, await readSignersState(app, p), await shared.payees());
+}
+
+/**
+ * Why a proposal can be neither cancelled nor withdrawn from, from what the page already holds
+ * (no read): the app cannot sign, it is of another network, or it is no longer open. Undefined when it is open.
+ */
+export function lifecycleVerdict(app: AppEnv, p: Proposal): string | undefined {
+  const refusal = signingRefusal(app);
+  if (refusal) return plain(refusal);
   if (p.network !== app.network.name) {
-    return unavailable(
+    return plain(
       `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so it is not changed here.`,
     );
   }
   if (!OPEN_STATUSES.includes(p.status)) {
-    return unavailable(
+    return plain(
       `This proposal is ${statusWords(p)}: there is nothing left to cancel or withdraw.`,
     );
   }
+  return undefined;
+}
+
+/** The treasury's state as the signers are read from it: read from the chain, for a page that does not hold it. */
+export function readSignersState(app: AppEnv, p: Proposal): Promise<TreasuryState> {
   const named = recognise(p.treasury);
-  const state = await readTreasury(app, p.treasury, named.kind === "treasury" && named.classic);
+  return readTreasury(app, p.treasury, named.kind === "treasury" && named.classic);
+}
+
+/**
+ * The lifecycle section from what the page has read and the treasury's state (the page's own, or
+ * one read for it when the page's read failed). The payee guard's answer, when not yet given, leaves
+ * the plan as it was before it: the caller keeps the buttons off until it is.
+ */
+export function lifecycleFrom(
+  app: AppEnv,
+  shared: SharedRead,
+  state: TreasuryState,
+  payeeCheck?: ProposalPayeeCheck,
+): LifecycleLoad {
+  const p = shared.proposal;
+  const why = lifecycleVerdict(app, p);
+  if (why !== undefined) return unavailable(why);
   const names = app.signerNames();
   const signers = messageSignersOf(state);
   const actors: Actor[] = signers.map((signer) => {
@@ -153,9 +190,7 @@ export async function loadLifecycle(app: AppEnv, id: string): Promise<LifecycleL
       heldHere: false,
     });
   }
-  const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
-    payees: {},
-  });
+  const screen = confirmScreenFrom(shared.screen, {}, payeeCheck);
   return {
     kind: "ready",
     view: {
@@ -232,11 +267,13 @@ export async function proveAction(
         "The signer chosen is a G key, not a passkey. Choose a wallet or a pasted signature, or choose a passkey.",
       );
     }
+    // A passkey is not asked about a proposal that was cancelled, run or expired since the page was read.
+    await assertStillOpen(app, p.id, (q) => lifecycleVerdict(app, q));
     let response: Awaited<ReturnType<PasskeyKit["forMessage"]>>;
     try {
       response = await how.kit.forMessage(action.message, [who.passkey]);
     } catch (e) {
-      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e)));
+      throw new Error(passkeyHostSentence(app, how.kit.rpId, whyText(e), [who.passkey]));
     }
     const same =
       who.passkey.credentialId.length === response.credentialId.length &&
@@ -258,6 +295,7 @@ export async function proveAction(
     }
     let signature: Uint8Array;
     if (how.kind === "wallet") {
+      await assertStillOpen(app, p.id, (q) => lifecycleVerdict(app, q));
       const address = await how.kit.connect();
       if (address !== who.address) {
         throw new Error(

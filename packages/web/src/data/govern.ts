@@ -12,7 +12,6 @@ import {
   composeRemoveSigner,
   composeThreshold,
   confirmScreen,
-  defaultGovernLabel,
   draftGovernanceProposal,
   type GovernEnv,
   type GovernOp,
@@ -31,6 +30,7 @@ import {
   planGovernanceChange,
   proofSigner,
   proposerMessage,
+  readableGovernLabel,
   readContractDecimals,
   type SignerRef,
   TESTNET_CONTRACTS,
@@ -38,7 +38,7 @@ import {
   whyText,
 } from "@motion-carried/core";
 import { confirmFacts } from "./approve.js";
-import type { AppEnv } from "./env.js";
+import { type AppEnv, forOneDraft } from "./env.js";
 import { withCoverage } from "./independent.js";
 import { creatorOf, type Proposable, type ProposeTarget, placeholderProof } from "./propose.js";
 
@@ -113,6 +113,7 @@ export function governBuild(
           rules: run.rules,
           ruleTokens: [String(change.rule)],
           to: change.to,
+          vocabulary: "web",
         });
       case "signers-add":
         return composeAddSigner({
@@ -121,6 +122,7 @@ export function governBuild(
           signers: change.signers,
           ...(change.rules.length > 0 ? { ruleTokens: change.rules.map(String) } : {}),
           thresholds: change.thresholds,
+          vocabulary: "web",
         });
       case "signers-remove":
         return composeRemoveSigner({
@@ -128,6 +130,7 @@ export function governBuild(
           signers: change.signers,
           ...(change.rules.length > 0 ? { ruleTokens: change.rules.map(String) } : {}),
           thresholds: change.thresholds,
+          vocabulary: "web",
         });
       case "limit":
         return composeLimit({
@@ -136,6 +139,7 @@ export function governBuild(
           amount: change.amount,
           decimalsOf,
           parseAmount,
+          vocabulary: "web",
         });
       case "expiry":
         return composeExpiry({
@@ -145,13 +149,18 @@ export function governBuild(
           ...(change.end === "days" ? { untilDays: change.value as number } : {}),
           ...(change.end === "ledger" ? { untilLedger: change.value as number } : {}),
           ...(change.end === "none" ? { none: true } : {}),
+          vocabulary: "web",
         });
       case "rule-remove":
-        return composeRemoveRule({ rules: run.rules, ruleTokens: [String(change.rule)] });
+        return composeRemoveRule({
+          rules: run.rules,
+          ruleTokens: [String(change.rule)],
+          vocabulary: "web",
+        });
       case "order-create":
-        return composeOrderCreate(orderReads, run, change.order, parseAmount);
+        return composeOrderCreate(orderReads, run, change.order, parseAmount, undefined, "web");
       case "order-cancel":
-        return composeOrderCancel(run.rules, String(change.rule));
+        return composeOrderCancel(run.rules, String(change.rule), "web");
     }
   };
 }
@@ -184,7 +193,7 @@ const refusalOf = (e: unknown): string | undefined =>
  * sentence core wrote; nothing is signed or posted here.
  */
 export async function draftGovernance(
-  app: AppEnv,
+  page: AppEnv,
   target: ProposeTarget,
   change: GovernChange,
   signer: MessageSigner,
@@ -200,6 +209,7 @@ export async function draftGovernance(
       why: "This is a classic treasury: its signers and thresholds are changed with the command line (carried govern classic).",
     };
   }
+  const app = forOneDraft(page);
   const env = hooks.env ?? governEnvOf(app);
   const notes: string[] = [];
   let planned: PlannedGovernance;
@@ -208,6 +218,7 @@ export async function draftGovernance(
       treasury: target.treasury,
       build: governBuild(app, change, env, hooks.orderReads),
       onLifetimeAdvice: (text) => notes.push(plain(text)),
+      vocabulary: "web",
     });
   } catch (e) {
     const why = refusalOf(e);
@@ -217,7 +228,7 @@ export async function draftGovernance(
   const { plan, changeId } = planned;
   const proposal = await draftGovernanceProposal(env, planned, {
     creator: creatorOf(signer),
-    label: label?.trim() ? label.trim() : defaultGovernLabel(verbOf(change), plan),
+    label: label?.trim() ? label.trim() : readableGovernLabel(verbOf(change), plan),
   });
   // A proposer who is not a signer of the rule that authorizes the change is refused here, before a prompt.
   const allowed = proofSigner(
@@ -232,9 +243,12 @@ export async function draftGovernance(
       `${creatorOf(signer)} is not a current signer of the rule that approves this change, so it cannot propose it. Nothing was signed.`,
     );
   }
-  const screenOf = await governScreen(app, proposal, changeId, governReasons(plan));
+  // The screen of the drafted change and the browser's independent check need only the proposal: they go at once.
+  const [screenOf, independent] = await Promise.all([
+    governScreen(app, proposal, changeId, governReasons(plan)),
+    app.independent(proposal).then((found) => withCoverage(found, proposal)),
+  ]);
   const confirm: ConfirmationPlan = screenOf.plan;
-  const independent = withCoverage(await app.independent(proposal), proposal);
   return {
     kind: "ready",
     draft: {

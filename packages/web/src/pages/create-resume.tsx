@@ -8,6 +8,7 @@ import {
 } from "@motion-carried/core";
 import { Keypair } from "@stellar/stellar-sdk";
 import { useEffect, useRef, useState } from "react";
+import { neededLine } from "../data/approve.js";
 import {
   createRefusal,
   draftRemoval,
@@ -29,7 +30,7 @@ import { rememberedPasskeys } from "../data/passkey.js";
 import { failureLines } from "../data/text.js";
 import { Link, useNavigationHold } from "../router.js";
 import { loadKit } from "./kit.js";
-import { keyed, Screen } from "./parts.js";
+import { keyed, Screen, StillNeeded } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { StillWaiting } from "./waiting.js";
 
@@ -247,6 +248,9 @@ export function CreateResumePage({ app, params }: PageProps) {
               Look at the chain
             </button>
           </p>
+          {phase !== "looking" && phase !== "working" && address.trim() === "" && (
+            <StillNeeded text={neededLine(["the treasury's address typed in the box above"])} />
+          )}
           {phase === "looking" && <p role="status">Reading the chain...</p>}
           <StillWaiting
             active={phase === "looking"}
@@ -352,6 +356,16 @@ export function CreateResumePage({ app, params }: PageProps) {
                       Finish the treasury
                     </button>
                   </p>
+                  {phase === "looked" && (
+                    <StillNeeded
+                      text={neededLine([
+                        ...(checkTypedId({ token: unfinished.token }, typed)
+                          ? []
+                          : [`the code ${unfinished.token} typed in the box`]),
+                        ...(yes ? [] : ["the box ticked that says you have read what is left"]),
+                      ])}
+                    />
+                  )}
                 </>
               )}
             </div>

@@ -8,6 +8,7 @@ import { signerLabel } from "../accounts/signer-label.js";
 import { type SignerRef, signerId } from "../accounts/signers.js";
 import { toHex } from "../bytes.js";
 import { InputRefused } from "../refused.js";
+import { say, type Vocabulary } from "../vocabulary.js";
 import { type GovernOp, ledgerAfterDays, type SmartGovernPlan } from "./smart.js";
 
 /** A rule by name or number, refused when it is unknown or the name is ambiguous. */
@@ -48,12 +49,17 @@ export function rulesFrom(
 export function thresholdOps(
   rules: readonly RuleView[],
   items: readonly string[] | undefined,
+  vocabulary: Vocabulary = "command-line",
 ): GovernOp[] {
   return (items ?? []).map((item) => {
     const m = /^(.+)=(\d+)$/.exec(item.trim());
     if (!m) {
       throw new InputRefused(
-        `"${item}" is not RULE=N: write the rule (a name or number) and the approvals it needs after the change, for example --threshold governance=3.`,
+        say(
+          vocabulary,
+          `"${item}" is not RULE=N: write the rule (a name or number) and the approvals it needs after the change, for example --threshold governance=3.`,
+          `"${item}" is not a rule and a number of approvals: give each rule its number of approvals in "Approvals a rule needs after the change".`,
+        ),
       );
     }
     return {
@@ -92,12 +98,18 @@ export function composeAddSigner(input: {
   readonly signers: readonly SignerRef[];
   readonly ruleTokens?: readonly string[];
   readonly thresholds?: readonly string[];
+  readonly vocabulary?: Vocabulary;
 }): GovernOp[] {
+  const vocabulary = input.vocabulary ?? "command-line";
   const chosen = rulesFrom(input.rules, input.ruleTokens);
   const targets = chosen ?? wholeTeamRules(input.rules, input.treasury);
   if (targets.length === 0) {
     throw new InputRefused(
-      "No rule carries the whole team, so there is no default. Name the rules with --rule.",
+      say(
+        vocabulary,
+        "No rule carries the whole team, so there is no default. Name the rules with --rule.",
+        "No rule carries the whole team, so there is no default. Tick the rules the signer joins.",
+      ),
     );
   }
   const ops: GovernOp[] = targets.map((r) => ({
@@ -105,7 +117,7 @@ export function composeAddSigner(input: {
     ruleId: r.id,
     signers: input.signers,
   }));
-  return [...ops, ...thresholdOps(input.rules, input.thresholds)];
+  return [...ops, ...thresholdOps(input.rules, input.thresholds, vocabulary)];
 }
 
 /** Remove signers from the rules named, or from every rule that has them; then any lowered thresholds. */
@@ -114,6 +126,7 @@ export function composeRemoveSigner(input: {
   readonly signers: readonly SignerRef[];
   readonly ruleTokens?: readonly string[];
   readonly thresholds?: readonly string[];
+  readonly vocabulary?: Vocabulary;
 }): GovernOp[] {
   const chosen = rulesFrom(input.rules, input.ruleTokens);
   const ops: GovernOp[] = [];
@@ -128,19 +141,31 @@ export function composeRemoveSigner(input: {
     }
     for (const r of where) ops.push({ kind: "remove-signer", ruleId: r.id, signer: s });
   }
-  return [...ops, ...thresholdOps(input.rules, input.thresholds)];
+  return [...ops, ...thresholdOps(input.rules, input.thresholds, input.vocabulary)];
 }
+
+/** The refusal for a change that names no rule: the flag on the command line, the choice on a page. */
+const NAME_THE_RULE = (vocabulary: Vocabulary): string =>
+  say(vocabulary, "Name the rule with --rule NAME_OR_ID.", "Choose the rule.");
 
 /** Set how many approvals the rules named need. */
 export function composeThreshold(input: {
   readonly rules: readonly RuleView[];
   readonly ruleTokens?: readonly string[];
   readonly to?: number;
+  readonly vocabulary?: Vocabulary;
 }): GovernOp[] {
+  const vocabulary = input.vocabulary ?? "command-line";
   if (input.to === undefined)
-    throw new InputRefused("Say the new number of approvals with --to N.");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Say the new number of approvals with --to N.",
+        "Say the new number of approvals.",
+      ),
+    );
   const chosen = rulesFrom(input.rules, input.ruleTokens);
-  if (!chosen) throw new InputRefused("Name the rule with --rule NAME_OR_ID.");
+  if (!chosen) throw new InputRefused(NAME_THE_RULE(vocabulary));
   return chosen.map((r) => ({
     kind: "set-threshold",
     ruleId: r.id,
@@ -155,11 +180,19 @@ export async function composeLimit(input: {
   readonly amount?: string;
   readonly decimalsOf: (token: string) => Promise<number | undefined>;
   readonly parseAmount: (text: string, decimals: number) => bigint;
+  readonly vocabulary?: Vocabulary;
 }): Promise<GovernOp[]> {
+  const vocabulary = input.vocabulary ?? "command-line";
   if (!input.amount)
-    throw new InputRefused("Say the new limit with --amount AMOUNT (whole units).");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Say the new limit with --amount AMOUNT (whole units).",
+        "Say the new limit, in whole units.",
+      ),
+    );
   const chosen = rulesFrom(input.rules, input.ruleTokens);
-  if (!chosen) throw new InputRefused("Name the rule with --rule NAME_OR_ID.");
+  if (!chosen) throw new InputRefused(NAME_THE_RULE(vocabulary));
   const ops: GovernOp[] = [];
   for (const r of chosen) {
     const token = r.scope.kind === "call" ? r.scope.contract : undefined;
@@ -184,13 +217,21 @@ export function composeExpiry(input: {
   readonly untilDays?: number;
   readonly untilLedger?: number;
   readonly none?: boolean;
+  readonly vocabulary?: Vocabulary;
 }): GovernOp[] {
+  const vocabulary = input.vocabulary ?? "command-line";
   const given = [input.untilDays, input.untilLedger, input.none].filter((x) => x !== undefined);
   if (given.length !== 1) {
-    throw new InputRefused("Give exactly one of --until-days N, --until-ledger N or --none.");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Give exactly one of --until-days N, --until-ledger N or --none.",
+        "Give exactly one of a number of days, an end ledger, or no end.",
+      ),
+    );
   }
   const chosen = rulesFrom(input.rules, input.ruleTokens);
-  if (!chosen) throw new InputRefused("Name the rule with --rule NAME_OR_ID.");
+  if (!chosen) throw new InputRefused(NAME_THE_RULE(vocabulary));
   const ledger =
     input.none === true
       ? null
@@ -204,9 +245,10 @@ export function composeExpiry(input: {
 export function composeRemoveRule(input: {
   readonly rules: readonly RuleView[];
   readonly ruleTokens?: readonly string[];
+  readonly vocabulary?: Vocabulary;
 }): GovernOp[] {
   const chosen = rulesFrom(input.rules, input.ruleTokens);
-  if (!chosen) throw new InputRefused("Name the rule with --rule NAME_OR_ID.");
+  if (!chosen) throw new InputRefused(NAME_THE_RULE(input.vocabulary ?? "command-line"));
   return chosen.map((r) => ({ kind: "remove-rule", ruleId: r.id }));
 }
 

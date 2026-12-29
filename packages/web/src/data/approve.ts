@@ -8,7 +8,7 @@ import {
   checkTypedId,
   checkTypedTail,
   classicSigningText,
-  confirmScreen,
+  confirmScreenFrom,
   type DecodedLine,
   delegatedPreimages,
   delegateIsSigner,
@@ -22,6 +22,7 @@ import {
   type PasskeySigner,
   type PoolProposal,
   type Proposal,
+  type ProposalPayeeCheck,
   passkeyCredentialsOf,
   passkeysToApprove,
   passkeysToAsk,
@@ -38,9 +39,16 @@ import {
   withStoredCheck,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
-import { type IndependentResult, withCoverage } from "./independent.js";
+import type { IndependentResult } from "./independent.js";
+import { type SharedRead, sharedOf } from "./proposal.js";
 import type { PasskeyKit, WalletKit } from "./signers.js";
-import { linesOf, passkeyHostSentence, passphraseLine, signingRefusal } from "./signing.js";
+import {
+  assertStillOpen,
+  linesOf,
+  passkeyHostSentence,
+  passphraseLine,
+  signingRefusal,
+} from "./signing.js";
 import { plainBlock } from "./text.js";
 
 /** What the approve section needs to show before anything is signed, and to sign. */
@@ -119,6 +127,15 @@ export function confirmLines(decode: {
 }
 
 /**
+ * A warning as one line: the severity word, then the message. A message that already begins with a
+ * severity word (the linter's own sentences do) keeps that one, so the word is said once.
+ */
+export function severityLine(critical: boolean, message: string): string {
+  const bare = message.replace(/^\s*(CRITICAL|Warning)\s*:\s*/i, "");
+  return `${critical ? "CRITICAL" : "Warning"}: ${bare}`;
+}
+
+/**
  * The lines a signer confirms on, in the words of the command line's screen: every payee address in
  * full with its amount, the warnings, the fingerprint to compare on another device, what could not
  * be read, and what the independent check found, with what it does and does not guard against.
@@ -134,14 +151,14 @@ export function confirmFacts(screen: ConfirmScreen, independent: IndependentResu
       facts.push(`${at}${c.decode.actAlone}`);
     }
     for (const w of c.decode.warnings) {
-      facts.push(`${at}${w.severity === "critical" ? "CRITICAL" : "Warning"}: ${w.message}`);
+      facts.push(`${at}${severityLine(w.severity === "critical", w.message)}`);
     }
     facts.push(
       `Fingerprint to compare on another device: ${c.decode.fingerprint}${many ? ` (chunk ${c.index + 1})` : ""}`,
     );
   }
   for (const f of screen.payeeCheck?.findings ?? []) {
-    facts.push(`${f.critical ? "CRITICAL" : "Warning"}: ${f.message}`);
+    facts.push(severityLine(f.critical, f.message));
   }
   for (const u of screen.payeeCheck?.unavailable ?? []) facts.push(`Not checked: ${u}`);
   for (const n of [...(screen.payeeCheck?.notes ?? []), ...screen.notes]) facts.push(`Note: ${n}`);
@@ -166,10 +183,12 @@ export function stillNeeded(
   plan: ConfirmationPlan,
   typed: Typed,
   independentBlocked?: string,
+  /** What the code in the box is called where it is shown: "short id" on a proposal, "change id" on a change being drafted. */
+  codeName = "short id",
 ): string | undefined {
   const parts: string[] = [];
   if (plan.kind === "type-id") {
-    if (!checkTypedId(plan, typed.id)) parts.push(`the short id ${plan.token} typed in the box`);
+    if (!checkTypedId(plan, typed.id)) parts.push(`the ${codeName} ${plan.token} typed in the box`);
   } else if (!typed.yes) {
     parts.push("the confirmation box ticked");
   }
@@ -183,7 +202,37 @@ export function stillNeeded(
   if (independentBlocked !== undefined) {
     parts.push('the second check, or "Approve without the second check" ticked');
   }
+  return neededLine(parts);
+}
+
+/** The one line that says what is missing before a button works, or undefined when nothing is. */
+export function neededLine(parts: readonly string[]): string | undefined {
   return parts.length === 0 ? undefined : `Still needed: ${parts.join("; ")}.`;
+}
+
+/**
+ * What the Cancel and Withdraw buttons of a proposal wait for: a signer chosen to act as, the id typed
+ * or the box ticked, and the read of what this treasury has paid before when the id may have to be
+ * typed. The sentence is the same one the Approve button gives.
+ */
+export function lifecycleStillNeeded(input: {
+  readonly actorChosen: boolean;
+  readonly plan: ConfirmationPlan;
+  readonly typed: Typed;
+  readonly checking: boolean;
+}): string | undefined {
+  const parts: string[] = [];
+  if (input.checking)
+    parts.push("the read of what this treasury has paid before, to finish (see above)");
+  if (!input.actorChosen) parts.push('a signer chosen under "Act as"');
+  if (input.plan.kind === "type-id") {
+    if (!checkTypedId(input.plan, input.typed.id)) {
+      parts.push(`the proposal's short id ${input.plan.token} typed in the box`);
+    }
+  } else if (!input.typed.yes) {
+    parts.push("the confirmation box ticked");
+  }
+  return neededLine(parts);
 }
 
 /**
@@ -205,39 +254,65 @@ export function confirmed(plan: ConfirmationPlan, typed: Typed): boolean {
 
 const unavailable = (why: string): ApproveLoad => ({ kind: "unavailable", why: plain(why) });
 
-/** The proposal, its confirm screen and its passkeys, or the sentence that says why it cannot be approved here. */
-export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad> {
+/**
+ * Why a proposal cannot be approved here, from what the page already holds (no read): the app
+ * cannot sign, the proposal is of another network, or it takes no more approvals. Undefined when
+ * it can be approved.
+ */
+export function approveVerdict(app: AppEnv, p: Proposal): string | undefined {
   const refusal = signingRefusal(app);
-  if (refusal) return unavailable(refusal);
-  const { proposal: p } = await app.client().fetch(id);
+  if (refusal) return plain(refusal);
   if (p.network !== app.network.name) {
-    return unavailable(
+    return plain(
       `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so it is not signed here.`,
     );
   }
   if (!OPEN.has(p.status)) {
-    return unavailable(`This proposal is ${statusWords(p)}; it takes no more approvals.`);
+    return plain(`This proposal is ${statusWords(p)}; it takes no more approvals.`);
   }
-  const state = (await readTreasuryState(app.readers, app.network, p, policiesInstalledBy(p)))
-    .state;
-  const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
-    payees: {},
-  });
-  const independent = withCoverage(await app.independent(p), p);
+  return undefined;
+}
+
+/**
+ * The approve section from what the page has read: no read of its own. The payee guard is the one
+ * thing it needs that the page does not hold; without its answer the plan is the one before it
+ * (`payeeCheck` undefined) and the caller keeps the buttons off until it is given.
+ */
+export function approveFrom(
+  app: AppEnv,
+  shared: SharedRead,
+  payeeCheck?: ProposalPayeeCheck,
+): ApproveLoad {
+  const p = shared.proposal;
+  const why = approveVerdict(app, p);
+  if (why !== undefined) return { kind: "unavailable", why };
+  const state = shared.screen.state;
+  const screen = confirmScreenFrom(shared.screen, {}, payeeCheck);
   const passkeys = passkeysToApprove(state, p);
   return {
     kind: "ready",
     view: {
       proposal: p,
-      facts: confirmFacts(screen, independent),
+      facts: confirmFacts(screen, shared.independent),
       plan: screen.plan,
       passkeys,
       passkeyNote: passkeyNoteOf(app, passkeyCredentialsOf(state, p).length, passkeys),
       state,
-      independent,
+      independent: shared.independent,
       choices: passkeyChoices(app, passkeys),
     },
   };
+}
+
+/** The proposal, its confirm screen and its passkeys, or the sentence that says why it cannot be approved here. */
+export async function loadApprove(app: AppEnv, id: string): Promise<ApproveLoad> {
+  const refusal = signingRefusal(app);
+  if (refusal) return unavailable(refusal);
+  const verified = await app.client().fetch(id);
+  const why = approveVerdict(app, verified.proposal);
+  if (why !== undefined) return { kind: "unavailable", why };
+  const shared = await sharedOf(app, verified.proposal);
+  return approveFrom(app, shared, await shared.payees());
 }
 
 /** What the page says about the passkeys of a proposal's rules: who can still approve and whether this browser holds any of them. */
@@ -276,6 +351,7 @@ export async function approveWithPasskey(
 ): Promise<ApprovalSession> {
   assertIndependent(view);
   const p = view.proposal;
+  await assertStillOpen(app, p.id, (q) => approveVerdict(app, q));
   const first = view.passkeys[0];
   if (p.kind !== "smart" || !first) {
     throw new Error(
@@ -319,7 +395,7 @@ export async function approveWithPasskey(
     try {
       response = await kit.forProposal(chunk, only);
     } catch (e) {
-      throw new Error(passkeyHostSentence(app, kit.rpId, whyText(e)));
+      throw new Error(passkeyHostSentence(app, kit.rpId, whyText(e), only));
     }
     answered = response.credentialId;
     approvals.push({
@@ -400,6 +476,7 @@ export async function approveWithWallet(
   if (refusal) throw new Error(refusal);
   assertIndependent(view);
   const p = view.proposal;
+  await assertStillOpen(app, p.id, (q) => approveVerdict(app, q));
   if (p.kind === "classic") {
     const signed: string[] = [];
     for (const t of classicSigningText(p)) {

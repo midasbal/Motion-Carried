@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   type ApproveView,
   approvalResultNow,
+  approveFrom,
   approveRearms,
   approveWithPasskey,
   approveWithPaste,
   approveWithWallet,
   confirmed,
-  loadApprove,
   type PostedApprovals,
   postApprovals,
   signingExport,
@@ -17,7 +17,9 @@ import {
 } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import { goOnWithout } from "../data/independent.js";
+import type { SharedRead } from "../data/proposal.js";
 import { exampleReasonFor } from "../data/reference.js";
+import { ProposalMovedOn } from "../data/signing.js";
 import { failureText } from "../data/text.js";
 import { Confirmation, keyed, SecondCheckGate, StillNeeded } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -31,6 +33,7 @@ export function ApproveSection({
   app,
   id,
   revision,
+  shared,
   onChanged,
   example = false,
   exampleTreasury,
@@ -40,15 +43,32 @@ export function ApproveSection({
   id: string;
   /** The example treasury's address, so its reason says "keys" or "passkeys" as its signers were. */
   exampleTreasury?: string;
-  /** Names the proposal as it stands, so the section reads it again when it changes. */
+  /** Names the proposal as it stands, so what follows it is read again when it changes. */
   revision: string;
+  /** What the page read of the proposal: this section shows from it and reads only the payee guard. */
+  shared: SharedRead;
   onChanged: () => void;
   /** The reference treasury: what is signed is shown, and no way to approve is on. */
   example?: boolean;
   /** Every chunk of the proposal has run: what the box said about the next chunk is no longer true. */
   everyChunkRun?: boolean;
 }) {
-  const load = useAsync(`approve:${id}:${revision}`, () => loadApprove(app, id));
+  // What is shown comes from what the page read. The one thing it did not hold is the payee guard's
+  // answer (which payees are new to this treasury): it is read once for the page and was started with
+  // it. Until it answers, the facts show and the buttons wait, and the section says why.
+  const first = useMemo(() => approveFrom(app, shared), [app, shared]);
+  const asking = first.kind === "ready" && !example;
+  const payees = useAsync(
+    `approve-payees:${id}:${revision}`,
+    () => (asking ? shared.payees() : Promise.resolve(undefined)),
+    "the chain and the pool",
+  );
+  const payeeCheck = payees.phase === "ready" ? payees.value : undefined;
+  const load = useMemo(
+    () => (payeeCheck === undefined ? first : approveFrom(app, shared, payeeCheck)),
+    [app, shared, first, payeeCheck],
+  );
+  const checking = asking && payees.phase !== "ready";
   const [phase, setPhase] = useState<Phase>("idle");
   const [posted, setPosted] = useState<PostedApprovals | undefined>();
   /** The proposal's revision when the last approval was posted: a different one means it has been read again since. */
@@ -62,12 +82,12 @@ export function ApproveSection({
   const [chosen, setChosen] = useState("");
 
   const state =
-    load.phase === "loading"
-      ? "working"
-      : load.phase === "error"
+    load.kind === "unavailable" && posted === undefined
+      ? "unavailable"
+      : payees.phase === "error"
         ? "error"
-        : load.value.kind === "unavailable"
-          ? "unavailable"
+        : checking
+          ? "working"
           : phase;
 
   // The section is armed again once the proposal has been read after an approval (its approvals
@@ -92,30 +112,38 @@ export function ApproveSection({
     } catch (e) {
       setProblem(failureText(e));
       setPhase("error");
+      // The proposal moved on elsewhere: read it again, so the status line says what it is now.
+      if (e instanceof ProposalMovedOn) onChanged();
     }
   }
 
   return (
     <section data-testid="approve" data-state={state}>
       <h3>Approve</h3>
-      {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && (
-        <StillWaiting active what="the proposal from the pool" onRetry={load.retry} />
-      )}
-      {load.phase === "error" && (
+      {load.kind === "unavailable" && <p>{load.why}</p>}
+      {checking && payees.phase === "loading" && (
         <>
-          <p role="alert">{load.error}</p>
+          <p data-testid="approve-reading">
+            Reading what this treasury has paid before, to tell which payees are new to it. The
+            approve buttons wait for that; what you are approving is shown below.
+          </p>
+          <StillWaiting active what="the chain and the pool" onRetry={payees.retry} />
+        </>
+      )}
+      {payees.phase === "error" && (
+        <>
+          <p role="alert">{payees.error}</p>
           <p>
-            <Retry onRetry={load.retry} />
+            <Retry onRetry={payees.retry} />
           </p>
         </>
       )}
-      {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
-      {load.phase === "ready" && load.value.kind === "ready" && (
+      {load.kind === "ready" && (
         <ApproveBody
           example={example}
           exampleTreasury={exampleTreasury}
-          view={load.value.view}
+          checking={checking}
+          view={load.view}
           typed={typed}
           setTyped={setTyped}
           phase={phase}
@@ -182,6 +210,8 @@ export function ApproveSection({
 function ApproveBody(props: {
   example: boolean;
   exampleTreasury: string | undefined;
+  /** The payee guard has not answered (or failed): the plan may still change, so no way of approving is on. */
+  checking: boolean;
   view: ApproveView;
   typed: Typed;
   setTyped: (t: Typed) => void;
@@ -206,7 +236,11 @@ function ApproveBody(props: {
     : props.view;
   const blocked = view.independent.blocked;
   const ok =
-    !props.example && confirmed(view.plan, typed) && phase !== "working" && blocked === undefined;
+    !props.example &&
+    !props.checking &&
+    confirmed(view.plan, typed) &&
+    phase !== "working" &&
+    blocked === undefined;
   const smart = view.proposal.kind === "smart";
   return (
     <div>
@@ -222,12 +256,24 @@ function ApproveBody(props: {
         setSkip={setSkip}
         verb="Approving"
       />
-      <Confirmation plan={view.plan} typed={typed} setTyped={props.setTyped} verb="approve" />
+      <Confirmation
+        plan={view.plan}
+        typed={typed}
+        setTyped={props.setTyped}
+        verb="approve"
+        code={{ name: "proposal's short id", shownAt: "the one in the heading of this page" }}
+      />
       {props.example && (
         <p data-testid="approve-example">{exampleReasonFor(props.exampleTreasury)}</p>
       )}
       {!props.example && phase !== "working" && (
-        <StillNeeded text={stillNeeded(view.plan, typed, blocked)} />
+        <StillNeeded
+          text={
+            props.checking
+              ? "Still needed: the read of what this treasury has paid before, to finish (see above)."
+              : stillNeeded(view.plan, typed, blocked)
+          }
+        />
       )}
       {view.passkeyNote !== "" && <p data-testid="approve-passkeys">{view.passkeyNote}</p>}
       {view.choices.length > 1 && (

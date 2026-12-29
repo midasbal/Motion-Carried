@@ -24,6 +24,19 @@ export function parseLookalikeWindow(text: string | undefined): LookalikeWindow 
   return { head, tail };
 }
 
+/** What the pool says about a treasury's books. */
+export type BookStatusAnswer = Awaited<ReturnType<PoolClient["bookStatus"]>>;
+
+/** The pool's question about a treasury's books, asked now and held for the one check that needs it twice. A failure is held as a rejection that every user of it handles as it handled its own. */
+export function askBookStatus(
+  client: () => PoolClient,
+  treasury: string,
+): Promise<BookStatusAnswer> {
+  const asked = (async () => client().bookStatus(treasury))();
+  asked.catch(() => undefined);
+  return asked;
+}
+
 export interface DustCheck {
   readonly suspects: readonly DustSuspect[];
   /** Why the guard could not run (no books at the pool, or the read failed); undefined when it ran. */
@@ -36,10 +49,15 @@ export interface DustCheck {
  * the treasury, or the read fails, the guard did not run and the answer says why: a missing guard is
  * not a clean result.
  */
-export async function dustCheck(client: () => PoolClient, treasury: string): Promise<DustCheck> {
+export async function dustCheck(
+  client: () => PoolClient,
+  treasury: string,
+  /** The pool's answer about this treasury's books when the caller asked it already for the same check: used, not asked again. */
+  status?: Promise<BookStatusAnswer>,
+): Promise<DustCheck> {
   try {
     const pool = client();
-    await pool.bookStatus(treasury);
+    await (status ?? pool.bookStatus(treasury));
     const moves = (await pool.movements(treasury)).map(movementFromJson);
     return { suspects: dustSendersOfMovements(moves) };
   } catch (e) {
@@ -54,9 +72,11 @@ export async function dustCheck(client: () => PoolClient, treasury: string): Pro
 export async function createdLedgerOf(
   client: () => PoolClient,
   treasury: string,
+  /** The pool's answer about this treasury's books when the caller asked it already: used, not asked again. */
+  asked?: Promise<BookStatusAnswer>,
 ): Promise<number | undefined> {
   try {
-    const status = await client().bookStatus(treasury);
+    const status = await (asked ?? client().bookStatus(treasury));
     return status.atCreation ? status.fromLedger : undefined;
   } catch {
     return undefined;
@@ -181,15 +201,15 @@ export async function checkProposalPayees(
   if (lines.length === 0) {
     return { findings: [], firstPayees: [], critical: [], unavailable: [], notes: [] };
   }
-  const known = await knownPayeesRead(
-    readers,
-    networkByName(p.network),
-    p.treasury,
-    p.kind,
-    opts.book,
-    await createdLedgerOf(client, p.treasury),
-  );
-  const dust = await dustCheck(client, p.treasury);
+  // The pool is asked once about the books; the node's events (the slow read) and the pool's
+  // movements for the dust guard go at the same time.
+  const status = askBookStatus(client, p.treasury);
+  const [known, dust] = await Promise.all([
+    createdLedgerOf(client, p.treasury, status).then((created) =>
+      knownPayeesRead(readers, networkByName(p.network), p.treasury, p.kind, opts.book, created),
+    ),
+    dustCheck(client, p.treasury, status),
+  ]);
   const dustMap = new Map(dust.suspects.map((d) => [d.address, d.reason] as const));
   const findings = checkPayees(lines, known.known, opts.lookalike, dustMap).map((f) => ({
     ...f,

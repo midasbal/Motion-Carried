@@ -1,5 +1,6 @@
 import { DEFAULT_HORIZON_DAYS } from "@motion-carried/core";
 import { useRef, useState } from "react";
+import { neededLine } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import {
   loadRent,
@@ -13,7 +14,7 @@ import {
 } from "../data/rent.js";
 import { failureText } from "../data/text.js";
 import { Link, useLeaveGuard } from "../router.js";
-import { Screen } from "./parts.js";
+import { Screen, StillNeeded } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -228,6 +229,13 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
                         : "Restore with a key made in this page"}
                     </button>
                   </p>
+                  {phase !== "sending" && (
+                    <StillNeeded
+                      text={neededLine(
+                        typed === plan.code ? [] : [`the plan code ${plan.code} typed in the box`],
+                      )}
+                    />
+                  )}
                 </div>
               )}
               <StillWaiting

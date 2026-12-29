@@ -395,13 +395,43 @@ test("an outgoing movement under a standing order says so, and one with no propo
     "the pool",
     sentences,
   );
-  assert.equal(
-    other.assets
+  const noteOf = (s: typeof other): string | undefined =>
+    s.assets
       .flatMap((a) => a.lines)
       .find(
         (l) =>
           l.movement.txHash === hash && BigInt(l.movement.delta) < 0n && l.movement.kind !== "fee",
-      )?.approversNote,
-    "no proposal found in the pool",
+      )?.approversNote;
+  // A rule with no signers that the treasury no longer holds: a finished or cancelled order, named as such.
+  assert.match(
+    noteOf(other) ?? "",
+    /^sent under rule 3, which the treasury no longer holds; it had no signers/,
   );
+  // A payment with approvers and no proposal, or with no rule at all, still says the pool had none.
+  const unknown = annotateStatement(
+    st,
+    [{ txHash: hash, kind: "smart" as const, approvers: [], notes: [] }],
+    new Map(),
+    true,
+    "the pool",
+    sentences,
+  );
+  assert.equal(noteOf(unknown), "no proposal found in the pool");
+  const signed = annotateStatement(
+    st,
+    [
+      {
+        txHash: hash,
+        kind: "smart" as const,
+        approvers: [{ signer: "G", kind: "g-key" }],
+        ruleIds: [3],
+        notes: [],
+      } as never,
+    ],
+    new Map(),
+    true,
+    "the pool",
+    sentences,
+  );
+  assert.equal(noteOf(signed), "no proposal found in the pool");
 });

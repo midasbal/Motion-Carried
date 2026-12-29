@@ -420,7 +420,7 @@ try {
         await proposer.click(tid("propose-check"));
         await proposer.waitForSelector(`${tid("propose-draft")}[data-state="ready"]`, 120_000);
         const shown = await proposer.text(tid("propose-draft"));
-        const token = /Type (\S+) to post/.exec(shown)?.[1];
+        const token = /Type (?:the change id )?([^\s,]+),?[^.]*? to post/.exec(shown)?.[1];
         const tails = [...shown.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
         const names = await proposer.evaluate<string[]>(
           `[...document.querySelectorAll(${json(`${tid("propose-draft")} input[name^="confirm-"]`)})].map((e) => e.name)`,
@@ -454,7 +454,10 @@ try {
             90_000,
           );
           const text = await x.text(section);
-          const code = /Type (\S+) to approve/.exec(text)?.[1];
+          const code =
+            /Type the proposal's short id (\S+), the one in the heading of this page, to approve/.exec(
+              text,
+            )?.[1];
           const approveTails = [...text.matchAll(/never paid (G[A-Z2-7]{55})/g)].map(
             (m) => m[1] ?? "",
           );
@@ -882,7 +885,9 @@ try {
         await t.waitForSelector(`${tid("propose-draft")}[data-state="ready"]`, 120_000);
         const confirm = async (section: string, verb: string, fallback: string): Promise<void> => {
           const said = await t.text(section);
-          const code = new RegExp(`Type (\\S+) to ${verb}`).exec(said)?.[1];
+          const code = new RegExp(
+            `Type (?:the proposal's short id |the change id )?([^\\s,]+),?[^.]*? to ${verb}`,
+          ).exec(said)?.[1];
           const tails = [...said.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
           const names = await t.evaluate<string[]>(
             `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,
@@ -999,7 +1004,9 @@ try {
     /** Type what the section asks for, as a person does. */
     const confirmIn = async (section: string, verb: string, fallback: string): Promise<void> => {
       const said = await g.text(section);
-      const code = new RegExp(`Type (\\S+) to ${verb}`).exec(said)?.[1];
+      const code = new RegExp(
+        `Type (?:the proposal's short id |the change id )?([^\\s,]+),?[^.]*? to ${verb}`,
+      ).exec(said)?.[1];
       const tails = [...said.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
       const names = await g.evaluate<string[]>(
         `[...document.querySelectorAll(${json(`${section} input[name^="confirm-"]`)})].map((e) => e.name)`,

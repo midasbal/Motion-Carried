@@ -438,6 +438,53 @@ async function browserCheckAgreed(t: Tab): Promise<string> {
   return `${found[1]} of ${found[1]} comparisons agree`;
 }
 
+/**
+ * Milliseconds from `since` until the proposal page shows what the proposal now is (`reflects`, a
+ * condition on the page) and no signing section is still reading or says "Loading...": the time to
+ * controls that are ready or give their reason. Printed, so a change to how the sections read can be compared.
+ */
+async function controlsSettled(t: Tab, since: number, reflects: string): Promise<number> {
+  await t.waitFor(
+    `(() => {
+      const main = document.querySelector('main');
+      if (!main || main.dataset.state !== 'ready' || /Loading\\.\\.\\./.test(main.textContent ?? '')) return false;
+      for (const id of ['approve', 'execute', 'lifecycle']) {
+        const s = document.querySelector('[data-testid="' + id + '"]');
+        if (!s || s.dataset.state === 'working') return false;
+      }
+      return ${reflects};
+    })()`,
+    "the signing sections to settle",
+    180_000,
+  );
+  return Date.now() - since;
+}
+
+/** Every request the tab sent since `since`, in order, with when it started and how long it took: what a page read, for a profile. */
+function readProfile(t: Tab, since: number): string[] {
+  const methodOf = (body: string): string => {
+    try {
+      const m = (JSON.parse(body) as { method?: unknown }).method;
+      return typeof m === "string" ? ` ${m}` : "";
+    } catch {
+      return "";
+    }
+  };
+  return t.requests
+    .filter((r) => r.at >= since)
+    .map((r) => {
+      const where = new URL(r.url);
+      const took = r.ended === undefined ? "open" : `${r.ended - r.at} ms`;
+      return `+${r.at - since} ms, ${took}: ${r.method} ${where.host}${where.pathname.slice(0, 60)}${methodOf(r.body)}`;
+    });
+}
+
+const measuredTimes: string[] = [];
+const measured = (what: string, ms: number): void => {
+  measuredTimes.push(`${what} ${ms} ms`);
+  console.log(`measured: ${what} ${ms} ms`);
+};
+
 const approvalsInPool = async (proposal: string): Promise<number> =>
   (await client().fetch(proposal)).proposal.approvals.length;
 
@@ -498,8 +545,12 @@ try {
     "a passkey approves a payout from its page: the facts show the command line's payee in full, amount and fingerprint, the typed confirmation is asked, the virtual authenticator answers, and a second approval from the command line makes it ready",
     async () => {
       const proposal = need(smartId, "the smart proposal");
+      const opened = Date.now();
       const t = await proposalPage(proposal);
+      measured("fresh proposal: page ready", Date.now() - opened);
       await awaitState(t, APPROVE, ["idle"]);
+      measured("fresh proposal: controls ready", await controlsSettled(t, opened, "true"));
+      for (const line of readProfile(t, opened)) console.log(`profile fresh proposal: ${line}`);
       const compared = await compareFacts(t, proposal, payees.smart.publicKey());
       const browserCheck = await browserCheckAgreed(t);
       const button = `${APPROVE} ${tid("approve-passkey")}`;
@@ -514,6 +565,15 @@ try {
       await t.waitEnabled(button, 10_000);
       await t.click(button);
       await awaitApproved(t);
+      const approvedAt = Date.now();
+      measured(
+        "after the approval: controls ready",
+        await controlsSettled(
+          t,
+          approvedAt,
+          `document.querySelectorAll('[data-testid="approvals"] li').length >= 1 && document.querySelector('[data-testid="approve"]').dataset.state === 'idle'`,
+        ),
+      );
       const said = await wordsOf(t, tid("approve-result"));
       if (!/Approved/.test(said) || !/\b1\b/.test(said))
         throw new Error(`the page does not say one signer approved: ${said.slice(0, 200)}`);
@@ -566,7 +626,16 @@ try {
       await t.waitEnabled(submit, 10_000);
       await t.click(submit);
       await awaitState(t, EXECUTE, ["done"], 240_000);
+      const sentAt = Date.now();
       const said = await wordsOf(t, tid("execute-result"));
+      measured(
+        "after the execute: controls ready",
+        await controlsSettled(
+          t,
+          sentAt,
+          `/landed|executed/.test(document.querySelector('[data-testid="chunks"]')?.textContent ?? '')`,
+        ),
+      );
       // The page reads the proposal again after the send: give the list a moment to show the landed chunk.
       for (let i = 0; i < 30 && !/landed|executed/.test(await linesOf(t, tid("chunks"))); i++)
         await sleep(2000);
@@ -1660,6 +1729,170 @@ try {
         throw new Error("the old caveat is still on the page");
       if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
       return `page usable in ${usable.toFixed(1)} s; "${said[0]}" equals the policy's own figures (${spent} spent, ${left} left, as of ledger ${room.ledger})`;
+    },
+  );
+
+  // ---------------------------------------------------------------- the send cases a stranger could not walk
+
+  const isSend = (r: { method: string; body: string }): boolean =>
+    r.method === "POST" && /"method":\s*"sendTransaction"/.test(r.body);
+
+  /** Wait until the page's transaction has left it. */
+  const untilSent = async (t: Tab): Promise<void> => {
+    const end = Date.now() + 60_000;
+    while (Date.now() < end) {
+      if (t.requests.some(isSend)) return;
+      await sleep(30);
+    }
+    throw new Error("the page never sent the transaction");
+  };
+
+  /**
+   * A page opened on a proposal whose transaction an earlier page sent: what it says once it has
+   * settled the earlier transaction (pressing the page key button lets it look and, if the earlier
+   * one is gone, send; the earlier one is on the chain, so it must not).
+   */
+  const laterPageSays = async (t: Tab): Promise<string> => {
+    await t.waitReady();
+    const section = await t.waitFor<string>(
+      `(() => { const s = document.querySelector(${json(EXECUTE)})?.dataset.state; return s && s !== 'working' ? s : false; })()`,
+      "the execute section to load",
+      90_000,
+    );
+    if (section !== "idle") return (await t.text(EXECUTE)).replace(/\s+/g, " ");
+    await t.evaluate(
+      `(() => {
+        window.__said = new Set();
+        const take = () => {
+          for (const id of ['execute-notes', 'execute-result']) {
+            const e = document.querySelector('[data-testid="' + id + '"]');
+            if (e && e.textContent) window.__said.add(e.textContent);
+          }
+        };
+        new MutationObserver(take).observe(document.body, { subtree: true, childList: true, characterData: true });
+      })()`,
+    );
+    const asked = /\b([0-9a-f]{8,12})\b/.exec(await t.text(EXECUTE))?.[1];
+    if (!asked) throw new Error("no short id is asked for");
+    await confirmTyped(t, EXECUTE, asked, []);
+    const keyButton = `${EXECUTE} ${tid("execute-page-key")}`;
+    let said = "";
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await t.waitEnabled(keyButton, 20_000);
+      await t.click(keyButton);
+      await t.waitFor<string>(
+        `(() => { const s = document.querySelector(${json(EXECUTE)})?.dataset.state; return s === 'done' || s === 'error' || s === 'unavailable' ? s : false; })()`,
+        "the later page to settle or stop",
+        120_000,
+      );
+      said = (await t.evaluate<string[]>("[...(window.__said ?? [])]"))
+        .join(" ")
+        .replace(/\s+/g, " ");
+      if (/Earlier transaction for chunk 1 \([0-9a-f]{64}\)/.test(said)) break;
+      if ((await t.state(EXECUTE)) === "unavailable") break;
+      await sleep(6000);
+    }
+    return said || (await t.text(EXECUTE)).replace(/\s+/g, " ");
+  };
+
+  /** The pool's status once the first transaction has landed, and the payee's gain. */
+  const landed = async (proposal: string, before: bigint): Promise<bigint> => {
+    let status = "";
+    for (let i = 0; i < 60; i++) {
+      status = (await client().fetch(proposal)).proposal.status;
+      if (status === "executed") break;
+      await sleep(3000);
+    }
+    if (status !== "executed") throw new Error(`the pool says ${status} and not executed`);
+    return (await nativeBalance(payees.smart.publicKey())) - before;
+  };
+
+  await step(
+    "a reload right after the transaction left, before its result, makes no second payment: the payee gains exactly 1 XLM, the pool says executed, the reloaded page sends nothing and says what happened",
+    async () => {
+      const proposal = await readyProposal("reload during execution");
+      const before = await nativeBalance(payees.smart.publicKey());
+      const t = await need(browser, "the browser").newTab();
+      await t.goto(`${origin}/proposal/${proposal}`);
+      await t.waitReady();
+      const submit = await prepareAndSign(t, proposal);
+      await t.waitEnabled(submit, 10_000);
+      await t.click(submit);
+      await untilSent(t);
+      const noteWritten = await t
+        .evaluate<boolean>(`window.localStorage.getItem(${json(sentKey(proposal))}) !== null`)
+        .catch(() => false);
+      // A reload while a send runs gets the browser's own leave prompt; a person who reloads says yes.
+      t.refuseDialogs = false;
+      await t.goto(`${origin}/proposal/${proposal}`);
+      const mark = t.requests.length;
+      const said = await laterPageSays(t);
+      const gained = await landed(proposal, before);
+      if (gained !== XLM) throw new Error(`the payee received ${gained} stroops, not 1 XLM`);
+      const again = t.requests.slice(mark).filter(isSend).length;
+      if (again > 0) throw new Error(`the reloaded page sent ${again} transaction(s)`);
+      if (faucetRequests(t) > 0) throw new Error("the reloaded page asked the faucet");
+      if (
+        !/Earlier transaction|already|has run|executed|may still land|Nothing was sent|no chunk/i.test(
+          said,
+        )
+      )
+        throw new Error(`the reloaded page does not say what happened: ${said.slice(0, 400)}`);
+      return `reloaded once the transaction had left (a note was kept: ${noteWritten}, the browser's leave prompt asked ${t.dialogs.length} time(s)); the payee gained exactly 1 XLM, the pool says executed, the reloaded page sent no transaction and said: "${said.slice(0, 200)}"`;
+    },
+  );
+
+  await step(
+    "pressing Back while a send runs asks first and a no keeps the page and its address, a yes leaves the page and the send still lands once: the payee gains exactly 1 XLM, one transaction was sent, and the page opened again says what happened",
+    async () => {
+      const proposal = await readyProposal("back during execution");
+      const treasury = need(smartTreasury, "the smart treasury");
+      const before = await nativeBalance(payees.smart.publicKey());
+      const t = await need(browser, "the browser").newTab();
+      // The app's own navigation, so Back has an entry of the app to return to.
+      await t.goto(`${origin}/treasury/${treasury}`);
+      await t.waitReady("main[data-state]", 180_000);
+      await t.evaluate(
+        `(() => { window.history.pushState(null, '', ${json(`/proposal/${proposal}`)}); window.dispatchEvent(new PopStateEvent('popstate')); })()`,
+      );
+      await t.waitReady();
+      const submit = await prepareAndSign(t, proposal);
+      await t.waitEnabled(submit, 10_000);
+      await t.click(submit);
+      await untilSent(t);
+      // First Back: answered no. The page asks, stays, and its address is put back.
+      t.refuseDialogs = true;
+      await t.evaluate("window.history.back()");
+      await sleep(1500);
+      const path = await t.evaluate<string>("window.location.pathname");
+      if (t.dialogs.length === 0) throw new Error("Back during a send did not ask");
+      if (!/prepared or sent from this page/.test(t.dialogs[0] ?? ""))
+        throw new Error(`the question does not say what is running: ${t.dialogs[0]}`);
+      if (path !== `/proposal/${proposal}`) throw new Error(`a no left the address at ${path}`);
+      const working = await t.state(EXECUTE);
+      // Second Back: answered yes. The page is left while the send is still running (if it already ended, Back does not ask).
+      t.refuseDialogs = false;
+      await t.evaluate("window.history.back()");
+      await sleep(1500);
+      const left = await t.evaluate<string>("window.location.pathname");
+      if (left !== `/treasury/${treasury}`) throw new Error(`a yes did not leave: ${left}`);
+      const gained = await landed(proposal, before);
+      if (gained !== XLM) throw new Error(`the payee received ${gained} stroops, not 1 XLM`);
+      const bodies = new Set(t.requests.filter(isSend).map((r) => r.body));
+      if (bodies.size !== 1) throw new Error(`${bodies.size} different transactions were sent`);
+      // Open the proposal again: it says it was paid, and sends nothing.
+      const mark = t.requests.length;
+      await t.goto(`${origin}/proposal/${proposal}`);
+      const said = await laterPageSays(t);
+      if (t.requests.slice(mark).some(isSend))
+        throw new Error("the page opened again sent a transaction");
+      if (
+        !/Earlier transaction|already|has run|executed|may still land|Nothing was sent|no chunk/i.test(
+          said,
+        )
+      )
+        throw new Error(`the page opened again does not say what happened: ${said.slice(0, 400)}`);
+      return `Back asked ${t.dialogs.length} time(s) ("${(t.dialogs[0] ?? "").slice(0, 80)}"), a no kept ${path} (the section was ${working}), a yes left to ${left}; the payee gained exactly 1 XLM from one transaction, the pool says executed, and the page opened again said: "${said.slice(0, 160)}"`;
     },
   );
 } finally {

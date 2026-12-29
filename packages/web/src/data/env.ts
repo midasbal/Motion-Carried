@@ -10,6 +10,7 @@ import {
   poolKey,
   type SentNotes,
   type SignerNames,
+  sameDraftReads,
   type WebSettings,
 } from "@motion-carried/core";
 import { type BrowserChecker, type IndependentResult, runIndependent } from "./independent.js";
@@ -56,6 +57,18 @@ export interface AppEnvOptions {
   readonly fetch?: typeof fetch;
   /** The independent check; without one every check reports that it did not run. */
   readonly independent?: BrowserChecker;
+}
+
+/**
+ * The app as ONE draft sees it: the same chain and pool, with a Soroban RPC that asks the node once
+ * for a treasury read it is asked twice in exactly the same words while the draft goes on. Made for
+ * each draft and dropped with it, so a second draft reads the chain again.
+ */
+export function forOneDraft(app: AppEnv): AppEnv {
+  const server = app.readers.rpc;
+  if (!server) return app;
+  const horizon = app.readers.horizon;
+  return { ...app, readers: { rpc: sameDraftReads(server), ...(horizon ? { horizon } : {}) } };
 }
 
 export function makeAppEnv(

@@ -42,6 +42,7 @@ import type { Proposal } from "../proposals/model.js";
 import type { SmartState } from "../proposals/revalidate.js";
 import { address, i128, scMap, sym, u32, vec, voidVal, xdrString } from "../scval.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { say, type Vocabulary } from "../vocabulary.js";
 import { IMPACT_CUT, impactOnProposals } from "./impact.js";
 import type { GovernFinding, ImpactReport } from "./types.js";
 
@@ -95,6 +96,8 @@ export interface SmartGovernInput {
   readonly policies?: PolicyDirectory;
   /** The network's longest time to keep a stored entry (state archival settings), for the lifetime limit of a new order. */
   readonly maxEntryTtl?: number;
+  /** Whose words the hints use: the command line's flags (default) or a page's fields. */
+  readonly vocabulary?: Vocabulary;
 }
 
 /** One call of the proposal, one chunk. */
@@ -724,7 +727,11 @@ export function planSmartGovernance(
     const final = [...new Set(firstProblems.map((p) => p.text))];
     throw new GovernRefused([
       ...final,
-      ...hintsFor(new Set(firstProblems.map((p) => p.ruleId)), state.rules),
+      ...hintsFor(
+        new Set(firstProblems.map((p) => p.ruleId)),
+        state.rules,
+        input.vocabulary ?? "command-line",
+      ),
       given.length > MAX_PERMUTED
         ? "No safe order was found among the usual ones."
         : "No order of these changes leaves every state between them safe.",
@@ -754,7 +761,11 @@ export function planSmartGovernance(
       f.code === "threshold-not-raised" && rule
         ? {
             ...f,
-            message: `${f.message} One lost key no longer stops this rule; add --threshold ${rule.id}=${rule.signers.length} if every signer must still agree.`,
+            message: say(
+              input.vocabulary ?? "command-line",
+              `${f.message} One lost key no longer stops this rule; add --threshold ${rule.id}=${rule.signers.length} if every signer must still agree.`,
+              `${f.message} One lost key no longer stops this rule; set the approvals rule ${rule.id} needs to ${rule.signers.length} (in "Approvals a rule needs after the change") if every signer must still agree.`,
+            ),
           }
         : f,
     );
@@ -943,12 +954,19 @@ function authorizerLeavesFindings(
 }
 
 /** A hint for each rule left needing more approvals than it has signers: the flag that fixes it. */
-function hintsFor(ruleIds: ReadonlySet<number>, rules: readonly RuleView[]): string[] {
+function hintsFor(
+  ruleIds: ReadonlySet<number>,
+  rules: readonly RuleView[],
+  vocabulary: Vocabulary,
+): string[] {
   return rules
     .filter((r) => ruleIds.has(r.id))
-    .map(
-      (r) =>
+    .map((r) =>
+      say(
+        vocabulary,
         `If rule ${r.id} should keep working with fewer signers, lower what it needs in the same change: --threshold ${r.id}=N.`,
+        `If rule ${r.id} should keep working with fewer signers, lower what it needs in the same change: give rule ${r.id} a lower number in "Approvals a rule needs after the change".`,
+      ),
     );
 }
 

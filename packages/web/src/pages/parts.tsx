@@ -64,6 +64,7 @@ export function Confirmation({
   setTyped,
   verb,
   yesText = `I have read what this proposal does and ${verb} every chunk of it`,
+  code,
 }: {
   plan: ConfirmationPlan;
   typed: Typed;
@@ -72,6 +73,8 @@ export function Confirmation({
   verb: string;
   /** The sentence the box is ticked for, when the default does not fit the action. */
   yesText?: string;
+  /** Which code the box wants and where it is shown, for a page where a person meets more than one code. */
+  code?: { readonly name: string; readonly shownAt: string };
 }) {
   return (
     <div>
@@ -81,7 +84,9 @@ export function Confirmation({
       {plan.kind === "type-id" ? (
         <p>
           <label>
-            Type {plan.token} to {verb}{" "}
+            {code
+              ? `Type the ${code.name} ${plan.token}, ${code.shownAt}, to ${verb}`
+              : `Type ${plan.token} to ${verb}`}{" "}
             <input
               name="confirm-id"
               type="text"

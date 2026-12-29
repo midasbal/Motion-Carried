@@ -636,7 +636,10 @@ test("set_threshold shows the account's own rule, and a made-up signer list cann
   assert.ok(warn(fine, "policy-rule-differs"));
   // Without the live rules the name is not confirmed, and the screen says so.
   const blind = describeProposal(call("treasurer", 5));
-  assert.match(blind.lines[0]?.text ?? "", /not checked against the account/);
+  assert.match(
+    blind.lines[0]?.text ?? "",
+    /the call calls it "treasurer"; the treasury's own rules were not read here/,
+  );
   assert.ok(warn(blind, "rule-argument-unchecked"));
   // A rule the account does not have is named as such.
   const none = describeProposal(call("treasurer", 2), undefined, { rules: [govRule] });

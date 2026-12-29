@@ -6,7 +6,7 @@ import {
   TESTNET_CONTRACTS,
 } from "@motion-carried/core";
 import { useRef, useState } from "react";
-import { confirmed, stillNeeded, type Typed } from "../data/approve.js";
+import { confirmed, neededLine, stillNeeded, type Typed } from "../data/approve.js";
 import { browserListStore } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
@@ -388,6 +388,16 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               Check the list and draft the proposal
             </button>
           </p>
+          {phase !== "working" && !isExampleTreasury(address) && (
+            <StillNeeded
+              text={neededLine([
+                ...(list.trim() === ""
+                  ? ["the payee list filled in above (one payee per line)"]
+                  : []),
+                ...(!target.classic && rule === "" ? ["a payout rule chosen above"] : []),
+              ])}
+            />
+          )}
           <StillWaiting
             active={phase === "working"}
             what={waitingFor}

@@ -25,6 +25,27 @@ export interface FaucetOptions {
   readonly fetch?: typeof fetch;
 }
 
+/** What the faucet said about a request that worked: the transaction that funded the account, when it named one. */
+export interface FaucetAnswer {
+  readonly hash?: string;
+}
+
+/** The hash a faucet answer names (a 64 character hex string), nothing else of it. */
+function faucetAnswerOf(body: string): FaucetAnswer {
+  try {
+    const hash = (JSON.parse(body) as { hash?: unknown }).hash;
+    return typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash) ? { hash } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The faucet's 400 answers that mean the account is there: "op_already_exists" and "already exists"
+ * for an account it made, and "account already funded to starting balance" for one it had funded.
+ */
+const FAUCET_SAYS_FUNDED = /op_already_exists|already exists|already funded/i;
+
 /** The faucet statuses that mean "ask again": it is overloaded or a gateway in front of it failed. */
 const FAUCET_RETRY_STATUS: ReadonlySet<number> = new Set([408, 425, 429, 500, 502, 503, 504]);
 
@@ -39,7 +60,7 @@ export async function fundFromFriendbot(
   network: NetworkConfig,
   address: string,
   opts: FaucetOptions = {},
-): Promise<void> {
+): Promise<FaucetAnswer> {
   assertSigningAllowed(network);
   if (!network.friendbotUrl) throw new Error("This network has no faucet");
   const attempts = opts.attempts ?? 4;
@@ -51,11 +72,11 @@ export async function fundFromFriendbot(
       const res = await ask(`${network.friendbotUrl}/?addr=${encodeURIComponent(address)}`, {
         signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
       });
-      if (res.ok) return;
+      if (res.ok) return faucetAnswerOf(await res.text().catch(() => ""));
       last = `HTTP ${res.status}`;
-      if (res.status === 400 && /op_already_exists|already exists/i.test(await res.text())) {
-        // An earlier try that timed out may have made the account after all: "already exists" on a later try is a success.
-        if (i > 0) return;
+      if (res.status === 400 && FAUCET_SAYS_FUNDED.test(await res.text())) {
+        // An earlier try that timed out may have made the account after all: "already funded" on a later try is a success.
+        if (i > 0) return {};
         // On the first try the account was there before: a caller that made the key itself treats it as funded.
         alreadyThere = true;
         break;

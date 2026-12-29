@@ -165,7 +165,9 @@ async function executeWithPageKey(t: Tab, id: string): Promise<string[]> {
     "the execute section",
     120_000,
   );
-  const asked = /Type (\S+) to execute/.exec(await t.text(section))?.[1];
+  const asked = /Type (?:the proposal's short id )?([^\s,]+),?[^.]*? to execute/.exec(
+    await t.text(section),
+  )?.[1];
   if (!asked) throw new Error("the execute section prints no short id");
   await t.fill(`${section} input[name="confirm-id"]`, asked);
   const button = `${section} ${tid("execute-page-key")}`;
@@ -222,7 +224,7 @@ async function proposeOnPage(opts: {
   if (!facts.includes(payeeAddress) || !facts.includes(amountText))
     throw new Error(`the facts lack the payee or the amount: ${facts.slice(0, 500)}`);
   const shown = await x.text(tid("propose-draft"));
-  const token = /Type (\S+) to post/.exec(shown)?.[1];
+  const token = /Type (?:the change id )?([^\s,]+),?[^.]*? to post/.exec(shown)?.[1];
   const tails = [...shown.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
   if (tails.length !== 1) throw new Error(`${tails.length} first payees asked, not 1`);
   const names = await x.evaluate<string[]>(

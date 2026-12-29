@@ -11,6 +11,7 @@ import {
 } from "@motion-carried/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 import { useEffect, useRef, useState } from "react";
+import { neededLine } from "../data/approve.js";
 import {
   type CreateForm,
   createButtonLabel,
@@ -39,6 +40,7 @@ import {
 } from "../data/creation-record.js";
 import { withDeadline } from "../data/deadline.js";
 import {
+  addGuideTransactions,
   announceGuide,
   canMakePasskeys,
   GUIDE_LIMIT,
@@ -51,7 +53,7 @@ import { failureLines } from "../data/text.js";
 import { Link, useNavigationHold } from "../router.js";
 import { useGuide } from "./guide.js";
 import { loadKit } from "./kit.js";
-import { CommandNote, Screen, WalletCaveat } from "./parts.js";
+import { CommandNote, Screen, StillNeeded, WalletCaveat } from "./parts.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
 
@@ -332,7 +334,9 @@ export function CreatePage({ app }: PageProps) {
     setMessage("");
     setFunding(true);
     try {
-      setFunded(await fundTreasury(app, account));
+      const made = await fundTreasury(app, account);
+      setFunded(made.text);
+      addGuideTransactions(browserStore(), app.network.name, made.transactions, app.now());
       announceGuide();
     } catch (e) {
       setMessage(failureLines(e));
@@ -643,6 +647,11 @@ export function CreatePage({ app }: PageProps) {
                 Check the plan
               </button>
             </p>
+            {phase !== "planning" && phase !== "creating" && form.signers.trim() === "" && (
+              <StillNeeded
+                text={neededLine(["at least one signer: a passkey made above, or a signer line"])}
+              />
+            )}
           </fieldset>
           <StillWaiting
             active={phase === "planning"}
@@ -700,6 +709,17 @@ export function CreatePage({ app }: PageProps) {
                   {createButtonLabel(prepared.plan)}
                 </button>
               </p>
+              {phase === "ready" && (
+                <StillNeeded
+                  text={neededLine([
+                    ...(prepared.short !== undefined
+                      ? ["the shortfall named above made up (nothing can be created until then)"]
+                      : []),
+                    ...(typedOk ? [] : [`the plan's code ${prepared.plan.token} typed in the box`]),
+                    ...(yes ? [] : ["the box ticked that says you have read the plan"]),
+                  ])}
+                />
+              )}
             </div>
           )}
           {phase === "creating" && (

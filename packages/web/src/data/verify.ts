@@ -14,7 +14,7 @@ import {
   verificationSummary,
 } from "@motion-carried/core";
 import { openBooksEnv, verifyPack } from "@motion-carried/indexer";
-import { type Horizon, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Contract, type Horizon, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { loadProposal, type ProposalPage, pageOfProposal } from "./proposal.js";
 import { signingRefusal } from "./signing.js";
@@ -61,7 +61,7 @@ export function recognisedSentence(r: Recognised): string {
     case "treasury":
       return r.classic
         ? "Recognised: a classic account address (G...), a treasury."
-        : "Recognised: a contract address (C...), a smart treasury.";
+        : "Recognised: a contract address (C...). The read below says whether it is a smart treasury or a token contract.";
     case "transaction-xdr":
       return "Recognised: a transaction (base64 XDR).";
     case "proposal-bundle":
@@ -168,13 +168,41 @@ async function ofTransaction(app: AppEnv, text: string): Promise<VerifyResult> {
   }
 }
 
+/**
+ * The sentence that says a contract address is a token contract (a Stellar asset contract: the
+ * network's own asset or an issued one) and not a treasury, or undefined when it is not one or the
+ * node cannot say. A contract that cannot be read is left to the treasury page, which says so.
+ */
+export async function tokenContractSentence(
+  app: AppEnv,
+  address: string,
+): Promise<string | undefined> {
+  const server = app.readers.rpc;
+  if (!server) return undefined;
+  try {
+    const found = await server.getLedgerEntries(new Contract(address).getFootprint());
+    const data = found.entries[0]?.val;
+    const executable =
+      data && data.type === "contractData" && data.contractData.val.type === "scvContractInstance"
+        ? data.contractData.val.instance.executable
+        : undefined;
+    if (executable?.type !== "contractExecutableStellarAsset") return undefined;
+    return `${address} is a token contract (a Stellar asset contract), not a treasury: it has no signers, rules or proposals to verify. To see what a treasury holds of this token, open the treasury.`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Do what the box's content asks, everything verified here: nothing a pool or a file says is taken on trust. */
 export async function loadVerify(app: AppEnv, r: Recognised): Promise<VerifyResult> {
   switch (r.kind) {
     case "unknown":
       return message(r.reason);
-    case "treasury":
+    case "treasury": {
+      const token = r.classic ? undefined : await tokenContractSentence(app, r.address);
+      if (token !== undefined) return message(token);
       return { kind: "treasury", address: r.address, href: `/treasury/${r.address}` };
+    }
     case "proposal-or-transaction-id":
       return ofId(app, r.id);
     case "transaction-xdr":

@@ -24,6 +24,7 @@ import {
   PREVIEW_GOVERN,
   PREVIEW_ORDER,
   pageStepOf,
+  pointerOf,
   readGuide,
   readGuideFacts,
   resumeGuide,
@@ -37,7 +38,7 @@ import {
 } from "../data/guide.js";
 import { REFERENCE_PAYOUT_PROPOSAL, REFERENCE_TREASURY } from "../data/reference.js";
 import { short } from "../data/text.js";
-import { Link, usePath } from "../router.js";
+import { Link, usePath, useSearch } from "../router.js";
 import { useAsync } from "./use-async.js";
 
 /** What every page can ask the guide: its record, the step the facts give, and how to start, resume or leave it. */
@@ -158,30 +159,6 @@ const HERE: Readonly<Partial<Record<Step, string>>> = {
   7: "The books below prove the payout. Then verify the payout's id.",
 };
 
-/** Where each step is done, for the pointer: whether the person is already on that page. */
-function onStepPage(
-  step: Step,
-  record: GuideRecord | undefined,
-  path: string,
-  id?: string,
-): boolean {
-  const t = record?.treasury;
-  switch (step) {
-    case 3:
-      return path === "/create" || path.startsWith("/create/");
-    case 4:
-      return t !== undefined && path === `/treasury/${t}`;
-    case 5:
-      return t !== undefined && path === `/propose/${t}`;
-    case 6:
-      return id !== undefined && path === `/proposal/${id}`;
-    case 7:
-      return t !== undefined && path === `/treasury/${t}`;
-    default:
-      return false;
-  }
-}
-
 /**
  * The step bar: "Step N of 7", what is real at this step, and the pointer to the true next step.
  * Shown only while a guide is on. It holds no button that posts anything: the suggested values are
@@ -190,9 +167,10 @@ function onStepPage(
 export function GuideBar() {
   const guide = useGuide();
   const path = usePath();
+  // The query comes through the router too: a move that changes only `?step=` must redraw the bar.
+  const search = useSearch();
   const record = guide.record;
   if (!record?.active) return null;
-  const search = typeof window === "undefined" ? "" : window.location.search;
   // With no treasury made yet nothing needs reading: the step is the third.
   const truth = guide.derived?.step ?? (record.treasury === undefined ? 3 : undefined);
   const page: PageStep = pageStepOf(record.mode, path, search, truth);
@@ -222,20 +200,20 @@ export function GuideBar() {
     );
   }
 
+  const proposal = guide.derived?.step ? guide.derived.proposal : undefined;
+  const to = pointerOf(truth, page, record, path, proposal);
   const pointer =
-    truth !== undefined && !(page.kind === "step" && page.step === truth) ? (
+    to.kind === "go" ? (
       <>
-        Your next step is step {truth} of {STEP_COUNT}, {STEP_NAMES[truth]}.{" "}
-        <Link
-          href={stepHref(truth, record, guide.derived?.step ? guide.derived.proposal : undefined)}
-          data-testid="guide-goto"
-        >
+        {to.sameStep
+          ? `Step ${to.step} of ${STEP_COUNT}, ${STEP_NAMES[to.step]}, is done on another page.`
+          : `Your next step is step ${to.step} of ${STEP_COUNT}, ${STEP_NAMES[to.step]}.`}{" "}
+        <Link href={to.href} data-testid="guide-goto">
           Go there
         </Link>
       </>
-    ) : truth !== undefined &&
-      onStepPage(truth, record, path, guide.derived?.step ? guide.derived.proposal : undefined) ? (
-      (HERE[truth] ?? "")
+    ) : to.kind === "here" ? (
+      (HERE[to.step] ?? "")
     ) : null;
   const before = ownBefore(page);
 
@@ -318,7 +296,7 @@ function twinNext(page: PageStep, path: string): ReactNode {
     case 1:
       return (
         <>
-          Press "Now let the pool lie" above, then{" "}
+          Press "Now let the pool lie", then{" "}
           <Link href={`/treasury/${ref}`} data-testid="guide-twin-next">
             step 2, {STEP_NAMES[2]}
           </Link>
@@ -336,7 +314,7 @@ function twinNext(page: PageStep, path: string): ReactNode {
         </>
       ) : (
         <>
-          Open the reference payout from its line in the list below (
+          Open the reference payout from its line in the proposals list (
           {short(REFERENCE_PAYOUT_PROPOSAL)}
           ...), or go straight to{" "}
           <Link href={`/treasury/${ref}?step=7`} data-testid="guide-twin-next">
@@ -348,7 +326,7 @@ function twinNext(page: PageStep, path: string): ReactNode {
     default:
       return path === "/" ? (
         <>
-          Press "Use the reference payout's id" in the box below, then Verify. Then preview:{" "}
+          Press "Use the reference payout's id" in the verify box, then Verify. Then preview:{" "}
           <Link href={`/govern/${ref}`} data-testid="guide-preview-govern">
             {PREVIEW_GOVERN}
           </Link>{" "}
@@ -359,7 +337,7 @@ function twinNext(page: PageStep, path: string): ReactNode {
         </>
       ) : (
         <>
-          The books above prove the history.{" "}
+          The books on this page prove the history.{" "}
           <Link href="/?step=7" data-testid="guide-twin-next">
             Verify the payout's id
           </Link>

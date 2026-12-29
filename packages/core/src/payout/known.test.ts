@@ -175,6 +175,10 @@ test("a smart treasury's known payees are read from the newest ledgers back, so 
   assert.ok(!addresses.includes(ancient), "the oldest window was left, the budget ran out first");
   assert.equal(asked[0], latest, "the first window asked for is the newest");
   assert.ok((asked[1] ?? 0) < latest, "then the next older one");
+  assert.ok(
+    asked.length <= 12,
+    `windows are read side by side but none is started once the budget is used (${asked.length} asked)`,
+  );
   assert.match(read.notes.join(" "), /not on the ledgers back to 54400 that the node still holds/);
 });
 

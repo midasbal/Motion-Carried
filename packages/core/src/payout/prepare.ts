@@ -30,6 +30,8 @@ import {
   renderPreflight,
 } from "./preflight.js";
 import {
+  askBookStatus,
+  type BookStatusAnswer,
   createdLedgerOf,
   dustCheck,
   knownPayeesRead,
@@ -107,6 +109,8 @@ export async function knownPayeesOf(
   env: PayoutEnv,
   treasury: string,
   kind: "classic" | "smart",
+  /** The pool's answer about the books when the caller asked it already for the same check. */
+  status?: Promise<BookStatusAnswer>,
 ): Promise<KnownPayeeRead> {
   return knownPayeesRead(
     env.readers,
@@ -114,7 +118,7 @@ export async function knownPayeesOf(
     treasury,
     kind,
     env.book,
-    await createdLedgerOf(env.client, treasury),
+    await createdLedgerOf(env.client, treasury, status),
   );
 }
 
@@ -160,19 +164,36 @@ export function policyPayeeRefusal(
 export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promise<PreflightRun> {
   const server = needRpc(env);
   const passphrase = env.network.passphrase;
-  const facts = await gatherFacts(server, {
-    lines: p.lines,
-    treasury: p.treasury,
-    kind: p.kind,
-    network: env.network,
-    source: TESTNET_READ_SOURCE,
-    ...(env.progress ? { progress: env.progress } : {}),
-  });
-  env.progress?.();
-  const known = await knownPayeesOf(env, p.treasury, p.kind);
-  env.progress?.();
-  const dust = await dustCheck(env.client, p.treasury);
-  env.progress?.();
+  // The four reads below do not depend on one another, so they go at once: the facts about the
+  // lines, the payees this treasury has paid before, the pool's record of dust, and (smart) the
+  // treasury's rules and limits. Each one is complete before anything is judged from it.
+  const tick = <T>(read: Promise<T>): Promise<T> =>
+    read.then((answer) => {
+      env.progress?.();
+      return answer;
+    });
+  const status = askBookStatus(env.client, p.treasury);
+  const [facts, known, dust, read] = await Promise.all([
+    tick(
+      gatherFacts(server, {
+        lines: p.lines,
+        treasury: p.treasury,
+        kind: p.kind,
+        network: env.network,
+        source: TESTNET_READ_SOURCE,
+        ...(env.progress ? { progress: env.progress } : {}),
+      }),
+    ),
+    tick(knownPayeesOf(env, p.treasury, p.kind, status)),
+    tick(dustCheck(env.client, p.treasury, status)),
+    p.kind === "smart"
+      ? tick(
+          readSmartState(server, env.network, p.treasury, TESTNET_READ_SOURCE, TESTNET_POLICIES, {
+            units: NATIVE_UNITS,
+          }),
+        )
+      : Promise.resolve(undefined),
+  ]);
   const notes = [...known.notes];
   for (const u of known.unavailable)
     notes.push(
@@ -182,7 +203,7 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
   let smart: SmartInput | undefined;
   let decimals = 7;
   let token: string | undefined;
-  if (p.kind === "smart") {
+  if (p.kind === "smart" && read) {
     token = tokenContractOf(p.lines[0]?.asset ?? NATIVE, passphrase);
     const own = facts.decimals.get(token);
     if (own !== undefined) decimals = own;
@@ -192,14 +213,7 @@ export async function preflightPayout(env: PayoutEnv, p: PreflightParams): Promi
       );
     }
     smart = { batchContracts: p.batchContract ? [p.batchContract] : [] };
-    const state = await readSmartState(
-      server,
-      env.network,
-      p.treasury,
-      TESTNET_READ_SOURCE,
-      TESTNET_POLICIES,
-      { units: NATIVE_UNITS },
-    );
+    const state = read;
     const refused = policyPayeeRefusal(p.lines, state.rules);
     if (refused !== undefined) throw new ReadRefused(refused);
     const rule = state.rules.find((r) => r.id === (p.rule ?? 0));

@@ -13,6 +13,7 @@ import {
   leaveGuide,
   noteGuide,
   pageStepOf,
+  pointerOf,
   readGuide,
   readGuideFacts,
   resumeGuide,
@@ -361,8 +362,8 @@ test("in the read-only walk no page of the own route is a step, and the walk rea
   for (const path of [
     "/create",
     `/propose/${T}`,
-    "/proposal/" + P1,
-    `/treasury/${"C" + "A".repeat(55)}`,
+    `/proposal/${P1}`,
+    `/treasury/C${"A".repeat(55)}`,
   ]) {
     assert.equal(pageStepOf("twin", path, "", 5).kind, "none", path);
   }
@@ -413,4 +414,57 @@ test("on the own route the pages of the route are the true step, and a step name
   assert.equal(pageStepOf("own", "/create", "", undefined).kind, "none");
   assert.equal(pageStepOf("own", "/tokens", "", 5).kind, "none");
   assert.deepEqual(pageStepOf("own", "/", "", 5), { kind: "step", step: 1 });
+});
+
+test("on an executed proposal's page the bar names step 7 and links to the books, the one page that does it", () => {
+  const mine = `C${"A".repeat(55)}`;
+  const record = own({ treasury: mine });
+  const path = `/proposal/${P1}`;
+  const page = pageStepOf("own", path, "", 7);
+  assert.deepEqual(page, { kind: "step", step: 7 });
+  assert.deepEqual(pointerOf(7, page, record, path, P1), {
+    kind: "go",
+    step: 7,
+    href: `/treasury/${mine}?step=7`,
+    sameStep: true,
+  });
+  // On the books themselves the bar says what to do there and points nowhere.
+  const books = `/treasury/${mine}`;
+  assert.deepEqual(pointerOf(7, pageStepOf("own", books, "", 7), record, books, P1), {
+    kind: "here",
+    step: 7,
+  });
+  // A page that names another step still points at the true one.
+  assert.deepEqual(
+    pointerOf(4, pageStepOf("own", "/create", "", 3), record, "/create", undefined),
+    {
+      kind: "go",
+      step: 4,
+      href: `/treasury/${mine}`,
+      sameStep: false,
+    },
+  );
+  assert.deepEqual(pointerOf(undefined, page, record, path, undefined), { kind: "none" });
+});
+
+test("a move that changes only the query changes the step the bar names, and the bar reads the query through the router", () => {
+  const books = `/treasury/${T}`;
+  assert.deepEqual(pageStepOf("twin", books, "", undefined), { kind: "step", step: 2 });
+  assert.deepEqual(pageStepOf("twin", books, "?step=7", undefined), { kind: "step", step: 7 });
+  assert.equal(pageStepOf("twin", books, "?step=orders", undefined).kind, "preview");
+  assert.deepEqual(pageStepOf("twin", "/", "?step=7", undefined), { kind: "step", step: 7 });
+  // The bar must not read the address itself once per render: it has to be redrawn by the router.
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
+  assert.doesNotMatch(bar, /window\.location\.search/);
+  assert.match(bar, /useSearch\(\)/);
+  const router = readFileSync(`${here.replace("/data/", "/")}router.tsx`, "utf8");
+  assert.match(router, /export const useSearch[\s\S]*useSyncExternalStore\(\s*subscribe/);
+});
+
+test("the read-only walk's first step names the button by its name, not by where it is", () => {
+  const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
+  const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
+  assert.match(bar, /Press "Now let the pool lie", then/);
+  assert.doesNotMatch(bar, /Now let the pool lie" above/);
 });

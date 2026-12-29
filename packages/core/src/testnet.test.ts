@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isTransient, TESTNET } from "./network.js";
 import {
   createHorizon,
+  FaucetAlreadyFunded,
   fundFromFriendbot,
   HORIZON_TIMEOUT_MS,
   newFundedKeypair,
@@ -47,6 +48,65 @@ test("a try that got no answer may have worked: 'already exists' on the next try
   const { ask, calls } = answers(new DOMException("timed out", "TimeoutError"), 400);
   await fundFromFriendbot(TESTNET, "GABC", { fetch: ask, waitMs: 1 });
   assert.equal(calls.length, 2);
+});
+
+const bodies = (
+  ...steps: (readonly [number, string] | Error)[]
+): { ask: typeof fetch; calls: number } => {
+  const queue = [...steps];
+  const state = { calls: 0 };
+  const ask = (async () => {
+    state.calls += 1;
+    const next = queue.shift() ?? ([200, "{}"] as const);
+    if (next instanceof Error) throw next;
+    return new Response(next[1], { status: next[0] });
+  }) as unknown as typeof fetch;
+  return {
+    ask,
+    get calls() {
+      return state.calls;
+    },
+  };
+};
+
+const ALREADY_FUNDED = '{"detail":"account already funded to starting balance"}';
+
+test("a try that ran past its time limit and then met 'already funded' is a success, with no failure reported", async () => {
+  const asked = bodies(new DOMException("timed out", "TimeoutError"), [400, ALREADY_FUNDED]);
+  const answer = await fundFromFriendbot(TESTNET, "GABC", { fetch: asked.ask, waitMs: 1 });
+  assert.deepEqual(answer, {});
+  assert.equal(asked.calls, 2);
+});
+
+test("'already funded' on the first try is the already-funded answer, and a 400 about anything else is still a failure", async () => {
+  const funded = bodies([400, ALREADY_FUNDED]);
+  await assert.rejects(
+    fundFromFriendbot(TESTNET, "GABC", { fetch: funded.ask, waitMs: 1 }),
+    (e: unknown) =>
+      e instanceof FaucetAlreadyFunded && /did not fund GABC \(HTTP 400\)/.test(String(e)),
+  );
+  const refused = bodies([400, '{"detail":"invalid address"}']);
+  await assert.rejects(
+    fundFromFriendbot(TESTNET, "GABC", { fetch: refused.ask, waitMs: 1 }),
+    (e: unknown) =>
+      !(e instanceof FaucetAlreadyFunded) && /did not fund GABC \(HTTP 400\)/.test(String(e)),
+  );
+  const timedOutThenRefused = bodies(new DOMException("timed out", "TimeoutError"), [
+    400,
+    '{"detail":"invalid address"}',
+  ]);
+  await assert.rejects(
+    fundFromFriendbot(TESTNET, "GABC", { fetch: timedOutThenRefused.ask, waitMs: 1 }),
+    /did not fund GABC \(HTTP 400\)/,
+  );
+});
+
+test("the faucet's answer names the transaction that funded the account, and nothing else of it", async () => {
+  const hash = "c".repeat(64);
+  const named = bodies([200, JSON.stringify({ successful: true, hash, envelope_xdr: "AAAA" })]);
+  assert.deepEqual(await fundFromFriendbot(TESTNET, "GABC", { fetch: named.ask }), { hash });
+  const odd = bodies([200, JSON.stringify({ hash: "not a hash" })]);
+  assert.deepEqual(await fundFromFriendbot(TESTNET, "GABC", { fetch: odd.ask }), {});
 });
 
 test("the faucet gives up after the attempts and says the last reason", async () => {

@@ -43,6 +43,8 @@ async function fundKey(ctx: Ctx, name: string, publicKey: string): Promise<void>
   try {
     await fundFromFriendbot(ctx.network, publicKey);
   } catch (e) {
+    // A faucet that failed is not the last word: an account the network shows is funded.
+    if (await accountExists(ctx, publicKey).catch(() => false)) return;
     throw new Error(
       `Key "${name}" is saved (${publicKey}) but is not funded: ${e instanceof Error ? e.message : String(e)} Run the same command again to fund it: carried key new ${name} --fund`,
     );

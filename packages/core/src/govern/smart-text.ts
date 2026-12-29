@@ -63,8 +63,12 @@ export function ruleChanges(
     const b = before.find((r) => r.id === id);
     const a = after.find((r) => r.id === id);
     if (b && !a) {
+      // On a page a removed standing order is said as what it was: a rule with no signers has no
+      // "approvals needed" to quote. The command line's line is unchanged.
       out.push(
-        `  ${ruleLabel(b)}: REMOVED (it had ${b.signers.length} signers, needed ${requirementText(b)})`,
+        opts.surface === "web" && ordersOf([b])[0]
+          ? `  ${ruleLabel(b)}: REMOVED (a standing order: a rule with no signers that pays without anyone's signature; it stops paying)`
+          : `  ${ruleLabel(b)}: REMOVED (it had ${b.signers.length} signers, needed ${requirementText(b)})`,
       );
       continue;
     }

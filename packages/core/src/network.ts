@@ -99,6 +99,50 @@ export function createRpc(network: NetworkConfig, silentRetries = 0): rpc.Server
   );
 }
 
+/** The reads of a treasury's state that give the same answer to the same question within one draft: a simulation of a given transaction, and the entries of given keys. The ledger's own position and the node's health are never held. */
+const SAME_DRAFT_READS: ReadonlySet<string> = new Set([
+  "simulateTransaction",
+  "_simulateTransaction",
+  "getLedgerEntries",
+]);
+
+/**
+ * An RPC for ONE draft: a read of the treasury asked twice with exactly the same question (the same
+ * transaction to simulate, the same ledger keys) is asked of the node once while the draft goes on,
+ * and the second caller gets the first one's answer. Made fresh for each draft and dropped with it,
+ * so nothing is kept from one draft to the next, where the chain may have moved. A failed read is not
+ * held (the next ask goes to the node), and a question that cannot be written down exactly is asked as it is.
+ */
+export function sameDraftReads(server: rpc.Server): rpc.Server {
+  const held = new Map<string, Promise<unknown>>();
+  const exactly = (a: unknown): string => {
+    const x = a as { toXDR?: (format?: "base64") => string } | null | undefined;
+    if (x && typeof x.toXDR === "function") return x.toXDR("base64");
+    return JSON.stringify(a ?? null, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+  };
+  return new Proxy(server, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== "function") return value;
+      if (typeof prop !== "string" || !SAME_DRAFT_READS.has(prop)) return value.bind(target);
+      return (...args: unknown[]): unknown => {
+        let key: string;
+        try {
+          key = `${prop}:${args.map(exactly).join("|")}`;
+        } catch {
+          return value.apply(target, args);
+        }
+        const earlier = held.get(key);
+        if (earlier) return earlier;
+        const asked = value.apply(target, args) as Promise<unknown>;
+        held.set(key, asked);
+        asked.catch(() => held.delete(key));
+        return asked;
+      };
+    },
+  });
+}
+
 /** How many more times the command line and the live checks ask a read that the node took and never answered: one, so two asks in all and at most a minute of silence. */
 export const RPC_SILENT_RETRIES = 1;
 

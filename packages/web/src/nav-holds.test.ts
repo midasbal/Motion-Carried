@@ -71,3 +71,30 @@ test("every page that sends something from the browser holds navigation while it
   assert.match(router, /beforeunload/, "closing the tab asks too");
   assert.match(router, /settleBack\(/, "the Back button is held too");
 });
+
+test("the execute section starts one send at a time, and the send does not belong to the section: leaving the page after a yes does not stop it or start another", () => {
+  const page = readFileSync(new URL("../../src/pages/execute.tsx", import.meta.url), "utf8");
+  // A second press that lands before the page has redrawn is turned away at the top of the one function every send goes through.
+  const attempt =
+    /async function attempt\([^)]*\)[^{]*\{([\s\S]*?)\n {2}\}\n/.exec(page)?.[1] ?? "";
+  assert.match(attempt, /if \(sending\.current\) return;\s*sending\.current = true;/);
+  assert.match(
+    attempt,
+    /finally \{\s*sending\.current = false;/,
+    "the guard is let go on every ending",
+  );
+  for (const send of ["wallet", "pageKey", "send"]) {
+    assert.match(
+      page,
+      new RegExp(`const ${send} = [^\\n]*\\n?\\s*attempt\\(`),
+      `${send} goes through the guarded function`,
+    );
+  }
+  // What sends is a function of the data layer, called with the app and the proposal id: nothing in it reads the page's lifetime.
+  const data = readFileSync(new URL("../../src/data/execute.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    data,
+    /AbortSignal|signal\.aborted|\.aborted/,
+    "a send never stops because a page was left",
+  );
+});

@@ -4,8 +4,10 @@ import {
   accountSeenOnceCreated,
   type ChunkRecord,
   type ConfirmationPlan,
+  type ConfirmScreen,
   checkTypedId,
   confirmScreen,
+  confirmScreenFrom,
   DEFAULT_LOOKUP,
   type Decoded,
   decodesOf,
@@ -43,7 +45,7 @@ import {
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { AppEnv } from "./env.js";
 import { explorerTx } from "./links.js";
-import { STATE_TEXT } from "./proposal.js";
+import { type SharedRead, STATE_TEXT } from "./proposal.js";
 import { signingRefusal } from "./signing.js";
 import { failureText, plainBlock, utcMinute } from "./text.js";
 
@@ -79,6 +81,11 @@ async function executePlan(app: AppEnv, p: Proposal): Promise<ConfirmationPlan> 
   const screen = await confirmScreen(app.readers, () => app.client(false), app.network, p, {
     alwaysTyped: true,
   });
+  return planOfExecute(screen);
+}
+
+/** What must be typed to execute, from a confirm screen made with `alwaysTyped`: the plan and the sentence about what running does. */
+function planOfExecute(screen: ConfirmScreen): ConfirmationPlan {
   const says = whatExecuteDoes(decodesOf(screen.view));
   // The decode already gives "it changes rules, signers or policies": the sentence about execute is not repeated for it.
   const own = screen.plan.reasons.filter(
@@ -100,24 +107,46 @@ export function requireTypedId(plan: ConfirmationPlan, typed: string): void {
   }
 }
 
-/** The proposal as the execute section sees it, or the sentence that says why nothing can be sent for it here. */
-export async function loadExecute(app: AppEnv, id: string): Promise<ExecuteLoad> {
-  const why = (text: string): ExecuteLoad => ({ kind: "unavailable", why: plain(text) });
+/**
+ * Why nothing can be sent for a proposal from this page, from what the page already holds (no
+ * read): the app cannot sign, it is of another network, or it is not ready. Undefined when it can run.
+ */
+export function executeVerdict(app: AppEnv, p: Proposal): string | undefined {
   const refusal = signingRefusal(app);
-  if (refusal) return why(refusal);
-  const { proposal: p } = await app.client().fetch(id);
+  if (refusal) return plain(refusal);
   if (p.network !== app.network.name) {
-    return why(
+    return plain(
       `This app is built for the ${app.network.name} and the proposal is for the ${p.network}, so nothing is sent for it here.`,
     );
   }
   if (!RUNNING.has(p.status)) {
-    return why(
+    return plain(
       p.status === "executed"
         ? "Every chunk of this proposal has run."
         : `This proposal is ${statusWords(p)}: it is not ready to execute.`,
     );
   }
+  return undefined;
+}
+
+/** The execute section from what the page has read: nothing more is read to show it. */
+export function executeFrom(app: AppEnv, shared: SharedRead): ExecuteLoad {
+  const why = executeVerdict(app, shared.proposal);
+  if (why !== undefined) return { kind: "unavailable", why };
+  return {
+    kind: "ready",
+    proposal: shared.proposal,
+    plan: planOfExecute(confirmScreenFrom(shared.screen, { alwaysTyped: true })),
+  };
+}
+
+/** The proposal as the execute section sees it, or the sentence that says why nothing can be sent for it here. */
+export async function loadExecute(app: AppEnv, id: string): Promise<ExecuteLoad> {
+  const refusal = signingRefusal(app);
+  if (refusal) return { kind: "unavailable", why: plain(refusal) };
+  const { proposal: p } = await app.client().fetch(id);
+  const why = executeVerdict(app, p);
+  if (why !== undefined) return { kind: "unavailable", why };
   return { kind: "ready", proposal: p, plan: await executePlan(app, p) };
 }
 
@@ -431,7 +460,7 @@ export function pageKeyReads(readers: AccountReaders, pacing?: ReadPacing): Page
 export async function pageKeyFor(
   network: AppEnv["network"],
   note: (line: string) => void = () => undefined,
-  fund: (address: string) => Promise<void> = (address) => fundFromFriendbot(network, address),
+  fund: (address: string) => Promise<unknown> = (address) => fundFromFriendbot(network, address),
   reads?: PageKeyReads,
 ): Promise<Keypair> {
   if (loadKey?.network !== network.name)

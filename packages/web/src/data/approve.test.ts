@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   assembleProposal,
@@ -23,9 +24,12 @@ import {
   confirmed,
   confirmFacts,
   confirmLines,
+  lifecycleStillNeeded,
   loadApprove,
+  neededLine,
   passkeyChoices,
   passkeyNoteOf,
+  severityLine,
   signingExport,
   stillNeeded,
 } from "./approve.js";
@@ -358,4 +362,68 @@ test("what the independent check recomputed is said once in the facts a signer c
       ),
     ),
   );
+});
+
+test("a warning that already begins with its severity word says it once", () => {
+  assert.equal(
+    severityLine(true, "CRITICAL: this order pays a stranger."),
+    "CRITICAL: this order pays a stranger.",
+  );
+  assert.equal(severityLine(false, "Warning: the limit is high."), "Warning: the limit is high.");
+  assert.equal(
+    severityLine(true, "the payee looks like another"),
+    "CRITICAL: the payee looks like another",
+  );
+  assert.doesNotMatch(severityLine(true, "CRITICAL: x"), /CRITICAL: CRITICAL/);
+  assert.doesNotMatch(severityLine(false, "CRITICAL: x"), /Warning: CRITICAL/);
+});
+
+test("every confirmation box says which code it wants, and the line beside a disabled button names what is missing", () => {
+  const typed = plan({ kind: "type-id", token: "ab12cd34" });
+  const none = { id: "", tails: [], yes: false };
+  assert.equal(stillNeeded(typed, none), "Still needed: the short id ab12cd34 typed in the box.");
+  assert.equal(
+    stillNeeded(typed, none, undefined, "change id"),
+    "Still needed: the change id ab12cd34 typed in the box.",
+  );
+  assert.equal(stillNeeded(typed, { ...none, id: "ab12cd34" }), undefined);
+  assert.equal(neededLine([]), undefined);
+  assert.equal(neededLine(["a", "b"]), "Still needed: a; b.");
+  assert.equal(
+    lifecycleStillNeeded({ actorChosen: false, plan: typed, typed: none, checking: true }),
+    'Still needed: the read of what this treasury has paid before, to finish (see above); a signer chosen under "Act as"; the proposal\'s short id ab12cd34 typed in the box.',
+  );
+  assert.equal(
+    lifecycleStillNeeded({ actorChosen: true, plan: plan(), typed: none, checking: false }),
+    "Still needed: the confirmation box ticked.",
+  );
+  assert.equal(
+    lifecycleStillNeeded({
+      actorChosen: true,
+      plan: typed,
+      typed: { ...none, id: "ab12cd34" },
+      checking: false,
+    }),
+    undefined,
+  );
+});
+
+test("the pages that ask for a typed code name which code it is and where it is shown", () => {
+  const pages = new URL(".", import.meta.url).pathname.replace("/test/dist/data/", "/src/pages/");
+  const read = (name: string): string => readFileSync(`${pages}${name}`, "utf8");
+  assert.match(read("govern-panel.tsx"), /name: "change id"/);
+  assert.match(read("approve.tsx"), /name: "proposal's short id"/);
+  assert.match(read("lifecycle.tsx"), /Type the proposal's short id/);
+  assert.match(read("execute.tsx"), /Type the proposal's short id/);
+  assert.match(
+    read("parts.tsx"),
+    /Type the \$\{code\.name\} \$\{plan\.token\}, \$\{code\.shownAt\}/,
+  );
+  for (const name of ["govern-panel.tsx", "lifecycle.tsx", "execute.tsx", "approve.tsx"]) {
+    assert.match(
+      read(name),
+      /StillNeeded/,
+      `${name} says what is missing beside its disabled buttons`,
+    );
+  }
 });

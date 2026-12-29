@@ -296,7 +296,7 @@ export async function approvalFromAssertion(
   const known = signers.find((s) => equalBytes(s.credentialId, response.credentialId));
   if (!known) {
     throw new Error(
-      "This passkey is not one of the treasury's signers. Pick one of the passkeys registered for it.",
+      "A passkey answered, but it is not one of this treasury's signers. Nothing was signed; use one of the passkeys registered for it.",
     );
   }
   const signature = normalizeLowS(

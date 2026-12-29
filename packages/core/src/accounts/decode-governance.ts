@@ -1030,7 +1030,7 @@ export function describePolicyCall(env: CallEnv): void {
   if (live) target = `rule ${live.id} "${live.name}"`;
   else if (known) target = `rule ${id ?? "?"} (the account has no such rule)`;
   else {
-    target = `rule ${id ?? "?"} (named "${arg.name ?? "?"}" in the call itself; not checked against the account)`;
+    target = `rule ${id ?? "?"} (the call calls it "${arg.name ?? "?"}"; the treasury's own rules were not read here)`;
   }
   const account = addr(a.smart_account);
   const values: DecodedValue[] = [fullValue("policy", env.contract, policyName)];

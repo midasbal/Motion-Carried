@@ -1,24 +1,26 @@
 import { checkTypedId } from "@motion-carried/core";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { neededLine } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import {
   type ExecuteOutcome,
   type ExecutePaste,
+  executeFrom,
   executeWithPageKey,
   executeWithWallet,
   finishExecutorPaste,
-  loadExecute,
   PAGE_KEY_SENTENCE,
   pageKeyRefusal,
   prepareExecutorPaste,
 } from "../data/execute.js";
+import type { SharedRead } from "../data/proposal.js";
 import { walletTxSigner } from "../data/signers.js";
 import { failureText } from "../data/text.js";
 import { useLeaveGuard } from "../router.js";
+import { StillNeeded } from "./parts.js";
 import { PasteArea } from "./paste.js";
-import { useAsync } from "./use-async.js";
-import { Retry, StillWaiting } from "./waiting.js";
+import { StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
@@ -55,15 +57,17 @@ function Outcome({ outcome }: { outcome: ExecuteOutcome }) {
 export function ExecuteSection({
   app,
   id,
-  revision,
+  shared,
   onChanged,
 }: {
   app: AppEnv;
   id: string;
-  revision: string;
+  /** What the page read of the proposal: this section shows from it and reads nothing more. */
+  shared: SharedRead;
   onChanged: () => void;
 }) {
-  const load = useAsync(`execute:${id}:${revision}`, () => loadExecute(app, id));
+  // Everything this section shows is in what the page already read: nothing is read to show it.
+  const load = useMemo(() => executeFrom(app, shared), [app, shared]);
   const [phase, setPhase] = useState<Phase>("idle");
   const [executor, setExecutor] = useState("");
   const [typed, setTyped] = useState("");
@@ -75,22 +79,22 @@ export function ExecuteSection({
   /** The transaction to sign elsewhere is being prepared: only reads and a simulation, so it may be asked again at once. */
   const [preparing, setPreparing] = useState(false);
   const call = useRef(0);
+  /** A send (or a prepare-and-send) is running in this section: nothing else is started until it ends. */
+  const sending = useRef(false);
 
   useLeaveGuard(
     phase === "working",
     "A transaction is being prepared or sent from this page. If you leave now, it may still reach the network with nothing on screen to show whether it did; check the proposal's page afterwards.",
   );
   const keyRefusal = pageKeyRefusal(app);
-  const state =
-    load.phase === "loading"
-      ? "working"
-      : load.phase === "error"
-        ? "error"
-        : load.value.kind === "unavailable"
-          ? "unavailable"
-          : phase;
+  // After a send the proposal reads as run and the section is "unavailable" for more: what the send did stays shown, and the state stays the send's.
+  const state = load.kind === "unavailable" && outcome === undefined ? "unavailable" : phase;
 
   async function attempt(work: () => Promise<ExecuteOutcome | undefined>): Promise<void> {
+    // A second press while a send is under way (a double click lands before the page redraws) is
+    // not a second send: the button is only disabled after the redraw, this is the first line of defence.
+    if (sending.current) return;
+    sending.current = true;
     call.current++;
     setPreparing(false);
     setPhase("working");
@@ -109,6 +113,8 @@ export function ExecuteSection({
     } catch (e) {
       setProblem(failureText(e));
       setPhase("error");
+    } finally {
+      sending.current = false;
     }
   }
 
@@ -153,20 +159,8 @@ export function ExecuteSection({
   return (
     <section data-testid="execute" data-state={state}>
       <h3>Execute</h3>
-      {load.phase === "loading" && <p>Loading...</p>}
-      {load.phase === "loading" && (
-        <StillWaiting active what="the proposal from the pool" onRetry={load.retry} />
-      )}
-      {load.phase === "error" && (
-        <>
-          <p role="alert">{load.error}</p>
-          <p>
-            <Retry onRetry={load.retry} />
-          </p>
-        </>
-      )}
-      {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
-      {load.phase === "ready" && load.value.kind === "ready" && (
+      {load.kind === "unavailable" && <p>{load.why}</p>}
+      {load.kind === "ready" && (
         <div>
           <p>
             Anyone may run a ready proposal: the approvals authorize it and the account that signs
@@ -188,7 +182,8 @@ export function ExecuteSection({
           </p>
           <p>
             <label>
-              Type {load.value.plan.token} to execute{" "}
+              Type the proposal's short id {load.plan.token}, the one in the heading of this page,
+              to execute{" "}
               <input
                 name="confirm-id"
                 type="text"
@@ -198,13 +193,13 @@ export function ExecuteSection({
                 onChange={(e) => setTyped(e.target.value)}
               />
             </label>{" "}
-            ({load.value.plan.reasons.join("; ")})
+            ({load.plan.reasons.join("; ")})
           </p>
           <p>
             <button
               type="button"
               data-testid="execute-wallet"
-              disabled={phase === "working" || !checkTypedId(load.value.plan, typed)}
+              disabled={phase === "working" || !checkTypedId(load.plan, typed)}
               onClick={() => void wallet()}
             >
               Connect a wallet and send
@@ -212,7 +207,7 @@ export function ExecuteSection({
             <button
               type="button"
               data-testid="execute-paste"
-              disabled={phase === "working" || !checkTypedId(load.value.plan, typed)}
+              disabled={phase === "working" || !checkTypedId(load.plan, typed)}
               onClick={() => void prepare()}
             >
               Prepare the transaction to sign in any wallet
@@ -223,7 +218,7 @@ export function ExecuteSection({
                 <button
                   type="button"
                   data-testid="execute-page-key"
-                  disabled={phase === "working" || !checkTypedId(load.value.plan, typed)}
+                  disabled={phase === "working" || !checkTypedId(load.plan, typed)}
                   onClick={() => void pageKey()}
                 >
                   Pay the fees with a key made in this page (1 faucet request)
@@ -231,6 +226,15 @@ export function ExecuteSection({
               </>
             )}
           </p>
+          {phase !== "working" && (
+            <StillNeeded
+              text={neededLine(
+                checkTypedId(load.plan, typed)
+                  ? []
+                  : [`the proposal's short id ${load.plan.token} typed in the box`],
+              )}
+            />
+          )}
           <p data-testid="execute-wallet-note">
             <small>
               The wallet button uses the Varial extension and has not been tried with a real one:

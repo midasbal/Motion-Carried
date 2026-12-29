@@ -341,9 +341,96 @@ async function twinClaim(): Promise<string> {
   }
 }
 
+/**
+ * The read-only walk's own "step 7" link, pressed from step 2 on the reference treasury: the address
+ * changes only in its query, and the bar must follow it without a reload (and the same for the
+ * standing order preview link). Nothing in it signs, posts or asks a faucet.
+ */
+const TWIN_QUERY_CLAIM =
+  "in the read-only walk the bar follows a move that changes only the address's query: from step 2 on the reference treasury the page's own step 7 link turns the bar to step 7, and the standing order preview link turns it to the preview, each without a reload and without a request that writes";
+
+async function twinQueryClaim(): Promise<string> {
+  const must = (ok: boolean, what: string): void => {
+    if (!ok) throw new Error(what);
+  };
+  const REFERENCE_TREASURY = "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H";
+  const at = (name: string): string => `[data-testid="${name}"]`;
+  const env = {
+    ...process.env,
+    VITE_POOL_URL: DEFAULT_TESTNET_POOL,
+    VITE_NETWORK: "testnet",
+    VITE_LAB: "off",
+  };
+  const dist = scratch.path("app-twin-query");
+  await buildWebApp(dist, env);
+  const served = await serveApp(dist, contentSecurityPolicy(webOrigins(env)));
+  const b = await launchBrowser(chrome);
+  try {
+    const page = await b.newIsolatedTab();
+    const stepLine = async (): Promise<string> => (await page.text(at("guide-step"))).trim();
+    await page.goto(`${served.url}/create`);
+    await page.waitReady();
+    await page.waitForSelector(at("guide-twin-offer"), 30_000);
+    await page.click(at("guide-twin-start"));
+    await page.waitForSelector(`${at("guide-bar")}[data-mode="twin"]`, 30_000);
+    await page.click(at("guide-twin-next"));
+    await page.waitFor<boolean>(
+      `location.pathname === '/treasury/${REFERENCE_TREASURY}' && location.search === ''`,
+      "the reference treasury",
+      30_000,
+    );
+    await page.waitFor<boolean>(
+      `/^Step 2 of 7/.test(document.querySelector('${at("guide-step")}')?.textContent?.trim() ?? '')`,
+      "the bar at step 2",
+      30_000,
+    );
+    // A marker that a reload would wipe: the page must not be loaded again by the moves below.
+    await page.evaluate<boolean>("(window.__stayed = 'yes', true)");
+    await page.click(at("guide-twin-next"));
+    await page.waitFor<boolean>(
+      `location.search === '?step=7'`,
+      "the address to carry ?step=7",
+      15_000,
+    );
+    await page.waitFor<boolean>(
+      `/^Step 7 of 7/.test(document.querySelector('${at("guide-step")}')?.textContent?.trim() ?? '')`,
+      `the bar to turn to step 7 (it says "${await stepLine()}")`,
+      15_000,
+    );
+    must(
+      (await page.evaluate<string>("window.__stayed ?? 'reloaded'")) === "yes",
+      "the page was loaded again by the step 7 link",
+    );
+    await page.click(at("guide-preview-order"));
+    await page.waitFor<boolean>(
+      `location.search === '?step=orders'`,
+      "the address to carry ?step=orders",
+      15_000,
+    );
+    await page.waitFor<boolean>(
+      `/^Preview: a standing order/.test(document.querySelector('${at("guide-step")}')?.textContent?.trim() ?? '')`,
+      `the bar to turn to the standing order preview (it says "${await stepLine()}")`,
+      15_000,
+    );
+    must(
+      (await page.evaluate<string>("window.__stayed ?? 'reloaded'")) === "yes",
+      "the page was loaded again by the preview link",
+    );
+    const sent = writes(page, 0);
+    must(sent.length === 0, `the read-only walk sent: ${sent.join(" | ")}`);
+    must(faucetRequests(page) === 0, "the read-only walk asked a faucet");
+    must(page.problems.length === 0, page.problems.slice(0, 3).join(" | "));
+    return "from step 2 on the reference treasury the step 7 link turned the bar to step 7 and the standing order preview link turned it to the preview, with no reload, no write and no faucet request";
+  } finally {
+    await b.close();
+    await served.close();
+  }
+}
+
 if (process.env.LIVE_ONLY_TWIN === "1") {
   // For working on the walk alone: it needs no account of its own and asks the faucet for nothing.
   await step(TWIN_CLAIM, twinClaim);
+  await step(TWIN_QUERY_CLAIM, twinQueryClaim);
   stopPools();
   scratch.remove();
   finish(TITLE);
@@ -1477,6 +1564,7 @@ try {
   );
 
   await step(TWIN_CLAIM, twinClaim);
+  await step(TWIN_QUERY_CLAIM, twinQueryClaim);
 } finally {
   await browser?.close();
   await app?.close();

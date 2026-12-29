@@ -11,6 +11,7 @@ import { readContractDecimals } from "../payout/facts.js";
 import { InputRefused } from "../refused.js";
 import { TESTNET_READ_SOURCE } from "../testnet.js";
 import { TESTNET_CONTRACTS } from "../testnet-contracts.js";
+import { inputName, say, type Vocabulary } from "../vocabulary.js";
 import { dateText, ordersOf } from "./describe.js";
 import { defaultOrderName, firstDateText, parseDuration, parseUtcTime } from "./input.js";
 import {
@@ -22,10 +23,17 @@ import {
 import { requirePoliciesReadable } from "./read.js";
 
 /** The token an order pays: "native" for the network's own asset, or a token contract's address. */
-export function orderTokenOf(text: string | undefined): string {
+export function orderTokenOf(
+  text: string | undefined,
+  vocabulary: Vocabulary = "command-line",
+): string {
   if (!text) {
     throw new InputRefused(
-      "Name the token with --token native or --token C... (a token contract).",
+      say(
+        vocabulary,
+        "Name the token with --token native or --token C... (a token contract).",
+        "Name the token: native, or a token contract's C address.",
+      ),
     );
   }
   const t = text.trim();
@@ -116,32 +124,66 @@ export async function composeOrderCreate(
   parseAmount: (text: string, decimals: number) => bigint,
   /** Told, once and before the policy is read, when the first time was counted from the network's clock: the sentence that says which date that was. */
   onFirstIn: (note: string) => void = () => undefined,
+  /** Whose words the refusals and the note use: the command line's flags, or the page's fields. */
+  vocabulary: Vocabulary = "command-line",
 ): Promise<GovernOp[]> {
   await reads.policiesReadable(run.rules);
-  const token = orderTokenOf(input.token);
+  const token = orderTokenOf(input.token, vocabulary);
   const to = input.to?.trim();
-  if (!to) throw new InputRefused("Name the payee with --to G... (or a C or M address).");
+  if (!to) {
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Name the payee with --to G... (or a C or M address).",
+        "Name the payee: a G address (or a C or M address).",
+      ),
+    );
+  }
   try {
     describeRecipient(to);
   } catch (e) {
     throw new InputRefused(e instanceof Error ? e.message : String(e));
   }
   if (input.amount === undefined) {
-    throw new InputRefused("Say each payment's amount with --amount AMOUNT (whole units).");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Say each payment's amount with --amount AMOUNT (whole units).",
+        "Say each payment's amount, in whole units.",
+      ),
+    );
   }
   if (input.every === undefined) {
-    throw new InputRefused("Say the time between payments with --every, for example --every 30d.");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Say the time between payments with --every, for example --every 30d.",
+        "Say the least time between two payments, for example 30d.",
+      ),
+    );
   }
   if (input.payments === undefined) {
-    throw new InputRefused("Say how many payments with --payments N.");
+    throw new InputRefused(
+      say(vocabulary, "Say how many payments with --payments N.", "Say how many payments."),
+    );
   }
   if ((input.first === undefined) === (input.firstIn === undefined)) {
     throw new InputRefused(
-      "Give exactly one of --first DATE and --first-in TIME: when the first payment is due.",
+      say(
+        vocabulary,
+        "Give exactly one of --first DATE and --first-in TIME: when the first payment is due.",
+        "Give exactly one of a date and a length of time from now: when the first payment is due.",
+      ),
     );
   }
   if (input.endsDays !== undefined && input.endsLedger !== undefined) {
-    throw new InputRefused("Give only one of --ends-days and --ends-ledger.");
+    throw new InputRefused(
+      say(
+        vocabulary,
+        "Give only one of --ends-days and --ends-ledger.",
+        "Give only one of the end in days and the end ledger.",
+      ),
+    );
   }
   const decimals = await reads.decimalsOf(token);
   if (decimals === undefined) {
@@ -157,11 +199,16 @@ export async function composeOrderCreate(
   }
   const firstDue =
     input.first !== undefined
-      ? parseUtcTime(input.first, "--first")
-      : BigInt(closeTime) + parseDuration(input.firstIn as string, "--first-in");
+      ? parseUtcTime(input.first, inputName(vocabulary, "--first"))
+      : BigInt(closeTime) +
+        parseDuration(input.firstIn as string, inputName(vocabulary, "--first-in"));
   if (input.firstIn !== undefined) {
     onFirstIn(
-      `--first-in was counted from the network's clock now: the first payment is due ${dateText(firstDue)}. To confirm this plan with --expect, run it again with --first ${firstDateText(firstDue)}.`,
+      say(
+        vocabulary,
+        `--first-in was counted from the network's clock now: the first payment is due ${dateText(firstDue)}. To confirm this plan with --expect, run it again with --first ${firstDateText(firstDue)}.`,
+        `The first payment's time was counted from the network's clock now: it is due ${dateText(firstDue)}.`,
+      ),
     );
   }
   const policy = await reads.policyOf(input.policy);
@@ -179,7 +226,7 @@ export async function composeOrderCreate(
       ? e
       : new InputRefused(e instanceof Error ? e.message : String(e));
   }
-  const periodSeconds = parseDuration(input.every, "--every");
+  const periodSeconds = parseDuration(input.every, inputName(vocabulary, "--every"));
   return [
     {
       kind: "add-order",
@@ -197,12 +244,21 @@ export async function composeOrderCreate(
 export function composeOrderCancel(
   rules: readonly RuleView[],
   token: string | undefined,
+  vocabulary: Vocabulary = "command-line",
 ): GovernOp[] {
-  if (!token) throw new InputRefused("Name the order's rule with --rule NAME_OR_ID.");
+  if (!token) {
+    throw new InputRefused(
+      say(vocabulary, "Name the order's rule with --rule NAME_OR_ID.", "Name the order's rule."),
+    );
+  }
   const rule = ruleByToken(rules, token);
   if (!ordersOf([rule])[0]) {
     throw new InputRefused(
-      `Rule ${rule.id} ("${rule.name}") is not a standing order of the pinned policy: use carried govern remove-rule for other rules.`,
+      say(
+        vocabulary,
+        `Rule ${rule.id} ("${rule.name}") is not a standing order of the pinned policy: use carried govern remove-rule for other rules.`,
+        `Rule ${rule.id} ("${rule.name}") is not a standing order of the pinned policy: remove other rules with "Remove a rule".`,
+      ),
     );
   }
   return [{ kind: "remove-rule", ruleId: rule.id }];

@@ -43,7 +43,7 @@ export async function attestWithPasskey(
   try {
     response = await kit.forMessage(message, passkeys);
   } catch (e) {
-    throw new Error(passkeyHostSentence(app, kit.rpId, failureText(e)));
+    throw new Error(passkeyHostSentence(app, kit.rpId, failureText(e), passkeys));
   }
   const credential = passkeys.find(
     (k) =>
@@ -51,7 +51,9 @@ export async function attestWithPasskey(
       k.credentialId.every((b, i) => b === response.credentialId[i]),
   );
   if (!credential) {
-    throw new Error("This passkey is not one of the treasury's signers. Nothing was added.");
+    throw new Error(
+      "A passkey answered, but it is not one of this treasury's signers. Nothing was added.",
+    );
   }
   const proof = await proofFromAssertion(message, credential, credential.verifier, response, {
     rpId: kit.rpId,

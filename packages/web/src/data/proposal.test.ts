@@ -111,3 +111,28 @@ test("a proposal page leads with what it does in plain sentences, one for each p
   ] as unknown as Parameters<typeof sentencesOf>[0]);
   assert.deepEqual(other.sentences, ["Call something"]);
 });
+
+test("a rule that creates a standing order leads as a standing order with its terms, and any other new rule keeps the decode's own first line", () => {
+  const terms =
+    "pays exactly 1500 USDC to GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37 (no memo id), once every 30 days (2,592,000 seconds), 12 payments in all (18000 USDC), the first from 2027-01-15 08:00 UTC.";
+  const order = [
+    {
+      kind: "governance",
+      text: 'Add a new rule named "rent-acme". Scope: only calls to the token USDC; no expiry. Approved under rule 1.',
+      change: {},
+    },
+    { kind: "governance", text: "Signers: none" },
+    { kind: "governance", text: `Policy: standing order (CABC): ${terms}` },
+  ];
+  const plainRule = [
+    { kind: "governance", text: 'Add a new rule named "ops". Scope: any call.', change: {} },
+    { kind: "governance", text: "Policy: threshold (CABC): needs 2 of 3 approvals." },
+  ];
+  const said = sentencesOf([{ lines: order }, { lines: plainRule }] as unknown as Parameters<
+    typeof sentencesOf
+  >[0]);
+  assert.deepEqual(said.sentences, [
+    `Add a standing order "rent-acme": ${terms}`,
+    'Add a new rule named "ops". Scope: any call.',
+  ]);
+});

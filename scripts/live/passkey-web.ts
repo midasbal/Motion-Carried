@@ -272,7 +272,10 @@ export async function approveOnPage(
     90_000,
   );
   const text = await t.text(section);
-  const code = /Type (\S+) to approve/.exec(text)?.[1];
+  const code =
+    /Type the proposal's short id (\S+), the one in the heading of this page, to approve/.exec(
+      text,
+    )?.[1];
   const tails = [...text.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
   await answerConfirmation(t, section, code ?? id.slice(0, 12), tails);
   await t.waitEnabled(`${section} ${tid("approve-passkey")}`, 10_000);
@@ -326,7 +329,10 @@ export async function executeOnPage(
       120_000,
     );
     await t.fill(`${section} input[name="executor"]`, executor.publicKey());
-    const code = /Type (\S+) to execute/.exec(await t.text(section))?.[1];
+    const code =
+      /Type the proposal's short id (\S+), the one in the heading of this page, to execute/.exec(
+        await t.text(section),
+      )?.[1];
     if (!code) throw new Error("the execute section does not print the short id it asks for");
     await t.fill(`${section} input[name="confirm-id"]`, code);
     await t.waitEnabled(`${section} ${tid("execute-paste")}`, 10_000);
@@ -383,7 +389,7 @@ export async function postDrafted(
     throw new Error(`no draft: ${said}`);
   }
   const draft = await t.text(at(tid("govern-draft")));
-  const code = /Type (\S+) to post/.exec(draft)?.[1];
+  const code = /Type (?:the change id )?([^\s,]+),?[^.]*? to post/.exec(draft)?.[1];
   if (!code) throw new Error(`the draft asks for no typed id: ${draft.slice(0, 300)}`);
   // A standing order's payee the treasury never paid is typed back like a payout's: its last characters.
   const tails = [...draft.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");

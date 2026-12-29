@@ -1,6 +1,6 @@
 import { messageSignerLabel } from "@motion-carried/core";
 import { useEffect, useRef, useState } from "react";
-import { confirmed, type Typed } from "../data/approve.js";
+import { confirmed, stillNeeded, type Typed } from "../data/approve.js";
 import { withDeadline } from "../data/deadline.js";
 import type { AppEnv } from "../data/env.js";
 import {
@@ -22,7 +22,14 @@ import {
 import { EXAMPLE_PREVIEW_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
 import { Link } from "../router.js";
-import { Confirmation, keyed, Screen, SecondCheckGate, WalletCaveat } from "./parts.js";
+import {
+  Confirmation,
+  keyed,
+  Screen,
+  SecondCheckGate,
+  StillNeeded,
+  WalletCaveat,
+} from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -250,6 +257,10 @@ export function GovernPanel({
                 setTyped={setTyped}
                 verb="post"
                 yesText="I have read what this proposal does and post it to the pool"
+                code={{
+                  name: "change id",
+                  shownAt: "the one printed above, not a proposal's short id",
+                }}
               />
               <p>
                 {ready.signer.kind === "passkey" && (
@@ -293,6 +304,11 @@ export function GovernPanel({
                   </>
                 )}
               </p>
+              {phase !== "working" && !isReferenceTreasury(address) && (
+                <StillNeeded
+                  text={stillNeeded(ready.plan, typed, ready.independent.blocked, "change id")}
+                />
+              )}
               {ready.signer.kind === "g-key" && (
                 <p>
                   <WalletCaveat />

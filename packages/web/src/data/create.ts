@@ -15,7 +15,9 @@ import {
   draftOf,
   explainStop,
   FaucetAlreadyFunded,
+  formatAmount,
   fundFromFriendbot,
+  jsonRpc,
   type PasskeyCredential,
   PERIOD_DAY_LEDGERS,
   PERIOD_WEEK_LEDGERS,
@@ -32,6 +34,7 @@ import {
   proposerMessage,
   proposerProofFromAssertion,
   readNetworkPrices,
+  readSmartBalances,
   resolveSecondToken,
   runCreate,
   setupApprovals,
@@ -445,9 +448,27 @@ export const FUND_KEEP_DAYS = 90;
 /** What the funding button says it does beside it, before it is pressed. */
 export const FUND_NOTE = `Funding asks the test network's faucet to pay the treasury, then keeps the balance entry it creates alive for ${FUND_KEEP_DAYS} days (a new entry has only a short life). That extension is paid by a key this page makes for fees: the faucet funds it too (a second request, once for each page load), it holds nothing of the treasury's, signs nothing for it and is not saved.`;
 
+/** What the treasury holds in the network's native asset, in stroops, read from the chain through the Soroban RPC. A failed read throws its own sentence. */
+export async function readNativeHeld(app: AppEnv, account: string): Promise<bigint> {
+  const url = app.network.rpcUrl;
+  if (!url) throw new Error("this app has no Soroban RPC configured");
+  const read = await readSmartBalances(jsonRpc(url), app.network.passphrase, account, ["native"]);
+  const native = read.balances[0];
+  if (!native || native.error) throw new Error(native?.error ?? "no balance was read");
+  return BigInt(native.balance);
+}
+
+/** What a funding made: the words for the page and the transactions a person can open. */
+export interface FundResult {
+  readonly text: string;
+  readonly transactions: readonly { readonly what: string; readonly hash: string }[];
+}
+
 /** The pieces of the funding flow, so a test can hand each one a canned answer. Nothing else changes them. */
 export const fundSteps = {
   fund: fundFromFriendbot,
+  /** What the treasury holds in the native asset, read from the chain (stroops); a failed read throws. */
+  held: readNativeHeld,
   plan: planRentExtend,
   send: sendRent,
   /** Waits between looks for the new entry: the node may not show it for a ledger or two. */
@@ -467,11 +488,32 @@ export async function fundTreasury(
   app: AppEnv,
   account: string,
   note: (line: string) => void = () => undefined,
-): Promise<string> {
+): Promise<FundResult> {
   const refused = createRefusal(app);
   if (refused) throw new Error(refused);
-  await fundSteps.fund(app.network, account);
-  const funded = `The test network's faucet funded ${account}.`;
+  const transactions: { what: string; hash: string }[] = [];
+  let funded: string;
+  try {
+    const answer = await fundSteps.fund(app.network, account);
+    if (answer?.hash !== undefined) {
+      transactions.push({ what: "Test lumens from the faucet", hash: answer.hash });
+    }
+    funded = `The test network's faucet funded ${account}.`;
+  } catch (e) {
+    // A faucet that failed is not the last word: the chain is asked what the treasury holds before
+    // any failure is reported (a first try that ran past its time limit may have worked, and the
+    // answer to the second is then "already funded").
+    const held = await fundSteps.held(app, account).catch(() => undefined);
+    if (held !== undefined && held > 0n) {
+      const said = e instanceof FaucetAlreadyFunded ? "it is already funded" : failureText(e);
+      funded = `The treasury ${account} already holds ${formatAmount(held)} XLM, so it is funded (the faucet answered: ${said}).`;
+    } else if (e instanceof FaucetAlreadyFunded) {
+      funded = `The test network's faucet says ${account} is already funded.`;
+    } else {
+      throw e;
+    }
+  }
+  const result = (text: string): FundResult => ({ text, transactions });
   try {
     let plan = await fundSteps.plan(app, account, FUND_KEEP_DAYS);
     for (let i = 1; i < FIND_ENTRY_TRIES && plan.nothing !== undefined; i++) {
@@ -479,16 +521,25 @@ export async function fundTreasury(
       plan = await fundSteps.plan(app, account, FUND_KEEP_DAYS);
     }
     if (plan.nothing !== undefined) {
-      return `${funded} Its balance entry was not shown by the node yet: open the Rent section of this page and use Extend or restore rent to keep it alive for ${FUND_KEEP_DAYS} days.`;
+      return result(
+        `${funded} Its balance entry was not shown by the node yet: open the Rent section of this page and use Extend or restore rent to keep it alive for ${FUND_KEEP_DAYS} days.`,
+      );
     }
     const done = await fundSteps.send(app, plan, plan.code, note);
+    for (const hash of done.hashes ?? []) {
+      transactions.push({ what: "Balance entry kept alive", hash });
+    }
     const after =
       done.daysAfter === undefined
         ? ""
         : ` (the chain now shows ${Math.floor(done.daysAfter)} days left)`;
-    return `${funded} Its balance entry was extended to ${FUND_KEEP_DAYS} days${after}, paid by the key this page uses for fees: made for this load, funded by the faucet, never a signer and not saved.`;
+    return result(
+      `${funded} Its balance entry was extended to ${FUND_KEEP_DAYS} days${after}, paid by the key this page uses for fees: made for this load, funded by the faucet, never a signer and not saved.`,
+    );
   } catch (e) {
-    return `${funded} Its balance entry could not be extended from here (${failureText(e)}): use Extend or restore rent in the Rent section of this page to keep it alive for ${FUND_KEEP_DAYS} days.`;
+    return result(
+      `${funded} Its balance entry could not be extended from here (${failureText(e)}): use Extend or restore rent in the Rent section of this page to keep it alive for ${FUND_KEEP_DAYS} days.`,
+    );
   }
 }
 

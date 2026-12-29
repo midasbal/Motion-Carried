@@ -204,6 +204,32 @@ test("a fixed input gives the plan text and the change id written here, for each
   );
 });
 
+test("removing a standing order says what the rule was on a page, and the command line's line is unchanged", async () => {
+  const withOrder = [...rules, orderRule];
+  const ops = await governBuild(
+    app,
+    { kind: "order-cancel", rule: 3 },
+    env,
+  )({ ...run, rules: withOrder });
+  const at: SmartState = { ...state, rules: withOrder };
+  const plan = planSmartGovernance(
+    { account: ACCOUNT, state: at, ops, units: NATIVE_UNITS, maxEntryTtl: 3_110_400 },
+    labelOf,
+  );
+  const planned = {
+    treasury: ACCOUNT,
+    state: at,
+    plan,
+    changeId: changeIdOf(plan),
+    label: labelOf,
+  };
+  const page = governPreviewLines(planned, "web").join("\n");
+  const commandLine = governPreviewLines(planned).join("\n");
+  assert.doesNotMatch(page, /needed 1 of 0 approvals|had 0 signers/);
+  assert.match(page, /"order-x" \(rule 3\): REMOVED \(a standing order: a rule with no signers/);
+  assert.match(commandLine, /REMOVED \(it had 0 signers, needed 1 of 0 approvals\)/);
+});
+
 test("a signer, a limit, an end and a rule removal on the page reach the same composers as the govern commands, with the same operations and change id", async () => {
   const dana = person(5);
   const add = await governBuild(

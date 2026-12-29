@@ -39,6 +39,8 @@ export interface ProposalScreen {
   readonly stateFailed: boolean;
   /** Plain sentences about what could not be read, to show with the view. */
   readonly notes: readonly string[];
+  /** The treasury's state this screen was made from (with the token units its amounts are written in); absent when it was not read or failed. */
+  readonly state?: RevalidationState;
 }
 
 export interface ScreenOptions {
@@ -184,6 +186,7 @@ export async function screenOfProposal(
     view: inspectProposal(p, state, units, carried.approvers),
     stateFailed: read.failure !== undefined,
     notes,
+    ...(state ? { state } : {}),
   };
 }
 

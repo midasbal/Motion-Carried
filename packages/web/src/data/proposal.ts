@@ -1,9 +1,13 @@
 import {
+  checkProposalPayees,
   type Decoded,
   decodesOf,
   heldReasons,
   PoolError,
   type PoolProposal,
+  type Proposal,
+  type ProposalPayeeCheck,
+  type ProposalScreen,
   plain,
   poolKey,
   recomputedSummary,
@@ -14,7 +18,7 @@ import {
   withStoredCheck,
 } from "@motion-carried/core";
 import type { AppEnv } from "./env.js";
-import { withCoverage } from "./independent.js";
+import { type IndependentResult, withCoverage } from "./independent.js";
 import { explorerTx } from "./links.js";
 import { plainBlock } from "./text.js";
 
@@ -39,8 +43,51 @@ export interface ApprovalRow {
   readonly revived: boolean;
 }
 
+/**
+ * What one read of a proposal gave, handed to the signing sections of the same page so that none of
+ * them reads the proposal, the treasury's state or the independent check again: the proposal as the
+ * pool verified it, the screen made from the chain's state, the browser's independent check, and
+ * the payee guard's answer, which is read at most once and only when a section asks. A new read of
+ * the page (after an approval, a send, a cancel) makes a new one; nothing here is kept across pages.
+ */
+export interface SharedRead {
+  readonly proposal: Proposal;
+  readonly screen: ProposalScreen;
+  readonly independent: IndependentResult;
+  /** The payee guard's answer for this proposal; the same answer for every caller of this read, asked again only after a failure. */
+  readonly payees: () => Promise<ProposalPayeeCheck>;
+}
+
+/** A call made once: later callers get the same answer, except after a failure, which is forgotten so the next call asks again. */
+export function once<T>(make: () => Promise<T>): () => Promise<T> {
+  let held: Promise<T> | undefined;
+  return () => {
+    held ??= make().catch((e: unknown) => {
+      held = undefined;
+      throw e;
+    });
+    return held;
+  };
+}
+
+/**
+ * The reads a proposal's page and its signing sections share. `early` starts the payee guard at
+ * once, beside the screen and the independent check, for the page that will need it.
+ */
+export async function sharedOf(app: AppEnv, p: Proposal, early = false): Promise<SharedRead> {
+  const payees = once(() => checkProposalPayees(() => app.client(false), app.readers, p, {}));
+  if (early) payees().catch(() => undefined);
+  const [screen, independent] = await Promise.all([
+    screenFor(app, p),
+    app.independent(p).then((found) => withCoverage(found, p)),
+  ]);
+  return { proposal: p, screen, independent, payees };
+}
+
 /** One proposal, verified and ready to show. Every string is already plain. */
 export interface ProposalPage {
+  /** What the signing sections of this page work from, so they read nothing the page has read. */
+  readonly shared: SharedRead;
   readonly id: string;
   readonly shortId: string;
   readonly treasury: string;
@@ -117,15 +164,18 @@ export async function pageOfProposal(
   app: AppEnv,
   verified: PoolProposal,
   source: string,
+  /** The page will have signing sections: the payee guard is started beside the other reads. */
+  signing = false,
 ): Promise<ProposalPage> {
   const p = verified.proposal;
-  const screen = await screenFor(app, p);
-  const independent = withCoverage(await app.independent(p), p);
+  const shared = await sharedOf(app, p, signing);
+  const { screen, independent } = shared;
   const number =
     verified.number === undefined
       ? ""
       : `, #${verified.number} for this treasury in this pool (numbered by the pool, not signed, different in another pool)`;
   return {
+    shared,
     id: p.id,
     shortId: screen.view.shortId,
     treasury: plain(p.treasury),
@@ -166,6 +216,21 @@ export async function pageOfProposal(
   };
 }
 
+const ADDS_RULE = /^Add a new rule named /;
+const ORDER_POLICY_LINE = /^Policy: standing order \([^)]*\): (pays exactly .*)$/s;
+
+/**
+ * A rule that creates a standing order, said as one: its name and the decode's own sentence of the
+ * terms (token, payee, amount, period, number of payments, first due). The decode's lines are not
+ * changed; the page's lead sentence is made from two of them.
+ */
+export function orderSentence(lines: readonly { readonly text: string }[]): string | undefined {
+  const terms = lines.map((l) => ORDER_POLICY_LINE.exec(l.text)?.[1]).find((t) => t !== undefined);
+  if (terms === undefined) return undefined;
+  const name = /^Add a new rule named ("[^"]*")/.exec(lines[0]?.text ?? "")?.[1];
+  return `Add a standing order${name ? ` ${name}` : ""}: ${terms}`;
+}
+
 /** The most sentences the top of a proposal page states; the rest are counted and are in the details. */
 const SENTENCES_SHOWN = 3;
 
@@ -179,7 +244,10 @@ export function sentencesOf(decodes: readonly Decoded[]): {
 } {
   const all = decodes.flatMap((d) => {
     const named = d.lines.filter((l) => l.pays !== undefined || l.change !== undefined);
-    return (named.length > 0 ? named : d.lines.slice(0, 1)).map((l) => plain(l.text));
+    const order = orderSentence(d.lines);
+    return (named.length > 0 ? named : d.lines.slice(0, 1)).map((l) =>
+      plain(order !== undefined && ADDS_RULE.test(l.text) ? order : l.text),
+    );
   });
   return {
     sentences: all.slice(0, SENTENCES_SHOWN),
@@ -216,5 +284,8 @@ export async function loadProposal(app: AppEnv, id: string): Promise<ProposalRea
     }
     throw e;
   }
-  return { found: true, page: await pageOfProposal(app, verified, `pool ${app.poolUrl}`) };
+  return {
+    found: true,
+    page: await pageOfProposal(app, verified, `pool ${app.poolUrl}`, true),
+  };
 }
