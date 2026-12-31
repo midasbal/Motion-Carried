@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
+import type { CardRecord } from "../data/first-minute.js";
+import { faceOf } from "./card/model.js";
+import { patternRings, RINGS } from "./card/print-pattern.js";
 import {
   APPROVALS,
   CALL_AMOUNT,
@@ -49,49 +52,53 @@ import {
 
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
-test("the choices parse from the address first, the store second, the defaults last", () => {
-  const c = parseChoices("?palette=ivory&field=nonsense", "palette=stone&field=ledger&type=serif");
-  assert.equal(c.palette, "ivory");
-  assert.equal(c.field, "ledger");
-  assert.deepEqual(Object.keys(c).sort(), ["field", "palette"]);
+test("the card choice parses from the address first, the store second, the default last", () => {
+  const other = DESIGN_OPTIONS.card.options.find((o) => o.id !== DEFAULT_CHOICES.card)?.id ?? "";
+  assert.ok(other.length > 0);
+  assert.equal(parseChoices(`?card=${other}&card2=x`, "card=slip").card, other);
+  assert.equal(parseChoices("?card=nonsense", `card=${other}`).card, other);
+  assert.equal(parseChoices("?card=nonsense", "card=nonsense").card, DEFAULT_CHOICES.card);
+  assert.deepEqual(Object.keys(parseChoices("?palette=ivory&field=ledger", null)), ["card"]);
   assert.deepEqual(parseChoices("", null), DEFAULT_CHOICES);
 });
 
-test("the choices survive being written to an address and read back", () => {
-  const picked = { ...DEFAULT_CHOICES, palette: "porcelain", field: "halftone" };
-  assert.deepEqual(parseChoices(`?${choicesQuery(picked)}`, null), picked);
-  const line = choicesLine(picked, "https://example.test");
+test("the choice survives being written to an address and read back", () => {
+  for (const o of DESIGN_OPTIONS.card.options) {
+    const picked = { ...DEFAULT_CHOICES, card: o.id };
+    assert.deepEqual(parseChoices(`?${choicesQuery(picked)}`, null), picked);
+  }
+  const line = choicesLine(DEFAULT_CHOICES, "https://example.test");
   for (const key of DESIGN_KEYS) assert.ok(line.includes(DESIGN_OPTIONS[key].label));
   assert.ok(line.includes("https://example.test/?design=1"));
   assert.ok(!/[\u2013\u2014]/.test(line));
 });
 
-test("production without the parameter wears the defaults and ignores what was stored", () => {
+test("production without the parameter wears the default and ignores what was stored", () => {
   const env = {
     previewBuild: false,
-    search: "?palette=ivory",
-    stored: "palette=stone",
+    search: "?card=print",
+    stored: "card=minutes",
     sessionOn: false,
   };
   assert.equal(previewOn(env), false);
   assert.deepEqual(choicesFor(env), DEFAULT_CHOICES);
-  assert.equal(previewOn({ ...env, search: "?design=1&palette=ivory" }), true);
-  assert.equal(choicesFor({ ...env, search: "?design=1&palette=ivory" }).palette, "ivory");
+  assert.equal(previewOn({ ...env, search: "?design=1&card=print" }), true);
+  assert.equal(choicesFor({ ...env, search: "?design=1&card=print" }).card, "print");
   assert.equal(previewOn({ ...env, previewBuild: true }), true);
-  assert.equal(attributeOf("palette"), "data-d-palette");
+  assert.equal(attributeOf("card"), "data-d-card");
 });
 
-test("every option of every choice has a name and its styles in the tokens", () => {
-  const css = readFileSync(here("src/design/tokens.css"), "utf8");
-  for (const key of DESIGN_KEYS) {
-    assert.ok(DESIGN_OPTIONS[key].options.length >= 2);
-    for (const o of DESIGN_OPTIONS[key].options) {
-      assert.ok(o.name.length > 0 && o.idea.length > 0);
-      if (key === "palette") {
-        assert.ok(css.includes(`[data-d-${key}="${o.id}"]`), `${key} ${o.id} has styles`);
-      }
-    }
+test("the only choice left is the card, and each design of it has a name, an idea and its styles", () => {
+  const css = readFileSync(here("src/design/card/card.css"), "utf8");
+  assert.deepEqual([...DESIGN_KEYS], ["card"]);
+  assert.ok(DESIGN_OPTIONS.card.options.length >= 3);
+  for (const o of DESIGN_OPTIONS.card.options) {
+    assert.ok(o.name.length > 0 && o.idea.length > 0);
+    assert.ok(!/[\u2013\u2014]/.test(o.idea));
   }
+  // A card design that the default names exists, and every design has its own root class in the styles.
+  assert.ok(DESIGN_OPTIONS.card.options.some((o) => o.id === DEFAULT_CHOICES.card));
+  for (const cls of ["slip", "sheet", "plate"]) assert.ok(css.includes(`.${cls} {`), cls);
 });
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -110,47 +117,118 @@ const ratio = (a: string, b: string): number => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test("in every palette every text colour reads at WCAG AA on the backgrounds it is set on", () => {
+test("in the Paper palette every text colour reads at WCAG AA on the backgrounds it is set on", () => {
   const css = readFileSync(here("src/design/tokens.css"), "utf8");
-  const blocks = [...css.matchAll(/:root(?:\[data-d-palette="(\w+)"\])?[^{]*\{([^}]*)\}/g)];
-  const palettes = new Map<string, Map<string, string>>();
-  for (const m of blocks) {
-    // The first block is the default palette's (Paper), written for the bare root and for its own name.
-    const id = m[1] ?? "paper";
-    const vars = palettes.get(id) ?? new Map<string, string>();
-    for (const v of (m[2] ?? "").matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) {
-      vars.set(v[1] ?? "", v[2] ?? "");
-    }
-    palettes.set(id, vars);
+  const v = new Map<string, string>();
+  for (const m of css.matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g))
+    v.set(m[1] ?? "", m[2] ?? "");
+  assert.ok(v.size >= 14, "Paper defines its tokens");
+  assert.ok(!css.includes("data-d-palette"), "there is one palette, written once");
+  const get = (k: string): string => {
+    const hex = v.get(k);
+    assert.ok(hex, `Paper has --${k}`);
+    return hex;
+  };
+  const check = (fg: string, bg: string, min: number): void => {
+    const r = ratio(get(fg), get(bg));
+    assert.ok(r >= min, `${fg} on ${bg} is ${r.toFixed(2)}, needs ${min}`);
+  };
+  for (const bg of ["bg", "surface"]) {
+    for (const fg of ["ink", "ink-muted", "accent", "detail", "critical", "warning", "success"])
+      check(fg, bg, 4.5);
+    check("line-strong", bg, 3);
   }
-  const ids = DESIGN_OPTIONS.palette.options.map((o) => o.id);
-  for (const id of ids) {
-    const v = palettes.get(id);
-    assert.ok(v && v.size >= 14, `${id} defines its tokens`);
-    const get = (k: string): string => {
-      const hex = v.get(k);
-      assert.ok(hex, `${id} has --${k}`);
-      return hex;
-    };
-    const check = (fg: string, bg: string, min: number): void => {
-      const r = ratio(get(fg), get(bg));
-      assert.ok(r >= min, `${id}: ${fg} on ${bg} is ${r.toFixed(2)}, needs ${min}`);
-    };
-    for (const bg of ["bg", "surface"]) {
-      for (const fg of ["ink", "ink-muted", "accent", "detail", "critical", "warning", "success"])
-        check(fg, bg, 4.5);
-      check("line-strong", bg, 3);
-    }
-    // The second ground (a step under the first) carries quiet text and rules only.
-    for (const fg of ["ink", "ink-muted", "accent", "detail"]) check(fg, "bg-2", 4.5);
-    check("line-strong", "bg-2", 3);
-    check("on-accent", "accent", 4.5);
-    for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
+  // The second ground (a step under the first) carries quiet text and rules only.
+  for (const fg of ["ink", "ink-muted", "accent", "detail"]) check(fg, "bg-2", 4.5);
+  check("line-strong", "bg-2", 3);
+  check("on-accent", "accent", 4.5);
+  for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
+  // Paper is a light ground.
+  assert.ok(luminance(get("bg")) > 0.7);
+});
+
+const RECORD: CardRecord = {
+  proposalId: "ab".repeat(32),
+  digests: ["cd".repeat(32)],
+  signatures: 2,
+  checks: 7,
+  chain: { kind: "on-chain", ledgers: [1234] },
+};
+
+test("a card face shows only what the recompute produced, and closes on success only when it ran to the chain", () => {
+  const waiting = faceOf(undefined);
+  assert.equal(waiting.state, "waiting");
+  assert.ok(waiting.facts.every((f) => f.value === undefined));
+  assert.equal(waiting.figure, undefined);
+  assert.equal(waiting.closed, false);
+
+  for (const kind of ["pool-silent", "pool-lacks", "problem"] as const) {
+    const face = faceOf({ kind, text: "words" });
+    assert.ok(
+      face.facts.every((f) => f.value === undefined),
+      `${kind} claims no value`,
+    );
+    assert.equal(face.figure, undefined);
+    assert.equal(face.closed, false);
+    assert.equal(face.record, undefined);
+    assert.equal(face.text, "words");
   }
-  assert.equal(palettes.has("paper"), true);
-  assert.ok(ids.length >= 6, "Paper and at least five more");
-  const dark = ids.filter((id) => luminance(palettes.get(id)?.get("bg") ?? "#ffffff") < 0.1);
-  assert.ok(dark.length >= 1 && dark.length <= 2, "one or two dark palettes");
+  assert.equal(faceOf({ kind: "pool-silent", text: "t" }).retry, true);
+  assert.equal(faceOf({ kind: "problem", text: "t" }).tone, "bad");
+
+  const done = faceOf({ kind: "done", text: "t", record: RECORD });
+  assert.equal(done.state, "done");
+  assert.equal(done.closed, true);
+  assert.equal(done.closing, "Carried");
+  assert.deepEqual(done.figure, { agree: 7, of: 7 });
+  assert.deepEqual(
+    done.facts.map((f) => f.value),
+    [
+      `${"ab".repeat(4)}\u2026${"ab".repeat(3)}`,
+      `${"cd".repeat(4)}\u2026${"cd".repeat(3)}`,
+      "2 signatures",
+      "ledger 1234",
+    ],
+  );
+  assert.equal(done.facts[0]?.full, RECORD.proposalId);
+
+  const notRun = faceOf({
+    kind: "done",
+    text: "t",
+    record: { ...RECORD, chain: { kind: "not-run" } },
+  });
+  assert.equal(notRun.closing, "Recomputed");
+  assert.equal(notRun.facts[3]?.value, "not run yet");
+
+  const unread = faceOf({
+    kind: "chain-unread",
+    text: "t",
+    record: { ...RECORD, chain: { kind: "unread", why: "no network" } },
+  });
+  assert.equal(unread.state, "chain");
+  assert.equal(unread.closed, false);
+  assert.equal(unread.retry, true);
+  assert.equal(unread.why, "no network");
+  assert.equal(
+    unread.facts[3]?.value,
+    undefined,
+    "the chain line stays empty when it was not read",
+  );
+  assert.equal(unread.closing, "Recomputed");
+});
+
+test("the print's pattern is drawn from the digest: the same digest, the same picture; one changed byte, another", () => {
+  const digest = "3d5e5faa8a830e6893180bada2d0d1ef327bf3a79e1a465548b8a967ae0004a1";
+  const a = patternRings(digest);
+  assert.equal(a.length, RINGS);
+  assert.deepEqual(patternRings(digest), a);
+  for (let i = 0; i < 32; i++) {
+    const bytes = Buffer.from(digest, "hex");
+    bytes[i] = (bytes[i] ?? 0) ^ 1;
+    const b = patternRings(bytes.toString("hex"));
+    assert.notDeepEqual(b, a, `byte ${i} changes the picture`);
+  }
+  for (const ring of a) assert.ok(/^M[-\d. ,L]+Z$/.test(ring.d), "a closed path");
 });
 
 test("the third scene's look-alike ending is the one the lying-pool demo swaps in, and its reason is the core's own", () => {
@@ -253,6 +331,15 @@ test("the film's scenes come in order: one chapter card at a time, one stamp at 
   assert.equal(cardState(0.9, 20).opacity, 0);
   assert.equal(cardState(1, 20).opacity, 1);
   assert.equal(cardState(1, 20).rows, 1);
+  // The card arrives tilted and lies flat by the end; it settles only as the scroll goes on, and back again.
+  assert.equal(cardState(PHASES.cardSettle[0], 20).settle, 1);
+  assert.equal(cardState(1, 20).settle, 0);
+  let tilt = 1;
+  for (let i = 0; i <= 200; i++) {
+    const s = cardState(i / 200, 20).settle;
+    assert.ok(s <= tilt + 1e-9, "the tilt only eases away as the scroll goes on");
+    tilt = s;
+  }
   // Nothing is half drawn at the rest position (the top) or at the end.
   assert.equal(refusedStamp(0).opacity, 0);
   assert.equal(carriedStamp(1).opacity, 0);

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { browserListStore, unfinishedCreation } from "../data/creation-record.js";
 import {
-  CARD_WAITING,
   type CardOutcome,
   cardReadsOf,
   readReferenceCard,
@@ -18,9 +17,9 @@ import {
   SMART_PACKS_SHELF_LIFE,
   watchRefusalLink,
 } from "../data/reference.js";
+import { CardView } from "../design/card/card.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
-import { RecordRows } from "../design/hero/record.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
@@ -99,23 +98,12 @@ function endedText(outcome: VerifyOutcome): string {
   }
 }
 
-/** The state a card's outcome gives the page, as the attribute a claim reads. */
-const cardState = (card: CardOutcome | undefined): string =>
-  card === undefined
-    ? "waiting"
-    : card.kind === "pool-silent"
-      ? "silent"
-      : card.kind === "pool-lacks"
-        ? "lacks"
-        : card.kind === "chain-unread"
-          ? "chain"
-          : card.kind;
-
 /**
  * The card under the name: the reference payout read from the pool and recomputed on this device,
  * after the page has been drawn. It says whose bytes it used and whether the chain was asked, and
  * only the `done` state is a success: a pool that did not answer, a chain that could not be read or
- * a check that disagreed each say so and nothing more.
+ * a check that disagreed each say so and nothing more. How it is set on the page is the card
+ * design's (`design/card`); what it says is `data/first-minute.ts`'s.
  */
 function RecomputeCard({ app }: { app: PageProps["app"] }) {
   const [card, setCard] = useState<CardOutcome | undefined>();
@@ -142,46 +130,7 @@ function RecomputeCard({ app }: { app: PageProps["app"] }) {
       clearTimeout(timer);
     };
   }, [round]);
-  const record = card !== undefined && "record" in card ? card.record : undefined;
-  return (
-    <section
-      className="record"
-      data-testid="landing-card"
-      data-state={cardState(card)}
-      aria-live="polite"
-    >
-      <p className="record-head">
-        <span>Verification record</span>
-        <span className="mono">Reference payout</span>
-      </p>
-      {record === undefined || card === undefined ? (
-        <p className="record-text" data-testid="landing-card-text">
-          {card === undefined ? CARD_WAITING : card.text}
-        </p>
-      ) : (
-        <>
-          <p className="sr-only" data-testid="landing-card-text">
-            {card.text}
-          </p>
-          <RecordRows record={record} closed={card.kind === "done"} />
-        </>
-      )}
-      {card !== undefined && (card.kind === "pool-silent" || card.kind === "chain-unread") && (
-        <p className="record-retry">
-          <button
-            type="button"
-            data-testid="landing-card-retry"
-            onClick={() => setRound(round + 1)}
-          >
-            Try again
-          </button>
-          {card.kind === "chain-unread" && card.record.chain.kind === "unread" && (
-            <span className="record-why">{card.record.chain.why}</span>
-          )}
-        </p>
-      )}
-    </section>
-  );
+  return <CardView card={card} onRetry={() => setRound(round + 1)} />;
 }
 
 /** The one main button: let the pool lie, with its line of explanation when it opens the hosted site. It stays on screen through the whole film. */

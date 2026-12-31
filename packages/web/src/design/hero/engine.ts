@@ -31,14 +31,18 @@ import {
 /**
  * The hero's engine: it reads the scroll position, moves the real HTML parts of the first screen
  * with transform and opacity, and draws the field of bytes on one canvas. Nothing here touches
- * layout in a frame: the geometry is measured when the window, the fonts or the choices change,
+ * layout in a frame: the geometry is measured when the window, the fonts or the card change,
  * never while it plays.
  *
- * The field is made from the reference payout's real signed bytes, one unit for every bit (points)
- * or every hex digit (the other treatments). Each unit has a home in the field, a place in the
- * letters of the sentence those bytes say, and a place on the frame of the card, and its position is
- * a function of the timeline alone. Whatever text a person has to read is kept clear of the field:
- * units part around it and fade as they come near (see `keeps`).
+ * The field is made from the reference payout's real signed bytes, one small hex digit for every
+ * nibble. Each unit has a home in the field, a place in the letters of the sentence those bytes
+ * say, and a place on the outline of the card, and its position is a function of the timeline
+ * alone. Whatever text a person has to read is kept clear of the field: units part around it and
+ * fade as they come near (see `keeps`).
+ *
+ * A frame allocates nothing: every array it needs is made when the geometry is measured, and the
+ * digits are copied from one small atlas, drawn once, in as few steps as a canvas allows (one
+ * copy per digit, sorted into ten brightness levels so the alpha is set ten times, not thousands).
  */
 
 /** When the hero is shown as a plain page: the person asked for no motion, or the window is too short to pin. */
@@ -66,9 +70,6 @@ export interface HeroParts {
   readonly card: HTMLElement;
   readonly actions: HTMLElement;
 }
-
-type Field = "points" | "characters" | "halftone" | "ledger" | "particles";
-const FIELDS: readonly Field[] = ["points", "characters", "halftone", "ledger", "particles"];
 
 interface Rgb {
   readonly r: number;
@@ -113,8 +114,7 @@ function placeIn(
 
 interface Units {
   readonly n: number;
-  readonly field: Field;
-  /** Home in the field, place in the sentence, place on the card's frame, flow vector, arc, delays, brightness. */
+  /** Home in the field, place in the sentence, place on the card's outline, flow vector, arc, delays, brightness. */
   readonly hx: Float32Array;
   readonly hy: Float32Array;
   readonly sx: Float32Array;
@@ -129,9 +129,13 @@ interface Units {
   readonly di: Float32Array;
   readonly ph: Float32Array;
   readonly base: Float32Array;
-  /** Depth: how strongly the unit follows the camera and the flow (1 except for particles). */
-  readonly dz: Float32Array;
-  /** The value of the digit (0 to 15), or the depth (0 to 2) of a particle. */
+  /** Where the unit is from the middle of the stage (home minus the middle), and how strongly the swirl takes it. */
+  readonly ox: Float32Array;
+  readonly oy: Float32Array;
+  readonly swirl: Float32Array;
+  /** Where the unit ranks when the field is thinned (0 to 1: the lowest go first). */
+  readonly rank: Float32Array;
+  /** The hex digit it shows (0 to 15). */
   readonly q: Uint8Array;
   readonly takes: Uint8Array;
 }
@@ -160,21 +164,24 @@ interface Geometry {
   readonly keeps: readonly Keep[];
   /** The sentence is gone by the time the card is there: in a narrow window there is not room for both. */
   readonly leaves: boolean;
-  /** The size of a unit (in pixels, across) once it lies on a letter or on the card's frame. */
-  readonly letterPx: number;
-  /** A halftone dot's radius for each hex digit. */
-  readonly dotRadii: Float32Array;
+}
+
+/** One glyph cell of the atlas: the smallest box that holds every digit's ink, and where it sits from the unit's centre. */
+interface Atlas {
+  readonly image: HTMLCanvasElement;
+  readonly cw: number;
+  readonly ch: number;
+  /** From the unit's device pixel position to the top left of the cell it is copied into. */
+  readonly offX: number;
+  readonly offY: number;
 }
 
 const ALPHA_BINS = 10;
-/** The halftone's smallest dot, as a radius in pixels. */
-const DOT_MIN = 0.45;
-/** The particles' sizes at the three depths, in pixels across. */
-const PARTICLE_PX = [1.5, 2.2, 3.1] as const;
 /** How far from a text block a point is dimmed to nothing, and how far it is nudged away, in pixels. */
 const KEEP_FEATHER = 20;
 const KEEP_PUSH = 36;
 const KEEP_MARGIN = 10;
+const MAX_KEEPS = 48;
 
 export function startHero(parts: HeroParts): { destroy(): void } {
   const { track, stage, canvas } = parts;
@@ -186,8 +193,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
 
   let geo: Geometry | undefined;
   let ink: Rgb = { r: 22, g: 20, b: 15 };
-  let atlas: HTMLCanvasElement | undefined;
-  let atlasCell = 0;
+  let atlas: Atlas | undefined;
   let shown = 0;
   let target = 0;
   let last = 0;
@@ -197,14 +203,11 @@ export function startHero(parts: HeroParts): { destroy(): void } {
   let destroyed = false;
   let stillSettled = false;
   let cleared = false;
+  let lastRp = "";
+  let lastSet = "";
   const written = new WeakMap<HTMLElement, string>();
   /** How visible each text block is right now, which is how hard the field keeps away from it. */
   const vis = new Map<HTMLElement, number>();
-
-  const fieldKind = (): Field => {
-    const v = root.getAttribute("data-d-field");
-    return (FIELDS as readonly string[]).includes(v ?? "") ? (v as Field) : "points";
-  };
 
   /** Writes a style only when it changed: the frame does no work for what stood still. */
   function put(el: HTMLElement, opacity: number, transform: string, hide = false): void {
@@ -244,6 +247,10 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       written.delete(el);
     }
     parts.card.style.removeProperty("--rp");
+    parts.card.style.removeProperty("--set");
+    parts.card.style.removeProperty("--fit");
+    lastRp = "";
+    lastSet = "";
     parts.card.style.pointerEvents = "";
     stage.removeAttribute("data-film");
     ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -253,15 +260,19 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     ink = rgbOf(getComputedStyle(root).getPropertyValue("--ink"), ink);
   }
 
-  /** The glyphs of the hex digits, drawn once in the ink colour, so a frame copies them instead of setting type. */
+  /**
+   * The glyphs of the sixteen hex digits, drawn once in the ink colour into an atlas whose cell is
+   * the smallest box that holds the ink of every digit, so a frame copies a few dozen pixels per
+   * unit instead of a cell cut for the font's whole em box. Where a digit sits against the unit's
+   * centre is exactly where it sat before the cell was cut down, so nothing on the screen moves.
+   */
   function buildGlyphs(fontPx: number, dpr: number): void {
     const family = getComputedStyle(root).getPropertyValue("--font-mono").trim() || "monospace";
     const cell = Math.ceil(fontPx * 1.5 * dpr);
-    atlasCell = cell;
-    const a = document.createElement("canvas");
-    a.width = cell * 16;
-    a.height = cell;
-    const c = a.getContext("2d");
+    const wide = document.createElement("canvas");
+    wide.width = cell * 16;
+    wide.height = cell;
+    const c = wide.getContext("2d", { willReadFrequently: true });
     if (!c) return;
     c.fillStyle = `rgb(${ink.r}, ${ink.g}, ${ink.b})`;
     c.font = `500 ${fontPx * dpr}px ${family}`;
@@ -269,12 +280,38 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     c.textBaseline = "middle";
     for (let v = 0; v < 16; v++)
       c.fillText(v.toString(16), cell * v + cell / 2, cell / 2 + dpr * 0.5);
-    atlas = a;
+    // The ink of all sixteen, found by reading the alpha back once.
+    const pixels = c.getImageData(0, 0, wide.width, cell).data;
+    let x0 = cell;
+    let x1 = -1;
+    let y0 = cell;
+    let y1 = -1;
+    for (let v = 0; v < 16; v++) {
+      for (let y = 0; y < cell; y++) {
+        for (let x = 0; x < cell; x++) {
+          if ((pixels[(y * wide.width + v * cell + x) * 4 + 3] ?? 0) === 0) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < x0 || y1 < y0) return;
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const tight = document.createElement("canvas");
+    tight.width = cw * 16;
+    tight.height = ch;
+    const t = tight.getContext("2d");
+    if (!t) return;
+    for (let v = 0; v < 16; v++) t.drawImage(wide, v * cell + x0, y0, cw, ch, v * cw, 0, cw, ch);
+    atlas = { image: tight, cw, ch, offX: x0 - (cell >> 1), offY: y0 - (cell >> 1) };
   }
 
-  /** Everything that depends on the size of the stage, the fonts and the field: measured here, never in a frame. */
+  /** Everything that depends on the size of the stage, the fonts and the card: measured here, never in a frame. */
   function measure(): void {
-    if (destroyed || media.matches) return;
+    if (destroyed || media.matches || !ctx) return;
     readColours();
     stage.setAttribute("data-film", "on");
     const w = stage.clientWidth;
@@ -296,28 +333,26 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       leaves = parts.sentence.offsetHeight + 16 + side.offsetHeight > mid.clientHeight;
       if (leaves) stage.setAttribute("data-sentence", "leaves");
     }
-    const field = fieldKind();
-    if (field !== settledField) {
-      // Letters cost the most to draw: that field starts a little lighter, and the share still adapts from there.
-      settledField = field;
-      quality = field === "characters" ? 0.6 : 1;
-      qualityShown = quality;
-      slow = 0;
+    // A card taller than the room it has (a short phone, a long reason the chain was not read) is drawn a little smaller, never over the links.
+    const roomFor = mid ? mid.clientHeight - 4 : 0;
+    const natural = parts.card.offsetHeight;
+    const fit = roomFor > 0 && natural > roomFor ? Math.max(0.72, roomFor / natural) : 1;
+    const fitText = fit.toFixed(3);
+    if (parts.card.style.getPropertyValue("--fit") !== fitText) {
+      parts.card.style.setProperty("--fit", fitText);
     }
-    const dpr = Math.min(
-      window.devicePixelRatio || 1,
-      field === "characters" ? (phone ? 1.5 : 2) : phone ? 1.25 : 1.5,
-    );
+    const dpr = Math.min(window.devicePixelRatio || 1, phone ? 1.5 : 2);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
+    // Resizing a canvas resets its state: the digits are copied pixel for pixel, never resampled.
+    ctx.imageSmoothingEnabled = false;
 
     const rand = mulberry(0x5eed1234);
-    // How many units: every bit (points) or every hex digit on a laptop, fewer on a phone, spread evenly through the bytes.
-    const full = field === "points" ? bytes.length * 8 : bytes.length * 2;
-    const most = field === "points" ? (phone ? 3200 : 9936) : phone ? 1000 : 2444;
-    const n = Math.min(full, most);
+    // How many units: every hex digit on a laptop, fewer on a phone, spread evenly through the bytes.
+    const full = bytes.length * 2;
+    const n = Math.min(full, phone ? 1000 : 2444);
     const index = (i: number): number => (n === full ? i : Math.floor((i * full) / n));
     const nibble = (at: number): number => {
       const k = ((at % full) + full) % full;
@@ -339,91 +374,29 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     const di = new Float32Array(n);
     const ph = new Float32Array(n);
     const base = new Float32Array(n);
-    const dz = new Float32Array(n).fill(1);
+    const ox = new Float32Array(n);
+    const oy = new Float32Array(n);
+    const swirl = new Float32Array(n);
+    const rank = new Float32Array(n);
     const q = new Uint8Array(n);
     const takes = new Uint8Array(n);
 
-    // ---- Where each unit lives in the field, and how bright it is: all from its own byte.
-    let pitchX = 0;
-    let rMax = 0;
-    if (field === "particles") {
-      // Position is data: two digits give how far across, two more how far down.
-      const depthDz = [0.55, 1, 1.7];
-      const depthBase = [0.5, 0.72, 0.95];
-      for (let i = 0; i < n; i++) {
-        const at = index(i);
-        const a = nibble(at);
-        const b = nibble(at + 1);
-        const c = nibble(at + 2);
-        const d = nibble(at + 3);
-        const depth = (a + b + c + d + i) % 3;
-        hx[i] = ((a * 16 + b) / 255) * w * 0.98 + w * 0.01 + (rand() - 0.5) * 6;
-        hy[i] = ((c * 16 + d) / 255) * h * 0.98 + h * 0.01 + (rand() - 0.5) * 6;
-        q[i] = depth;
-        dz[i] = depthDz[depth] ?? 1;
-        base[i] = (depthBase[depth] ?? 0.5) * (0.8 + 0.2 * (a / 15));
-      }
-    } else if (field === "halftone") {
-      // A screen turned 45 degrees, as a printer sets it (neighbours a pitch apart, on rows half a pitch
-      // times the root of two apart); one dot for each hex digit, the dot's area its value.
-      let pitch = Math.sqrt((w * h) / n);
-      let list: number[] = [];
-      for (let attempt = 0; attempt < 14; attempt++) {
-        list = [];
-        const rowGap = pitch / Math.SQRT2;
-        const colGap = pitch * Math.SQRT2;
-        for (let j = 0; j * rowGap <= h + rowGap; j++) {
-          const shift = j % 2 ? rowGap : 0;
-          for (let x = shift; x <= w + colGap; x += colGap) {
-            if (x <= w) list.push(x, j * rowGap);
-          }
-        }
-        if (list.length / 2 >= n) break;
-        pitch *= 0.96;
-      }
-      const have = list.length / 2;
-      // Reading order, top to bottom, so the bytes run down the page.
-      const idx = Array.from({ length: have }, (_, k) => k).sort(
-        (a, b) =>
-          (list[a * 2 + 1] ?? 0) - (list[b * 2 + 1] ?? 0) ||
-          (list[a * 2] ?? 0) - (list[b * 2] ?? 0),
-      );
-      for (let i = 0; i < n; i++) {
-        const pick = idx[Math.floor((i * have) / n)] ?? 0;
-        hx[i] = list[pick * 2] ?? 0;
-        hy[i] = list[pick * 2 + 1] ?? 0;
-        q[i] = nibble(index(i));
-        base[i] = 0.62;
-      }
-      rMax = Math.min(5.4, pitch * 0.3);
-      pitchX = pitch;
-    } else {
-      // A lattice read left to right and top to bottom in the order of the bytes.
-      const ledger = field === "ledger";
-      const wantW = ledger ? (phone ? 36 : 58) : Math.sqrt((w * h) / n);
-      const cols = Math.max(1, Math.round(w / wantW));
-      const rows = Math.ceil(n / cols);
-      const cellW = w / cols;
-      const cellH = ledger ? Math.min(h / rows, 9) : Math.min(h / rows, cellW * 1.35);
-      const top = (h - rows * cellH) / 2;
-      pitchX = cellW;
-      for (let i = 0; i < n; i++) {
-        const at = index(i);
-        const col = i % cols;
-        const row = (i / cols) | 0;
-        hx[i] = ledger ? col * cellW + cellW * 0.08 : (col + 0.5) * cellW;
-        hy[i] = top + (row + 0.5) * cellH;
-        if (field === "points") {
-          const bit = ((bytes[at >> 3] ?? 0) >> (7 - (at & 7))) & 1;
-          base[i] = bit ? 0.58 : 0.2;
-        } else {
-          const nib = nibble(at);
-          q[i] = nib;
-          base[i] = field === "ledger" ? 0.42 + 0.4 * (nib / 15) : 0.17 + 0.36 * (nib / 15);
-        }
-      }
-    }
+    // ---- Where each unit lives in the field, and how bright it is: a lattice read left to right and top to bottom in the order of the bytes.
+    const wantW = Math.sqrt((w * h) / n);
+    const cols = Math.max(1, Math.round(w / wantW));
+    const rows = Math.ceil(n / cols);
+    const cellW = w / cols;
+    const cellH = Math.min(h / rows, cellW * 1.35);
+    const top = (h - rows * cellH) / 2;
+    const cxs = w / 2;
+    const cys = h / 2;
+    const rmax = Math.hypot(cxs, cys);
     for (let i = 0; i < n; i++) {
+      const nib = nibble(index(i));
+      hx[i] = ((i % cols) + 0.5) * cellW;
+      hy[i] = top + (((i / cols) | 0) + 0.5) * cellH;
+      q[i] = nib;
+      base[i] = 0.17 + 0.36 * (nib / 15);
       rx[i] = rand() * 2 - 1;
       ry[i] = rand() * 2 - 1;
       arc[i] = (rand() * 2 - 1) * 0.5;
@@ -431,10 +404,13 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       d2[i] = rand();
       di[i] = Math.min(1, (hy[i] ?? 0) / h + rand() * 0.25);
       ph[i] = rand() * Math.PI * 2;
+      // What a frame would otherwise work out for every unit every time: its offset from the middle and how hard the swirl takes it.
+      ox[i] = (hx[i] ?? 0) - cxs;
+      oy[i] = (hy[i] ?? 0) - cys;
+      swirl[i] = (1 - Math.hypot(ox[i] ?? 0, oy[i] ?? 0) / rmax) ** 1.4;
+      rank[i] = (i * 0.6180339887498949) % 1;
     }
-    if (field === "characters") {
-      buildGlyphs(Math.max(8, Math.min(13, Math.round(pitchX * 0.46))), dpr);
-    }
+    buildGlyphs(Math.max(8, Math.min(13, Math.round(cellW * 0.46))), dpr);
 
     // ---- The sentence: its lines as the page sets them, drawn on a scratch canvas to find the pixels of the letters.
     const scratch = document.createElement("canvas");
@@ -484,14 +460,6 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     }
     const taking = Math.min(n, spotCount);
     const jitter = stride > 1 ? stride * 0.45 : 0.9;
-    // How far apart the units come to lie on the letters, which says how big each must be to fill them in.
-    const spacing = Math.sqrt(inkCount / Math.max(1, taking));
-    const letterPx = Math.max(1.6, Math.min(6, spacing * (field === "halftone" ? 1.3 : 1.12)));
-    const dotRadii = new Float32Array(16);
-    for (let k = 0; k < 16; k++) {
-      // The area of a printed dot grows with the digit.
-      dotRadii[k] = DOT_MIN + (rMax - DOT_MIN) * Math.sqrt(k / 15);
-    }
     for (let i = 0; i < n; i++) {
       const k = Math.floor((i * taking) / n);
       const wanted = Math.floor(((i + 1) * taking) / n) > k;
@@ -506,12 +474,12 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       }
     }
 
-    // ---- The card: its frame and the rules between its rows, where the points settle. The text is never under them.
+    // ---- The card: its outline and the rules inside it (whatever the card marks with `data-rule`), where the units settle. The text is never under them.
     const card = placeIn(parts.card, stage);
     const rules: number[] = [];
-    for (const row of parts.card.querySelectorAll<HTMLElement>(".record-row")) {
-      const r = placeIn(row, stage);
-      if (r.y > card.y + 4) rules.push(r.y);
+    for (const el of parts.card.querySelectorAll<HTMLElement>("[data-rule]")) {
+      const r = placeIn(el, stage);
+      if (r.y > card.y + 4 && r.y < card.y + card.h - 4) rules.push(r.y);
     }
     const perimeter = 2 * (card.w + card.h);
     const total = perimeter + rules.length * card.w;
@@ -574,6 +542,13 @@ export function startHero(parts: HeroParts): { destroy(): void } {
 
     const trackTop = track.getBoundingClientRect().top + window.scrollY;
     const pinTop = Number.parseFloat(getComputedStyle(stage).top) || 0;
+    // The arrays a frame writes into, made here so a frame makes none.
+    if (X.length < n) {
+      X = new Float32Array(n);
+      Y = new Float32Array(n);
+      binOf = new Uint8Array(n);
+      sorted = new Uint32Array(n);
+    }
     geo = {
       w,
       h,
@@ -585,9 +560,29 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       lift: Math.min(h * 0.14, 130),
       keeps,
       leaves,
-      letterPx,
-      dotRadii,
-      units: { n, field, hx, hy, sx, sy, cx, cy, rx, ry, arc, d1, d2, di, ph, base, dz, q, takes },
+      units: {
+        n,
+        hx,
+        hy,
+        sx,
+        sy,
+        cx,
+        cy,
+        rx,
+        ry,
+        arc,
+        d1,
+        d2,
+        di,
+        ph,
+        base,
+        ox,
+        oy,
+        swirl,
+        rank,
+        q,
+        takes,
+      },
     };
     stillSettled = false;
     cleared = false;
@@ -595,46 +590,53 @@ export function startHero(parts: HeroParts): { destroy(): void } {
   }
 
   /**
-   * The share of the units a frame draws, 1 at first. When the frames of a scroll keep coming later
-   * than they should, the share steps down (to a floor that still reads as the same field) and stays
-   * there, so a slow device sees a lighter field and a smooth film instead of a stutter.
+   * The share of the units a frame draws. It starts at what the device seems fit for (fewer cores,
+   * a lighter start) and steps down while the frames of a scroll keep arriving late because of the
+   * work this field does, to a floor that still reads as the same field, and back up slowly when
+   * they have been easy for a while. A frame that is late for some other reason (the page being
+   * busy, a screen refreshing at its own pace) does not thin the field: only our own cost counts.
    */
-  let quality = 1;
-  let qualityShown = 1;
+  const cores = navigator.hardwareConcurrency || 4;
+  const qualityStart = cores <= 2 ? 0.55 : cores <= 4 ? 0.8 : 1;
+  let quality = qualityStart;
+  let qualityShown = quality;
   let slow = 0;
-  let settledField = "";
+  let calm = 0;
   function watch(dt: number, work: number): void {
-    if (dt > 24 || work > 11) slow += 1;
-    else slow = Math.max(0, slow - 0.25);
+    if (work > 10 || (dt > 24 && work > 6)) {
+      slow += 1;
+      calm = 0;
+    } else {
+      slow = Math.max(0, slow - 0.25);
+      if (work < 4) calm += 1;
+    }
     if (slow >= 6 && quality > 0.3) {
       quality = Math.max(0.3, quality * 0.78);
       slow = 0;
+    } else if (calm >= 120 && quality < qualityStart) {
+      quality = Math.min(qualityStart, quality * 1.12);
+      calm = 0;
     }
   }
 
   let X = new Float32Array(0);
   let Y = new Float32Array(0);
-  let M = new Float32Array(0);
-  let order = new Uint32Array(0);
   let binOf = new Uint8Array(0);
-  const kx0 = new Float32Array(48);
-  const ky0 = new Float32Array(48);
-  const kx1 = new Float32Array(48);
-  const ky1 = new Float32Array(48);
-  const kw = new Float32Array(48);
-  const ks = new Uint8Array(48);
+  let sorted = new Uint32Array(0);
+  const counts = new Uint32Array(ALPHA_BINS + 1);
+  const starts = new Uint32Array(ALPHA_BINS + 2);
+  const cursor = new Uint32Array(ALPHA_BINS + 1);
+  const kx0 = new Float32Array(MAX_KEEPS);
+  const ky0 = new Float32Array(MAX_KEEPS);
+  const kx1 = new Float32Array(MAX_KEEPS);
+  const ky1 = new Float32Array(MAX_KEEPS);
+  const kw = new Float32Array(MAX_KEEPS);
+  const ks = new Uint8Array(MAX_KEEPS);
 
   function draw(now: number): void {
     if (!geo || !ctx) return;
     const { units: u, w, h, dpr } = geo;
     const n = u.n;
-    if (X.length < n) {
-      X = new Float32Array(n);
-      Y = new Float32Array(n);
-      M = new Float32Array(n);
-      order = new Uint32Array(n);
-      binOf = new Uint8Array(n);
-    }
     const p = shown;
     if (!fieldVisible(p) || fieldLevel(p) < 0.01) {
       if (!cleared) {
@@ -651,9 +653,9 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     const level = fieldLevel(p);
     const intro = clamp01((now - intro0) / 1300);
     const wobble = p * 14;
+    const wobble2 = wobble * 0.85;
     const cxs = w / 2;
     const cys = h / 2;
-    const rmax = Math.hypot(cxs, cys);
     const spread = Math.min(w, h) * 0.2;
     const cam = camera(p);
     const scatter = ease(segment(p, PHASES.scatter[0], PHASES.scatter[1]));
@@ -667,7 +669,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     let K = 0;
     for (const k of geo.keeps) {
       const weight = k.key === parts.actions ? 1 : (vis.get(k.key) ?? 1);
-      if (weight < 0.03 || K >= 48) continue;
+      if (weight < 0.03 || K >= MAX_KEEPS) continue;
       kx0[K] = k.x0;
       ky0[K] = k.y0;
       kx1[K] = k.x1;
@@ -677,58 +679,45 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       K++;
     }
 
-    const counts = new Uint32Array(ALPHA_BINS + 1);
+    counts.fill(0);
     let live = 0;
     for (let i = 0; i < n; i++) {
-      const rank = (i * 0.6180339887498949) % 1;
-      const soft = clamp01((keepShare - rank) * 10);
+      const soft = clamp01((keepShare - (u.rank[i] ?? 0)) * 10);
       if (soft <= 0) {
         binOf[i] = 0;
         counts[0] = (counts[0] ?? 0) + 1;
         continue;
       }
-      const d1 = u.d1[i] ?? 0;
-      const d2 = u.d2[i] ?? 0;
-      const dz = u.dz[i] ?? 1;
-      const g0 = PHASES.gather[0] + GATHER_SPREAD * d1;
+      const g0 = PHASES.gather[0] + GATHER_SPREAD * (u.d1[i] ?? 0);
       const gather = p <= g0 ? 0 : ease(segment(p, g0, g0 + gatherLen));
-      const c0 = PHASES.toCard[0] + CARD_SPREAD * d2;
+      const c0 = PHASES.toCard[0] + CARD_SPREAD * (u.d2[i] ?? 0);
       const toCard = p <= c0 ? 0 : ease(segment(p, c0, c0 + cardLen));
-      const homeX = u.hx[i] ?? 0;
-      const homeY = u.hy[i] ?? 0;
-      const dx = homeX - cxs;
-      const dy = homeY - cys;
+      const dx = u.ox[i] ?? 0;
+      const dy = u.oy[i] ?? 0;
       const drift = scatter * (1 - gather);
       let x: number;
       let y: number;
       if (scatter === 0) {
-        x = homeX;
-        y = homeY;
+        x = u.hx[i] ?? 0;
+        y = u.hy[i] ?? 0;
       } else {
         // Breaks apart: a slow swirl about the middle, larger at the centre, and a scatter of its own.
-        const r = Math.hypot(dx, dy) / rmax;
-        const ang = scatter * 0.9 * (1 - r) ** 1.4;
+        const ang = scatter * 0.9 * (u.swirl[i] ?? 0);
         const ca = Math.cos(ang);
         const sa = Math.sin(ang);
         const phase = u.ph[i] ?? 0;
-        const flow = drift * spread * dz;
-        x =
-          cxs +
-          dx * ca -
-          dy * sa +
-          (u.rx[i] ?? 0) * flow +
-          Math.sin(wobble + phase) * 10 * drift * dz;
+        const flow = drift * spread;
+        x = cxs + dx * ca - dy * sa + (u.rx[i] ?? 0) * flow + Math.sin(wobble + phase) * 10 * drift;
         y =
           cys +
           dx * sa +
           dy * ca +
           (u.ry[i] ?? 0) * flow +
-          Math.cos(wobble * 0.85 + phase * 1.3) * 8 * drift * dz;
+          Math.cos(wobble2 + phase * 1.3) * 8 * drift;
       }
       if (cam !== 1) {
-        const c = 1 + (cam - 1) * dz;
-        x = cxs + (x - cxs) * c;
-        y = cys + (y - cys) * c;
+        x = cxs + (x - cxs) * cam;
+        y = cys + (y - cys) * cam;
       }
       // Gathers: along a curve, not a straight line.
       if (gather > 0) {
@@ -740,7 +729,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
         x = lerp(x, tx, gather) + nx * arc * 0.35;
         y = lerp(y, ty, gather) + ny * arc * 0.35;
       }
-      // Leaves the letters for the frame of the card.
+      // Leaves the letters for the outline of the card.
       if (toCard > 0) {
         const arc = Math.sin(Math.PI * toCard) * (u.arc[i] ?? 0);
         const tx = u.cx[i] ?? 0;
@@ -762,121 +751,72 @@ export function startHero(parts: HeroParts): { destroy(): void } {
         const by0 = ky0[k] ?? 0;
         const bx1 = kx1[k] ?? 0;
         const by1 = ky1[k] ?? 0;
-        const reach = KEEP_PUSH;
-        if (x < bx0 - reach || x > bx1 + reach || y < by0 - reach || y > by1 + reach) continue;
+        if (
+          x < bx0 - KEEP_PUSH ||
+          x > bx1 + KEEP_PUSH ||
+          y < by0 - KEEP_PUSH ||
+          y > by1 + KEEP_PUSH
+        )
+          continue;
         const weight = kw[k] ?? 1;
-        const ox = Math.max(bx0 - x, 0, x - bx1);
-        const oy = Math.max(by0 - y, 0, y - by1);
-        if (ox === 0 && oy === 0) {
+        const ex = Math.max(bx0 - x, 0, x - bx1);
+        const ey = Math.max(by0 - y, 0, y - by1);
+        if (ex === 0 && ey === 0) {
           a *= ks[k] ? lerp(1, 0.13, weight) : 1 - weight;
           continue;
         }
-        const dist = Math.hypot(ox, oy);
         if (ks[k]) continue;
-        const nearness = 1 - dist / reach;
+        const dist = Math.sqrt(ex * ex + ey * ey);
+        const nearness = 1 - dist / KEEP_PUSH;
         const push = nearness * nearness * 16 * weight;
-        x += (x < bx0 ? -1 : x > bx1 ? 1 : 0) * push * (ox / dist);
-        y += (y < by0 ? -1 : y > by1 ? 1 : 0) * push * (oy / dist);
+        x += (x < bx0 ? -1 : x > bx1 ? 1 : 0) * push * (ex / dist);
+        y += (y < by0 ? -1 : y > by1 ? 1 : 0) * push * (ey / dist);
         a *= lerp(1, clamp01(dist / KEEP_FEATHER), weight);
       }
 
       const b = Math.min(ALPHA_BINS, Math.round(a * ALPHA_BINS));
       X[i] = x * dpr;
       Y[i] = y * dpr;
-      M[i] = Math.max(gather, toCard);
       binOf[i] = b;
       counts[b] = (counts[b] ?? 0) + 1;
       if (b > 0) live++;
     }
     if (live === 0) return;
-    // A counting sort by brightness: one fill style per level, never one per unit.
-    const starts = new Uint32Array(ALPHA_BINS + 2);
+    // A counting sort by brightness: the alpha is set once for each level, never once for each unit.
+    starts[0] = 0;
     for (let b = 0; b <= ALPHA_BINS; b++) starts[b + 1] = (starts[b] ?? 0) + (counts[b] ?? 0);
-    const cursor = starts.slice();
+    for (let b = 0; b <= ALPHA_BINS; b++) cursor[b] = starts[b] ?? 0;
     for (let i = 0; i < n; i++) {
       const b = binOf[i] ?? 0;
-      order[cursor[b] ?? 0] = i;
+      sorted[cursor[b] ?? 0] = i;
       cursor[b] = (cursor[b] ?? 0) + 1;
     }
-    // Drawn in device pixels on whole pixels: a square on the pixel grid is a plain fill, with no edge to smooth.
-    const field = u.field;
-    const size = Math.max(2, Math.round(1.5 * dpr));
-    const half = size >> 1;
-    const cellHalf = atlasCell >> 1;
-    const ledgerLen = Math.max(4, Math.round((geo.phone ? 36 : 58) * 0.78 * dpr));
-    const dash = Math.max(3, Math.round(4 * dpr));
-    const hair = Math.max(1, Math.round(dpr));
-    const [r, g, bl] = [ink.r, ink.g, ink.b];
+    if (!atlas) return;
+    // Copied on whole device pixels (no resampling), and not at all when the digit is off the canvas.
+    const { image, cw, ch, offX, offY } = atlas;
+    const maxX = canvas.width;
+    const maxY = canvas.height;
     for (let b = 1; b <= ALPHA_BINS; b++) {
       const from = starts[b] ?? 0;
       const to = starts[b + 1] ?? 0;
       if (to === from) continue;
-      const alpha = Math.min(1, b / ALPHA_BINS);
-      if (field === "halftone") {
-        // One path of circles for each brightness, filled once: the dot's size is its digit's, and grows or
-        // shrinks to the size the letters need as it gathers.
-        ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${alpha.toFixed(3)})`;
-        ctx.beginPath();
-        for (let k = from; k < to; k++) {
-          const i = order[k] ?? 0;
-          const rad = lerp(geo.dotRadii[u.q[i] ?? 0] ?? DOT_MIN, geo.letterPx / 2, M[i] ?? 0) * dpr;
-          const px = Math.round(X[i] ?? 0);
-          const py = Math.round(Y[i] ?? 0);
-          ctx.moveTo(px + rad, py);
-          ctx.arc(px, py, rad, 0, Math.PI * 2);
-        }
-        ctx.fill();
-        continue;
-      }
-      if (field === "characters") {
-        if (!atlas) continue;
-        ctx.globalAlpha = alpha;
-        for (let k = from; k < to; k++) {
-          const i = order[k] ?? 0;
-          ctx.drawImage(
-            atlas,
-            (u.q[i] ?? 0) * atlasCell,
-            0,
-            atlasCell,
-            atlasCell,
-            Math.round(X[i] ?? 0) - cellHalf,
-            Math.round(Y[i] ?? 0) - cellHalf,
-            atlasCell,
-            atlasCell,
-          );
-        }
-        ctx.globalAlpha = 1;
-        continue;
-      }
-      ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${alpha.toFixed(3)})`;
+      ctx.globalAlpha = Math.min(1, b / ALPHA_BINS);
       for (let k = from; k < to; k++) {
-        const i = order[k] ?? 0;
-        const px = Math.round(X[i] ?? 0);
-        const py = Math.round(Y[i] ?? 0);
-        if (field === "ledger") {
-          const m = M[i] ?? 0;
-          const len = Math.round(lerp(2 * dpr + ((u.q[i] ?? 0) / 15) * ledgerLen, dash, m));
-          const thick = m > 0.5 ? Math.max(hair * 2, Math.round(geo.letterPx * dpr * 0.7)) : hair;
-          ctx.fillRect(px, py, len, thick);
-        } else if (field === "particles") {
-          // Three depths, three sizes; once on a letter, one size, the size the letters need.
-          const s = (PARTICLE_PX[u.q[i] ?? 0] ?? 2) * dpr;
-          const mixed = Math.max(2, Math.round(lerp(s, geo.letterPx * dpr, M[i] ?? 0)));
-          ctx.fillRect(px - (mixed >> 1), py - (mixed >> 1), mixed, mixed);
-        } else {
-          ctx.fillRect(px - half, py - half, size, size);
-        }
+        const i = sorted[k] ?? 0;
+        const px = Math.round(X[i] ?? 0) + offX;
+        const py = Math.round(Y[i] ?? 0) + offY;
+        if (px + cw < 0 || py + ch < 0 || px > maxX || py > maxY) continue;
+        ctx.drawImage(image, (u.q[i] ?? 0) * cw, 0, cw, ch, px, py, cw, ch);
       }
     }
+    ctx.globalAlpha = 1;
   }
 
   function applyDom(p: number): void {
     if (!geo) return;
     const n = parts.words.length;
-    let headline = 0;
     parts.words.forEach((el, i) => {
       const s = wordState(p, i, n, geo?.lift ?? 80);
-      headline = Math.max(headline, s.opacity);
       put(el, s.opacity, lift(s.y));
     });
     const sub = subState(p, (geo.lift ?? 80) * 0.7);
@@ -920,9 +860,17 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     put(parts.caption, captionOpacity(p), "", true);
     const c = cardState(p, geo.cardRise);
     put(parts.card, c.opacity, lift(c.y), true);
+    // The card reads two numbers from its own element: how far its record is written (`--rp`) and how far it still lies tilted (`--set`).
     const rows = c.rows.toFixed(3);
-    if (parts.card.style.getPropertyValue("--rp") !== rows)
+    if (rows !== lastRp) {
+      lastRp = rows;
       parts.card.style.setProperty("--rp", rows);
+    }
+    const settle = c.settle.toFixed(3);
+    if (settle !== lastSet) {
+      lastSet = settle;
+      parts.card.style.setProperty("--set", settle);
+    }
     parts.card.style.pointerEvents = c.opacity < 0.6 ? "none" : "";
   }
 
@@ -991,7 +939,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
   document.fonts?.addEventListener("loadingdone", onFonts);
   void document.fonts?.ready.then(later);
   const onDesign = (): void => {
-    // A new palette or field: let its fonts arrive, then measure and draw again.
+    // A different card: let its fonts arrive, then measure and draw again.
     void document.fonts?.ready.then(() => setTimeout(later, 60));
     later();
   };

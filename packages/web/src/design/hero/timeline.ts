@@ -39,8 +39,10 @@ export const PHASES = {
   dustOut: [0.535, 0.585],
   dustIn: [0.87, 0.9],
   toCard: [0.9, 0.98],
-  cardIn: [0.92, 0.965],
+  cardIn: [0.935, 0.975],
   cardFade: [0.955, 0.995],
+  /** The card straightens from the tilt it arrives in until it lies flat. */
+  cardSettle: [0.935, 0.99],
 } as const;
 
 /** The share of a unit's own stretch that a delay of 1 pushes its start back by. */
@@ -172,13 +174,28 @@ export const captionOpacity = (p: number): number =>
 /** The "Skip the film" link: there from the start, gone once the card is arriving. */
 export const skipOpacity = (p: number): number => 1 - ease(segment(p, 0.88, 0.94));
 
-/** The card: its surface arrives as the points that gathered into its rectangle leave. */
+/**
+ * The card: its surface arrives as the points that gathered into its outline leave. `rows` is how
+ * far its record is written (0 to 1), and `settle` how far it still lies tilted in the scene (1 as
+ * it arrives, 0 once it lies flat); both are functions of `p` alone, so the film runs backwards
+ * exactly.
+ */
 export function cardState(
   p: number,
   rise: number,
-): { readonly opacity: number; readonly y: number; readonly rows: number } {
+): {
+  readonly opacity: number;
+  readonly y: number;
+  readonly rows: number;
+  readonly settle: number;
+} {
   const t = ease(segment(p, PHASES.cardIn[0], PHASES.cardIn[1]));
-  return { opacity: t, y: rise * (1 - t), rows: segment(p, 0.95, 1) };
+  return {
+    opacity: t,
+    y: rise * (1 - t),
+    rows: segment(p, 0.955, 1),
+    settle: 1 - ease(segment(p, PHASES.cardSettle[0], PHASES.cardSettle[1])),
+  };
 }
 
 /**

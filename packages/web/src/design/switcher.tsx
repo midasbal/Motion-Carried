@@ -12,10 +12,10 @@ import {
 import "./switcher.css";
 
 /**
- * The review panel: one row of buttons for each choice (palette, type, wordmark, the hero's field,
- * its entrance and the hand-drawn detail). A press changes the look at once with no reload, and
- * the choice is kept in the address and in storage. "Copy my choices" copies one line naming them
- * with the address that shows them. Shown only on a preview build or with ?design=1 (main.tsx).
+ * The review panel: one row of buttons for each choice still open (today only the recompute card's
+ * design). A press changes the look at once with no reload, and the choice is kept in the address
+ * and in storage. "Copy my choices" copies one line naming them with the address that shows them.
+ * Shown only on a preview build or with ?design=1 (main.tsx).
  */
 function Switcher() {
   const [choices, setChoices] = useState<DesignChoices>(wornChoices);
