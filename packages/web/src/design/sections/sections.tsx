@@ -1,12 +1,12 @@
 import "./base.css";
 import { Books } from "./books.js";
 import { Checks } from "./checks.js";
+import { Closing } from "./closing.js";
 import { Currents } from "./currents.js";
 import { Doors } from "./doors.js";
 import { Faq } from "./faq.js";
 import { Features } from "./features.js";
 import { How } from "./how.js";
-import { Closing } from "./laurel.js";
 import { Standing } from "./standing.js";
 import { Verify } from "./verify.js";
 

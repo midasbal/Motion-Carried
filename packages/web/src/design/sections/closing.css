@@ -1,0 +1,261 @@
+/*
+ * The close: the last page of the minutes. On the left a page of the minutes (a card of the page's one
+ * treatment) holding a seal and, beside it, the foot of the minutes with its three signature lines; on
+ * the right the words and the way in. The seal is flat colour and hairlines: a ring of the record's
+ * values set along a circle in mono type, and a stamp in the middle in the sheet's colour.
+ *
+ * The parts are written one after another by custom properties the close sets on the card from its
+ * place in the window (`--ring`, `--sg1`, `--sg2`, `--stamp`, 0 to 1) and `--spin` (degrees, once the
+ * ring is written). They all default to "finished", so with reduced motion, or no script, the seal is
+ * shown whole and still. Only transform, opacity and stroke change.
+ */
+
+.cl {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  align-items: center;
+}
+.cl-minutes {
+  --ring: 1;
+  --sg1: 1;
+  --sg2: 1;
+  --stamp: 1;
+  --spin: 0deg;
+  grid-column: 1 / span 8;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  align-items: center;
+  gap: clamp(1.25rem, 2.4vw, 2.25rem);
+  padding: clamp(1.4rem, 3.6svh, 2.6rem) clamp(1.25rem, 2.4vw, 2.1rem);
+}
+.cl-in {
+  grid-column: 9 / -1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-item);
+  justify-items: start;
+}
+
+/* ---------- The seal ---------- */
+
+.cl-seal {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  height: auto;
+  overflow: visible;
+}
+.cl-rim {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.cl-rim-fine {
+  stroke-width: 1;
+}
+.cl-turn {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transform: rotate(var(--spin));
+}
+/* The ring of type is uncovered around the circle by a thick stroke that draws itself along it. */
+.cl-reveal {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 52;
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--ring));
+}
+.cl-ring {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+/* The stamp presses down last: it starts a little large and slightly off its tilt, and settles. */
+.cl-stamp {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transform: rotate(calc(-7deg + (1 - var(--stamp)) * 5deg))
+    scale(calc(1 + (1 - var(--stamp)) * 0.18));
+  opacity: clamp(0, calc(var(--stamp) * 3), 1);
+}
+.cl-stamp-ring {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 5;
+}
+.cl-stamp-fine {
+  stroke-width: 1.25;
+}
+.cl-stamp-top {
+  fill: var(--tone);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.42em;
+}
+.cl-stamp-word {
+  fill: var(--tone);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 78px;
+  letter-spacing: 0.03em;
+}
+.cl-stamp-rule {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 2;
+}
+.cl-stamp-ledger {
+  fill: var(--tone);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+}
+
+/* ---------- The foot of the minutes ---------- */
+
+.cl-side {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+/* What was moved, in the record's own words, before the lines that carried it. */
+.cl-motion-label {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--tone);
+}
+.cl-motion {
+  margin: 0 0 clamp(0.5rem, 1.6svh, 1rem);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: clamp(1.3rem, 1.9vw, 1.65rem);
+  line-height: 1.08;
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.cl-foot {
+  display: grid;
+  gap: clamp(0.5rem, 1.6svh, 1rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cl-sig {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.cl-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.cl-blank .cl-line {
+  stroke: var(--line-strong);
+  stroke-dasharray: 2 5;
+  stroke-linecap: round;
+}
+/* A signature is written left to right: its place is uncovered by a block that grows along it. */
+.cl-wipe {
+  fill: #fff;
+  transform-box: fill-box;
+  transform-origin: 0 50%;
+}
+[data-which="a"] .cl-wipe {
+  transform: scaleX(var(--sg1));
+}
+[data-which="b"] .cl-wipe {
+  transform: scaleX(var(--sg2));
+}
+.cl-hand {
+  fill: var(--detail);
+  font-family: var(--font-hand);
+  font-size: 34px;
+  letter-spacing: 0.02em;
+}
+.cl-flourish {
+  fill: none;
+  stroke: var(--detail);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.cl-cap {
+  margin: 0.2rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+/* ---------- The words ---------- */
+
+.cl-title {
+  grid-column: auto;
+  max-width: 9em;
+}
+.cl-text {
+  max-width: 26rem;
+  font-size: var(--t-lead);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.cl-action {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.4rem;
+  margin-top: 0.4rem;
+}
+/* The note stands under the button, its arrow pointing up at it. */
+.cl-note {
+  position: absolute;
+  left: 3.4rem;
+  top: calc(100% + 0.05rem);
+  width: max-content;
+}
+.cl-walk {
+  color: var(--ink);
+}
+
+@media (max-width: 70rem) {
+  .cl-minutes {
+    grid-column: 1 / -1;
+  }
+  .cl-in {
+    grid-column: 1 / -1;
+    margin-top: var(--gap-head);
+  }
+}
+
+@media (max-width: 40rem) {
+  .cl-minutes {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+  .cl-seal {
+    max-width: 18rem;
+  }
+  .cl-side {
+    width: 100%;
+    max-width: 22rem;
+  }
+  .cl-note {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-turn {
+    transform: none;
+  }
+}

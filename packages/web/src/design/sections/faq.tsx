@@ -31,7 +31,7 @@ const QUESTIONS: readonly Question[] = [
   },
   {
     q: "Do you hold anyone's keys?",
-    a: "We would rather not, thank you. Signers are passkeys: a private key never leaves its device, and no page of this site ever holds a signer's key. The only key a page makes is a throwaway one that pays the fees of a creation, kept in memory and never saved.",
+    a: "We would rather not, thank you. A signer you make here is a passkey: its private key never leaves its device, and no page ever holds a signer's key. The only keys a page makes are throwaway ones that pay network fees, kept in memory and never saved; in a handover creation the paying key also holds the setup rule until the team's governance removes it.",
   },
   {
     q: "What is a passkey doing here?",

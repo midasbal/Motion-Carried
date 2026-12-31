@@ -37,6 +37,7 @@ import {
   skipOpacity,
   strikeAmount,
 } from "./hero/timeline.js";
+import { FLOW } from "./sections/how-flow.js";
 
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
@@ -362,6 +363,39 @@ test("the questions: six to eight, each answer at most three sentences, in a pla
   );
   const css = readFileSync(here("src/design/sections/faq.css"), "utf8");
   assert.ok(css.includes("prefers-reduced-motion") && css.includes("position: sticky"));
+});
+
+test("the close is a seal and the foot of the minutes read from the record, with no laurel left and nothing typed by hand", () => {
+  const tsx = readFileSync(here("src/design/sections/closing.tsx"), "utf8");
+  const css = readFileSync(here("src/design/sections/closing.css"), "utf8");
+  // The two passkeys that approved, and what the rule asked, are the record's.
+  assert.equal(FLOW.approvals.length, 2);
+  for (const a of FLOW.approvals) assert.match(a.who, /^passkey [0-9a-f]{8}$/);
+  assert.equal(`${FLOW.needed} of ${FLOW.signers}`, "2 of 3");
+  // Every figure on the seal and the lines comes from the record's files, never from the markup.
+  assert.ok(tsx.includes('from "./facts.js"') && tsx.includes('from "./how-flow.js"'));
+  assert.ok(!/\b\d{6,}\b/.test(tsx), "no ledger number is written by hand");
+  assert.ok(!/\b[0-9a-f]{8,}\b/.test(tsx), "no id is written by hand");
+  assert.ok(tsx.includes("FLOW.approvals") && tsx.includes("FLOW.executedLedger"));
+  assert.ok(tsx.includes("not needed"), "the third line is left blank and says so");
+  assert.equal((tsx.match(/<Signature\s/g) ?? []).length, 1, "two signatures from one list");
+  // The way in is the one it always was.
+  assert.ok(tsx.includes('href="/create"') && tsx.includes('guide.start("own")'));
+  // Signatures are in the note colour, the ring and the stamp are flat colour; no laurel is left anywhere.
+  assert.ok(
+    /\.cl-hand\s*\{[^}]*fill:\s*var\(--detail\)/.test(css),
+    "a signature is in the note colour",
+  );
+  assert.ok(/\.cl-flourish\s*\{[^}]*stroke:\s*var\(--detail\)/.test(css));
+  for (const file of readdirSync(here("src/design/sections/"))) {
+    const text = readFileSync(here(`src/design/sections/${file}`), "utf8");
+    assert.ok(!/laurel|wreath/i.test(text), `${file} has no laurel`);
+  }
+  // It is written by custom properties that default to finished, so reduced motion shows it whole and still.
+  for (const v of ["--ring", "--sg1", "--sg2", "--stamp"])
+    assert.ok(new RegExp(`${v}:\\s*1;`).test(css), `${v} defaults to written`);
+  assert.ok(/prefers-reduced-motion[^{]*\{[^}]*\.cl-turn\s*\{\s*transform:\s*none/.test(css));
+  assert.ok(!/style=/.test(tsx), "the close sets custom properties from script, no style text");
 });
 
 const RECORD: CardRecord = {
