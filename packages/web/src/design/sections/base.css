@@ -1,9 +1,8 @@
 /*
  * What every section of the first page below the film shares, written once from the tokens in
- * design/tokens.css: one ground (the page's own paper, no section sets a ground of its own), one
- * centred container with twelve columns (the same container the header and the film's words sit in),
- * one gap between sections, one heading with one entrance, one button. A shadow is never used; cards
- * are a light surface with a hairline. The custom properties the motion reads (`--hi`, `--di`,
+ * design/tokens.css: one ground (the sheet's own paper), one centred container with twelve columns
+ * (sheet.css lays the container), one heading with one entrance, one button. A shadow is never used;
+ * cards are a light surface with a hairline. The custom properties the motion reads (`--hi`, `--di`,
  * `--ue`) default to "finished", so with no script and with reduced motion everything is in place.
  *
  * The pair rules: a text and a visual share the twelve columns as 6 and 6 or as 5 and 7, the same
@@ -11,23 +10,6 @@
  * level with each other; cards in one section are one width; on a narrow window everything stacks.
  */
 
-.lp {
-  position: relative;
-  /* Clipping, not scrolling: a block that moves in from a side never makes the page wider. */
-  overflow-x: clip;
-}
-.lp-band {
-  position: relative;
-  padding: var(--space-section) 0 0;
-}
-/* The container: centred, equal sides at every width. */
-.lp-in {
-  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
-  margin-inline: auto;
-}
-.lp p {
-  margin: 0;
-}
 /* Twelve columns and one gap. */
 .g12 {
   display: grid;
@@ -35,27 +17,16 @@
   column-gap: var(--col-gap);
 }
 
-/* ---------- Section heading: a hairline, a mono label, one heading size, a lead ---------- */
+/* ---------- Section heading: one heading size, a lead; the number and name are on the sheet's tab ---------- */
 
 .sh {
-  --sh-n: 6;
+  --sh-n: 7;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--col-gap);
   row-gap: var(--space-stack);
-  align-items: start;
-  margin-bottom: var(--space-head);
-  padding-top: 1.1rem;
-  border-top: 1px solid var(--line);
-}
-.sh-label {
-  grid-column: 1 / -1;
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  font-weight: 500;
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  align-items: end;
+  margin-bottom: var(--gap-head);
 }
 .sh-title {
   grid-column: 1 / span var(--sh-n);
@@ -79,15 +50,12 @@
   opacity: var(--di, 1);
   transform: translate3d(0, calc((1 - var(--di, 1)) * var(--enter-distance)), 0);
 }
-/* A heading that sits in the text column of a side-by-side section: no rule of its own, one column. */
+/* A heading that sits in the text column of a side-by-side section: one column. */
 .sh-stacked {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   margin-bottom: 0;
-  padding-top: 0;
-  border-top: 0;
 }
-.sh-stacked .sh-label,
 .sh-stacked .sh-title,
 .sh-stacked .sh-text {
   grid-column: 1;
@@ -104,44 +72,6 @@
   .sh-text {
     grid-column: 1;
   }
-}
-
-/* ---------- The hand-drawn underline (at most twice on the page) ---------- */
-
-.mark {
-  overflow: visible;
-  fill: none;
-  stroke: var(--detail);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.mark path {
-  stroke-dasharray: 1;
-  stroke-dashoffset: calc(1 - var(--ue, 1));
-  /* A round cap on a stroke that has not started would show as a dot. */
-  opacity: clamp(0, calc(var(--ue, 1) * 40), 1);
-}
-.mark .s2 {
-  stroke-dashoffset: calc(1 - clamp(0, calc(var(--ue, 1) * 1.8 - 0.8), 1));
-  opacity: clamp(0, calc((var(--ue, 1) - 0.45) * 40), 1);
-}
-.key {
-  position: relative;
-  display: inline-block;
-  white-space: nowrap;
-}
-.mark-underline {
-  position: absolute;
-  left: -1%;
-  bottom: -0.12em;
-  width: 102%;
-  height: 0.2em;
-}
-.mark-underline path {
-  stroke-width: 2.6;
-}
-.mark-underline .s2 {
-  stroke-width: 1.8;
 }
 
 /* ---------- Cards and panels: a light surface, a hairline, no shadow ---------- */
@@ -195,23 +125,21 @@
   text-decoration-thickness: 1px;
 }
 
-/* ---------- The check-a-file section (the page's own verify box, restyled; its markup and behaviour are unchanged) ---------- */
+/* ---------- The check-a-file sheet (the page's own verify box, restyled; its markup and behaviour are unchanged) ---------- */
 
-#check-file {
-  padding: 0;
+/* The note stands just under the form, its arrow pointing up at it. */
+#check-file .verify-note {
+  margin: 0.2rem 0 0 1rem;
 }
-#check-file > main {
-  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+#check-file .sheet-body > main {
   max-width: none;
-  margin: 0 auto;
-  padding: var(--space-section) 0 0;
+  margin: 0;
+  padding: 0;
   box-sizing: border-box;
   font-size: var(--t-body);
 }
-#check-file > main > h2 {
+#check-file .sheet-body > main > h2 {
   margin: 0 0 var(--space-stack);
-  padding-top: 1.1rem;
-  border-top: 1px solid var(--line);
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
@@ -219,18 +147,7 @@
   letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
-#check-file > main > h2::before {
-  content: "Verify";
-  display: block;
-  margin-bottom: var(--space-stack);
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  font-weight: 500;
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-#check-file > main > p {
+#check-file .sheet-body > main > p {
   max-width: var(--measure-lead);
   font-size: var(--t-lead);
   line-height: 1.5;

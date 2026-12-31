@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { follow, setVar } from "./frame.js";
 import "./laurel.css";
 
@@ -44,7 +46,7 @@ function Ring({
  * with the scroll (turns a little one way as the section comes up, back as it goes), one button.
  */
 export function Closing() {
-  const sec = useRef<HTMLElement>(null);
+  const sec = useRef<HTMLDivElement>(null);
   const guide = useGuide();
   useEffect(() => {
     const el = sec.current;
@@ -55,31 +57,36 @@ export function Closing() {
     });
   }, []);
   return (
-    <section className="lp-band lr" ref={sec} aria-labelledby="lr-title">
-      <div className="lr-wreath" aria-hidden="true">
-        <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">
-          <g className="lr-turn-a">
-            <Ring count={N} radius={R} scale={1} shift={0} />
-          </g>
-          <g className="lr-turn-b">
-            <Ring count={22} radius={R - 66} scale={0.62} shift={8} />
-          </g>
-        </svg>
+    <Sheet n="08" name="Make your own" tone="red" className="sheet-lr" labelledBy="lr-title">
+      <div className="lr" ref={sec}>
+        <div className="lr-wreath" aria-hidden="true">
+          <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">
+            <g className="lr-turn-a">
+              <Ring count={N} radius={R} scale={1} shift={0} />
+            </g>
+            <g className="lr-turn-b">
+              <Ring count={22} radius={R - 66} scale={0.62} shift={8} />
+            </g>
+          </svg>
+        </div>
+        <div className="lr-in">
+          <h2 className="lr-title" id="lr-title">
+            Make your <Key shape="swoop">own</Key> treasury.
+          </h2>
+          <p className="lr-text">
+            Create a smart treasury with passkey signers from your browser, on the test network, and
+            have its first payout checked on every signer's device.
+          </p>
+          <p className="lr-action">
+            <Link className="pill" href="/create" onClick={() => guide.start("own")}>
+              Make your own <span className="pill-arrow">&rarr;</span>
+            </Link>
+            <Note aim="ul" className="lr-note">
+              about 8 minutes, test network
+            </Note>
+          </p>
+        </div>
       </div>
-      <div className="lr-in">
-        <h2 className="lr-title" id="lr-title">
-          Make your own treasury.
-        </h2>
-        <p className="lr-text">
-          Create a smart treasury with passkey signers from your browser, on the test network, and
-          have its first payout checked on every signer's device.
-        </p>
-        <p className="lr-action">
-          <Link className="pill" href="/create" onClick={() => guide.start("own")}>
-            Make your own <span className="pill-arrow">&rarr;</span>
-          </Link>
-        </p>
-      </div>
-    </section>
+    </Sheet>
   );
 }

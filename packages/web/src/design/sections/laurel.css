@@ -1,22 +1,30 @@
 /*
  * The closing call to action: a ring of fine hairline leaves around a calm heading. The two rings
  * turn a little against each other with the scroll (`--cta`, 0 to 1 across the section's pass
- * through the window; 0.5 with no script, so they rest in the middle of their drift).
+ * through the window; 0.5 with no script, so they rest in the middle of their drift). The ring is
+ * drawn to fit the sheet it is on: one screen under the header, with the words in the middle.
  */
 
+.sheet-lr {
+  padding-block: 0;
+}
 .lr {
   --cta: 0.5;
   position: relative;
   display: grid;
   place-items: center;
-  min-height: min(90vh, 46rem);
-  padding-bottom: var(--space-section);
+  min-height: calc(100vh - var(--sheet-top));
   text-align: center;
   overflow: clip;
 }
+@supports (height: 100svh) {
+  .lr {
+    min-height: calc(100svh - var(--sheet-top));
+  }
+}
 .lr-wreath {
   position: absolute;
-  inset: var(--space-section) 0 var(--space-section);
+  inset: 0;
   display: grid;
   place-items: center;
   pointer-events: none;
@@ -30,7 +38,7 @@
 .lr-ring path,
 .lr-ring circle {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--tone);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
   opacity: 0.6;
@@ -71,19 +79,40 @@
   color: var(--ink-muted);
 }
 .lr-action {
+  position: relative;
   margin-top: 0.4rem;
+}
+/* The note stands under the button, inside the inner ring, its arrow pointing up at it. */
+.lr-note {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 0.1rem);
+  margin-left: -4.2rem;
+  width: max-content;
+  max-width: 11rem;
 }
 
 @media (max-width: 40rem) {
   .lr {
     min-height: 34rem;
+    /* The wreath bleeds to the window's edges, so its arcs are not cut at the page margin. */
+    margin-inline: calc(var(--page-gutter) * -1);
+    padding-inline: var(--page-gutter);
   }
   /* The wreath is wider than the phone, so the words sit inside its inner ring. */
   .lr-wreath svg {
-    width: 190vw;
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 175vw;
+    max-width: none;
     max-height: none;
+    transform: translate(-50%, -50%);
   }
   .lr-in {
-    max-width: 15rem;
+    max-width: 14rem;
+  }
+  .lr-note {
+    display: none;
   }
 }

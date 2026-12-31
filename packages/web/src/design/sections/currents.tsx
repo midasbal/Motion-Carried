@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
 import { SectionHead } from "./head.js";
 import "./currents.css";
@@ -69,11 +71,12 @@ function Drawing({ kind }: { kind: Kind }) {
     if (!cv) return;
     const ctx = cv.getContext("2d");
     if (!ctx) return;
-    const css = getComputedStyle(document.documentElement);
+    // Read from the canvas itself, so the sheet's colour (`--tone`) reaches it.
+    const css = getComputedStyle(cv);
     const col = (name: string): string => css.getPropertyValue(name).trim() || "#000";
     const faint = col("--line-strong");
     const light = col("--ink");
-    const accent = col("--accent");
+    const accent = col("--tone");
     const ground = col("--surface");
     let w = 0;
     let h = 0;
@@ -275,11 +278,14 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Currents() {
   const guide = useGuide();
   return (
-    <section className="lp-band cu" aria-labelledby="cu-title">
-      <div className="lp-in">
+    <Sheet n="05" name="Who it is for" tone="blue" className="sheet-cu" labelledBy="cu-title">
+      <div className="cu-in">
         <SectionHead
-          label="Who it is for"
-          title={<span id="cu-title">For the people who sign and the people who check.</span>}
+          title={
+            <span id="cu-title">
+              For the people who sign and the people who <Key shape="swoop">check.</Key>
+            </span>
+          }
           text="The same record, read by the people who approve payouts and by the people who check the books afterwards."
         />
         <div className="cu-cards">
@@ -300,13 +306,18 @@ export function Currents() {
             title="Every movement, one set of books."
             text="Each movement out of the treasury lands in its books, and the books are proved against the chain. The audit pack can be checked by anyone."
             button={
-              <button type="button" className="pill" onClick={toCheck}>
-                Check an audit pack <span className="pill-arrow">&rarr;</span>
-              </button>
+              <>
+                <button type="button" className="pill" onClick={toCheck}>
+                  Check an audit pack <span className="pill-arrow">&rarr;</span>
+                </button>
+                <Note aim="ul" className="cu-note">
+                  anyone can check the pack
+                </Note>
+              </>
             }
           />
         </div>
       </div>
-    </section>
+    </Sheet>
   );
 }

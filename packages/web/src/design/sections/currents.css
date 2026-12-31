@@ -13,7 +13,7 @@
   display: grid;
   grid-template-rows: auto auto auto 1fr auto;
   gap: var(--space-stack);
-  padding: clamp(1.25rem, 2.2vw, 1.75rem);
+  padding: clamp(1rem, 2.6svh, 1.75rem) clamp(1.25rem, 2.2vw, 1.75rem);
   border: 1px solid var(--line-strong);
   border-radius: var(--card-radius);
   background: var(--surface);
@@ -23,11 +23,11 @@
   font-size: var(--t-label);
   letter-spacing: var(--label-tracking);
   text-transform: uppercase;
-  color: var(--ink-muted);
+  color: var(--tone);
 }
 .cu-art {
   position: relative;
-  height: clamp(10rem, 16vw, 13.5rem);
+  height: clamp(7rem, 22svh, 13.5rem);
   border-block: 1px solid var(--line);
   touch-action: pan-y;
 }
@@ -62,7 +62,17 @@
   color: var(--ink-muted);
 }
 .cu-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
   margin-top: 0.4rem;
+}
+
+@media (max-width: 40rem) {
+  .cu-note {
+    display: none;
+  }
 }
 
 @media (max-width: 52rem) {

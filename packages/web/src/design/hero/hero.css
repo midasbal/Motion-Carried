@@ -273,7 +273,7 @@
 
 .hero-side {
   display: grid;
-  width: min(34rem, 40vw);
+  width: min(37rem, 45vw);
   /* The room the finished card takes, kept from the start so its arrival moves nothing. */
   min-height: var(--card-h);
   align-items: center;

@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { watchRefusalLink } from "../../data/reference.js";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { animate, prefersReducedMotion } from "./frame.js";
 import { SectionHead } from "./head.js";
 import "./doors.css";
@@ -43,10 +45,11 @@ function Figure({ kind }: { kind: Kind }) {
     if (!cv) return;
     const ctx = cv.getContext("2d");
     if (!ctx) return;
-    const css = getComputedStyle(document.documentElement);
+    // Read from the canvas itself, so the sheet's colour (`--tone`) reaches it.
+    const css = getComputedStyle(cv);
     const col = (name: string): string => css.getPropertyValue(name).trim() || "#000";
     const light = col("--ink");
-    const accent = col("--accent");
+    const accent = col("--tone");
     const muted = col("--line-strong");
     let w = 0;
     let h = 0;
@@ -228,11 +231,14 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Doors() {
   const watch = watchRefusalLink(window.location.origin);
   return (
-    <section className="lp-band dr" aria-labelledby="dr-title">
-      <div className="lp-in">
+    <Sheet n="06" name="Try it" tone="green" className="sheet-dr" labelledBy="dr-title">
+      <div className="dr-in">
         <SectionHead
-          label="Try it"
-          title={<span id="dr-title">Two things to try, no wallet needed.</span>}
+          title={
+            <span id="dr-title">
+              Two things to try, <Key shape="loop">no wallet needed.</Key>
+            </span>
+          }
           text="Both are real pages of this site. Open one, and see the check happen on your own device."
         />
         <div className="dr-cards">
@@ -251,6 +257,9 @@ export function Doors() {
                   {watch.label} <span className="pill-arrow">&rarr;</span>
                 </a>
                 {watch.explain && <span className="dr-explain">{watch.explain}</span>}
+                <Note aim="ul" className="dr-note">
+                  watch your device say no
+                </Note>
               </p>
             )}
           </article>
@@ -271,6 +280,6 @@ export function Doors() {
           </article>
         </div>
       </div>
-    </section>
+    </Sheet>
   );
 }

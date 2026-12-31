@@ -5,34 +5,40 @@
  * and keeps the earlier ones a little quieter (how.tsx, how-flow.ts). Ink on paper, hairlines, one accent.
  */
 
-.how {
-  padding-bottom: 0;
-}
-.how .sh {
-  margin-bottom: 0;
+/* The sheet's own padding is the stage's: the stage fills the sheet's screen, heading and all. */
+.sheet-how {
+  justify-content: flex-start;
+  padding-block: 0;
 }
 .how-track {
   position: relative;
   /* One stretch per step, and a held beginning and end. */
   height: 520vh;
-  /* The pinned stage already holds some air under its card: the gap to the next section is not doubled. */
-  margin-bottom: calc(var(--space-section) * -0.5);
 }
+/* The heading and the stage are one pinned screen: the words and the card are seen together. */
 .how-stage {
   position: sticky;
-  top: var(--header-h);
+  top: var(--sheet-top);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: calc(100vh - var(--sheet-top));
+  padding-block: clamp(1.1rem, 3.4svh, 2.75rem);
+}
+@supports (height: 100svh) {
+  .how-stage {
+    height: calc(100svh - var(--sheet-top));
+  }
+}
+.how-stage > .sh {
+  margin-bottom: var(--gap-head);
+}
+.how-body {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--col-gap);
   align-items: center;
-  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
-  margin-inline: auto;
-  height: calc(100vh - var(--header-h));
-}
-@supports (height: 100svh) {
-  .how-stage {
-    height: calc(100svh - var(--header-h));
-  }
+  min-height: 0;
 }
 .how-left {
   grid-column: 1 / span 5;
@@ -117,9 +123,16 @@
   grid-column: 6 / -1;
   margin: 0;
   display: grid;
-  gap: 0.8rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1rem;
+  row-gap: 0.4rem;
   align-self: center;
   min-width: 0;
+}
+/* The note sits under the card at its right, its arrow pointing up at it. */
+.how-note {
+  align-self: start;
+  margin-top: -0.3rem;
 }
 .how-cap {
   font-family: var(--font-mono);
@@ -129,6 +142,8 @@
   color: var(--ink-muted);
 }
 .hw {
+  /* In the figure, the card spans both columns; the note takes the second one below it. */
+  grid-column: 1 / -1;
   display: grid;
   gap: clamp(0.7rem, 1.6vh, 1rem);
   padding: clamp(1.1rem, 2.4vh, 1.6rem) clamp(1.1rem, 2vw, 1.75rem);
@@ -484,6 +499,46 @@
   }
 }
 
+/* A laptop window: the heading, the words and the whole card share one 768 px screen, so the card is set tighter. */
+@media (min-width: 57rem) and (max-height: 860px) {
+  .how-stage {
+    padding-block: 0.9rem 0.5rem;
+  }
+  .how-stage > .sh {
+    margin-bottom: 0.8rem;
+  }
+  .how-left {
+    gap: 1.1rem;
+  }
+  .hw {
+    gap: 0.45rem;
+    padding: 0.75rem 1.1rem;
+  }
+  .hw-head {
+    padding-bottom: 0.45rem;
+  }
+  .hw-sentence {
+    font-size: 1.7rem;
+  }
+  .hw-ids {
+    padding-top: 0.3rem;
+  }
+  .hw-id {
+    padding: 0.1rem 0;
+  }
+  .hw-sec {
+    gap: 0.4rem;
+    padding-top: 0.5rem;
+  }
+  .hw-slot {
+    min-height: 2.6rem;
+    padding: 0.3rem 0.7rem;
+  }
+  .how-figure {
+    row-gap: 0.2rem;
+  }
+}
+
 /* No motion, or a window too short to pin: the steps are a plain list beside the finished card. */
 @media (prefers-reduced-motion: reduce), (max-height: 34rem) {
   .how-track {
@@ -492,8 +547,13 @@
   .how-stage {
     position: static;
     height: auto;
+    padding-block: var(--gap-head) 0;
+  }
+  .how-body {
     align-items: start;
-    padding-top: var(--space-head);
+  }
+  .how-stage > .sh {
+    margin-bottom: var(--gap-head);
   }
   .how-steps {
     gap: 2.4rem;
@@ -511,7 +571,7 @@
   .how-figure {
     align-self: start;
     position: sticky;
-    top: calc(var(--header-h) + 1.5rem);
+    top: calc(var(--sheet-top) + 1.5rem);
   }
   .hw-l {
     transform: none;

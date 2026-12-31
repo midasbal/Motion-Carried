@@ -5,9 +5,11 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { STEPS, shorten } from "./facts.js";
 import { clamp01, ease, follow, segment, setVar } from "./frame.js";
-import { Key, SectionHead } from "./head.js";
+import { SectionHead } from "./head.js";
 import { FLOW, LAYERS, layers, STEP_COUNT, weights } from "./how-flow.js";
 import "./how.css";
 
@@ -225,6 +227,7 @@ function StepWords({ index }: StepWordsProps) {
  */
 export function How() {
   const track = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const figure = useRef<HTMLElement>(null);
   const steps = useRef<(HTMLLIElement | null)[]>([]);
   const states = useRef<(HTMLSpanElement | null)[]>([]);
@@ -233,8 +236,9 @@ export function How() {
   const phone = useMedia(PHONE_QUERY);
   useEffect(() => {
     const t = track.current;
+    const st = stage.current;
     const fig = figure.current;
-    if (!t || !fig || phone) return;
+    if (!t || !st || !fig || phone) return;
     const paint = (p: number): void => {
       const w = weights(p);
       steps.current.forEach((s, i) => {
@@ -259,70 +263,80 @@ export function How() {
     }
     paint(0);
     return follow(t, (box, vh) => {
-      const range = box.height - vh;
-      paint(range > 0 ? clamp01(-box.top / range) : 0);
+      // The stage pins under the header and the sheet's tab, so its own height says where that is.
+      const held = st.offsetHeight;
+      const range = box.height - held;
+      paint(range > 0 ? clamp01((vh - held - box.top) / range) : 0);
     });
   }, [staticLayout, phone]);
+  const head = (
+    <SectionHead
+      title={
+        <span id="how-title">
+          One payout, <Key shape="overdraw">start to finish.</Key>
+        </span>
+      }
+      text="This is the reference treasury's first payout, from its recorded ledgers. Scroll through it."
+    />
+  );
   return (
-    <section className="lp-band how" aria-labelledby="how-title">
-      <div className="lp-in">
-        <SectionHead
-          label="How it works"
-          title={
-            <span id="how-title">
-              One payout, <Key>start to finish.</Key>
-            </span>
-          }
-          text="This is the reference treasury's first payout, from its recorded ledgers. Scroll through it."
-        />
-      </div>
+    <Sheet n="01" name="How it works" tone="blue" className="sheet-how" labelledBy="how-title">
       {phone ? (
-        <ol className="lp-in how-list">
-          {COPY.map((c, i) => (
-            <li className="how-item" key={c.title}>
-              <StepWords index={i} />
-              <ProposalCard rest={i} />
-            </li>
-          ))}
-        </ol>
+        <>
+          {head}
+          <ol className="how-list">
+            {COPY.map((c, i) => (
+              <li className="how-item" key={c.title}>
+                <StepWords index={i} />
+                <ProposalCard rest={i} />
+              </li>
+            ))}
+          </ol>
+        </>
       ) : (
         <div className="how-track" ref={track}>
-          <div className="how-stage">
-            <div className="how-left">
-              <ol className="how-steps">
-                {COPY.map((c, i) => (
-                  <li
-                    className="how-step"
-                    key={c.title}
-                    ref={(n) => {
-                      steps.current[i] = n;
-                    }}
-                  >
-                    <StepWords index={i} />
-                  </li>
-                ))}
-              </ol>
-              <div className="how-bars" aria-hidden="true">
-                {COPY.map((c, i) => (
-                  <span
-                    key={c.title}
-                    className="how-bar"
-                    ref={(n) => {
-                      bars.current[i] = n;
-                    }}
-                  />
-                ))}
+          <div className="how-stage" ref={stage}>
+            {head}
+            <div className="how-body">
+              <div className="how-left">
+                <ol className="how-steps">
+                  {COPY.map((c, i) => (
+                    <li
+                      className="how-step"
+                      key={c.title}
+                      ref={(n) => {
+                        steps.current[i] = n;
+                      }}
+                    >
+                      <StepWords index={i} />
+                    </li>
+                  ))}
+                </ol>
+                <div className="how-bars" aria-hidden="true">
+                  {COPY.map((c, i) => (
+                    <span
+                      key={c.title}
+                      className="how-bar"
+                      ref={(n) => {
+                        bars.current[i] = n;
+                      }}
+                    />
+                  ))}
+                </div>
               </div>
+              <figure className="how-figure" ref={figure}>
+                <ProposalCard states={states} />
+                <figcaption className="how-cap">
+                  Recorded: the reference payout, every figure from its ledgers.
+                </figcaption>
+                <Note aim="ul" className="how-note">
+                  each step adds a line
+                </Note>
+              </figure>
             </div>
-            <figure className="how-figure" ref={figure}>
-              <ProposalCard states={states} />
-              <figcaption className="how-cap">
-                Recorded: the reference payout, every figure from its ledgers.
-              </figcaption>
-            </figure>
           </div>
         </div>
       )}
-    </section>
+    </Sheet>
   );
 }

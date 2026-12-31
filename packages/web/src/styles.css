@@ -281,7 +281,8 @@ footer nav {
   grid-template-areas: "mark home box create";
   align-items: center;
   column-gap: clamp(0.9rem, 2.4vw, 1.9rem);
-  padding: 0 var(--edge);
+  /* The header sits on the film's own gutter, so the wordmark is directly above the headline. */
+  padding: 0 var(--gutter);
 }
 /* The wordmark: the product's name in the display face. */
 .wordmark {

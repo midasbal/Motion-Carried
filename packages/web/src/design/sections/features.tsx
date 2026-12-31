@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { REFERENCE_PAYOUT_PROPOSAL } from "../../data/reference.js";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { APPROVERS, ORDER, PAYOUT, STEPS, TREASURY, WALK_PAYOUT } from "./facts.js";
 import { ease, enter, follow, setVar } from "./frame.js";
 import { SectionHead } from "./head.js";
@@ -16,7 +18,6 @@ const LOCKOUT_FIRST =
 const LOCKOUT_LAST = "Add a replacement governance rule first, in an earlier proposal.";
 
 interface RowProps {
-  readonly side: 1 | -1;
   readonly title: ReactNode;
   readonly text: string;
   readonly link: ReactNode;
@@ -24,11 +25,11 @@ interface RowProps {
 }
 
 /**
- * One feature: its words on one side, a light interface card on the other. Both rise into place a
- * short way as the row comes into the window, over the page's one entrance distance; both are a
- * function of the row's position, so they run backwards on the way up.
+ * One feature: its words above, a light interface card under them. Both rise into place a short way
+ * as the sheet comes into the window, over the page's one entrance distance; both are a function of
+ * the row's position, so they run backwards on the way up.
  */
-function Row({ side, title, text, link, card }: RowProps) {
+function Row({ title, text, link, card }: RowProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -39,7 +40,7 @@ function Row({ side, title, text, link, card }: RowProps) {
     });
   }, []);
   return (
-    <div className={`ft-row ${side === 1 ? "ft-right" : "ft-left"}`} ref={ref}>
+    <div className="ft-row" ref={ref}>
       <div className="ft-words">
         <h3 className="ft-title">{title}</h3>
         <p className="ft-text">{text}</p>
@@ -161,6 +162,9 @@ function StandingOrder() {
           </div>
         ))}
       </dl>
+      <Note aim="ur" className="ft-note">
+        paid with no signature
+      </Note>
     </div>
   );
 }
@@ -169,50 +173,48 @@ function StandingOrder() {
 export function Features() {
   const guide = useGuide();
   return (
-    <section className="lp-band ft" aria-labelledby="ft-title">
-      <div className="lp-in">
-        <SectionHead
-          label="What you get"
-          title={<span id="ft-title">Everything the chain does, readable.</span>}
-          text="Four things the app gives you, each shown here with the reference treasury's recorded facts."
+    <Sheet n="02" name="What you get" tone="green" className="sheet-ft" labelledBy="ft-title">
+      <SectionHead
+        title={
+          <span id="ft-title">
+            Everything the chain does, <Key shape="swoop">readable.</Key>
+          </span>
+        }
+        text="Four things the app gives you, with the reference treasury's recorded facts."
+      />
+      <div className="ft-rows">
+        <Row
+          title="Read it before you sign it."
+          text="A payout is shown as a plain sentence with its amount, its payee and the rule that allows it. It runs only once the approvals that rule asks for are in."
+          link={
+            <a className="link-line" href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
+              Open the reference payout
+            </a>
+          }
+          card={<PayoutsCard />}
         />
-        <div className="ft-rows">
-          <Row
-            side={1}
-            title="Read it before you sign it."
-            text="A payout is shown as a plain sentence with its amount, its payee and the rule that allows it. It runs only once the approvals that rule asks for are in."
-            link={
-              <a className="link-line" href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
-                Open the reference payout
-              </a>
-            }
-            card={<PayoutsCard />}
-          />
-          <Row
-            side={-1}
-            title="Refused before it is sent."
-            text="Signers, rules and limits can be changed by a proposal like any payout. A change that would leave nobody able to change the treasury again is refused, with the reason."
-            link={
-              <a className="link-line" href={hosted(`/govern/${TREASURY}`)}>
-                Open the change page of the reference treasury
-              </a>
-            }
-            card={<RefusalCard />}
-          />
-          <Row
-            side={1}
-            title="Keys that stay put."
-            text="Signers are passkeys. A private key never leaves the device that made it, and no page of this site ever holds one."
-            link={
-              <Link className="link-line" href="/create" onClick={() => guide.start("own")}>
-                Make your own treasury
-              </Link>
-            }
-            card={<PasskeysCard />}
-          />
-          <StandingOrder />
-        </div>
+        <Row
+          title="Refused before it is sent."
+          text="Signers, rules and limits can be changed by a proposal like any payout. A change that would leave nobody able to change the treasury again is refused, with the reason."
+          link={
+            <a className="link-line" href={hosted(`/govern/${TREASURY}`)}>
+              Open the change page of the reference treasury
+            </a>
+          }
+          card={<RefusalCard />}
+        />
+        <Row
+          title="Keys that stay put."
+          text="Signers are passkeys. A private key never leaves the device that made it, and no page of this site ever holds one."
+          link={
+            <Link className="link-line" href="/create" onClick={() => guide.start("own")}>
+              Make your own treasury
+            </Link>
+          }
+          card={<PasskeysCard />}
+        />
+        <StandingOrder />
       </div>
-    </section>
+    </Sheet>
   );
 }

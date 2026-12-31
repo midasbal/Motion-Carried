@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { REFERENCE_PACKS } from "../../data/reference.js";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import {
   BOOKS_PROOF,
   CLOSING_BALANCE,
@@ -10,7 +12,7 @@ import {
   PROVED_THROUGH,
 } from "./facts.js";
 import { clamp01, ease, enter, follow, setAttr, setVar } from "./frame.js";
-import { Key, SectionHead } from "./head.js";
+import { SectionHead } from "./head.js";
 import "./books.css";
 
 // The chart's own space: ledgers along the bottom, lumens up the side, the axis starting at 9,996.
@@ -121,13 +123,12 @@ export function Books() {
     return follow(el, (box, vh) => place(ease(clamp01(enter(box.top, vh, 0.9, 0.12)))));
   }, []);
   return (
-    <section className="lp-band bk" aria-labelledby="bk-title">
-      <div className="lp-in">
+    <Sheet n="04" name="The books" tone="red" className="sheet-bk" labelledBy="bk-title">
+      <div className="bk-in">
         <SectionHead
-          label="The books"
           title={
             <span id="bk-title">
-              Every lumen <Key>accounted for.</Key>
+              Every lumen <Key shape="double">accounted for.</Key>
             </span>
           }
           text="The treasury's balance, movement by movement, from the ledger it opened in to the one its books were closed at."
@@ -254,9 +255,12 @@ export function Books() {
                 Download the audit pack
               </a>
             </figcaption>
+            <Note aim="ul" className="bk-note-hand">
+              difference: 0
+            </Note>
           </figure>
         </div>
       </div>
-    </section>
+    </Sheet>
   );
 }

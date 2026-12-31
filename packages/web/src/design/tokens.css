@@ -89,6 +89,24 @@
   --slip-bad: #f2a294;
 }
 
+/* ---------- The ledger: a colour for each sheet of the landing, from Paper's own four hues ----------
+ * The sheets below the film rotate through these (blue, green, amber, red). Each is a tone of one
+ * of the palette's hues (the ink blue, the success green, the warning amber, the critical red),
+ * deepened only as far as the paper needs: every one reads at WCAG AA as text on the paper and on a
+ * card, and the paper reads at AA on it (the tab). `--plate` is the darker paper step that shows
+ * above the top edge of a sheet; `--tab-h` is the height of the index tab.
+ */
+:root {
+  --tone-blue: #1f3a9c;
+  --tone-green: #1d7339;
+  --tone-amber: #8f5a00;
+  --tone-red: #b02a1d;
+  --on-tone: #f5f1e7;
+  --plate: #ddd5bf;
+  --tab-h: 1.9rem;
+  --sheet-top: calc(var(--header-h) + var(--tab-h));
+}
+
 /* ---------- The first page below the film: one type scale, one grid, one rhythm ----------
  * The hero headline is the only very large type; everything below it is read at these sizes. Sizes
  * are in CSS pixels as the eye reads them (the display face is not scaled up again). One ground
@@ -114,10 +132,12 @@
   --lp-width: 80rem;
   --edge: max(var(--page-gutter), calc((100% - var(--lp-width)) / 2));
   --col-gap: clamp(1rem, 2.4vw, 2rem);
-  /* Space: the gap between two sections, the gap from a heading to its content, the gap between items */
-  --space-section: clamp(5rem, 12vw, 10rem);
+  /* Space: there is no gap between two sections (one sheet is laid on the next); the gap from a
+     heading to its content and between items follow the window's height, so a sheet fits a screen. */
   --space-head: clamp(2rem, 3.6vw, 3rem);
   --space-item: clamp(1rem, 2.2vw, 1.75rem);
+  --gap-head: clamp(0.9rem, 3svh, 2.25rem);
+  --gap-item: clamp(0.7rem, 2.2svh, 1.5rem);
   --space-stack: 0.9rem;
   /* Cards and panels */
   --card-radius: 6px;

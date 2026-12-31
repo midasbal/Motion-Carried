@@ -20,6 +20,8 @@ import {
 import { CardView } from "../design/card/card.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
+import { Key, Note } from "../design/marks.js";
+import { Sheet } from "../design/sheet.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
@@ -313,28 +315,37 @@ export function LandingPage(props: PageProps) {
   return (
     <>
       {hero}
-      <Suspense fallback={<div className="lp-hold" aria-hidden="true" />}>
-        <SectionsBefore />
-      </Suspense>
-      <div id="check-file">
-        <VerifyPage
-          {...props}
-          above={null}
-          heading="Check a file yourself"
-          beforeForm={packs}
-          suggest={
-            guide.record?.active &&
-            guide.record.mode === "own" &&
-            guide.record.proposal !== undefined
-              ? { label: "Use your payout's id", value: guide.record.proposal }
-              : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
-          }
-          {...(request ? { request } : {})}
-        />
+      <div className="ledger">
+        <Suspense fallback={<div className="lp-hold" aria-hidden="true" />}>
+          <SectionsBefore />
+        </Suspense>
+        <Sheet id="check-file" n="07" name="Verify" tone="amber" labelledBy="verify-title">
+          <VerifyPage
+            {...props}
+            above={null}
+            heading={
+              <span id="verify-title">
+                Check a file <Key shape="overdraw">yourself</Key>
+              </span>
+            }
+            beforeForm={packs}
+            suggest={
+              guide.record?.active &&
+              guide.record.mode === "own" &&
+              guide.record.proposal !== undefined
+                ? { label: "Use your payout's id", value: guide.record.proposal }
+                : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
+            }
+            {...(request ? { request } : {})}
+          />
+          <Note aim="ul" className="verify-note">
+            paste an id, a hash or a file
+          </Note>
+        </Sheet>
+        <Suspense fallback={null}>
+          <SectionsAfter />
+        </Suspense>
       </div>
-      <Suspense fallback={null}>
-        <SectionsAfter />
-      </Suspense>
     </>
   );
 }

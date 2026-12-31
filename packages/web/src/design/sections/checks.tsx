@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Key, Note } from "../marks.js";
+import { Sheet } from "../sheet.js";
 import { DIGEST, PAYOUT, shorten } from "./facts.js";
 import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
 import { SectionHead } from "./head.js";
@@ -138,13 +140,16 @@ export function Checks() {
   };
 
   return (
-    <section className="lp-band ck" aria-labelledby="ck-title">
-      <div className={`lp-in ck-layout${flat ? " ck-is-flat" : ""}`}>
+    <Sheet n="03" name="The checks" tone="amber" className="sheet-ck" labelledBy="ck-title">
+      <div className={`ck-layout${flat ? " ck-is-flat" : ""}`}>
         <div className="ck-text">
           <SectionHead
             stacked
-            label="On your device"
-            title={<span id="ck-title">Your own device does the checking.</span>}
+            title={
+              <span id="ck-title">
+                Your own device does the <Key shape="loop">checking.</Key>
+              </span>
+            }
             text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
           />
           <div className="ck-foot">
@@ -164,6 +169,9 @@ export function Checks() {
               ))}
             </div>
           </div>
+          <Note aim="ur" className="ck-note">
+            computed from the bytes
+          </Note>
         </div>
         <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene}>
           <ol className="ck-ring">
@@ -192,6 +200,6 @@ export function Checks() {
           </ol>
         </div>
       </div>
-    </section>
+    </Sheet>
   );
 }

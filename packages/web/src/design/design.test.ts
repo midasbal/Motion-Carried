@@ -45,11 +45,27 @@ test("the card is the dark notched slip, the only design left: its plate, its no
   assert.deepEqual(readdirSync(dir).sort(), ["card.css", "card.tsx", "model.ts", "slip.tsx"]);
   const css = readFileSync(new URL("card.css", dir), "utf8");
   assert.ok(css.includes(".slip {"));
-  // The plate: a hard-edged offset in the accent, 12 to 16 px down and to the right.
-  const plate = /box-shadow:\s*(\d+)px (\d+)px 0 var\(--accent\)/.exec(css);
+  // The plate: a hard-edged offset in the accent, 14 px at the card's first size, scaled with the card, down and to the right.
+  const plate =
+    /box-shadow:\s*calc\((\d+)px \* var\(--k\)\) calc\((\d+)px \* var\(--k\)\) 0 var\(--accent\)/.exec(
+      css,
+    );
   assert.ok(plate, "a solid plate of the accent colour behind the card");
   assert.ok(Number(plate[1]) >= 12 && Number(plate[1]) <= 16 && plate[1] === plate[2]);
-  assert.ok(/border-radius:\s*12px/.test(css), "rounded corners of about 12 px");
+  assert.ok(
+    /border-radius:\s*calc\(12px \* var\(--k\)\)/.test(css),
+    "rounded corners of about 12 px",
+  );
+  // The slip is larger than it was: 28 to 32 rem wide on a laptop, one scale for all its type and spacing.
+  const width = /--card-w:\s*clamp\(([\d.]+)rem,\s*([\d.]+)rem \+ ([\d.]+)vw,\s*([\d.]+)rem\)/.exec(
+    css,
+  );
+  assert.ok(width, "the slip's width is a clamp");
+  assert.ok(Number(width[1]) >= 28 && Number(width[4]) <= 32, "28 to 32 rem wide");
+  assert.ok(
+    /--k:\s*1\.25/.test(css) && /--k:\s*1;/.test(css),
+    "one scale: larger on a laptop, first size on a phone",
+  );
   // A notch in each side edge, on the hairline above the figure.
   assert.ok(css.includes(".slip-tear::before") && css.includes(".slip-tear::after"));
   // It arrives tilted (rotateX 6, rotateY -8, rotateZ -3 at most) and settles flat; the lines are written by --rp.
@@ -133,7 +149,8 @@ test("the first page below the film is one ground with one scale: no dark band, 
     "t-body",
     "t-small",
     "t-label",
-    "space-section",
+    "gap-head",
+    "gap-item",
     "lp-width",
   ])
     assert.ok(tokens.includes(`--${name}:`), `the scale defines --${name}`);
@@ -147,12 +164,64 @@ test("the first page below the film is one ground with one scale: no dark band, 
   assert.ok(laptop >= 46 && laptop <= 50, "a laptop heading is 46 to 50 px");
   assert.ok(widest >= 46 && widest <= 50, "a wide heading is at most 50 px");
   const dir = here("src/design/sections/");
-  for (const file of readdirSync(dir).filter((f) => f.endsWith(".css") || f.endsWith(".tsx"))) {
-    const text = readFileSync(new URL(file, dir), "utf8");
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".css") || f.endsWith(".tsx"))
+    .map((f) => new URL(f, dir));
+  for (const f of ["sheet.css", "sheet.tsx", "marks.css", "marks.tsx"])
+    files.push(here(`src/design/${f}`));
+  for (const url of files) {
+    const file = url.pathname.split("/").pop() ?? "";
+    const text = readFileSync(url, "utf8");
     assert.ok(!/night|sparkle/i.test(text), `${file} has no dark band and no sparkle`);
     if (file.endsWith(".css"))
       assert.ok(!/gradient|blur\(|drop-shadow/.test(text), `${file} has no gradient, blur or glow`);
   }
+});
+
+test("every section sheet has a colour from the palette, readable on the paper, and the sheets share one tab and one plate", () => {
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  const hex = (name: string): string => {
+    const m = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`).exec(tokens);
+    assert.ok(m, `--${name} is a colour in the tokens`);
+    return m[1] ?? "";
+  };
+  const paper = hex("bg");
+  const surface = hex("surface");
+  for (const tone of ["blue", "green", "amber", "red"]) {
+    const c = hex(`tone-${tone}`);
+    for (const ground of [paper, surface])
+      assert.ok(ratio(c, ground) >= 4.5, `${tone} on its ground is ${ratio(c, ground).toFixed(2)}`);
+    assert.ok(ratio(hex("on-tone"), c) >= 4.5, `the tab's own text on ${tone} reads at AA`);
+  }
+  // The four are four different hues.
+  assert.equal(new Set(["blue", "green", "amber", "red"].map((t) => hex(`tone-${t}`))).size, 4);
+  const css = readFileSync(here("src/design/sheet.css"), "utf8");
+  assert.ok(
+    /\.sheet\s*\{[^}]*position:\s*sticky/.test(css),
+    "a sheet lays itself over the one before",
+  );
+  assert.ok(
+    /\.sheet::before\s*\{[^}]*background:\s*var\(--plate\)/.test(css),
+    "a plate under the top edge",
+  );
+  assert.equal((css.match(/\.sheet-tab\s*\{/g) ?? []).length, 1, "one tab rule for every sheet");
+  assert.ok(
+    css.includes("prefers-reduced-motion"),
+    "sheets follow one another still with reduced motion",
+  );
+  // Every section below the film is a sheet with a tab: the number and name come from one place each.
+  const names = new Map<string, string>();
+  for (const file of readdirSync(here("src/design/sections/")).filter((f) => f.endsWith(".tsx"))) {
+    const text = readFileSync(here(`src/design/sections/${file}`), "utf8");
+    for (const m of text.matchAll(/<Sheet\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g))
+      names.set(m[1] ?? "", `${m[2]} ${m[3]}`);
+  }
+  const landing = readFileSync(here("src/pages/landing.tsx"), "utf8");
+  for (const m of landing.matchAll(
+    /<Sheet\s+id="[^"]+"\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g,
+  ))
+    names.set(m[1] ?? "", `${m[2]} ${m[3]}`);
+  assert.deepEqual([...names.keys()].sort(), ["01", "02", "03", "04", "05", "06", "07", "08"]);
 });
 
 const RECORD: CardRecord = {

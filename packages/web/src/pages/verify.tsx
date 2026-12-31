@@ -81,7 +81,7 @@ export function VerifyPage({
   readonly above?: ReactNode;
   readonly request?: VerifyRequest;
   /** The heading over the checking part of the page. */
-  readonly heading?: string;
+  readonly heading?: ReactNode;
   /** Shown between the heading and the form (the reference packs, on the first page). */
   readonly beforeForm?: ReactNode;
   /** A value the box offers to fill itself with when it is pressed. */

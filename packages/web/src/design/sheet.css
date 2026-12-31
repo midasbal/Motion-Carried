@@ -1,0 +1,118 @@
+/*
+ * The landing as a ledger: every section below the film is a sheet of the page's own paper with a
+ * hard top edge, a darker plate showing just above that edge, and an index tab in the sheet's colour.
+ * The sheets are sticky, so the next one slides up over the one before, which stays in place beneath
+ * it. Every edge is hard: the plate is a plain strip of a darker paper.
+ *
+ * `--sh-h` (the sheet's own height) is set by sheet.tsx; until it is, a sheet never sticks, so no part
+ * of a tall sheet can be hidden. With reduced motion, or in a window too short to stack, the sheets
+ * simply follow one another with their tabs and plates, still.
+ */
+
+.ledger {
+  position: relative;
+  /* The room the first sheet's tab takes above its top edge. */
+  padding-top: var(--tab-h);
+  /* Clipping, not scrolling: a block that moves in from a side never makes the page wider. */
+  overflow-x: clip;
+}
+/* The groups the sections are written in take no box of their own: every sheet is a child of the ledger. */
+.lp {
+  display: contents;
+}
+.lp p {
+  margin: 0;
+}
+
+.sheet {
+  --tone: var(--tone-blue);
+  --se: 1;
+  position: sticky;
+  top: var(--sheet-top);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* One sheet fills the window under the header and its own tab, and its content sits in the middle. */
+  min-height: calc(100vh - var(--sheet-top));
+  padding-block: clamp(1.1rem, 3.4svh, 2.75rem) max(var(--tab-h), clamp(1.1rem, 3.4svh, 2.75rem));
+  background: var(--bg);
+  border-top: 1px solid var(--ink);
+  scroll-margin-top: var(--sheet-top);
+}
+@supports (height: 100svh) {
+  .sheet {
+    min-height: calc(100svh - var(--sheet-top));
+    /* A sheet taller than the window sticks only when its own end reaches the bottom of the window. */
+    top: min(var(--sheet-top), calc(100svh - var(--sh-h, 99999px)));
+  }
+}
+.sheet[data-tone="green"] {
+  --tone: var(--tone-green);
+}
+.sheet[data-tone="amber"] {
+  --tone: var(--tone-amber);
+}
+.sheet[data-tone="red"] {
+  --tone: var(--tone-red);
+}
+
+/* The plate: the same sheet of paper a step darker, showing just above the top edge. */
+.sheet::before {
+  content: "";
+  position: absolute;
+  inset: -7px 0 auto;
+  height: 6px;
+  background: var(--plate);
+}
+
+/* A sheet laid down under its tab also covers the strip above its edge, so nothing of a taller sheet beneath shows through there. */
+.sheet[data-laid="1"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 calc(100% + 1px);
+  height: var(--tab-h);
+  background: var(--bg);
+  z-index: -1;
+}
+
+/* The index tab: one width, one place on every sheet, so a sheet laid over another covers its tab exactly. */
+.sheet-tab {
+  position: absolute;
+  bottom: 100%;
+  left: var(--edge);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 13.5rem;
+  height: var(--tab-h);
+  margin: 0;
+  padding: 0 0.95rem;
+  border-radius: 6px 6px 0 0;
+  background: var(--tone);
+  color: var(--on-tone);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.sheet-n {
+  font-weight: 700;
+}
+
+/* The container: centred, equal sides at every width, and the sheet's content kept to it. */
+.sheet-body {
+  box-sizing: border-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  margin-inline: auto;
+}
+
+@media (prefers-reduced-motion: reduce), (max-height: 34rem) {
+  .sheet {
+    position: relative;
+    top: auto;
+  }
+}

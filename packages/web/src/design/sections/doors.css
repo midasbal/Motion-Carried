@@ -12,13 +12,13 @@
   display: grid;
   grid-template-rows: auto auto 1fr auto;
   gap: var(--space-stack);
-  padding: clamp(1.25rem, 2.2vw, 1.75rem);
+  padding: clamp(1rem, 2.6svh, 1.75rem) clamp(1.25rem, 2.2vw, 1.75rem);
   border: 1px solid var(--line-strong);
   border-radius: var(--card-radius);
   background: var(--surface);
 }
 .dr-art {
-  height: clamp(11rem, 18vw, 15rem);
+  height: clamp(7rem, 24svh, 15rem);
   margin-bottom: 0.4rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -63,5 +63,10 @@
 @media (max-width: 52rem) {
   .dr-cards {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 40rem) {
+  .dr-note {
+    display: none;
   }
 }

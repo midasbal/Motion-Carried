@@ -11,19 +11,24 @@
  *          few pixels of rise;
  *   --set  how far the card still lies tilted in the scene (1 on arrival, 0 flat).
  * With no film (reduced motion, a short window) neither is set: the record is written and the card lies flat.
+ *
+ * The card is drawn at one size and one scale: `--k` multiplies its type, figure, padding, plate offset
+ * and notches together (1.25 on a laptop, 1 on a phone), so a larger card is the same card, not a
+ * stretched one.
  */
 
 :root {
-  --card-w: clamp(22rem, 24vw, 26rem);
-  --card-h: 23rem;
-  --card-h-m: 23rem;
+  --card-w: clamp(28rem, 18rem + 10vw, 32rem);
+  --card-h: 29rem;
+  --card-h-m: 29rem;
 }
 
 .rc {
+  --k: 1.25;
   --pace: 1.12;
   /* The film sets --fit below 1 when the card would be taller than the room it has. */
   transform: scale(var(--fit, 1));
-  font-size: 0.96rem;
+  font-size: calc(0.96rem * var(--k));
   line-height: 1.5;
 }
 .rc p,
@@ -38,17 +43,17 @@
 }
 
 .slip {
-  --pad: clamp(1.25rem, 1.8vw, 1.75rem);
-  --notch: 1.2rem;
+  --pad: calc(clamp(1.25rem, 1.8vw, 1.75rem) * var(--k));
+  --notch: calc(1.2rem * var(--k));
   position: relative;
   box-sizing: border-box;
   padding: var(--pad) var(--pad) calc(var(--pad) * 0.85);
   background: var(--slip-bg);
   color: var(--slip-text);
   border: 1px solid var(--slip-line);
-  border-radius: 12px;
+  border-radius: calc(12px * var(--k));
   /* The plate: the same shape, offset down and to the right, hard edged. */
-  box-shadow: 14px 14px 0 var(--accent);
+  box-shadow: calc(14px * var(--k)) calc(14px * var(--k)) 0 var(--accent);
   transform-origin: 50% 50%;
   transform: perspective(1300px) rotateX(calc(var(--set, 0) * 6deg))
     rotateY(calc(var(--set, 0) * -8deg)) rotateZ(calc(var(--set, 0) * -3deg));
@@ -65,9 +70,9 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 1rem;
-  padding-bottom: 0.95rem;
+  padding-bottom: calc(0.95rem * var(--k));
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: calc(0.66rem * var(--k));
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -91,17 +96,17 @@
 }
 
 .slip-rows {
-  padding: 0.45rem 0 0;
+  padding: calc(0.45rem * var(--k)) 0 0;
 }
 .srow {
   display: flex;
   align-items: baseline;
-  gap: 0.9rem;
-  padding: 0.6rem 0;
+  gap: calc(0.9rem * var(--k));
+  padding: calc(0.6rem * var(--k)) 0;
 }
 .srow dt {
   flex: none;
-  font-size: 0.84rem;
+  font-size: calc(0.84rem * var(--k));
   color: var(--slip-text);
 }
 .srow dd {
@@ -116,7 +121,7 @@
 }
 .srow code {
   display: inline-block;
-  font-size: 0.8rem;
+  font-size: calc(0.8rem * var(--k));
   font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -130,7 +135,7 @@
 .slip-tear {
   position: relative;
   height: 0;
-  margin: 0.55rem calc(var(--pad) * -1) 0;
+  margin: calc(0.55rem * var(--k)) calc(var(--pad) * -1) 0;
   border-top: 1px solid var(--slip-line);
 }
 .slip-tear::before,
@@ -158,8 +163,8 @@
 
 .slip-result {
   display: grid;
-  gap: 0.7rem;
-  padding: 1.15rem 0 1.1rem;
+  gap: calc(0.7rem * var(--k));
+  padding: calc(1.15rem * var(--k)) 0 calc(1.1rem * var(--k));
 }
 .slip-fig {
   display: flex;
@@ -171,7 +176,7 @@
 }
 .slip-fig-label {
   font-family: var(--font-mono);
-  font-size: 0.64rem;
+  font-size: calc(0.64rem * var(--k));
   font-weight: 500;
   white-space: nowrap;
   letter-spacing: 0.12em;
@@ -181,17 +186,17 @@
 .slip-fig-num {
   font-family: var(--font-mono);
   font-weight: 500;
-  font-size: clamp(2.6rem, 3.1vw, 3.3rem);
+  font-size: calc(clamp(2.6rem, 3.1vw, 3.3rem) * var(--k));
   line-height: 1;
   letter-spacing: -0.06em;
   white-space: nowrap;
   color: var(--slip-figure);
 }
 .slip-fine {
-  padding-top: 0.95rem;
+  padding-top: calc(0.95rem * var(--k));
   text-wrap: balance;
   font-family: var(--font-mono);
-  font-size: 0.64rem;
+  font-size: calc(0.64rem * var(--k));
   line-height: 1.6;
   letter-spacing: 0.02em;
   color: var(--slip-muted);
@@ -199,13 +204,13 @@
 
 /* The honest sentence of a state with no record, and the way to ask again. */
 .rc-text {
-  font-size: 0.9rem;
+  font-size: calc(0.9rem * var(--k));
   line-height: 1.5;
   color: var(--slip-text);
 }
 /* The chain-not-read sentence carries the whole record and the reason, so it is longer: smaller, so the card stays the size of the others. */
 .rc[data-state="chain"] .rc-text {
-  font-size: 0.74rem;
+  font-size: calc(0.74rem * var(--k));
   line-height: 1.45;
   color: var(--slip-muted);
 }
@@ -223,7 +228,7 @@
   background: transparent;
   color: var(--slip-text);
   font: inherit;
-  font-size: 0.84rem;
+  font-size: calc(0.84rem * var(--k));
   font-weight: 600;
 }
 .rc-retry button:hover {
@@ -236,13 +241,20 @@
 }
 .rc-why {
   flex: 1 1 12rem;
-  font-size: 0.82rem;
+  font-size: calc(0.82rem * var(--k));
   line-height: 1.45;
   color: var(--slip-muted);
 }
 
-/* A phone: the same object, a little tighter. */
+/* A phone: the same object at its first size, a little tighter. */
 @media (max-width: 40rem) {
+  :root {
+    --card-h: 23rem;
+    --card-h-m: 23rem;
+  }
+  .rc {
+    --k: 1;
+  }
   .slip {
     --pad: 1.1rem;
     --notch: 1.05rem;
