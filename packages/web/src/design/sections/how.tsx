@@ -291,10 +291,9 @@ export function How() {
     });
   }, []);
   return (
-    <section className="lp-band lp-night how" aria-labelledby="how-title">
+    <section className="lp-band how" aria-labelledby="how-title">
       <div className="lp-in">
         <SectionHead
-          night
           label="How it works"
           title={
             <span id="how-title">

@@ -1,6 +1,6 @@
 /*
- * The closing call to action: a ring of fine hairline leaves around a large calm heading. The two
- * rings turn a little against each other with the scroll (`--cta`, 0 to 1 across the section's pass
+ * The closing call to action: a ring of fine hairline leaves around a calm heading. The two rings
+ * turn a little against each other with the scroll (`--cta`, 0 to 1 across the section's pass
  * through the window; 0.5 with no script, so they rest in the middle of their drift).
  */
 
@@ -9,20 +9,20 @@
   position: relative;
   display: grid;
   place-items: center;
-  min-height: min(100vh, 58rem);
-  padding-block: clamp(5rem, 10vw, 8rem);
+  min-height: min(90vh, 46rem);
+  padding-bottom: var(--space-section);
   text-align: center;
   overflow: clip;
 }
 .lr-wreath {
   position: absolute;
-  inset: 0;
+  inset: var(--space-section) 0 var(--space-section);
   display: grid;
   place-items: center;
   pointer-events: none;
 }
 .lr-wreath svg {
-  width: min(96vw, 52rem);
+  width: min(96vw, 40rem);
   height: auto;
   max-height: 100%;
   overflow: visible;
@@ -30,13 +30,13 @@
 .lr-ring path,
 .lr-ring circle {
   fill: none;
-  stroke: var(--night-accent);
+  stroke: var(--accent);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
-  opacity: 0.75;
+  opacity: 0.6;
 }
 .lr-ring circle {
-  stroke: var(--night-line);
+  stroke: var(--line-strong);
   opacity: 1;
 }
 .lr-turn-a {
@@ -46,30 +46,30 @@
   transform: rotate(calc((var(--cta) - 0.5) * -90deg));
 }
 .lr-turn-b .lr-ring path {
-  stroke: var(--on-night-muted);
-  opacity: 0.55;
+  stroke: var(--ink-muted);
+  opacity: 0.45;
 }
 .lr-in {
   position: relative;
   display: grid;
-  gap: 1.3rem;
+  gap: var(--space-stack);
   justify-items: center;
-  max-width: 22rem;
+  max-width: 19rem;
   padding: 0 var(--gutter);
 }
 .lr-title {
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: calc(clamp(2.8rem, 5vw, 4.2rem) * var(--display-scale));
-  line-height: 0.88;
+  font-size: var(--t-h2);
+  line-height: 1.02;
   letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
 .lr-text {
-  font-size: 0.98rem;
+  font-size: 0.9375rem;
   line-height: 1.5;
-  color: var(--on-night-muted);
+  color: var(--ink-muted);
 }
 .lr-action {
   margin-top: 0.4rem;
@@ -77,17 +77,14 @@
 
 @media (max-width: 40rem) {
   .lr {
-    min-height: 44rem;
+    min-height: 34rem;
   }
   /* The wreath is wider than the phone, so the words sit inside its inner ring. */
   .lr-wreath svg {
-    width: 210vw;
+    width: 190vw;
     max-height: none;
   }
-  .lr-title {
-    font-size: calc(clamp(2.7rem, 14vw, 4rem) * var(--display-scale));
-  }
   .lr-in {
-    max-width: 17rem;
+    max-width: 13.5rem;
   }
 }

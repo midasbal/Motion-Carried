@@ -121,7 +121,7 @@ export function Books() {
     return follow(el, (box, vh) => place(ease(clamp01(enter(box.top, vh, 0.9, 0.12)))));
   }, []);
   return (
-    <section className="lp-band lp-alt bk" aria-labelledby="bk-title">
+    <section className="lp-band bk" aria-labelledby="bk-title">
       <div className="lp-in">
         <SectionHead
           label="The books"

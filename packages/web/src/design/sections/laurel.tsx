@@ -55,7 +55,7 @@ export function Closing() {
     });
   }, []);
   return (
-    <section className="lp-band lp-night lr" ref={sec} aria-labelledby="lr-title">
+    <section className="lp-band lr" ref={sec} aria-labelledby="lr-title">
       <div className="lr-wreath" aria-hidden="true">
         <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">
           <g className="lr-turn-a">
@@ -75,7 +75,7 @@ export function Closing() {
           have its first payout checked on every signer's device.
         </p>
         <p className="lr-action">
-          <Link className="pill pill-night" href="/create" onClick={() => guide.start("own")}>
+          <Link className="pill" href="/create" onClick={() => guide.start("own")}>
             Make your own <span className="pill-arrow">&rarr;</span>
           </Link>
         </p>

@@ -1,82 +1,69 @@
 /*
- * What every section of the first page below the film shares: the band and its inner width, the
- * heading with its slide-in entrance, the hand-drawn marks, and the pill button. No gradient, no blur,
- * no glow; a shadow is only ever a hard offset. Every colour is a token. The custom properties the
- * motion reads (`--hi`, `--di`, `--ue`) default to "finished", so with no script and with reduced
- * motion everything is in place and drawn.
+ * What every section of the first page below the film shares, written once from the tokens in
+ * design/tokens.css: one ground (the page's own paper, no section sets a ground of its own), one left
+ * edge and one content width, one gap between sections, one heading with one entrance, one button.
+ * A shadow is never used; cards are a light surface with a hairline. The custom properties the motion
+ * reads (`--hi`, `--di`, `--ue`) default to "finished", so with no script and with reduced motion
+ * everything is in place and drawn.
  */
 
 .lp {
   position: relative;
-  /* Clipping, not scrolling: a block that slides in from the side never makes the page wider. */
+  /* Clipping, not scrolling: a block that moves in from a side never makes the page wider. */
   overflow-x: clip;
 }
 .lp-band {
   position: relative;
-  padding: clamp(4.5rem, 9vw, 8.5rem) var(--gutter);
+  padding: var(--space-section) var(--gutter) 0;
 }
+/* The left edge is the film's own (the gutter); the width stops at one content width. */
 .lp-in {
-  max-width: 80rem;
-  margin: 0 auto;
-}
-.lp-night {
-  background: var(--night);
-  color: var(--on-night);
-}
-.lp-alt {
-  background: var(--bg-2);
+  max-width: var(--lp-width);
 }
 .lp p {
   margin: 0;
 }
 
-/* ---------- Section heading: the heading in from the right, the description in from the left ---------- */
+/* ---------- Section heading: a hairline, a mono label, one heading size, a lead ---------- */
 
 .sh {
   display: grid;
-  gap: clamp(1rem, 2.2vw, 1.7rem);
+  gap: var(--space-stack);
+  margin-bottom: var(--space-head);
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
 }
 .sh-label {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--label-tracking);
   text-transform: uppercase;
   color: var(--ink-muted);
 }
 .sh-title {
   margin: 0;
-  max-width: 14em;
+  max-width: 17em;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
+  font-size: var(--t-h2);
   letter-spacing: var(--display-tracking);
-  line-height: 0.88;
+  line-height: 1.02;
   text-wrap: balance;
-  font-size: calc(clamp(3rem, 6.6vw, 6.4rem) * var(--display-scale));
   color: var(--ink);
   opacity: var(--hi, 1);
-  transform: translate3d(calc((1 - var(--hi, 1)) * 16vw), 0, 0);
+  transform: translate3d(0, calc((1 - var(--hi, 1)) * var(--enter-distance)), 0);
 }
 .sh-text {
-  max-width: 38rem;
-  font-size: clamp(1.08rem, 1.5vw, 1.3rem);
+  max-width: var(--measure-lead);
+  font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--ink-muted);
   opacity: var(--di, 1);
-  transform: translate3d(calc((1 - var(--di, 1)) * -12vw), 0, 0);
-}
-.sh-night .sh-label,
-.sh-night .sh-text {
-  color: var(--on-night-muted);
-}
-.sh-night .sh-title {
-  color: var(--on-night);
+  transform: translate3d(0, calc((1 - var(--di, 1)) * var(--enter-distance)), 0);
 }
 
-/* ---------- Hand-drawn marks ---------- */
+/* ---------- The hand-drawn underline (at most twice on the page) ---------- */
 
 .mark {
   overflow: visible;
@@ -84,9 +71,6 @@
   stroke: var(--detail);
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.lp-night .mark {
-  stroke: var(--night-accent);
 }
 .mark path {
   stroke-dasharray: 1;
@@ -106,107 +90,63 @@
 .mark-underline {
   position: absolute;
   left: -1%;
-  bottom: -0.1em;
+  bottom: -0.12em;
   width: 102%;
   height: 0.2em;
 }
 .mark-underline path {
-  stroke-width: 3.4;
+  stroke-width: 2.6;
 }
 .mark-underline .s2 {
-  stroke-width: 2.2;
-}
-.mark-sparkle {
-  flex: none;
-  width: 0.95rem;
-  height: 0.95rem;
-  stroke-width: 1.6;
-}
-.mark-note {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 0.2rem;
-  font-family: var(--font-hand);
-  font-size: 1.45rem;
-  line-height: 1.1;
-  color: var(--detail);
-  transform: rotate(-3deg);
-}
-.lp-night .mark-note {
-  color: var(--night-accent);
-}
-.mark-note-text {
-  opacity: var(--ue, 1);
-}
-.mark-arrow {
-  flex: none;
-  width: 3.6rem;
-  height: 2.2rem;
-  margin-top: 0.7rem;
-  stroke-width: 2.1;
-}
-.mark-note-flip {
-  flex-direction: row-reverse;
-}
-.mark-note-flip .mark-arrow {
-  transform: scaleX(-1);
+  stroke-width: 1.8;
 }
 
-/* ---------- The pill button ---------- */
+/* ---------- Cards and panels: a light surface, a hairline, no shadow ---------- */
+
+.lp-card {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+
+/* ---------- The button: the film's own, a solid accent ---------- */
 
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.8rem 1.4rem;
-  border: 1px solid var(--ink);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 3px 3px 0 var(--ink);
+  padding: 0.7rem 1.2rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: inherit;
   font-weight: 650;
-  font-size: 1rem;
-  line-height: 1.2;
+  font-size: var(--t-body);
+  line-height: 1.25;
   text-decoration: none;
-  transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease;
+  cursor: pointer;
+  transition: transform 0.18s ease;
 }
 .pill:hover {
   text-decoration: none;
-  transform: translate(-1px, -1px);
-  box-shadow: 4px 4px 0 var(--ink);
+  transform: translateY(-1px);
 }
 .pill:active {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--ink);
-}
-.pill-arrow {
-  font-family: var(--font-mono);
-  font-weight: 500;
-}
-.pill-night {
-  background: var(--on-night);
-  color: var(--night);
-  border-color: var(--on-night);
-  box-shadow: 3px 3px 0 var(--night-accent);
-}
-.pill-night:hover {
-  box-shadow: 4px 4px 0 var(--night-accent);
-}
-.pill-night:active {
-  box-shadow: 1px 1px 0 var(--night-accent);
+  transform: translateY(1px);
 }
 .pill:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-.lp-night .pill:focus-visible {
-  outline-color: var(--night-accent);
+.pill-arrow {
+  font-family: var(--font-mono);
+  font-weight: 500;
 }
 .link-line {
   color: inherit;
   font-weight: 650;
+  font-size: var(--t-small);
   text-decoration: underline;
   text-underline-offset: 0.25em;
   text-decoration-thickness: 1px;
@@ -215,31 +155,41 @@
 /* ---------- The check-a-file section (the page's own verify box, restyled; its markup and behaviour are unchanged) ---------- */
 
 #check-file {
-  background: var(--bg-2);
-  border-top: 1px solid var(--line);
+  padding: 0;
 }
 #check-file > main {
-  max-width: 68rem;
-  padding-top: clamp(4rem, 8vw, 7rem);
-  padding-bottom: clamp(4rem, 8vw, 7rem);
+  max-width: var(--lp-width);
+  margin: 0;
+  padding: var(--space-section) var(--gutter) 0;
+  box-sizing: content-box;
+  font-size: var(--t-body);
 }
 #check-file > main > h2 {
-  margin: 0 0 1.4rem;
+  margin: 0 0 var(--space-stack);
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: calc(clamp(3rem, 6.6vw, 6.4rem) * var(--display-scale));
-  line-height: 0.88;
+  font-size: var(--t-h2);
+  line-height: 1.02;
   letter-spacing: var(--display-tracking);
+  text-wrap: balance;
 }
 #check-file > main > h2::before {
   content: "Verify";
   display: block;
-  margin-bottom: 1.1rem;
+  margin-bottom: var(--space-stack);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--label-tracking);
   text-transform: uppercase;
+  color: var(--ink-muted);
+}
+#check-file > main > p {
+  max-width: var(--measure-lead);
+  font-size: var(--t-lead);
+  line-height: 1.5;
   color: var(--ink-muted);
 }
 #check-file ul[data-testid^="reference-packs"] {
@@ -254,27 +204,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 0.9rem;
-  padding: 0.8rem 1rem;
+  padding: 0.75rem 1rem;
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: var(--card-radius);
   background: var(--surface);
 }
 #check-file ul[data-testid^="reference-packs"] button {
   border: 1px solid var(--ink);
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: 2px 2px 0 var(--ink);
-}
-#check-file ul[data-testid^="reference-packs"] button:disabled {
-  box-shadow: none;
-}
-
-@media (max-width: 40rem) {
-  .sh-title {
-    font-size: calc(clamp(2.4rem, 12.5vw, 4.2rem) * var(--display-scale));
-    transform: translate3d(calc((1 - var(--hi, 1)) * 24vw), 0, 0);
-  }
-  .sh-text {
-    transform: translate3d(calc((1 - var(--di, 1)) * -16vw), 0, 0);
-  }
 }

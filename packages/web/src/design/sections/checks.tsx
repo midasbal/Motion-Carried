@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DIGEST, PAYOUT, shorten } from "./facts.js";
 import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
-import { Key, SectionHead } from "./head.js";
+import { SectionHead } from "./head.js";
 import "./checks.css";
 
 interface Check {
@@ -142,11 +142,7 @@ export function Checks() {
       <div className="lp-in">
         <SectionHead
           label="On your device"
-          title={
-            <span id="ck-title">
-              Your own device <Key>does the checking.</Key>
-            </span>
-          }
+          title={<span id="ck-title">Your own device does the checking.</span>}
           text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
         />
         <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene}>

@@ -6,8 +6,7 @@
 .bk-body {
   --dr: 1;
   display: grid;
-  gap: clamp(1.6rem, 3vw, 2.6rem);
-  margin-top: clamp(2.4rem, 5vw, 4rem);
+  gap: var(--space-head);
 }
 .bk-stages {
   display: grid;
@@ -29,21 +28,21 @@
 }
 .bk-where {
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: var(--t-label);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ink-muted);
 }
 .bk-name {
   font-family: var(--font-display);
-  font-weight: 800;
-  font-size: calc(1.7rem * var(--display-scale));
-  line-height: 0.95;
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: 1.08;
   letter-spacing: var(--display-tracking);
 }
 .bk-value {
   font-family: var(--font-mono);
-  font-size: 0.86rem;
+  font-size: var(--t-small);
   color: var(--accent);
   overflow-wrap: anywhere;
 }
@@ -67,7 +66,8 @@
 .bk-figure {
   margin: 0;
   display: grid;
-  gap: 1.1rem;
+  gap: 1rem;
+  max-width: 56rem;
 }
 .bk-chart {
   display: block;
@@ -133,12 +133,12 @@
   justify-content: space-between;
   gap: 0.6rem 2rem;
   padding-top: 1rem;
-  border-top: 1px solid var(--line-strong);
-  font-size: 1rem;
+  border-top: 1px solid var(--line);
+  font-size: var(--t-small);
   line-height: 1.5;
 }
 .bk-proof span {
-  max-width: 46rem;
+  max-width: var(--measure-lead);
 }
 
 @media (max-width: 40rem) {

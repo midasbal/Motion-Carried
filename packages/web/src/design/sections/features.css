@@ -1,87 +1,70 @@
 /*
- * "What you get": three rows, each with words on one side and a clean light interface card on the
- * other. The card slides in from its own edge and the words from the opposite one, both as a
- * function of the row's place in the window (`--ci`, `--ti`, 0 to 1; 1 when there is no script).
- * The cards carry a hard offset shadow and nothing else.
+ * "What you get": three rows, each with words on one side and a light interface card on the other,
+ * and the standing order as one quiet row under them. The words and the card rise into place by the
+ * page's one entrance distance as a function of the row's place in the window (`--ci`, `--ti`, 0 to 1;
+ * 1 when there is no script). Cards are a light surface with a hairline.
  */
 
 .ft-rows {
   display: grid;
-  gap: clamp(4rem, 9vw, 8rem);
-  margin-top: clamp(3rem, 7vw, 6rem);
+  gap: var(--space-head);
 }
-.ft-row {
+.ft-row,
+.ft-order {
   --ci: 1;
   --ti: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: clamp(2rem, 6vw, 6rem);
+  gap: var(--space-item) clamp(2rem, 6vw, 6rem);
   align-items: center;
-}
-.ft-left .ft-words {
-  order: 2;
 }
 .ft-words {
   display: grid;
-  gap: 1rem;
+  gap: var(--space-stack);
   justify-items: start;
-  max-width: 30rem;
+  max-width: var(--measure);
   opacity: var(--ti);
-  transform: translate3d(calc((1 - var(--ti)) * var(--from, 9vw)), 0, 0);
-}
-.ft-right .ft-words {
-  --from: -9vw;
-}
-.ft-left .ft-words {
-  --from: 9vw;
-  justify-self: end;
-}
-.ft-label {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  transform: translate3d(0, calc((1 - var(--ti)) * var(--enter-distance)), 0);
 }
 .ft-title {
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: calc(clamp(2.6rem, 5vw, 4.8rem) * var(--display-scale));
-  line-height: 0.9;
+  font-size: var(--t-h3);
+  line-height: 1.08;
   letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
 .ft-text {
-  font-size: clamp(1.02rem, 1.3vw, 1.18rem);
+  font-size: var(--t-body);
   line-height: 1.5;
   color: var(--ink-muted);
 }
 .ft-link {
-  margin-top: 0.3rem;
+  margin-top: 0.2rem;
 }
 
 .ft-cardwrap {
   opacity: var(--ci);
-  transform: translate3d(calc((1 - var(--ci)) * var(--cfrom, 18vw)), 0, 0);
+  transform: translate3d(0, calc((1 - var(--ci)) * var(--enter-distance)), 0);
 }
-.ft-right .ft-cardwrap {
-  --cfrom: 18vw;
+/* The rows that put the card first. */
+.ft-left .ft-words {
+  order: 2;
+  justify-self: end;
 }
 .ft-left .ft-cardwrap {
-  --cfrom: -18vw;
   order: 1;
 }
 .ft-card {
   margin: 0;
   display: grid;
-  gap: 1.1rem;
-  max-width: 34rem;
-  padding: 1.3rem 1.4rem 1.2rem;
-  border: 1px solid var(--ink);
-  border-radius: 6px;
+  gap: 1rem;
+  max-width: 28rem;
+  padding: 1.1rem 1.2rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--card-radius);
   background: var(--surface);
-  box-shadow: 6px 6px 0 var(--ink);
 }
 .ft-right .ft-card {
   margin-left: auto;
@@ -91,11 +74,11 @@
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding-bottom: 0.8rem;
+  padding-bottom: 0.7rem;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.12em;
+  font-size: var(--t-label);
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink-muted);
 }
@@ -111,7 +94,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding: 0.85rem 0;
+  padding: 0.7rem 0;
   border-bottom: 1px solid var(--line);
 }
 .ft-item:last-child {
@@ -120,7 +103,7 @@
 .ft-item-main,
 .ft-item-side {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.2rem;
   min-width: 0;
 }
 .ft-item-side {
@@ -129,25 +112,26 @@
 }
 .ft-item-main strong {
   font-weight: 650;
+  font-size: var(--t-small);
 }
 .ft-mono {
   font-family: var(--font-mono);
-  font-size: 0.82rem;
+  font-size: var(--t-small);
 }
 .ft-muted {
-  font-size: 0.82rem;
+  font-size: var(--t-small);
   color: var(--ink-muted);
 }
 .ft-mono.ft-muted {
-  font-size: 0.72rem;
+  font-size: var(--t-label);
 }
 .ft-tag {
   display: inline-block;
-  padding: 0.12rem 0.55rem;
+  padding: 0.1rem 0.5rem;
   border: 1px solid currentColor;
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -161,43 +145,74 @@
 }
 .ft-change {
   font-weight: 650;
-  font-size: 1.15rem;
+  font-size: var(--t-body);
 }
 .ft-quote {
-  padding-left: 0.9rem;
-  border-left: 3px solid var(--critical);
-  font-size: 0.95rem;
+  padding-left: 0.8rem;
+  border-left: 2px solid var(--critical);
+  font-size: var(--t-small);
   line-height: 1.5;
 }
 .ft-card-foot {
-  padding-top: 0.8rem;
+  padding-top: 0.7rem;
   border-top: 1px solid var(--line);
-  font-size: 0.84rem;
+  font-size: var(--t-small);
+  line-height: 1.45;
   color: var(--ink-muted);
 }
 
+/* The standing order: a quiet row, its terms as a plain list. */
+.ft-order {
+  padding-top: var(--space-head);
+  border-top: 1px solid var(--line);
+}
+.ft-facts {
+  display: grid;
+  margin: 0;
+  max-width: 28rem;
+  justify-self: end;
+  width: 100%;
+  opacity: var(--ci);
+}
+.ft-facts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.ft-facts > div:first-child {
+  border-top: 1px solid var(--line);
+}
+.ft-facts dt {
+  font-size: var(--t-small);
+  color: var(--ink-muted);
+}
+.ft-facts dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+}
+
 @media (max-width: 52rem) {
-  .ft-row {
+  .ft-row,
+  .ft-order {
     grid-template-columns: minmax(0, 1fr);
-    gap: 1.6rem;
   }
   .ft-left .ft-words,
   .ft-left .ft-cardwrap {
     order: 0;
   }
-  .ft-words,
   .ft-left .ft-words {
     justify-self: start;
-    --from: -14vw;
-  }
-  .ft-cardwrap,
-  .ft-right .ft-cardwrap,
-  .ft-left .ft-cardwrap {
-    --cfrom: 18vw;
   }
   .ft-card,
-  .ft-right .ft-card {
+  .ft-right .ft-card,
+  .ft-facts {
     margin: 0;
+    max-width: none;
+    justify-self: stretch;
   }
 }
 @media (prefers-reduced-motion: reduce) {

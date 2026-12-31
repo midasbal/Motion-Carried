@@ -70,11 +70,11 @@ function Drawing({ kind }: { kind: Kind }) {
     const ctx = cv.getContext("2d");
     if (!ctx) return;
     const css = getComputedStyle(document.documentElement);
-    const col = (name: string): string => css.getPropertyValue(name).trim() || "#fff";
-    const faint = col("--night-line");
-    const light = col("--on-night");
-    const accent = col("--night-accent");
-    const ground = col("--night");
+    const col = (name: string): string => css.getPropertyValue(name).trim() || "#000";
+    const faint = col("--line-strong");
+    const light = col("--ink");
+    const accent = col("--accent");
+    const ground = col("--surface");
     let w = 0;
     let h = 0;
     let geo = layout(kind, 1, 1);
@@ -275,7 +275,7 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Currents() {
   const guide = useGuide();
   return (
-    <section className="lp-band lp-alt cu" aria-labelledby="cu-title">
+    <section className="lp-band cu" aria-labelledby="cu-title">
       <div className="lp-in">
         <SectionHead
           label="Who it is for"
@@ -288,7 +288,7 @@ export function Currents() {
             title="Several approve, one payout."
             text="Each signer approves on their own device, after that device has checked what the chain will do. A payout runs only once enough of them have."
             button={
-              <Link className="pill pill-night" href="/create" onClick={() => guide.start("own")}>
+              <Link className="pill" href="/create" onClick={() => guide.start("own")}>
                 Make your own <span className="pill-arrow">&rarr;</span>
               </Link>
             }
@@ -299,7 +299,7 @@ export function Currents() {
             title="Every movement, one set of books."
             text="Each movement out of the treasury lands in its books, and the books are proved against the chain. The audit pack can be checked by anyone."
             button={
-              <button type="button" className="pill pill-night" onClick={toCheck}>
+              <button type="button" className="pill" onClick={toCheck}>
                 Check an audit pack <span className="pill-arrow">&rarr;</span>
               </button>
             }

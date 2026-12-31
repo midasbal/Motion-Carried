@@ -4,7 +4,7 @@ import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
 import { APPROVERS, ORDER, PAYOUT, STEPS, TREASURY, WALK_PAYOUT } from "./facts.js";
 import { ease, enter, follow, setVar } from "./frame.js";
-import { Key, SectionHead } from "./head.js";
+import { SectionHead } from "./head.js";
 import { hostedPath } from "./links.js";
 import "./features.css";
 
@@ -17,7 +17,6 @@ const LOCKOUT_LAST = "Add a replacement governance rule first, in an earlier pro
 
 interface RowProps {
   readonly side: 1 | -1;
-  readonly label: string;
   readonly title: ReactNode;
   readonly text: string;
   readonly link: ReactNode;
@@ -25,24 +24,23 @@ interface RowProps {
 }
 
 /**
- * One feature: its words on one side, a clean light interface card on the other that slides in from
- * its own edge as the row comes into the window. Both slides are a function of the row's position,
- * so they run backwards on the way up.
+ * One feature: its words on one side, a light interface card on the other. Both rise into place a
+ * short way as the row comes into the window, over the page's one entrance distance; both are a
+ * function of the row's position, so they run backwards on the way up.
  */
-function Row({ side, label, title, text, link, card }: RowProps) {
+function Row({ side, title, text, link, card }: RowProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     return follow(el, (box, vh) => {
-      setVar(el, "--ci", ease(enter(box.top, vh, 1.0, 0.52)));
-      setVar(el, "--ti", ease(enter(box.top, vh, 0.96, 0.56)));
+      setVar(el, "--ci", ease(enter(box.top, vh, 0.96, 0.58)));
+      setVar(el, "--ti", ease(enter(box.top, vh, 0.92, 0.54)));
     });
   }, []);
   return (
     <div className={`ft-row ${side === 1 ? "ft-right" : "ft-left"}`} ref={ref}>
       <div className="ft-words">
-        <p className="ft-label">{label}</p>
         <h3 className="ft-title">{title}</h3>
         <p className="ft-text">{text}</p>
         <p className="ft-link">{link}</p>
@@ -133,25 +131,53 @@ function PasskeysCard() {
   );
 }
 
-/** Three things you get, each with a card made of the reference treasury's recorded facts. */
+/** The standing order as one quiet row: its real terms and what it has paid, in the reference treasury. */
+function StandingOrder() {
+  const facts: readonly (readonly [string, string])[] = [
+    ["Pays exactly", `${ORDER.amount} ${ORDER.asset}`],
+    ["At most once every", `${ORDER.everySeconds} seconds`],
+    ["Payments sent", `${ORDER.sent.length} of ${ORDER.allowed}`],
+    ["Signature needed", "none"],
+  ];
+  return (
+    <div className="ft-order">
+      <div className="ft-words">
+        <h3 className="ft-title">The chain can pay on a schedule.</h3>
+        <p className="ft-text">
+          A standing order lets the chain pay one amount to one payee, no more than once in a
+          period, with no signature needed. This is the reference treasury's, and what it has paid.
+        </p>
+        <p className="ft-link">
+          <a className="link-line" href={hosted(`/treasury/${TREASURY}`)}>
+            Open the reference treasury
+          </a>
+        </p>
+      </div>
+      <dl className="ft-facts">
+        {facts.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/** What you get: three things, each with a card made of the reference treasury's recorded facts, and the standing order. */
 export function Features() {
   const guide = useGuide();
   return (
-    <section className="lp-band lp-alt ft" aria-labelledby="ft-title">
+    <section className="lp-band ft" aria-labelledby="ft-title">
       <div className="lp-in">
         <SectionHead
-          sparkle
           label="What you get"
-          title={
-            <span id="ft-title">
-              Everything the chain does, <Key>readable.</Key>
-            </span>
-          }
+          title={<span id="ft-title">Everything the chain does, readable.</span>}
         />
         <div className="ft-rows">
           <Row
             side={1}
-            label="Payouts"
             title="Read it before you sign it."
             text="A payout is shown as a plain sentence with its amount, its payee and the rule that allows it. It runs only once the approvals that rule asks for are in."
             link={
@@ -163,7 +189,6 @@ export function Features() {
           />
           <Row
             side={-1}
-            label="Changes to the treasury"
             title="Refused before it is sent."
             text="Signers, rules and limits can be changed by a proposal like any payout. A change that would leave nobody able to change the treasury again is refused, with the reason."
             link={
@@ -175,7 +200,6 @@ export function Features() {
           />
           <Row
             side={1}
-            label="Signers"
             title="Keys that stay put."
             text="Signers are passkeys. A private key never leaves the device that made it, and no page of this site ever holds one."
             link={
@@ -185,6 +209,7 @@ export function Features() {
             }
             card={<PasskeysCard />}
           />
+          <StandingOrder />
         </div>
       </div>
     </section>

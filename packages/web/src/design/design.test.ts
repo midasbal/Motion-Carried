@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { CardRecord } from "../data/first-minute.js";
@@ -145,12 +145,35 @@ test("in the Paper palette every text colour reads at WCAG AA on the backgrounds
   for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
   // Paper is a light ground.
   assert.ok(luminance(get("bg")) > 0.7);
-  // The dark bands of the first page are the paper's own ink as the ground and its paper as the text.
-  for (const bg of ["night", "night-2"]) {
-    for (const fg of ["on-night", "on-night-muted", "night-accent"]) check(fg, bg, 4.5);
+});
+
+test("the first page below the film is one ground with one scale: no dark band, no section ground, a small set of type sizes", () => {
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  assert.ok(!tokens.includes("--night"), "there is no dark band token");
+  for (const name of [
+    "t-h2",
+    "t-h3",
+    "t-lead",
+    "t-body",
+    "t-small",
+    "t-label",
+    "space-section",
+    "lp-width",
+  ])
+    assert.ok(tokens.includes(`--${name}:`), `the scale defines --${name}`);
+  // Headings are 36 to 44 px on a laptop: the clamp's fluid and top values bracket that.
+  const h2 = /--t-h2:\s*clamp\(([\d.]+)rem,\s*([\d.]+)vw,\s*([\d.]+)rem\)/.exec(tokens);
+  assert.ok(h2, "the heading size is a clamp");
+  assert.ok(Number(h2[1]) * 16 <= 32 && Number(h2[1]) * 16 >= 28, "a phone heading is 28 to 32 px");
+  assert.ok(Number(h2[3]) * 16 <= 44 && Number(h2[3]) * 16 >= 36, "a wide heading is 36 to 44 px");
+  assert.ok((Number(h2[2]) / 100) * 1366 <= 44, "a laptop heading is at most 44 px");
+  const dir = here("src/design/sections/");
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".css") || f.endsWith(".tsx"))) {
+    const text = readFileSync(new URL(file, dir), "utf8");
+    assert.ok(!/night|sparkle/i.test(text), `${file} has no dark band and no sparkle`);
+    if (file.endsWith(".css"))
+      assert.ok(!/gradient|blur\(|drop-shadow/.test(text), `${file} has no gradient, blur or glow`);
   }
-  check("night-line", "night", 1.3);
-  assert.ok(luminance(get("night")) < 0.05);
 });
 
 test("the card on the first page is Print unless a choice says otherwise", () => {

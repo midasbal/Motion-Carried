@@ -44,10 +44,10 @@ function Figure({ kind }: { kind: Kind }) {
     const ctx = cv.getContext("2d");
     if (!ctx) return;
     const css = getComputedStyle(document.documentElement);
-    const col = (name: string): string => css.getPropertyValue(name).trim() || "#fff";
-    const light = col("--on-night");
-    const accent = col("--night-accent");
-    const muted = col("--night-line");
+    const col = (name: string): string => css.getPropertyValue(name).trim() || "#000";
+    const light = col("--ink");
+    const accent = col("--accent");
+    const muted = col("--line-strong");
     let w = 0;
     let h = 0;
     let ptr: Pt = { x: 0.5, y: 0.5 };
@@ -228,11 +228,9 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Doors() {
   const watch = watchRefusalLink(window.location.origin);
   return (
-    <section className="lp-band lp-night dr" aria-labelledby="dr-title">
+    <section className="lp-band dr" aria-labelledby="dr-title">
       <div className="lp-in">
         <SectionHead
-          night
-          sparkle
           label="Try it"
           title={<span id="dr-title">Two things to try, no wallet needed.</span>}
         />
@@ -248,7 +246,7 @@ export function Doors() {
             </p>
             {watch && (
               <p className="dr-action">
-                <a className="pill pill-night" href={watch.href}>
+                <a className="pill" href={watch.href}>
                   {watch.label} <span className="pill-arrow">&rarr;</span>
                 </a>
                 {watch.explain && <span className="dr-explain">{watch.explain}</span>}
@@ -265,7 +263,7 @@ export function Doors() {
               it against the chain.
             </p>
             <p className="dr-action">
-              <button type="button" className="pill pill-night" onClick={toCheck}>
+              <button type="button" className="pill" onClick={toCheck}>
                 Check a file <span className="pill-arrow">&rarr;</span>
               </button>
             </p>

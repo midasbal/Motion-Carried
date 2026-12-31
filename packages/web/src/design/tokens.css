@@ -72,11 +72,35 @@
   --warning-bg: #faedc9;
   --success: #1c6a33;
   --success-bg: #e1f1df;
-  /* The dark bands of the first page (the ink of the paper turned into a ground): ink for the ground, paper for the text. */
-  --night: #16140f;
-  --night-2: #211e17;
-  --night-line: #3d382b;
-  --on-night: #f5f1e7;
-  --on-night-muted: #b9b2a0;
-  --night-accent: #9db1ff;
+}
+
+/* ---------- The first page below the film: one type scale, one grid, one rhythm ----------
+ * The hero headline is the only very large type; everything below it is read at these sizes. Sizes
+ * are in CSS pixels as the eye reads them (the display face is not scaled up again). One ground
+ * (`--bg`) runs from the film to the foot of the page; `--bg-2` and `--surface` are for cards and
+ * panels, and a hairline is the only structure between sections.
+ */
+:root {
+  /* Type */
+  --t-h2: clamp(1.9rem, 2.9vw, 2.6rem);
+  --t-h3: clamp(1.3rem, 1.75vw, 1.5rem);
+  --t-lead: 1.125rem;
+  --t-body: 1rem;
+  --t-small: 0.8125rem;
+  --t-label: 0.72rem;
+  --label-tracking: 0.14em;
+  /* Line lengths: about 65 characters */
+  --measure: 32rem;
+  --measure-lead: 36rem;
+  /* Grid: one left edge (the film's own gutter) and one content width */
+  --lp-width: 80rem;
+  /* Space: the gap between two sections, the gap from a heading to its content, the gap between items */
+  --space-section: clamp(5rem, 12vw, 10rem);
+  --space-head: clamp(2rem, 3.6vw, 3rem);
+  --space-item: clamp(1rem, 2.2vw, 1.75rem);
+  --space-stack: 0.9rem;
+  /* Cards and panels */
+  --card-radius: 6px;
+  /* One entrance for every section heading and its text */
+  --enter-distance: 1.5rem;
 }
