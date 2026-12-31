@@ -1,8 +1,7 @@
 /*
- * The Verify form and the sample packs, in the page's own paper and type. Used by the Verify page and
- * by the first page's Verify section (which adds its own layout around it). Everything reads the
- * tokens; `--tone` is the section's colour where there is one (red on the first page's Verify
- * section) and the Verify page sets it itself.
+ * The Verify page's form, in the page's own paper and type. Everything reads the tokens; `--tone` is
+ * the page's colour (red, the colour of a check that catches something). The sample packs are
+ * packs.css's, the card is cards.css's.
  *
  * The form: a label above a full-width field, the reference payout's id as a quiet text action under
  * it, the file chosen with a styled button (the real file field stays in the page, visually hidden,
@@ -43,9 +42,6 @@ main.vp > p {
   max-width: 46rem;
   margin-top: var(--gap-item);
   padding: clamp(1.4rem, 3svh, 2rem) clamp(1.25rem, 2.2vw, 1.75rem);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
 }
 .vf-field {
   display: grid;
@@ -62,15 +58,15 @@ main.vp > p {
 .vf-input {
   width: 100%;
   padding: 0.8rem 1rem;
-  border: 1px solid var(--line-strong);
+  border: 1.5px solid var(--ink);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--surface);
   font-family: var(--font-mono);
   font-size: var(--t-small);
   transition: border-color 0.15s ease;
 }
 .vf-input:hover {
-  border-color: var(--ink);
+  border-color: var(--tone);
 }
 .vf-input:focus-visible {
   border-color: var(--ink);
@@ -121,7 +117,7 @@ main.vp > p {
   display: inline-flex;
   align-items: center;
   padding: 0.65rem 1.15rem;
-  border: 1px solid var(--ink);
+  border: 1.5px solid var(--ink);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
@@ -187,180 +183,14 @@ main.vp [data-testid="recognised"] {
   font-weight: 600;
 }
 
-/* ---------- A sample pack: label, what Verify says, and the two actions ---------- */
-
-.pk-line {
-  font-family: var(--font-display);
-  font-weight: var(--display-weight);
-  font-size: var(--t-h3);
-  line-height: 1.1;
-  letter-spacing: var(--display-tracking);
-  text-wrap: pretty;
-  /* Room on the right for the stamp. */
-  padding-right: 6rem;
-}
-.pk-says {
-  font-size: var(--t-small);
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-.pk-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem 1.25rem;
-}
-.pk-check,
-.vs-check {
-  display: inline-flex;
-  align-items: center;
-  margin: 0;
-  padding: 0.7rem 1.2rem;
-  border: 0;
-  border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--t-small);
-  font-weight: 650;
-  line-height: 1.25;
-  text-decoration: none;
-  transition: transform 0.16s ease;
-}
-.pk-check:where(:hover):not(:disabled),
-.vs-check:hover {
-  background: var(--accent);
-  text-decoration: none;
-  transform: translateY(-2px);
-}
-.pk-check:active,
-.vs-check:active {
-  transform: translateY(1px) scale(0.985);
-  transition-duration: 0.04s;
-}
-.pk-download {
-  position: relative;
-  color: var(--ink);
-  font-size: var(--t-small);
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
-  text-decoration-thickness: 1px;
-}
-.pk-check:focus-visible,
-.vs-check:focus-visible,
-.pk-download:focus-visible {
-  outline: 3px solid var(--tone, var(--accent));
-  outline-offset: 3px;
-}
-.pk-download::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -0.2em;
-  height: 2px;
-  background: var(--tone, var(--accent));
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.28s ease;
-}
-.pk-download:hover::after,
-.pk-download:focus-visible::after {
-  transform: scaleX(1);
-}
-.pk-status {
-  font-family: var(--font-mono);
-  font-size: var(--t-small);
-  line-height: 1.45;
-  color: var(--ink-muted);
-}
-.pk-own {
-  font-size: var(--t-small);
-}
-.pk-own-link {
-  color: var(--ink);
-  font-weight: 650;
-}
-
-/* The mark of a sample: "honest" in green, "changed" in red, stamped on when the card arrives. */
-li[data-kind]::after {
-  --tg: clamp(0, calc((var(--rp, 1) - 0.4) * 2.4), 1);
-  content: attr(data-kind);
-  position: absolute;
-  top: 1.1rem;
-  right: 1.1rem;
-  padding: 0.1rem 0.55rem;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  color: var(--tone-green);
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  opacity: var(--tg);
-  scale: calc(1 + (1 - var(--tg)) * 0.75);
-  rotate: calc((1 - var(--tg)) * -9deg);
-}
-li[data-kind="changed"]::after {
-  color: var(--tone-red);
-}
-
-/* ---------- The sample packs on the Verify page ---------- */
-
-.vs {
-  margin-top: var(--gap-head);
-}
-.vs-title {
-  margin: 0 0 var(--gap-item);
-  font-family: var(--font-display);
-  font-weight: var(--display-weight);
-  font-size: var(--t-h3);
-  line-height: 1.1;
-  letter-spacing: var(--display-tracking);
-}
-.vs-verdict {
-  margin: 0 0 var(--gap-item);
-  font-weight: 600;
-}
-.vs-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--col-gap);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.vs-card {
-  position: relative;
-  display: grid;
-  /* The label, what Verify says, the two actions at the foot: level across the row. */
-  grid-template-rows: auto 1fr auto;
-  gap: 0.8rem;
-  margin: 0;
-  padding: clamp(1.4rem, 3svh, 2rem) clamp(1.25rem, 2.2vw, 1.75rem);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
-  transition: border-color 0.2s ease;
-}
-.vs-card:hover,
-.vs-card:focus-within,
-.vs-card[aria-current="true"] {
-  border-color: var(--tone);
-}
-
 @media (max-width: 40rem) {
-  .vs-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .vf-go {
     justify-self: stretch;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .vf-choose,
-  .vf-go,
-  .pk-check,
-  .vs-check,
-  .pk-download::after {
+  .vf-go {
     transition: none;
   }
 }

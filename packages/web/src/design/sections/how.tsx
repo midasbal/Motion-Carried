@@ -102,7 +102,11 @@ interface CardProps {
  */
 function ProposalCard({ rest, states }: CardProps) {
   return (
-    <div className="hw" data-rest={rest} style={rest === undefined ? undefined : restAt(rest)}>
+    <div
+      className="hw pcard"
+      data-rest={rest}
+      style={rest === undefined ? undefined : restAt(rest)}
+    >
       <div className="hw-head">
         <p className="hw-kind">
           Proposal <span>recorded</span>
@@ -271,7 +275,7 @@ function arrowPath(
   words: DOMRect,
   target: DOMRect,
 ): { readonly shaft: string; readonly head: string } {
-  const tx = fig.width - 15;
+  const tx = fig.width - 17;
   // The tail leaves from above the note's right end and runs up the card's right margin, where no text stands.
   const sx = Math.min(tx + 6, words.right - fig.left - 10);
   const sy = words.top - fig.top - 4;

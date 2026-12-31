@@ -199,7 +199,7 @@ export function Checks() {
                 }}
                 aria-hidden={!flat && i !== front ? true : undefined}
               >
-                <div className="ck-face ck-front">
+                <div className="ck-face ck-front pcard">
                   <p className="ck-n">
                     {i + 1} of {N}
                   </p>
@@ -207,7 +207,7 @@ export function Checks() {
                   <p className="ck-value">{c.value}</p>
                   <p className="ck-line">{c.line}</p>
                 </div>
-                <div className="ck-face ck-back" aria-hidden="true">
+                <div className="ck-face ck-back pcard" aria-hidden="true">
                   <span>Motion Carried</span>
                 </div>
               </li>

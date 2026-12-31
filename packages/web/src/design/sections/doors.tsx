@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { watchRefusalLink } from "../../data/reference.js";
+import { Link } from "../../router.js";
 import { Key, Note } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import { animate, clamp01, ease, enter, follow, prefersReducedMotion } from "./frame.js";
@@ -251,14 +252,7 @@ function Figure({ kind }: { kind: Kind }) {
   return <canvas className="dr-canvas" ref={canvas} />;
 }
 
-const toCheck = (e: { preventDefault: () => void }): void => {
-  e.preventDefault();
-  document
-    .getElementById("check-file")
-    ?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-};
-
-/** Two ways in, each a dark card with a field of dots that answers the pointer. */
+/** Two ways in, each a card with a field of dots that answers the pointer. */
 export function Doors() {
   const watch = watchRefusalLink(window.location.origin);
   return (
@@ -305,9 +299,9 @@ export function Doors() {
               it against the chain.
             </p>
             <p className="dr-action">
-              <button type="button" className="pill" onClick={toCheck}>
+              <Link className="pill" href="/verify" data-testid="try-check-file">
                 Check a file <span className="pill-arrow">&rarr;</span>
-              </button>
+              </Link>
             </p>
           </article>
         </div>

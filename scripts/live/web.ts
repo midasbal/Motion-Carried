@@ -190,7 +190,7 @@ async function twinClaim(): Promise<string> {
     const proof = (await page.text(at("proof"))).trim();
     must(proof.length > 20, `the books headline is "${proof}"`);
     await page.click(at("guide-twin-next"));
-    await here("the first page", /^\/\?step=7/);
+    await here("the Verify page", /^\/verify\?step=7/);
     await page.waitForSelector(at("verify-suggest"), 30_000);
     must(
       /reference payout/i.test(await page.text(at("verify-suggest"))),
@@ -635,7 +635,7 @@ try {
   await step(
     "the verify page says what it recognised: a proposal id shows the same decode, a treasury address links to the treasury page",
     async () => {
-      const t = await open("/");
+      const t = await open("/verify");
       await t.waitForSelector(section("verify-input"));
       const submit = async (value: string, answered: string): Promise<void> => {
         await t.fill(section("verify-input"), value);
@@ -963,11 +963,32 @@ try {
       );
       if (!/^Now let the pool lie/.test(primary))
         throw new Error(`the primary action says "${primary}"`);
+      // The first page shows the four sample packs and one way to the Verify page; the form itself is on that page.
       if (
-        !(await t.waitForSelector(section("verify-input"), 5000)) ||
+        !(await t.waitForSelector(section("sample-packs"), 30_000)) ||
+        !(await t.waitForSelector(section("check-your-own"), 1000))
+      )
+        throw new Error("the first page lost its way to Verify");
+      const toVerify = await t.evaluate<string>(
+        `document.querySelector('${section("check-your-own")}')?.getAttribute('href') ?? ''`,
+      );
+      if (toVerify !== "/verify")
+        throw new Error(`"Check your own file" goes to "${toVerify}", not to /verify`);
+      if (await t.evaluate<boolean>(`!!document.querySelector('${section("verify-input")}')`))
+        throw new Error("the first page still holds the verify form");
+      await t.click(section("check-your-own"));
+      await t.waitFor<boolean>(
+        "location.pathname === '/verify'",
+        "the Verify page to open",
+        10_000,
+      );
+      if (
+        !(await t.waitForSelector(section("verify-input"), 10_000)) ||
         !(await t.waitForSelector('input[type="file"]', 1000))
       )
-        throw new Error("the first page lost the verify box");
+        throw new Error("the Verify page has no verify box");
+      await open("/");
+      await t.waitForSelector(section("make-your-own"), 30_000);
       await t.click(section("make-your-own"));
       await t.waitFor<boolean>(
         "location.pathname === '/create'",
@@ -1038,8 +1059,35 @@ try {
   await step(
     "the reference treasury's two audit packs are linked from the first page: the honest one is checked there and Verify says it holds, the same pack with one payee changed fails and Verify says where",
     async () => {
+      // The first page shows the four packs as cards: their files to download, and "Check it here" opening the Verify page on that pack.
       const t = await open("/");
       await t.waitForSelector(section("landing"), 60_000);
+      await t.waitForSelector(section("sample-packs"), 30_000);
+      const sampleHrefs = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('${section("sample-packs")} a[download]')].map((a) => a.getAttribute('href'))`,
+      );
+      if (
+        sampleHrefs.join(",") !==
+        "/reference/audit-pack-classic.json,/reference/audit-pack-classic-one-payee-changed.json,/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
+      )
+        throw new Error(`the first page's pack links are ${sampleHrefs.join(", ")}`);
+      const opens = await t.evaluate<string[]>(
+        `['honest', 'changed', 'smart-honest', 'smart-changed'].map((w) => document.querySelector('[data-testid="sample-check-' + w + '"]')?.getAttribute('href') ?? '')`,
+      );
+      if (
+        opens.join(",") !==
+        "/verify?pack=honest,/verify?pack=changed,/verify?pack=smart-honest,/verify?pack=smart-changed"
+      )
+        throw new Error(`"Check it here" opens ${opens.join(", ")}`);
+      const cardLines = await t.text(section("sample-packs"));
+      if (
+        !cardLines.includes("an honest pack: Verify says it holds") ||
+        !cardLines.includes("the same pack with one payee changed: Verify says where")
+      )
+        throw new Error(`the first page's cards say "${cardLines.slice(0, 300)}"`);
+      // The packs are checked on the Verify page, where the form and the pack buttons now are.
+      await open("/verify");
+      await t.waitForSelector(section("verify-input"), 60_000);
       const hrefs = await t.evaluate<string[]>(
         `[...document.querySelectorAll('${section("reference-packs")} a[download]')].map((a) => a.getAttribute('href'))`,
       );
@@ -1170,7 +1218,48 @@ try {
       );
       if (/FAILED/.test(smartHonest))
         throw new Error(`the smart honest pack failed: ${smartHonest.slice(0, 600)}`);
-      return `status beside the pressed pack after ${shown} ms ("${checkingText}"), then "${beside.slice(0, 80)}"; classic honest: "${honest.slice(0, 160)}"; classic changed: "${changed.slice(0, 260)}"; smart honest: "${smartHonest.slice(0, 120)}"`;
+      // The same four packs opened by their address, as "Check it here" on the first page opens them: each is
+      // checked at once, its verdict stands beside it, and the answer is the one the pressed button gave.
+      const byAddress = async (which: string, done: RegExp): Promise<string> => {
+        await open(`/verify?pack=${which}`);
+        await t.waitFor<boolean>(
+          `document.querySelector('${section(`pack-status-${which}`)}')?.getAttribute('data-checking') === 'false'`,
+          `the end of the check of the ${which} pack opened by its address`,
+          240_000,
+        );
+        await t.waitFor<boolean>(
+          `/${done.source}/.test(document.querySelector('${section("result")}')?.textContent ?? '')`,
+          `the verify answer for the ${which} pack opened by its address`,
+          240_000,
+        );
+        return (await t.text(section("result"))).replace(/\s+/g, " ");
+      };
+      const addressHonest = await byAddress("honest", /(HOLDS|FAILED|cannot be checked|could not)/);
+      if (/FAILED/.test(addressHonest) || !/HOLDS/.test(addressHonest))
+        throw new Error(`the honest pack opened by its address: ${addressHonest.slice(0, 600)}`);
+      const addressChanged = await byAddress("changed", /FAILED/);
+      if (!/GCHZPIHWOIM22PIP7YTMRMHKCZYDA3LKSCVNBU5WOSFCW4GQRLGA7HMU/.test(addressChanged))
+        throw new Error(
+          `the changed pack opened by its address does not name the payee: ${addressChanged.slice(0, 700)}`,
+        );
+      const addressSmartHonest = await byAddress(
+        "smart-honest",
+        /(HOLDS|FAILED|cannot be checked|could not)/,
+      );
+      if (/FAILED/.test(addressSmartHonest))
+        throw new Error(
+          `the smart honest pack opened by its address failed: ${addressSmartHonest.slice(0, 600)}`,
+        );
+      const addressSmartChanged = await byAddress(
+        "smart-changed",
+        /(HOLDS|FAILED|cannot be checked|could not)/,
+      );
+      if (!asRecord && !/FAILED/.test(addressSmartChanged))
+        throw new Error(
+          `the smart changed pack opened by its address does not fail while its chain can be read: ${addressSmartChanged.slice(0, 600)}`,
+        );
+      if (t.problems.length > 0) throw new Error(t.problems.slice(0, 3).join(" | "));
+      return `status beside the pressed pack after ${shown} ms ("${checkingText}"), then "${beside.slice(0, 80)}"; classic honest: "${honest.slice(0, 160)}"; classic changed: "${changed.slice(0, 260)}"; smart honest: "${smartHonest.slice(0, 120)}"; opened by address: honest "${addressHonest.slice(0, 100)}", changed "${addressChanged.slice(0, 160)}", smart honest "${addressSmartHonest.slice(0, 100)}", smart changed "${addressSmartChanged.slice(0, 160)}"`;
     },
   );
 

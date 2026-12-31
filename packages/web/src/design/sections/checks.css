@@ -50,33 +50,30 @@
   inset: 0;
   transform-style: preserve-3d;
 }
-.ck-face {
+/* A face is a card (cards.css: the plate and the face are its two pseudo-elements); it is placed by the ring. */
+.ck-card > .ck-face {
   position: absolute;
   inset: 0;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   opacity: var(--o, 1);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
 }
 .ck-front {
   display: grid;
   align-content: start;
   gap: 0.85rem;
   padding: 1.5rem 1.5rem 1.35rem;
-  background: var(--surface);
 }
-.ck-back {
+.ck-card > .ck-back {
   opacity: 1;
   transform: rotateY(180deg);
   display: grid;
   place-items: center;
-  background: var(--bg-2);
   color: var(--ink);
 }
 .ck-back span {
   padding: 0.5rem 1rem;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--ink);
   font-family: var(--font-mono);
   font-weight: 500;
   font-size: var(--t-label);

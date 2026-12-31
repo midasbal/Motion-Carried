@@ -91,11 +91,13 @@
   transform-origin: left;
 }
 
+/* The chart, its proof line and the note are one panel (cards.css); the plot is a lighter sheet inside it. */
 .bk-figure {
   grid-column: 5 / -1;
   margin: 0;
   display: grid;
   gap: 0.9rem;
+  padding: clamp(1rem, 1.8vw, 1.5rem) clamp(1rem, 1.8vw, 1.5rem) clamp(0.7rem, 1.2vw, 1rem);
 }
 /* The hand-drawn note sits under the proof line, its arrow pointing up at it. */
 .bk-note-hand {

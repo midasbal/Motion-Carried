@@ -57,7 +57,7 @@ export function Closing() {
     });
   }, []);
   return (
-    <Sheet n="09" name="Make your own" tone="blue" className="sheet-lr" labelledBy="lr-title">
+    <Sheet n="10" name="Make your own" tone="blue" className="sheet-lr" labelledBy="lr-title">
       <div className="lr" ref={sec}>
         <div className="lr-wreath" aria-hidden="true">
           <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">

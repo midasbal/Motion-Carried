@@ -270,14 +270,7 @@ function Card({
   );
 }
 
-const toCheck = (e: { preventDefault: () => void }): void => {
-  e.preventDefault();
-  document
-    .getElementById("check-file")
-    ?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-};
-
-/** Two dark cards, one for the people who sign and one for the people who audit, each with a small drawing of a current. */
+/** Two cards, one for the people who sign and one for the people who audit, each with a small drawing of a current. */
 export function Currents() {
   const guide = useGuide();
   return (
@@ -311,9 +304,9 @@ export function Currents() {
             text="Each movement out of the treasury lands in its books, and the books are proved against the chain. The audit pack can be checked by anyone."
             button={
               <>
-                <button type="button" className="pill" onClick={toCheck}>
+                <Link className="pill" href="/verify" data-testid="audit-check-pack">
                   Check an audit pack <span className="pill-arrow">&rarr;</span>
-                </button>
+                </Link>
                 <Note aim="ul" className="cu-note">
                   anyone can check the pack
                 </Note>

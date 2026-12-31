@@ -8,6 +8,7 @@ import {
   segment,
   setVar,
 } from "./sections/frame.js";
+import "./cards.css";
 import "./sheet.css";
 
 /** One of the four hues the sheets use (tokens.css: `--tone-blue` and the others). */

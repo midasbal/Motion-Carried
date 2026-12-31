@@ -120,8 +120,9 @@ function AuditPackPart({ make }: { make: (alive?: () => void) => Promise<AuditPa
       <p>
         One file for an auditor: the statement and its proof, the proposals behind the payments in
         the same signed format as an export, who approved each payment, and what no pack can
-        establish. Anyone can check it again against the chain with Verify on the first page or{" "}
-        <code>carried audit verify</code>; a current signer can attest it there with a passkey.
+        establish. Anyone can check it again against the chain on the{" "}
+        <Link href="/verify">Verify page</Link> or with <code>carried audit verify</code>; a current
+        signer can attest it there with a passkey.
       </p>
       <p>
         <button

@@ -153,6 +153,9 @@ test("the first page below the film is one ground with one scale: no dark band, 
     "gap-head",
     "gap-item",
     "lp-width",
+    "card",
+    "ink-quiet",
+    "line-quiet",
   ])
     assert.ok(tokens.includes(`--${name}:`), `the scale defines --${name}`);
   // Headings are 46 to 50 px on a laptop and 32 to 34 px on a phone: the clamp's three values bracket that.
@@ -168,7 +171,15 @@ test("the first page below the film is one ground with one scale: no dark band, 
   const files = readdirSync(dir)
     .filter((f) => f.endsWith(".css") || f.endsWith(".tsx"))
     .map((f) => new URL(f, dir));
-  for (const f of ["sheet.css", "sheet.tsx", "marks.css", "marks.tsx"])
+  for (const f of [
+    "sheet.css",
+    "sheet.tsx",
+    "marks.css",
+    "marks.tsx",
+    "cards.css",
+    "packs.css",
+    "verify-form.css",
+  ])
     files.push(here(`src/design/${f}`));
   for (const url of files) {
     const file = url.pathname.split("/").pop() ?? "";
@@ -188,12 +199,27 @@ test("every section sheet has a colour from the palette, readable on the paper, 
   };
   const paper = hex("bg");
   const surface = hex("surface");
+  const card = hex("card");
   for (const tone of ["blue", "green", "amber", "red"]) {
     const c = hex(`tone-${tone}`);
-    for (const ground of [paper, surface])
+    // The paper, the lightest surface and the card's own darker ground: coloured text reads at AA on each.
+    for (const ground of [paper, surface, card])
       assert.ok(ratio(c, ground) >= 4.5, `${tone} on its ground is ${ratio(c, ground).toFixed(2)}`);
     assert.ok(ratio(hex("on-tone"), c) >= 4.5, `the tab's own text on ${tone} reads at AA`);
   }
+  // The card stands off the page (darker than the paper, lighter than the plate) and every text on it passes AA,
+  // the quiet text included; the inner hairline is a step firmer than the film's.
+  assert.ok(luminance(card) < luminance(paper) && luminance(card) > luminance(hex("plate")));
+  for (const fg of ["ink", "ink-muted", "ink-quiet", "accent", "detail", "critical", "success"]) {
+    assert.ok(
+      ratio(hex(fg), card) >= 4.5,
+      `${fg} on the card is ${ratio(hex(fg), card).toFixed(2)}`,
+    );
+  }
+  for (const ground of [paper, surface, card])
+    assert.ok(ratio(hex("ink-quiet"), ground) >= 4.5, "quiet text reads at AA on every ground");
+  assert.ok(ratio(hex("line-quiet"), card) >= 1.5 && ratio(hex("line-quiet"), paper) >= 1.5);
+  assert.ok(ratio(hex("ink"), card) >= 12, "the card's ink edge is full strength");
   // The four are four different hues.
   assert.equal(new Set(["blue", "green", "amber", "red"].map((t) => hex(`tone-${t}`))).size, 4);
   const css = readFileSync(here("src/design/sheet.css"), "utf8");
@@ -217,13 +243,8 @@ test("every section sheet has a colour from the palette, readable on the paper, 
     for (const m of text.matchAll(/<Sheet\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g))
       names.set(m[1] ?? "", { name: m[2] ?? "", tone: m[3] ?? "" });
   }
-  const landing = readFileSync(here("src/pages/landing.tsx"), "utf8");
-  for (const m of landing.matchAll(
-    /<Sheet\s+id="[^"]+"\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g,
-  ))
-    names.set(m[1] ?? "", { name: m[2] ?? "", tone: m[3] ?? "" });
   const order = [...names.keys()].sort();
-  assert.deepEqual(order, ["01", "02", "03", "04", "05", "06", "07", "08", "09"]);
+  assert.deepEqual(order, ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"]);
   // Colour by meaning: no two neighbouring sections share a colour, and red is only where something is caught.
   const sections = order.map((k) => names.get(k) ?? { name: "", tone: "" });
   for (let i = 1; i < sections.length; i++)
@@ -236,6 +257,111 @@ test("every section sheet has a colour from the palette, readable on the paper, 
   assert.deepEqual(red, ["The checks", "Verify"]);
   const green = sections.filter((s) => s.tone === "green").map((s) => s.name);
   assert.deepEqual(green, ["The standing order", "The books"]);
+  // The questions sit between Verify (red) and the close (blue), in amber: green is for money, red for what is caught.
+  const names10 = sections.map((s) => s.name);
+  const at = names10.indexOf("Questions");
+  assert.equal(names10[at - 1], "Verify");
+  assert.equal(names10[at + 1], "Make your own");
+  assert.equal(sections[at]?.tone, "amber");
+});
+
+test("every handwritten note and its arrow is the hero's own note colour, and the heading underlines keep their section's", () => {
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  assert.ok(/--detail:\s*#[0-9a-fA-F]{6}\s*;/.test(tokens), "the hero's note colour is a token");
+  const hero = readFileSync(here("src/design/hero/hero.css"), "utf8");
+  assert.ok(/\.hand-note\s*\{[^}]*color:\s*var\(--detail\)/.test(hero), "the hero's note uses it");
+  assert.ok(/\.hand \.stroke\s*\{[^}]*stroke:\s*var\(--detail\)/.test(hero), "so does its arrow");
+  const marks = readFileSync(here("src/design/marks.css"), "utf8");
+  assert.ok(/\.note\s*\{[^}]*color:\s*var\(--detail\)/.test(marks), "the sections' notes use it");
+  assert.ok(
+    /\.note-arrow\s*\{[^}]*stroke:\s*currentcolor/.test(marks),
+    "their arrows draw in the note's colour",
+  );
+  assert.ok(
+    /\.mark\s*\{[^}]*stroke:\s*var\(--tone/.test(marks),
+    "an underline keeps its section's colour",
+  );
+  const how = readFileSync(here("src/design/sections/how.css"), "utf8");
+  assert.ok(/\.how-note\s*\{[^}]*color:\s*var\(--detail\)/.test(how), "the How note uses it");
+  assert.ok(/\.how-arrow\s*\{[^}]*stroke:\s*var\(--detail\)/.test(how), "so does its arrow");
+  // No section sets a note's colour of its own.
+  for (const file of readdirSync(here("src/design/sections/")).filter((f) => f.endsWith(".css"))) {
+    const css = readFileSync(here(`src/design/sections/${file}`), "utf8");
+    assert.ok(
+      !/\.[\w-]*note[\w-]*\s*\{[^}]*(?<!-)color:\s*var\(--tone/.test(css),
+      `${file} sets no tone colour on a note`,
+    );
+  }
+});
+
+test("a card is one treatment everywhere: a darker paper, an ink edge and a hard plate in the section's colour that steps out on a hover", () => {
+  const css = readFileSync(here("src/design/cards.css"), "utf8");
+  assert.ok(/--card-bg:\s*var\(--card\)/.test(css), "the card's own paper");
+  assert.ok(/--card-edge:\s*var\(--ink\)/.test(css), "an edge at full strength");
+  assert.ok(/--card-plate:\s*var\(--tone\)/.test(css), "a plate in the section's colour");
+  assert.ok(
+    /\.pcard::before\s*\{[^}]*translate:\s*var\(--off\) var\(--off\)/.test(css),
+    "offset down and right",
+  );
+  const rest = Number(/--off:\s*(\d+)px/.exec(css)?.[1]);
+  const hover = Number(/\.pcard:hover[^{]*\{\s*--off:\s*(\d+)px/.exec(css)?.[1]);
+  assert.ok(rest >= 4 && hover > rest, "the plate steps out on a hover");
+  assert.ok(!/box-shadow|gradient|blur\(|drop-shadow/.test(css), "no shadow, gradient or blur");
+  assert.ok(css.includes("prefers-reduced-motion"));
+  // The sections' cards and the Verify page's form and cards all take it.
+  const uses = (file: string, needle: string): boolean =>
+    readFileSync(here(`src/${file}`), "utf8").includes(needle);
+  for (const [file, needle] of [
+    ["design/sections/how.tsx", '"hw pcard"'],
+    ["design/sections/features.tsx", "ft-card pcard"],
+    ["design/sections/standing.tsx", "so-fact pcard"],
+    ["design/sections/checks.tsx", "ck-face ck-front pcard"],
+    ["design/sections/books.tsx", "bk-figure pcard"],
+    ["design/sections/currents.tsx", "cu-card pcard"],
+    ["design/sections/doors.tsx", "dr-card pcard"],
+    ["design/sections/verify.tsx", "pcard pk-card"],
+    ["design/sections/faq.tsx", "fq-list pcard"],
+    ["pages/verify.tsx", "vf pcard"],
+    ["pages/verify-packs.tsx", "pcard pk-card"],
+  ] as const)
+    assert.ok(uses(file, needle), `${file} uses the card`);
+});
+
+test("the questions: six to eight, each answer at most three sentences, in a plain dry voice, and each a button that opens its answer", () => {
+  const src = readFileSync(here("src/design/sections/faq.tsx"), "utf8");
+  const asked = [...src.matchAll(/q:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1] ?? "");
+  const answers = [...src.matchAll(/\ba:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1] ?? "");
+  assert.ok(asked.length >= 6 && asked.length <= 8, `${asked.length} questions`);
+  assert.equal(answers.length, asked.length);
+  for (const a of answers) {
+    const sentences = a.match(/[.!?](?:\s+|$)/g) ?? [];
+    assert.ok(
+      sentences.length >= 1 && sentences.length <= 3,
+      `"${a.slice(0, 40)}" has ${sentences.length} sentences`,
+    );
+  }
+  const all = `${asked.join(" ")} ${answers.join(" ")}`;
+  for (const topic of [
+    /pool lies/i,
+    /keys/i,
+    /passkey/i,
+    /wallet/i,
+    /standing order/i,
+    /books/i,
+    /test network/i,
+  ])
+    assert.ok(topic.test(all), `the questions cover ${topic}`);
+  assert.ok(!/[\u2013\u2014]/.test(all), "no long dashes");
+  assert.ok(
+    src.includes("aria-expanded") && src.includes("aria-controls"),
+    "a button with its state and its answer",
+  );
+  assert.ok(
+    /setOpen\(isOpen \? undefined : i\)/.test(src),
+    "opening one closes the one that was open",
+  );
+  const css = readFileSync(here("src/design/sections/faq.css"), "utf8");
+  assert.ok(css.includes("prefers-reduced-motion") && css.includes("position: sticky"));
 });
 
 const RECORD: CardRecord = {

@@ -416,6 +416,7 @@ test("the read-only walk goes only to pages that read: the first page, the refer
     const path = r.split("?")[0] as string;
     const ok =
       path === "/" ||
+      path === "/verify" ||
       path === `/treasury/${T}` ||
       path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}` ||
       path === `/govern/${T}`;
@@ -519,6 +520,7 @@ test("a move that changes only the query changes the step the bar names, and the
   assert.deepEqual(pageStepOf("twin", books, "?step=7", undefined), { kind: "step", step: 7 });
   assert.equal(pageStepOf("twin", books, "?step=orders", undefined).kind, "preview");
   assert.deepEqual(pageStepOf("twin", "/", "?step=7", undefined), { kind: "step", step: 7 });
+  assert.deepEqual(pageStepOf("twin", "/verify", "", undefined), { kind: "step", step: 7 });
   // The bar must not read the address itself once per render: it has to be redrawn by the router.
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
   const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");

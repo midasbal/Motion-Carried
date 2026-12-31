@@ -840,7 +840,7 @@ try {
       );
       const pack = scratch.path("audit.json");
       await run(["audit", "pack", treasury, ...where, "--out", pack]);
-      const t = await open("/");
+      const t = await open("/verify");
       await t.waitForSelector('input[type="file"]');
       const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
       const input = await t.send<{ nodeId: number }>("DOM.querySelector", {
@@ -1563,7 +1563,7 @@ try {
   const verifyOnPage = async (
     file: string,
   ): Promise<{ text: string; attest: boolean; attestOff: boolean }> => {
-    const t = await open("/");
+    const t = await open("/verify");
     await t.waitForSelector('input[type="file"]');
     const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
     const input = await t.send<{ nodeId: number }>("DOM.querySelector", {

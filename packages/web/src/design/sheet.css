@@ -112,45 +112,12 @@
 }
 /* A block that moves by its own transform keeps it; the arrival is only its opacity and place. */
 
-/* Cards answer the pointer: the plate behind a card steps out a few pixels and the border takes the sheet's colour. */
-.pcard {
-  position: relative;
-  isolation: isolate;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
-  transition: border-color 0.2s ease;
-}
-.pcard::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--plate);
-  opacity: 0;
-  transition:
-    translate 0.22s ease,
-    opacity 0.22s ease;
-}
-.pcard:hover,
-.pcard:focus-within {
-  border-color: var(--tone);
-}
-.pcard:hover::before,
-.pcard:focus-within::before {
-  opacity: 1;
-  translate: 5px 5px;
-}
+/* Cards and panels are cards.css's: a darker paper, an ink edge and a hard plate in the sheet's colour. */
 
 @media (prefers-reduced-motion: reduce) {
   [data-rise],
   .sheet-tab {
     translate: none;
     opacity: 1;
-  }
-  .pcard::before,
-  .pcard {
-    transition: none;
   }
 }

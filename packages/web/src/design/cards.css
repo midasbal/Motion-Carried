@@ -1,0 +1,62 @@
+/*
+ * Cards and panels, one treatment for the whole page (the landing's sections and the Verify page).
+ * The page is light, so a card has to stand off it: the card is on a darker step of the paper
+ * (`--card`), has a full-strength ink edge, and sits on a hard solid plate in the section's colour,
+ * offset down and right like the hero slip's own plate. On a hover or a focus inside, the plate steps
+ * out a few pixels further. Everything is flat colour with hard edges.
+ *
+ * Both layers are the card's own two pseudo-elements, behind its content inside its own stacking
+ * context (so a card that arrives by an opacity or a translate keeps its plate behind its face):
+ * `::before` is the plate, `::after` the face with its edge. A card keeps its own padding; the edge
+ * is drawn inside its box.
+ *
+ * Inside a section the quiet things (muted text, hairlines) are a step firmer than the film's own,
+ * so labels and placeholders stay muted but clearly readable on the card ground.
+ *
+ * `--tone` is the section's colour, set by the sheet (sheet.css) or, on the Verify page, by the page.
+ */
+
+.ledger,
+main.vp {
+  --ink-muted: var(--ink-quiet);
+  --line: var(--line-quiet);
+}
+
+.pcard {
+  --off: 6px;
+  --card-bg: var(--card);
+  --card-edge: var(--ink);
+  --card-plate: var(--tone);
+  position: relative;
+  isolation: isolate;
+}
+.pcard::before,
+.pcard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: var(--card-radius);
+  pointer-events: none;
+}
+.pcard::before {
+  z-index: -2;
+  background: var(--card-plate);
+  translate: var(--off) var(--off);
+  transition: translate 0.22s ease;
+}
+.pcard::after {
+  z-index: -1;
+  border: 1.5px solid var(--card-edge);
+  background: var(--card-bg);
+}
+.pcard:hover,
+.pcard:focus-within {
+  --off: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pcard::before {
+    transition: none;
+  }
+}

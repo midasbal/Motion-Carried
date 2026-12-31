@@ -3,13 +3,15 @@ import { Books } from "./books.js";
 import { Checks } from "./checks.js";
 import { Currents } from "./currents.js";
 import { Doors } from "./doors.js";
+import { Faq } from "./faq.js";
 import { Features } from "./features.js";
 import { How } from "./how.js";
 import { Closing } from "./laurel.js";
 import { Standing } from "./standing.js";
+import { Verify } from "./verify.js";
 
 /**
- * The sections of the first page between the film and the verify box. This file is the one the
+ * The sections of the first page between the film and Verify. This file is the one the
  * landing loads after its first paint (as its own chunk), so none of the drawings below delay the
  * hero or the card.
  */
@@ -27,10 +29,12 @@ export function SectionsBefore() {
   );
 }
 
-/** What follows the verify box. */
+/** Verify, the questions and the close: what follows the sections above. */
 export function SectionsAfter() {
   return (
     <div className="lp">
+      <Verify />
+      <Faq />
       <Closing />
     </div>
   );

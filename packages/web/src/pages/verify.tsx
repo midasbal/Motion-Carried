@@ -15,6 +15,7 @@ import { keyed, Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
+import "../design/cards.css";
 import "../design/verify-form.css";
 
 type Phase = "idle" | "loading" | "ready" | "error";
@@ -178,7 +179,7 @@ export function VerifyPage({
         or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
         says is taken on trust.
       </p>
-      <form onSubmit={submit} className="vf">
+      <form onSubmit={submit} className="vf pcard">
         <div className="vf-field">
           <label htmlFor={`${fieldId}-input`} className="vf-label">
             Proposal id, hash, address or transaction

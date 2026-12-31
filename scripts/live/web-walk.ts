@@ -743,7 +743,7 @@ try {
   /** The verify page's answer to a pack file, once it has finished. */
   const verifyOnPage = async (file: string): Promise<{ text: string; attest: boolean }> => {
     const t = need(tab, "the browser tab");
-    await t.goto(`${origin}/`);
+    await t.goto(`${origin}/verify`);
     await t.waitForSelector('input[type="file"]');
     const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
     const input = await t.send<{ nodeId: number }>("DOM.querySelector", {

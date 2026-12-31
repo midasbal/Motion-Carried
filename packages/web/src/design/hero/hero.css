@@ -605,6 +605,14 @@
   }
 }
 
+/* The first page's main landmark holds the film and the sections full width: the narrow reading column the other pages take is not its. */
+.lp-main {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: normal;
+}
+
 /* The room the sections under the film take while their chunk is fetched, so the page below does not jump. */
 .lp-hold {
   min-height: 100vh;

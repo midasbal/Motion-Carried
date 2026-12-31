@@ -1,8 +1,9 @@
 /*
  * The hand-drawn marks of the landing below the film (marks.tsx): an underline under a key word of
- * each heading, and an arrow with a handwritten note in each sheet. They take the sheet's colour
- * (`--tone`, set by sheet.css) and fall back to the accent. `--ue` and `--se` run 0 to 1 and default to
- * "drawn", so with no script and with reduced motion every mark is simply in place.
+ * each heading, and an arrow with a handwritten note in each sheet. An underline takes the sheet's
+ * colour (`--tone`, set by sheet.css); every note and its arrow is the colour of the hero's own note
+ * (`--detail`), the same in every sheet. `--ue` and `--ne` run 0 to 1 and default to "drawn", so with
+ * no script and with reduced motion every mark is simply in place.
  */
 
 .mark {
@@ -69,7 +70,8 @@
   align-items: flex-start;
   gap: 0.15rem;
   margin: 0;
-  color: var(--tone, var(--detail));
+  /* Every handwritten note and its arrow is the colour of the hero's own note (`--detail`), in every section. */
+  color: var(--detail);
   font-family: var(--font-hand);
   font-size: clamp(1.2rem, 1.55vw, 1.5rem);
   line-height: 1;

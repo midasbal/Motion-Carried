@@ -171,10 +171,9 @@ export function Books() {
               </li>
             ))}
           </ol>
-          <figure className="bk-figure">
+          <figure className="bk-figure pcard" data-rise="3">
             <svg
               className="bk-chart"
-              data-rise="3"
               viewBox={`0 0 ${W} ${H}`}
               role="img"
               aria-label={`The reference treasury's lumen balance from ledger ${X0} to ledger ${X1}: funded with 10,000, then three payments out, closing at ${lumens(CLOSING_BALANCE)}.`}

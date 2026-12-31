@@ -98,11 +98,17 @@
  */
 :root {
   --tone-blue: #1f3a9c;
-  --tone-green: #1d7339;
-  --tone-amber: #8f5a00;
-  --tone-red: #b02a1d;
+  --tone-green: #176232;
+  --tone-amber: #7d4e00;
+  --tone-red: #a3261a;
   --on-tone: #f5f1e7;
   --plate: #ddd5bf;
+  /* The ground of a card or panel: a paper step darker than the page (between `--bg-2` and `--plate`),
+     so a card stands off the page. Text on it, coloured values included, reads at AA (tested). */
+  --card: #e8e1cd;
+  /* Quiet text and hairlines inside a section, a step firmer than the film's own muted ink and line. */
+  --ink-quiet: #4f4a3c;
+  --line-quiet: #b9b09a;
   --tab-h: 1.9rem;
   --sheet-top: calc(var(--header-h) + var(--tab-h));
 }

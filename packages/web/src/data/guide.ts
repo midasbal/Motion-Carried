@@ -512,7 +512,8 @@ export type PageStep =
 
 /**
  * The step a page belongs to. The reference treasury's pages and the first page are steps 1 and 2
- * (and 7 when the route asks for it with `?step=7`); in the read-only walk that is all there is.
+ * (and 7 when the route asks for it with `?step=7`), and the Verify page is step 7; in the read-only
+ * walk that is all there is.
  * In the own route every other page of the route is the true step, which the caller derived.
  */
 export function pageStepOf(
@@ -529,6 +530,8 @@ export function pageStepOf(
     (path === `/treasury/${REFERENCE_TREASURY}` ||
       path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`);
   if (path === "/") return { kind: "step", step: named ?? 1 };
+  // The Verify page is where step 7 ends: the payout's id checked in the form.
+  if (path === "/verify") return { kind: "step", step: named ?? 7 };
   if (onReference) return { kind: "step", step: named ?? 2 };
   if (REFERENCE_TREASURY !== undefined && path === `/govern/${REFERENCE_TREASURY}`) {
     return { kind: "preview", what: "a governance change on the reference treasury" };
@@ -631,7 +634,7 @@ export function twinRoutes(): readonly string[] {
     `/treasury/${REFERENCE_TREASURY}?step=7`,
     `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`,
     `/govern/${REFERENCE_TREASURY}`,
-    "/?step=7",
+    "/verify?step=7",
   ];
 }
 

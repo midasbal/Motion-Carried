@@ -1,8 +1,8 @@
 /*
  * What every section of the first page below the film shares, written once from the tokens in
  * design/tokens.css: one ground (the sheet's own paper), one centred container with twelve columns
- * (sheet.css lays the container), one heading with one entrance, one button. A shadow is never used;
- * cards are a light surface with a hairline. The custom properties the motion reads (`--hi`, `--di`,
+ * (sheet.css lays the container), one heading with one entrance, one button. A card is cards.css's:
+ * a darker paper, an ink edge and a hard plate in the section's colour. The custom properties the motion reads (`--hi`, `--di`,
  * `--ue`) default to "finished", so with no script and with reduced motion everything is in place.
  *
  * The pair rules: a text and a visual share the twelve columns as 6 and 6 or as 5 and 7, the same
@@ -60,14 +60,6 @@
   .sh-text {
     grid-column: 1;
   }
-}
-
-/* ---------- Cards and panels: a light surface, a hairline, the plate that steps out on a hover (sheet.css) ---------- */
-
-.lp-card {
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
 }
 
 /* ---------- The button: the film's own, a solid accent ---------- */
@@ -137,106 +129,4 @@
 .link-line:focus-visible {
   outline: 3px solid var(--tone, var(--accent));
   outline-offset: 4px;
-}
-
-/* ---------- The check-a-file sheet (the page's own verify box, restyled; its markup and behaviour are unchanged) ---------- */
-
-/* The note stands just under the form, its arrow pointing up at it. */
-#check-file .verify-note {
-  margin: 0.2rem 0 0 1rem;
-}
-/* The head, as everywhere: the heading on the left, the lead from the right-hand column, level on their first lines. */
-#check-file .sheet-body > main {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  column-gap: var(--col-gap);
-  align-items: start;
-  width: auto;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-  font-size: var(--t-body);
-}
-#check-file .sheet-body > main > * {
-  grid-column: 1 / -1;
-}
-#check-file .sheet-body > main > h2 {
-  grid-column: 1 / 7;
-  grid-row: 1;
-  align-self: baseline;
-  margin: 0;
-  font-family: var(--font-display);
-  font-weight: var(--display-weight);
-  font-size: var(--t-h2);
-  line-height: 1.02;
-  letter-spacing: var(--display-tracking);
-  text-wrap: balance;
-}
-#check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
-  grid-column: 7 / -1;
-  grid-row: 1;
-  align-self: baseline;
-  margin: 0;
-  max-width: var(--measure-lead);
-  font-size: var(--t-lead);
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-#check-file .sheet-body > main > p {
-  max-width: var(--measure-lead);
-  font-size: var(--t-body);
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-#check-file .sheet-body > main > ul[data-testid="reference-packs"] {
-  margin-top: var(--gap-head);
-}
-/* The sample packs: four equal cards, two across, each a label, what Verify will say, and two actions. */
-#check-file ul[data-testid^="reference-packs"] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--col-gap);
-  margin: var(--gap-item) 0 0;
-  padding: 0;
-  list-style: none;
-}
-#check-file ul[data-testid^="reference-packs"] > li {
-  --tone: var(--tone-green);
-  display: grid;
-  /* The label above, what Verify says under it, the two actions at the foot of every card, level across the row. */
-  grid-template-rows: auto 1fr auto;
-  gap: 0.8rem;
-  margin: 0;
-  padding: clamp(1.4rem, 3svh, 2rem) clamp(1.25rem, 2.2vw, 1.75rem);
-  min-width: 0;
-}
-#check-file ul[data-testid^="reference-packs"] > li > .pk-actions {
-  margin-top: 0.5rem;
-}
-#check-file ul[data-testid^="reference-packs"] > li[data-kind="changed"] {
-  --tone: var(--tone-red);
-}
-#check-file details[data-testid="reference-transactions"],
-#check-file details[data-testid="reference-packs-record"] {
-  margin-top: var(--gap-item);
-}
-#check-file .pk-own {
-  margin: var(--gap-item) 0 0;
-}
-#check-file .vf {
-  margin-top: var(--gap-head);
-}
-@media (max-width: 52rem) {
-  #check-file .sheet-body > main > h2,
-  #check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
-    grid-column: 1 / -1;
-    grid-row: auto;
-  }
-  #check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
-    margin-top: var(--space-stack);
-  }
-  #check-file ul[data-testid^="reference-packs"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

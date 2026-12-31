@@ -1,0 +1,30 @@
+/*
+ * The first page's Verify section: the shared head, four sample-pack cards two across (packs.css),
+ * and under them the one main button with the handwritten note beside it, its arrow pointing up at
+ * the cards. The cards stand a plate's width in from the right edge of the container so the plate
+ * of the right-hand column stays inside it.
+ */
+
+.sheet-vf .pk-grid {
+  /* The plates of the right-hand cards stay inside the container. */
+  padding-right: 10px;
+}
+.vf-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem 1.25rem;
+  margin-top: var(--gap-head);
+}
+.vf-note {
+  margin-top: 0.2rem;
+}
+
+@media (max-width: 40rem) {
+  .sheet-vf .pk-grid {
+    padding-right: 8px;
+  }
+  .vf-note {
+    display: none;
+  }
+}

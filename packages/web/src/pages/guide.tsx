@@ -330,9 +330,9 @@ function twinNext(page: PageStep, path: string): ReactNode {
         </>
       );
     default:
-      return path === "/" ? (
+      return path === "/verify" ? (
         <>
-          Press "Use the reference payout's id" in the verify box, then Verify. Then preview:{" "}
+          Press "Use the reference payout's id" in the form, then Verify. Then preview:{" "}
           <Link href={`/govern/${ref}`} data-testid="guide-preview-govern">
             {PREVIEW_GOVERN}
           </Link>{" "}
@@ -344,7 +344,7 @@ function twinNext(page: PageStep, path: string): ReactNode {
       ) : (
         <>
           The books on this page prove the history.{" "}
-          <Link href="/?step=7" data-testid="guide-twin-next">
+          <Link href="/verify?step=7" data-testid="guide-twin-next">
             Verify the payout's id
           </Link>
           . Then preview:{" "}
@@ -448,7 +448,7 @@ export function GuideEnd({
             ))}
           </ul>
           <p>
-            <Link href={`/?step=7`} data-testid="guide-verify">
+            <Link href="/verify?step=7" data-testid="guide-verify">
               Verify the payout's id
             </Link>{" "}
             <Link href={`/govern/${treasury}`} data-testid="guide-preview-govern">

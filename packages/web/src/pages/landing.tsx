@@ -1,31 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { browserListStore, unfinishedCreation } from "../data/creation-record.js";
-import {
-  type CardOutcome,
-  cardReadsOf,
-  readReferenceCard,
-  smartPairCheckable,
-} from "../data/first-minute.js";
-import { explorerTx } from "../data/links.js";
-import {
-  CLASSIC_REFERENCE_TRANSACTIONS,
-  CLASSIC_REFERENCE_TREASURY,
-  REFERENCE_PACKS,
-  REFERENCE_PAYOUT_PROPOSAL,
-  type ReferencePack,
-  referenceLink,
-  SMART_PACKS_SHELF_LIFE,
-  watchRefusalLink,
-} from "../data/reference.js";
+import { type CardOutcome, cardReadsOf, readReferenceCard } from "../data/first-minute.js";
+import { referenceLink, watchRefusalLink } from "../data/reference.js";
 import { CardView } from "../design/card/card.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
-import { Key, Note } from "../design/marks.js";
-import { Sheet } from "../design/sheet.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
-import { endedText, VerifyPage, type VerifyRequest } from "./verify.js";
 
 /** The sections under the film are their own chunk, fetched after the first paint. */
 const sectionsChunk = () => import("../design/sections/sections.js");
@@ -35,68 +17,6 @@ const SectionsAfter = lazy(() => sectionsChunk().then((m) => ({ default: m.Secti
 /** The sentence under the name: what the product is, in the sponsor's terms. */
 export const WHAT_IT_IS =
   "Teams run OpenZeppelin smart accounts with passkeys, spending limits and policies, and every signer approves exactly what the chain will do, recomputed on their own device instead of taken from our server's word.";
-
-async function packText(file: string): Promise<string> {
-  const answer = await fetch(file);
-  if (!answer.ok) throw new Error(`The pack could not be loaded (${answer.status}).`);
-  return answer.text();
-}
-
-/** What stands beside a pack that was pressed: that it is being checked, then how the check came out. */
-interface PackStatus {
-  readonly which: ReferencePack;
-  readonly checking: boolean;
-  readonly text: string;
-}
-
-function PackList(props: {
-  keys: readonly ReferencePack[];
-  testid: string;
-  status: PackStatus | undefined;
-  check: (which: ReferencePack) => Promise<void>;
-}) {
-  const busy = props.status?.checking === true;
-  return (
-    <ul data-testid={props.testid}>
-      {props.keys.map((which, i) => (
-        <li
-          key={which}
-          className="pcard"
-          data-kind={which.endsWith("changed") ? "changed" : "honest"}
-          data-rise={2 + i}
-        >
-          <span className="pk-line">{REFERENCE_PACKS[which].line}</span>
-          <span className="pk-says">{REFERENCE_PACKS[which].says}</span>
-          <span className="pk-actions">
-            <button
-              type="button"
-              className="pk-check"
-              data-testid={`check-pack-${which}`}
-              aria-busy={busy && props.status?.which === which}
-              disabled={busy}
-              onClick={() => void props.check(which)}
-            >
-              Check it here
-            </button>
-            <a className="pk-download" href={REFERENCE_PACKS[which].file} download>
-              Download it
-            </a>
-          </span>
-          {props.status?.which === which && (
-            <span
-              className="pk-status"
-              data-testid={`pack-status-${which}`}
-              data-checking={props.status.checking}
-              role="status"
-            >
-              {props.status.text}
-            </span>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 /**
  * The card under the name: the reference payout read from the pool and recomputed on this device,
@@ -185,64 +105,11 @@ function MoreSteps({ unfinished }: { unfinished: boolean }) {
 
 /**
  * The front page: what the product is, the recompute card with the one main button under it, two
- * quieter ways in, and one place to check a file yourself (the reference packs and the verify box,
- * which takes a proposal id, a transaction, an address, a file or a pack).
+ * quieter ways in, and the sections below it. Checking a file has a page of its own (`/verify`); the
+ * last sections show its four sample packs and open it.
  */
 export function LandingPage(props: PageProps) {
-  const [request, setRequest] = useState<VerifyRequest>();
-  const [problem, setProblem] = useState("");
-  const [status, setStatus] = useState<PackStatus>();
-  /** Whether the smart pair's chain checks can still be made; undefined until the RPC has said. */
-  const [smartCheckable, setSmartCheckable] = useState<boolean | undefined>();
-  /** A check is under way: a second press while it is does nothing, so one pack is never checked twice at once. */
-  const running = useRef(false);
-  const guide = useGuide();
   const unfinished = unfinishedCreation(browserListStore(), props.app.network.name) !== undefined;
-  const reference = referenceLink(window.location.origin);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once per page, after the first paint.
-  useEffect(() => {
-    let live = true;
-    const timer = setTimeout(() => {
-      void smartPairCheckable(props.app.readers.rpc).then((ok) => {
-        if (live) setSmartCheckable(ok);
-      });
-    }, 0);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, []);
-
-  async function checkPack(which: ReferencePack): Promise<void> {
-    if (running.current) return;
-    running.current = true;
-    setProblem("");
-    // At once, before the file is fetched: the person sees that the press was taken.
-    setStatus({ which, checking: true, text: "Checking this pack against the chain..." });
-    const end = (text: string): void => {
-      running.current = false;
-      setStatus({ which, checking: false, text });
-      // The verdict stays beside the pack; the whole result is brought into view too, verdict first.
-      setTimeout(() => {
-        document
-          .querySelector('[data-testid="recognised"]')
-          ?.scrollIntoView({ block: "start", behavior: "auto" });
-      }, 50);
-    };
-    try {
-      const text = await packText(REFERENCE_PACKS[which].file);
-      setRequest((before) => ({
-        id: (before?.id ?? 0) + 1,
-        text,
-        settled: (outcome) => end(endedText(outcome)),
-      }));
-    } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      setProblem(why);
-      end(`The check could not be made: ${why}`);
-    }
-  }
 
   const hero = (
     <Hero
@@ -254,96 +121,18 @@ export function LandingPage(props: PageProps) {
     />
   );
 
-  const packs =
-    reference === undefined ? null : (
-      <>
-        <p data-testid="reference-packs-lead">
-          Try it on a real one: a classic multisig treasury on the test network, 2 of 3, three
-          payouts, each approved by two signers, its keys discarded ({CLASSIC_REFERENCE_TREASURY}).
-          Its audit pack is checked against Horizon, which keeps the whole history, so these two
-          files can be tried at any time.
-        </p>
-        <PackList
-          keys={["honest", "changed"]}
-          testid="reference-packs"
-          status={status}
-          check={checkPack}
-        />
-        {smartCheckable === true ? (
-          <PackList
-            keys={["smart-honest", "smart-changed"]}
-            testid="reference-packs-smart"
-            status={status}
-            check={checkPack}
-          />
-        ) : (
-          <details data-testid="reference-packs-record">
-            <summary>Kept as a record</summary>
-            <p data-testid="reference-packs-smart-lead">{SMART_PACKS_SHELF_LIFE}</p>
-            <PackList
-              keys={["smart-honest", "smart-changed"]}
-              testid="reference-packs-smart"
-              status={status}
-              check={checkPack}
-            />
-          </details>
-        )}
-        <details data-testid="reference-transactions">
-          <summary>Its transactions</summary>
-          <ul>
-            {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
-              <li key={t.hash}>
-                {t.what}:{" "}
-                <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
-                  {t.hash}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </details>
-        {problem && <p role="alert">{problem}</p>}
-        <p className="pk-own">
-          <Link className="pk-own-link" href="/verify">
-            Open Verify on a page of its own
-          </Link>
-        </p>
-      </>
-    );
-
+  // The page's one main landmark. It loads nothing itself, so it is idle from the start.
   return (
-    <>
+    <main className="lp-main" data-state="idle">
       {hero}
       <div className="ledger">
         <Suspense fallback={<div className="lp-hold" aria-hidden="true" />}>
           <SectionsBefore />
         </Suspense>
-        <Sheet id="check-file" n="08" name="Verify" tone="red" labelledBy="verify-title">
-          <VerifyPage
-            {...props}
-            above={null}
-            heading={
-              <span id="verify-title">
-                Check a file <Key shape="overdraw">yourself</Key>
-              </span>
-            }
-            beforeForm={packs}
-            suggest={
-              guide.record?.active &&
-              guide.record.mode === "own" &&
-              guide.record.proposal !== undefined
-                ? { label: "Use your payout's id", value: guide.record.proposal }
-                : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
-            }
-            {...(request ? { request } : {})}
-          />
-          <Note aim="ul" className="verify-note">
-            paste an id, a hash or a file
-          </Note>
-        </Sheet>
         <Suspense fallback={null}>
           <SectionsAfter />
         </Suspense>
       </div>
-    </>
+    </main>
   );
 }
