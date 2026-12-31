@@ -28,7 +28,7 @@
 }
 .ds-panel {
   box-sizing: border-box;
-  width: 21rem;
+  width: 31rem;
   max-width: calc(100vw - 1.8rem);
   max-height: calc(100vh - 6rem);
   overflow-y: auto;

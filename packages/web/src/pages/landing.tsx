@@ -20,6 +20,7 @@ import {
 } from "../data/reference.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
+import { RecordRows } from "../design/hero/record.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
@@ -141,11 +142,32 @@ function RecomputeCard({ app }: { app: PageProps["app"] }) {
       clearTimeout(timer);
     };
   }, [round]);
+  const record = card !== undefined && "record" in card ? card.record : undefined;
   return (
-    <section data-testid="landing-card" data-state={cardState(card)} aria-live="polite">
-      <p data-testid="landing-card-text">{card === undefined ? CARD_WAITING : card.text}</p>
+    <section
+      className="record"
+      data-testid="landing-card"
+      data-state={cardState(card)}
+      aria-live="polite"
+    >
+      <p className="record-head">
+        <span>Verification record</span>
+        <span className="mono">Reference payout</span>
+      </p>
+      {record === undefined || card === undefined ? (
+        <p className="record-text" data-testid="landing-card-text">
+          {card === undefined ? CARD_WAITING : card.text}
+        </p>
+      ) : (
+        <>
+          <p className="sr-only" data-testid="landing-card-text">
+            {card.text}
+          </p>
+          <RecordRows record={record} closed={card.kind === "done"} />
+        </>
+      )}
       {card !== undefined && (card.kind === "pool-silent" || card.kind === "chain-unread") && (
-        <p>
+        <p className="record-retry">
           <button
             type="button"
             data-testid="landing-card-retry"
@@ -153,17 +175,18 @@ function RecomputeCard({ app }: { app: PageProps["app"] }) {
           >
             Try again
           </button>
+          {card.kind === "chain-unread" && card.record.chain.kind === "unread" && (
+            <span className="record-why">{card.record.chain.why}</span>
+          )}
         </p>
       )}
     </section>
   );
 }
 
-/** What the person does next, under the card: let the pool lie (the one main button), then the quieter two. */
-function NextSteps({ unfinished }: { unfinished: boolean }) {
-  const reference = referenceLink(window.location.origin);
+/** The one main button: let the pool lie, with its line of explanation when it opens the hosted site. It stays on screen through the whole film. */
+function MainAction() {
   const watch = watchRefusalLink(window.location.origin);
-  const guide = useGuide();
   return (
     <>
       {watch && (
@@ -177,6 +200,17 @@ function NextSteps({ unfinished }: { unfinished: boolean }) {
           </span>
         </p>
       )}
+      {watch?.explain && <p className="hero-explain">{watch.explain}</p>}
+    </>
+  );
+}
+
+/** The quieter ways in under the main button: the reference treasury, making your own, the cost note and the guide's way back. */
+function MoreSteps({ unfinished }: { unfinished: boolean }) {
+  const reference = referenceLink(window.location.origin);
+  const guide = useGuide();
+  return (
+    <>
       <p className="hero-secondary">
         {reference && (
           <a href={reference.href} data-testid="open-reference">
@@ -265,7 +299,9 @@ export function LandingPage(props: PageProps) {
     <Hero
       what={WHAT_IT_IS}
       card={<RecomputeCard app={props.app} />}
-      actions={<NextSteps unfinished={unfinished} />}
+      liveHref={watchRefusalLink(window.location.origin)?.href}
+      actions={<MainAction />}
+      more={<MoreSteps unfinished={unfinished} />}
     />
   );
 

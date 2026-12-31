@@ -13,6 +13,17 @@ export const HERO_PROPOSAL = "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be35
 /** What the bytes say, in the decode's own words (the listing form, which abbreviates the payee). */
 export const HERO_SENTENCE = "Send 1.2345678 XLM to GD3DWQ...ECK4";
 
+/**
+ * The ending of the payee in the sentence, and the ending of the look-alike address the lying-pool
+ * demo swaps in (the same address but for its last byte, so it reads alike). The film's third scene
+ * shows one turn into the other. `design.test.ts` derives the look-alike the way the demo does.
+ */
+export const PAYEE_END = "ECK4";
+export const LOOKALIKE_END = "GKCM";
+
+/** What the check says when the stated call is not the one the entry authorizes: the core's own words. */
+export const REFUSAL_REASON = "The stated call differs from what the entry authorizes";
+
 /** The transfer call's arguments, each as XDR: from (the treasury), to (the payee), amount. */
 export const CALL_FROM =
   "0000001200000001b8bb989e31c44ec8076a84bae69e1d6ad62df31f929dfe1ea7454b8fb881dd87";

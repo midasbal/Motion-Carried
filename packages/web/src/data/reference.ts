@@ -146,6 +146,8 @@ export interface ReferenceLink {
   /** True when the page is on the hosted site rather than in this copy of the app. */
   readonly hosted: boolean;
   readonly label: string;
+  /** A short line for under the button when the page it opens is on the hosted site, said once and kept out of the label. */
+  readonly explain?: string;
 }
 
 /**
@@ -193,6 +195,7 @@ export function watchRefusalLink(origin: string): ReferenceLink | undefined {
     : {
         href: `${REFERENCE_SITE}${path}`,
         hosted: true,
-        label: `${label} (on the hosted site, whose pool holds this proposal)`,
+        label,
+        explain: "Opens the hosted site's page, whose pool holds this proposal.",
       };
 }

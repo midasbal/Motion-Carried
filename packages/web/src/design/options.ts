@@ -1,6 +1,7 @@
 /**
- * The look of the site as a set of choices: a palette, a type pairing, a wordmark and the hero's
- * variants. Every choice is one attribute on the document element, and all of the look is in
+ * The look of the site as the choices still open: a palette and the hero's field. (The type pairing,
+ * the wordmark, the headline entrance and the hand-drawn detail were settled and are fixed in the
+ * styles.) Every choice is one attribute on the document element, and all of the look is in
  * `tokens.css` and `hero.css` under those attributes, so a choice switches live with no reload.
  *
  * The choices are kept in the address and in browser storage, but only while the design preview is
@@ -11,7 +12,7 @@
  * Nothing here reads the page by itself: `boot.ts` hands it the address and the stores.
  */
 
-export const DESIGN_KEYS = ["palette", "type", "mark", "field", "enter", "hand"] as const;
+export const DESIGN_KEYS = ["palette", "field"] as const;
 export type DesignKey = (typeof DESIGN_KEYS)[number];
 
 export interface DesignOption {
@@ -31,44 +32,28 @@ export const DESIGN_OPTIONS: Readonly<Record<DesignKey, DesignGroup>> = {
   palette: {
     label: "Palette",
     options: [
-      { id: "ledger", name: "Ledger", idea: "Warm near-black, bone paper, one stamp vermilion." },
-      { id: "inkwell", name: "Inkwell", idea: "Blue-black ink, cool paper, one pale highlighter." },
       { id: "paper", name: "Paper", idea: "Light paper, near-black ink, one deep ink-blue." },
-      { id: "graphite", name: "Graphite", idea: "Neutral graphite, one brass." },
-    ],
-  },
-  type: {
-    label: "Type",
-    options: [
+      { id: "ivory", name: "Ivory", idea: "Warm ivory in three steps, charcoal ink, one oxblood." },
       {
-        id: "grotesk",
-        name: "Heavy grotesk",
-        idea: "Archivo, Hanken Grotesk, JetBrains Mono: a heavy, tightly set grotesk.",
+        id: "stone",
+        name: "Stone",
+        idea: "Greige ground in three quiet steps, deep forest green.",
       },
       {
-        id: "editorial",
-        name: "Editorial serif",
-        idea: "Fraunces, Public Sans, DM Mono: a ledger and statute book feel.",
+        id: "porcelain",
+        name: "Porcelain",
+        idea: "Cool porcelain, deep navy, a brass detail in the hand-drawn marks.",
       },
       {
-        id: "serif",
-        name: "Quiet serif",
-        idea: "Instrument Serif, Geist, Geist Mono: calm, spacious, light.",
+        id: "champagne",
+        name: "Champagne",
+        idea: "A deep warm near-black, bone ink, one champagne.",
       },
       {
-        id: "condensed",
-        name: "Condensed",
-        idea: "Big Shoulders Display, Instrument Sans, Martian Mono: signage and stamps.",
+        id: "bottle",
+        name: "Bottle",
+        idea: "A very dark bottle green, pale ink, one muted copper.",
       },
-    ],
-  },
-  mark: {
-    label: "Wordmark",
-    options: [
-      { id: "underline", name: "Underline", idea: "A thin accent line under Carried." },
-      { id: "accent", name: "Colour", idea: "Carried in the accent colour." },
-      { id: "weights", name: "Two weights", idea: "Motion heavy, Carried light." },
-      { id: "stamp", name: "Stamp", idea: "Carried set in a thin box, like a stamp." },
     ],
   },
   field: {
@@ -77,7 +62,22 @@ export const DESIGN_OPTIONS: Readonly<Record<DesignKey, DesignGroup>> = {
       {
         id: "points",
         name: "Points",
-        idea: "One point of light for every bit of the signed bytes.",
+        idea: "One fine point of ink for every bit of the signed bytes.",
+      },
+      {
+        id: "halftone",
+        name: "Halftone",
+        idea: "A printed dot for every hex digit, its size set by the digit's value.",
+      },
+      {
+        id: "ledger",
+        name: "Ledger",
+        idea: "A hairline for every hex digit, its length set by the digit's value, like a ledger's ruling.",
+      },
+      {
+        id: "particles",
+        name: "Particles",
+        idea: "Fine ink particles at three depths, placed by the bytes and drifting at different speeds.",
       },
       {
         id: "characters",
@@ -86,33 +86,14 @@ export const DESIGN_OPTIONS: Readonly<Record<DesignKey, DesignGroup>> = {
       },
     ],
   },
-  enter: {
-    label: "Entrance",
-    options: [
-      { id: "words", name: "Words", idea: "Word by word, out of a blur." },
-      { id: "rise", name: "Rise", idea: "Line by line, rising out of a mask." },
-      { id: "sides", name: "Sides", idea: "The heading from the right, the text from the left." },
-    ],
-  },
-  hand: {
-    label: "Hand",
-    options: [
-      { id: "on", name: "On", idea: "The underline and the arrow with its note." },
-      { id: "off", name: "Off", idea: "Plain." },
-    ],
-  },
 };
 
 export type DesignChoices = Readonly<Record<DesignKey, string>>;
 
-/** What the site wears with no choice made: the combination the work recommends. */
+/** What the site wears with no choice made: the owner's starting palette and the field the work recommends. */
 export const DEFAULT_CHOICES: DesignChoices = {
-  palette: "ledger",
-  type: "grotesk",
-  mark: "underline",
+  palette: "paper",
   field: "points",
-  enter: "rise",
-  hand: "on",
 };
 
 export const STORAGE_KEY = "motion-carried.design";

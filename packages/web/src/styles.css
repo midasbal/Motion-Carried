@@ -289,7 +289,7 @@ footer nav {
   font-weight: var(--mark-weight);
   letter-spacing: var(--mark-tracking);
   text-transform: var(--mark-case);
-  font-size: 1.32rem;
+  font-size: 1.5rem;
   line-height: 1;
   color: var(--ink);
   white-space: nowrap;
@@ -381,32 +381,8 @@ footer nav {
   }
 }
 
-/* The wordmark's details: one by choice. */
+/* The wordmark's detail: "Carried" set in a thin box, tilted a little, like the stamp on a passed motion. */
 .wordmark .wm-b {
-  position: relative;
-}
-:root[data-d-type="serif"] .wordmark {
-  font-size: 1.55rem;
-}
-:root[data-d-type="condensed"] .wordmark {
-  font-size: 1.5rem;
-}
-:root:not([data-d-mark]) .wordmark .wm-b::after,
-:root[data-d-mark="underline"] .wordmark .wm-b::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -0.2em;
-  border-bottom: 2px solid var(--accent);
-}
-:root[data-d-mark="accent"] .wordmark .wm-b {
-  color: var(--accent);
-}
-:root[data-d-mark="weights"] .wordmark .wm-b {
-  font-weight: var(--mark-light);
-}
-:root[data-d-mark="stamp"] .wordmark .wm-b {
   display: inline-block;
   margin-left: 0.05em;
   padding: 0.12em 0.34em 0.1em;

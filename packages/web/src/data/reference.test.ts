@@ -166,7 +166,10 @@ test("the link to watch the device refuse a lying pool opens the reference payou
     local?.href,
     `${REFERENCE_SITE}/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`,
   );
-  assert.match(local?.label ?? "", /^Now let the pool lie/);
+  assert.equal(local?.label, "Now let the pool lie");
+  assert.equal(here?.label, "Now let the pool lie");
+  assert.match(local?.explain ?? "", /hosted site/);
+  assert.equal(here?.explain, undefined);
   assert.match(REFERENCE_PAYOUT_PROPOSAL, /^00188b1a[0-9a-f]{56}$/);
   // The page opens its section for exactly the query the link carries, and for no other.
   assert.equal(watchRequested(`?${WATCH_QUERY}`), true);

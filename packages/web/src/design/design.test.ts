@@ -12,9 +12,29 @@ import {
   HERO_PROPOSAL,
   HERO_SENTENCE,
   heroBytes,
+  LOOKALIKE_END,
+  PAYEE_END,
   PREIMAGE,
+  REFUSAL_REASON,
 } from "./hero/bytes.js";
-import { follow, PHASES, progressOf, unitProgress } from "./hero/timeline.js";
+import {
+  CHAPTERS,
+  camera,
+  captionOpacity,
+  cardState,
+  carriedStamp,
+  chapterOpacity,
+  fieldLevel,
+  follow,
+  lookalikeShown,
+  PHASES,
+  progressOf,
+  reasonOpacity,
+  refusedStamp,
+  sentenceState,
+  skipOpacity,
+  strikeAmount,
+} from "./hero/timeline.js";
 import {
   attributeOf,
   choicesFor,
@@ -30,16 +50,15 @@ import {
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
 test("the choices parse from the address first, the store second, the defaults last", () => {
-  const c = parseChoices("?palette=paper&type=nonsense", "palette=graphite&type=serif&mark=stamp");
-  assert.equal(c.palette, "paper");
-  assert.equal(c.type, "serif");
-  assert.equal(c.mark, "stamp");
-  assert.equal(c.field, DEFAULT_CHOICES.field);
+  const c = parseChoices("?palette=ivory&field=nonsense", "palette=stone&field=ledger&type=serif");
+  assert.equal(c.palette, "ivory");
+  assert.equal(c.field, "ledger");
+  assert.deepEqual(Object.keys(c).sort(), ["field", "palette"]);
   assert.deepEqual(parseChoices("", null), DEFAULT_CHOICES);
 });
 
 test("the choices survive being written to an address and read back", () => {
-  const picked = { ...DEFAULT_CHOICES, palette: "inkwell", enter: "sides", hand: "off" };
+  const picked = { ...DEFAULT_CHOICES, palette: "porcelain", field: "halftone" };
   assert.deepEqual(parseChoices(`?${choicesQuery(picked)}`, null), picked);
   const line = choicesLine(picked, "https://example.test");
   for (const key of DESIGN_KEYS) assert.ok(line.includes(DESIGN_OPTIONS[key].label));
@@ -50,14 +69,14 @@ test("the choices survive being written to an address and read back", () => {
 test("production without the parameter wears the defaults and ignores what was stored", () => {
   const env = {
     previewBuild: false,
-    search: "?palette=paper",
-    stored: "palette=graphite",
+    search: "?palette=ivory",
+    stored: "palette=stone",
     sessionOn: false,
   };
   assert.equal(previewOn(env), false);
   assert.deepEqual(choicesFor(env), DEFAULT_CHOICES);
-  assert.equal(previewOn({ ...env, search: "?design=1&palette=paper" }), true);
-  assert.equal(choicesFor({ ...env, search: "?design=1&palette=paper" }).palette, "paper");
+  assert.equal(previewOn({ ...env, search: "?design=1&palette=ivory" }), true);
+  assert.equal(choicesFor({ ...env, search: "?design=1&palette=ivory" }).palette, "ivory");
   assert.equal(previewOn({ ...env, previewBuild: true }), true);
   assert.equal(attributeOf("palette"), "data-d-palette");
 });
@@ -68,7 +87,7 @@ test("every option of every choice has a name and its styles in the tokens", () 
     assert.ok(DESIGN_OPTIONS[key].options.length >= 2);
     for (const o of DESIGN_OPTIONS[key].options) {
       assert.ok(o.name.length > 0 && o.idea.length > 0);
-      if (key === "palette" || key === "type") {
+      if (key === "palette") {
         assert.ok(css.includes(`[data-d-${key}="${o.id}"]`), `${key} ${o.id} has styles`);
       }
     }
@@ -96,7 +115,8 @@ test("in every palette every text colour reads at WCAG AA on the backgrounds it 
   const blocks = [...css.matchAll(/:root(?:\[data-d-palette="(\w+)"\])?[^{]*\{([^}]*)\}/g)];
   const palettes = new Map<string, Map<string, string>>();
   for (const m of blocks) {
-    const id = m[1] ?? "ledger";
+    // The first block is the default palette's (Paper), written for the bare root and for its own name.
+    const id = m[1] ?? "paper";
     const vars = palettes.get(id) ?? new Map<string, string>();
     for (const v of (m[2] ?? "").matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) {
       vars.set(v[1] ?? "", v[2] ?? "");
@@ -117,14 +137,34 @@ test("in every palette every text colour reads at WCAG AA on the backgrounds it 
       assert.ok(r >= min, `${id}: ${fg} on ${bg} is ${r.toFixed(2)}, needs ${min}`);
     };
     for (const bg of ["bg", "surface"]) {
-      for (const fg of ["ink", "ink-muted", "accent", "critical", "warning", "success"])
+      for (const fg of ["ink", "ink-muted", "accent", "detail", "critical", "warning", "success"])
         check(fg, bg, 4.5);
       check("line-strong", bg, 3);
     }
+    // The second ground (a step under the first) carries quiet text and rules only.
+    for (const fg of ["ink", "ink-muted", "accent", "detail"]) check(fg, "bg-2", 4.5);
+    check("line-strong", "bg-2", 3);
     check("on-accent", "accent", 4.5);
     for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
   }
-  assert.equal(palettes.has("ledger"), true);
+  assert.equal(palettes.has("paper"), true);
+  assert.ok(ids.length >= 6, "Paper and at least five more");
+  const dark = ids.filter((id) => luminance(palettes.get(id)?.get("bg") ?? "#ffffff") < 0.1);
+  assert.ok(dark.length >= 1 && dark.length <= 2, "one or two dark palettes");
+});
+
+test("the third scene's look-alike ending is the one the lying-pool demo swaps in, and its reason is the core's own", () => {
+  const raw = Buffer.from(CALL_TO.slice(-64), "hex");
+  assert.ok(StrKey.encodeEd25519PublicKey(raw).endsWith(PAYEE_END));
+  const flipped = Buffer.from(raw);
+  flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
+  assert.ok(StrKey.encodeEd25519PublicKey(flipped).endsWith(LOOKALIKE_END));
+  assert.notEqual(PAYEE_END, LOOKALIKE_END);
+  const core = readFileSync(
+    new URL("../../../../core/src/accounts/proposal.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(core.includes(`new Error("${REFUSAL_REASON}")`));
 });
 
 test("the hero's bytes are the reference payout's recorded bytes, and say its sentence", () => {
@@ -177,19 +217,50 @@ test("the timeline starts at rest, ends finished, and never runs backwards", () 
   }
   assert.equal(progressOf(0, 0, 1800, 700), 0);
   assert.equal(progressOf(1800, 0, 1800, 700), 1);
-  for (const d of [0, 0.5, 1]) {
-    const start = unitProgress(0, d, d);
-    assert.deepEqual([start.scatter, start.gather, start.card, start.fade], [0, 0, 0, 0]);
-    const end = unitProgress(1, d, d);
-    assert.deepEqual([end.scatter, end.gather, end.card], [1, 1, 1]);
-    let prev = unitProgress(0, d, d);
-    for (let i = 1; i <= 100; i++) {
-      const now = unitProgress(i / 100, d, d);
-      assert.ok(now.scatter >= prev.scatter && now.gather >= prev.gather && now.card >= prev.card);
-      prev = now;
+  for (const [a, b] of Object.values(PHASES)) assert.ok(a >= 0 && b <= 1 && a < b);
+});
+
+test("the film's scenes come in order: one chapter card at a time, one stamp at a time, nothing left half done", () => {
+  // The chapter cards cross-fade: at every point the cards together show exactly one.
+  for (let i = 0; i <= 400; i++) {
+    const p = i / 400;
+    const sum = CHAPTERS.reduce((s, _, k) => s + chapterOpacity(p, k), 0);
+    assert.ok(Math.abs(sum - 1) < 1e-9, `the chapter cards at ${p} sum to ${sum}`);
+    assert.ok(
+      !(refusedStamp(p).opacity > 0.02 && carriedStamp(p).opacity > 0.02),
+      "one stamp at a time",
+    );
+    // The field and the sentence's text are never both fully there: one hands over to the other.
+    // (After 0.95 the card, which is real text, has taken the picture over.)
+    if (p < 0.95) {
+      assert.ok(
+        fieldLevel(p) + sentenceState(p).opacity > 0.4,
+        `something carries the picture at ${p}`,
+      );
     }
   }
-  for (const [a, b] of Object.values(PHASES)) assert.ok(a >= 0 && b <= 1 && a < b);
+  // The camera rests at both ends and has pushed in between.
+  assert.equal(camera(0), 1);
+  assert.equal(camera(1), 1);
+  assert.ok(camera(0.3) > 1.4);
+  // The true ending at both ends, the look-alike in the middle of the lie; the strike likewise.
+  assert.equal(lookalikeShown(0), 0);
+  assert.equal(lookalikeShown(1), 0);
+  assert.equal(lookalikeShown(0.72), 1);
+  assert.equal(strikeAmount(0), 0);
+  assert.equal(strikeAmount(1), 0);
+  assert.equal(strikeAmount(0.75), 1);
+  assert.equal(cardState(0.9, 20).opacity, 0);
+  assert.equal(cardState(1, 20).opacity, 1);
+  assert.equal(cardState(1, 20).rows, 1);
+  // Nothing is half drawn at the rest position (the top) or at the end.
+  assert.equal(refusedStamp(0).opacity, 0);
+  assert.equal(carriedStamp(1).opacity, 0);
+  assert.equal(reasonOpacity(0), 0);
+  assert.equal(captionOpacity(0), 0);
+  assert.equal(captionOpacity(1), 0);
+  assert.equal(skipOpacity(0), 1);
+  assert.equal(skipOpacity(1), 0);
 });
 
 test("the glide ends exactly on the scroll position", () => {
