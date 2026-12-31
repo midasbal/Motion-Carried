@@ -1,0 +1,79 @@
+/* The "Built on" strip: names on a slow loop between two hairline rules. */
+
+.bo {
+  padding: 1.5rem 0 1.3rem;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.bo-label,
+.bo-note {
+  padding: 0 var(--gutter);
+}
+.bo-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.bo-note {
+  max-width: 54rem;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+}
+.bo-rail {
+  overflow: hidden;
+  margin: 1.1rem 0;
+  border-block: 1px solid var(--line-strong);
+}
+.bo-track {
+  display: flex;
+  width: max-content;
+}
+.bo-list {
+  display: flex;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bo-item {
+  display: grid;
+  flex: none;
+  align-content: center;
+  gap: 0.4rem;
+  padding: 1.7rem clamp(2rem, 4vw, 3.6rem);
+  border-left: 1px solid var(--line);
+}
+.bo-name {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: calc(2.1rem * var(--display-scale));
+  line-height: 0.92;
+  letter-spacing: var(--display-tracking);
+  white-space: nowrap;
+}
+.bo-use {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* With no motion the names are laid out still, in a wrapped row, once. */
+@media (prefers-reduced-motion: reduce) {
+  .bo-track {
+    display: block;
+    width: auto;
+  }
+  .bo-list {
+    flex: initial;
+    flex-wrap: wrap;
+  }
+  .bo-list[aria-hidden="true"] {
+    display: none;
+  }
+}

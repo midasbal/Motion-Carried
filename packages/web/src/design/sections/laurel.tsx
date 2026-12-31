@@ -1,0 +1,85 @@
+import { useEffect, useRef } from "react";
+import { useGuide } from "../../pages/guide.js";
+import { Link } from "../../router.js";
+import { follow, setVar } from "./frame.js";
+import "./laurel.css";
+
+const N = 30;
+const R = 330;
+
+/** One ring of leaves: each a thin lens with a vein, set at an angle to the circle like a laurel wreath. */
+function Ring({
+  count,
+  radius,
+  scale,
+  shift,
+}: {
+  count: number;
+  radius: number;
+  scale: number;
+  shift: number;
+}) {
+  return (
+    <g className="lr-ring">
+      <circle r={radius} />
+      {Array.from({ length: count }, (_, k) => {
+        const a = (360 / count) * k + shift;
+        const side = k % 2 === 0 ? 1 : -1;
+        return (
+          <g
+            key={a}
+            transform={`rotate(${a.toFixed(2)}) translate(0 ${-radius}) rotate(${side * 34}) scale(${scale})`}
+          >
+            <path d="M0 0 C 8 -16, 8 -42, 0 -64 C -8 -42, -8 -16, 0 0 Z" />
+            <path d="M0 -4 L 0 -52" />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/**
+ * The closing call to action: a large calm heading inside a ring of fine hairline leaves that drifts
+ * with the scroll (turns a little one way as the section comes up, back as it goes), one button.
+ */
+export function Closing() {
+  const sec = useRef<HTMLElement>(null);
+  const guide = useGuide();
+  useEffect(() => {
+    const el = sec.current;
+    if (!el) return;
+    return follow(el, (box, vh) => {
+      // 0 as the section enters at the bottom, 1 as it leaves at the top.
+      setVar(el, "--cta", 1 - (box.top + box.height) / (vh + box.height));
+    });
+  }, []);
+  return (
+    <section className="lp-band lp-night lr" ref={sec} aria-labelledby="lr-title">
+      <div className="lr-wreath" aria-hidden="true">
+        <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">
+          <g className="lr-turn-a">
+            <Ring count={N} radius={R} scale={1} shift={0} />
+          </g>
+          <g className="lr-turn-b">
+            <Ring count={22} radius={R - 66} scale={0.62} shift={8} />
+          </g>
+        </svg>
+      </div>
+      <div className="lr-in">
+        <h2 className="lr-title" id="lr-title">
+          Make your own treasury.
+        </h2>
+        <p className="lr-text">
+          Create a smart treasury with passkey signers from your browser, on the test network, and
+          have its first payout checked on every signer's device.
+        </p>
+        <p className="lr-action">
+          <Link className="pill pill-night" href="/create" onClick={() => guide.start("own")}>
+            Make your own <span className="pill-arrow">&rarr;</span>
+          </Link>
+        </p>
+      </div>
+    </section>
+  );
+}

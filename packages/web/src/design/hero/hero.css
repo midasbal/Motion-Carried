@@ -603,3 +603,13 @@
     stroke-dashoffset: 0 !important;
   }
 }
+
+/* The room the sections under the film take while their chunk is fetched, so the page below does not jump. */
+.lp-hold {
+  min-height: 100vh;
+}
+@supports (height: 100svh) {
+  .lp-hold {
+    min-height: 100svh;
+  }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { browserListStore, unfinishedCreation } from "../data/creation-record.js";
 import {
   type CardOutcome,
@@ -24,6 +24,11 @@ import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
 import { type VerifyOutcome, VerifyPage, type VerifyRequest } from "./verify.js";
+
+/** The sections under the film are their own chunk, fetched after the first paint. */
+const sectionsChunk = () => import("../design/sections/sections.js");
+const SectionsBefore = lazy(() => sectionsChunk().then((m) => ({ default: m.SectionsBefore })));
+const SectionsAfter = lazy(() => sectionsChunk().then((m) => ({ default: m.SectionsAfter })));
 
 /** The sentence under the name: what the product is, in the sponsor's terms. */
 export const WHAT_IT_IS =
@@ -308,18 +313,28 @@ export function LandingPage(props: PageProps) {
   return (
     <>
       {hero}
-      <VerifyPage
-        {...props}
-        above={null}
-        heading="Check a file yourself"
-        beforeForm={packs}
-        suggest={
-          guide.record?.active && guide.record.mode === "own" && guide.record.proposal !== undefined
-            ? { label: "Use your payout's id", value: guide.record.proposal }
-            : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
-        }
-        {...(request ? { request } : {})}
-      />
+      <Suspense fallback={<div className="lp-hold" aria-hidden="true" />}>
+        <SectionsBefore />
+      </Suspense>
+      <div id="check-file">
+        <VerifyPage
+          {...props}
+          above={null}
+          heading="Check a file yourself"
+          beforeForm={packs}
+          suggest={
+            guide.record?.active &&
+            guide.record.mode === "own" &&
+            guide.record.proposal !== undefined
+              ? { label: "Use your payout's id", value: guide.record.proposal }
+              : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
+          }
+          {...(request ? { request } : {})}
+        />
+      </div>
+      <Suspense fallback={null}>
+        <SectionsAfter />
+      </Suspense>
     </>
   );
 }

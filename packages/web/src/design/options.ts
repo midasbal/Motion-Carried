@@ -53,9 +53,9 @@ export const DESIGN_OPTIONS: Readonly<Record<DesignKey, DesignGroup>> = {
 
 export type DesignChoices = Readonly<Record<DesignKey, string>>;
 
-/** What the site wears with no choice made: the card the work recommends. */
+/** What the site wears with no choice made: the owner's choice of card for now. */
 export const DEFAULT_CHOICES: DesignChoices = {
-  card: "slip",
+  card: "print",
 };
 
 export const STORAGE_KEY = "motion-carried.design";

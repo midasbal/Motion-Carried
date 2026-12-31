@@ -1,0 +1,302 @@
+/*
+ * "How it works": a dark band with a pinned stage. The track is tall; the stage inside it sticks under
+ * the header while the page moves through the track, and the step text and the chart follow the
+ * position (how.tsx). Light on dark, a hairline grid, one accent. No gradient, no glow.
+ */
+
+.how {
+  padding-bottom: 0;
+}
+.how-track {
+  position: relative;
+  /* One stretch per step, and a held beginning and end. */
+  height: 560vh;
+  margin-top: clamp(2rem, 5vw, 4rem);
+}
+.how-stage {
+  position: sticky;
+  top: var(--header-h);
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: clamp(1.5rem, 4vw, 4.5rem);
+  align-items: center;
+  height: calc(100vh - var(--header-h));
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+@supports (height: 100svh) {
+  .how-stage {
+    height: calc(100svh - var(--header-h));
+  }
+}
+.how-left {
+  display: grid;
+  gap: 2rem;
+  align-content: center;
+}
+.how-steps {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.how-step {
+  grid-area: 1 / 1;
+  display: grid;
+  align-content: center;
+  gap: 0.9rem;
+  --w: 1;
+  opacity: var(--w);
+  transform: translate3d(0, calc((1 - var(--w)) * 26px), 0);
+  pointer-events: none;
+}
+.how-step[style*="--w: 0;"] {
+  visibility: hidden;
+}
+.how-num {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: calc(clamp(5.5rem, 12vw, 11rem) * var(--display-scale));
+  line-height: 0.8;
+  letter-spacing: 0.01em;
+  color: var(--night-accent);
+  padding-bottom: 0.18em;
+  border-bottom: 1px solid var(--night-line);
+}
+.how-title {
+  margin: 0.4rem 0 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: calc(clamp(2rem, 3.6vw, 3.4rem) * var(--display-scale));
+  line-height: 0.92;
+  letter-spacing: var(--display-tracking);
+  color: var(--on-night);
+  text-wrap: balance;
+}
+.how-text {
+  max-width: 32rem;
+  font-size: clamp(1rem, 1.25vw, 1.12rem);
+  line-height: 1.5;
+  color: var(--on-night-muted);
+}
+.how-fact {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.04em;
+  color: var(--night-accent);
+}
+.how-bars {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.4rem;
+}
+.how-bar {
+  --sp: 1;
+  display: block;
+  height: 3px;
+  background: var(--night-line);
+  position: relative;
+  overflow: hidden;
+}
+.how-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--night-accent);
+  transform: scaleX(var(--sp));
+  transform-origin: left;
+}
+
+.how-figure {
+  margin: 0;
+  display: grid;
+  gap: 0.7rem;
+  align-self: center;
+  min-width: 0;
+}
+.how-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: calc(100vh - var(--header-h) - 6rem);
+  overflow: visible;
+}
+.how-cap {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--on-night-muted);
+}
+.how-plot {
+  fill: var(--night-2);
+  stroke: var(--night-line);
+}
+.how-grid {
+  fill: none;
+  stroke: var(--night-line);
+  stroke-width: 1;
+}
+.how-tick,
+.how-axis,
+.how-cursor-label,
+.how-note {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--on-night-muted);
+}
+.how-axis {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.how-cursor-label,
+.how-note {
+  fill: var(--on-night);
+}
+.how-note {
+  font-size: 12px;
+}
+.how-line {
+  stroke: var(--on-night);
+  stroke-width: 2;
+  stroke-linejoin: miter;
+}
+.how-move {
+  fill: var(--night);
+  stroke: var(--on-night);
+  stroke-width: 2;
+}
+.how-cursor {
+  stroke: var(--night-accent);
+  stroke-width: 1.5;
+}
+.how-cursor-dot {
+  fill: var(--night-accent);
+  stroke: var(--night);
+  stroke-width: 2;
+}
+.how-stem {
+  stroke: var(--night-accent);
+  stroke-width: 1;
+  opacity: 0.6;
+}
+.how-rail-dot {
+  fill: var(--night);
+  stroke: var(--night-accent);
+  stroke-width: 1.5;
+}
+.how-rail-n {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--night-accent);
+}
+.how-rail[data-on="1"] .how-rail-dot {
+  fill: var(--night-accent);
+}
+.how-rail[data-on="1"] .how-rail-n {
+  fill: var(--night);
+}
+
+/* A phone: the chart above the words, the stage still pinned. */
+@media (max-width: 40rem) {
+  .how-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.6rem;
+    padding-top: 0.6rem;
+    height: calc(100vh - var(--header-h));
+  }
+  @supports (height: 100svh) {
+    .how-stage {
+      height: calc(100svh - var(--header-h));
+    }
+  }
+  .how-figure {
+    order: -1;
+  }
+  .how-chart {
+    max-height: 36vh;
+  }
+  .how-cap {
+    display: none;
+  }
+  .how-tick,
+  .how-cursor-label,
+  .how-note {
+    font-size: 17px;
+  }
+  .how-axis {
+    font-size: 15px;
+  }
+  .how-rail-n {
+    font-size: 16px;
+  }
+  .how-left {
+    gap: 0.9rem;
+    align-content: start;
+  }
+  .how-step {
+    gap: 0.5rem;
+    align-content: start;
+  }
+  .how-num {
+    font-size: calc(3.6rem * var(--display-scale));
+    padding-bottom: 0.12em;
+  }
+  .how-title {
+    font-size: calc(2rem * var(--display-scale));
+    margin: 0.1rem 0 0;
+  }
+  .how-text {
+    font-size: 0.95rem;
+    line-height: 1.42;
+  }
+}
+
+/* No motion, or a window too short to pin: the steps are a plain list beside the whole chart. */
+@media (prefers-reduced-motion: reduce), (max-height: 34rem) {
+  .how-track {
+    height: auto;
+  }
+  .how-stage {
+    position: static;
+    height: auto;
+    align-items: start;
+    padding-bottom: clamp(3rem, 7vw, 6rem);
+  }
+  .how-steps {
+    gap: 2.4rem;
+  }
+  .how-step {
+    grid-area: auto;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .how-num {
+    font-size: calc(4rem * var(--display-scale));
+  }
+  .how-bars {
+    display: none;
+  }
+  /* The whole chart stays beside the list as it is read. */
+  .how-figure {
+    align-self: start;
+    position: sticky;
+    top: calc(var(--header-h) + 1.5rem);
+  }
+  .how-chart {
+    max-height: none;
+  }
+}
+@media (max-width: 40rem) and (prefers-reduced-motion: reduce),
+  (max-width: 40rem) and (max-height: 34rem) {
+  .how-stage {
+    grid-template-rows: none;
+  }
+}

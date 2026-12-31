@@ -72,4 +72,11 @@
   --warning-bg: #faedc9;
   --success: #1c6a33;
   --success-bg: #e1f1df;
+  /* The dark bands of the first page (the ink of the paper turned into a ground): ink for the ground, paper for the text. */
+  --night: #16140f;
+  --night-2: #211e17;
+  --night-line: #3d382b;
+  --on-night: #f5f1e7;
+  --on-night-muted: #b9b2a0;
+  --night-accent: #9db1ff;
 }
