@@ -11,11 +11,12 @@
   column-gap: var(--col-gap);
   align-items: center;
 }
+/* The head sits above (heading left, lead on the stack's first column); under it the dots and the note on the left, the stack on the right. */
 .ck-text {
   grid-column: 1 / span 5;
   grid-row: 1;
   display: grid;
-  gap: clamp(1.1rem, 3svh, 2.25rem);
+  gap: var(--gap-item);
 }
 /* The note sits under the dots, its arrow pointing across to the stack. */
 .ck-note {
@@ -27,7 +28,7 @@
   grid-column: 6 / -1;
   grid-row: 1;
   position: relative;
-  height: clamp(24rem, min(38vw, 62svh), 36rem);
+  height: clamp(26rem, 38vw, 36rem);
   perspective: 1700px;
   perspective-origin: 50% 36%;
   display: grid;
@@ -157,16 +158,12 @@
 
 /* Flat: no motion. The cards come one after the other, across all twelve columns, and the dots are not needed. */
 .ck-is-flat .ck-text {
-  grid-column: 1 / -1;
-}
-.ck-is-flat .ck-foot {
   display: none;
 }
 .ck-flat {
   grid-column: 1 / -1;
-  grid-row: 2;
+  grid-row: 1;
   height: auto;
-  margin-top: var(--space-head);
   perspective: none;
   display: block;
 }
@@ -201,19 +198,15 @@
   .ck-note {
     display: none;
   }
-  .ck-text > .sh {
-    grid-column: 1;
-    grid-row: 1;
-  }
   .ck-scene {
     --ck-r: 13rem;
     grid-column: 1;
-    grid-row: 2;
+    grid-row: 1;
     height: 25rem;
   }
   .ck-foot {
     grid-column: 1;
-    grid-row: 3;
+    grid-row: 2;
     justify-items: center;
     text-align: center;
   }
@@ -221,10 +214,8 @@
     width: min(70vw, 17rem);
     height: 22rem;
   }
-  .ck-is-flat .ck-text > .sh {
-    grid-column: 1;
-  }
   .ck-flat {
-    grid-row: 2;
+    grid-row: 1;
+    margin-top: 0;
   }
 }

@@ -143,7 +143,7 @@ export function follow(el: Element, run: Follow): () => void {
 const written = new WeakMap<Element, Map<string, string>>();
 
 /** Sets a custom property only when its value changed. */
-export function setVar(el: HTMLElement, name: string, value: number | string): void {
+export function setVar(el: HTMLElement | SVGElement, name: string, value: number | string): void {
   const text = typeof value === "number" ? value.toFixed(4) : value;
   let m = written.get(el);
   if (!m) {

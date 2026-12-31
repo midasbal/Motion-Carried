@@ -1,36 +1,34 @@
-import { type ReactNode, useEffect, useRef } from "react";
-import { ease, enter, follow, segment, setVar } from "./frame.js";
+import type { CSSProperties, ReactNode } from "react";
 
 export interface HeadProps {
   /** The heading's lines; `Key` (marks.tsx) marks a word of it that gets the hand-drawn underline. */
   readonly title: ReactNode;
   readonly text?: ReactNode;
-  /** The heading sits in one column of a side-by-side section. */
-  readonly stacked?: boolean;
+  /**
+   * The column (of the twelve) the lead starts in: the start of the right-hand content under the head,
+   * so the lead's left edge is the same line as that content's. Seven, the middle, unless said.
+   */
+  readonly lead?: number;
 }
 
 /**
- * The entrance every section heading of the page shares: the heading rises a short way into place and
- * a beat after it the lead does, over the same distance and with the same easing; the underline under
- * a key word, where there is one, draws last. All of it is one pure function of where the block sits
- * in the window, so scrolling back lowers it again exactly; with reduced motion it is in place. The
- * section's number and name are on its sheet's tab, not here.
+ * The head every section shares: the heading on the left and the lead on the right, the lead's left
+ * edge on the right-hand content's, and its first line level with the heading's first line. Both arrive
+ * by the sheet's arrival (sheet.tsx: the heading first, the lead a beat after it), and the underline
+ * under a key word draws as the heading lands. The section's number and name are on its tab.
  */
-export function SectionHead({ title, text, stacked }: HeadProps) {
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    return follow(el, (box, vh) => {
-      setVar(el, "--hi", ease(enter(box.top, vh, 0.96, 0.7)));
-      setVar(el, "--di", ease(enter(box.top, vh, 0.9, 0.62)));
-      setVar(el, "--ue", ease(segment(enter(box.top, vh, 0.9, 0.4), 0.35, 1)));
-    });
-  }, []);
+export function SectionHead({ title, text, lead }: HeadProps) {
+  const style = lead === undefined ? undefined : ({ "--lead": lead } as CSSProperties);
   return (
-    <header className={stacked === true ? "sh sh-stacked" : "sh"} ref={ref}>
-      <h2 className="sh-title">{title}</h2>
-      {text !== undefined && <p className="sh-text">{text}</p>}
+    <header className="sh" style={style}>
+      <h2 className="sh-title" data-rise="0">
+        {title}
+      </h2>
+      {text !== undefined && (
+        <p className="sh-text" data-rise="1">
+          {text}
+        </p>
+      )}
     </header>
   );
 }

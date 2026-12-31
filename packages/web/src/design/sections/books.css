@@ -29,7 +29,13 @@
   column-gap: 1rem;
   row-gap: 0.1rem;
   min-width: 0;
-  opacity: calc(0.38 + 0.62 * var(--on));
+  opacity: calc(var(--rp, 1) * (0.38 + 0.62 * var(--on)));
+}
+/* "difference: 0" settles on its 0 last: the figure starts large and comes to rest as the note finishes drawing. */
+.bk-zero {
+  display: inline-block;
+  scale: calc(1 + (1 - var(--rd, 1)) * 0.9);
+  transform-origin: 40% 70%;
 }
 .bk-where {
   grid-column: 1;

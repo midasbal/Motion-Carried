@@ -1,16 +1,16 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import {
+  clamp01,
   ease,
   enter,
   follow,
   prefersReducedMotion,
   segment,
-  setAttr,
   setVar,
 } from "./sections/frame.js";
 import "./sheet.css";
 
-/** One of the four hues the sheets rotate through (tokens.css: `--tone-blue` and the others). */
+/** One of the four hues the sheets use (tokens.css: `--tone-blue` and the others). */
 export type Tone = "blue" | "green" | "amber" | "red";
 
 export interface SheetProps {
@@ -27,36 +27,78 @@ export interface SheetProps {
   readonly children: ReactNode;
 }
 
+/** The order of the arrival: the tab, then the head, then the content one block after another, then the notes. */
+const TAB = { from: 0, to: 0.22 } as const;
+const HEAD_START = 0.1;
+const CONTENT_START = 0.3;
+const STEP = 0.055;
+const LAST_END = 0.94;
+const SPAN = 0.3;
+
+interface Block {
+  readonly el: HTMLElement;
+  /** Where the block's top sits below the sheet's top, laid out (a transform does not move it). */
+  readonly rel: number;
+  /** Where in the arrival the block begins, 0 to 1. */
+  readonly start: number;
+}
+
+/** How far down the sheet an element sits, by layout alone, so a block that has moved by its own arrival reads the same. */
+function offsetWithin(el: HTMLElement, root: HTMLElement): number {
+  let y = 0;
+  let n: HTMLElement | null = el;
+  while (n && n !== root) {
+    y += n.offsetTop;
+    n = n.offsetParent as HTMLElement | null;
+  }
+  return y;
+}
+
 /**
- * One sheet of the landing's ledger: the page's own paper laid on the page with a hard top edge, a
- * darker plate showing just above that edge, and an index tab in the sheet's colour carrying its
- * number and name. The tabs are what separate the sections. As the page scrolls the next sheet
- * slides up over this one, which stays in place beneath it (CSS `position: sticky`, so it runs
- * backwards exactly); a sheet taller than the window stays in place only once its own end has come
- * into view, so every part of it can be read. The sheet's height is measured here for that (`--sh-h`).
- * `--se` (0 to 1) is how far the sheet has come up into the window, which the hand-drawn notes
- * inside it draw themselves by.
+ * One sheet of the landing's ledger: the page's own paper with a hard top edge, a darker plate showing
+ * just above that edge, and an index tab in the sheet's colour carrying its number and name. The sheets
+ * follow one another in the flow.
+ *
+ * The arrival is one function of how far the sheet has come up the window: the tab slides out from the
+ * plate, the blocks marked `data-rise="n"` rise and fade in by their order n (0 and 1 are the heading
+ * and its lead), and the underline of the heading and the note draw last (`--rd` on the block, which
+ * the marks read). It completes while the sheet's top is still a fifth of the window down, well before
+ * the section is centred. A block far below the first screen of a tall sheet follows its own place
+ * instead, so it still arrives when it is reached. Everything is a pure function of the scroll
+ * position, so scrolling back runs it backwards.
  */
 export function Sheet({ n, name, tone, labelledBy, id, className, children }: SheetProps) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || prefersReducedMotion()) return;
-    const measure = (): void => setVar(el, "--sh-h", `${el.offsetHeight}px`);
+    let blocks: Block[] = [];
+    const measure = (): void => {
+      const found = [...el.querySelectorAll<HTMLElement>("[data-rise]")];
+      blocks = found
+        .filter((b) => b.offsetParent !== null)
+        .map((b) => {
+          const order = Number(b.dataset.rise ?? "0");
+          const start =
+            order <= 1
+              ? HEAD_START + order * 0.07
+              : Math.min(LAST_END - SPAN, CONTENT_START + (order - 2) * STEP);
+          return { el: b, rel: offsetWithin(b, el), start };
+        });
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    const header = document.querySelector(".site-header");
-    const tab = el.querySelector(".sheet-tab");
     const stop = follow(el, (box, vh) => {
-      // Once laid down under its tab, a sheet paints the paper above its edge, so whatever a taller
-      // sheet beneath it still shows up there is covered.
-      const laidDown = (header?.getBoundingClientRect().bottom ?? 0) + (tab?.clientHeight ?? 0);
-      setAttr(el, "data-laid", box.top <= laidDown + 1.5 ? "1" : "0");
-      const up = enter(box.top, vh, 0.8, 0.22);
-      setVar(el, "--se", ease(segment(up, 0.25, 1)));
-      // The underline of a heading that is not a SectionHead (the verify box, the closing) draws by the sheet.
-      setVar(el, "--ue", ease(segment(up, 0.4, 1)));
+      const up = enter(box.top, vh, 0.92, 0.2);
+      setVar(el, "--tp", ease(segment(up, TAB.from, TAB.to)));
+      for (const b of blocks) {
+        // Part of the sheet that is on the first screen follows the sheet; a part below it, its own place.
+        const own = enter(box.top + b.rel, vh, 0.98, 0.7);
+        const raw = b.rel < vh * 0.75 ? segment(up, b.start, b.start + SPAN) : own;
+        setVar(b.el, "--rp", ease(raw));
+        setVar(b.el, "--rd", ease(clamp01((raw - 0.5) * 2)));
+      }
     });
     return () => {
       ro.disconnect();

@@ -12,13 +12,10 @@
   display: grid;
   grid-template-rows: auto auto 1fr auto;
   gap: var(--space-stack);
-  padding: clamp(1rem, 2.6svh, 1.75rem) clamp(1.25rem, 2.2vw, 1.75rem);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
+  padding: clamp(1.4rem, 3svh, 2rem) clamp(1.25rem, 2.2vw, 1.75rem);
 }
 .dr-art {
-  height: clamp(7rem, 24svh, 15rem);
+  height: clamp(10rem, 26svh, 15rem);
   margin-bottom: 0.4rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);

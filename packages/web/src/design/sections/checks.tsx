@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Key, Note } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import { DIGEST, PAYOUT, shorten } from "./facts.js";
-import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
+import { animate, prefersReducedMotion } from "./frame.js";
 import { SectionHead } from "./head.js";
 import "./checks.css";
 
@@ -44,21 +44,29 @@ const CHECKS: readonly Check[] = [
 const N = CHECKS.length;
 const STEP_DEG = 360 / N;
 
-/** Cards a second the ring turns at its fastest; it slows toward each card so the front one can be read. */
-const RATE = 0.2;
+/**
+ * The turn is a weighted one: a spring with a little mass. The ring rests on a card for `DWELL`
+ * seconds, then swings to the next one, gathering speed and settling onto it with a trace of
+ * overshoot, as a heavy dial would. `STIFF` is the spring's stiffness, `DAMP` how much of the way to
+ * critical damping it has (a little under it, so it settles with that trace).
+ */
+const DWELL = 2.4;
+const STIFF = 30;
+const DAMP = 0.8;
 
 const wrap = (x: number): number => ((x % N) + N) % N;
 
 /**
- * A small ring of five cards turning slowly about its upright axis, the front card crisp and the
- * others receding, their backs showing as they come round. It slows as each card reaches the front,
- * stops on the nearest card while the pointer or keyboard is on it, and the dots under it bring a
- * card to the front. With reduced motion the five cards are laid out flat, one after the other.
+ * A small ring of five cards turning about its upright axis, the front card crisp and the others
+ * receding, their backs showing as they come round. It rests on each card in turn and swings to the
+ * next like a weighted dial, holds on the nearest card while the pointer or keyboard is on it, and
+ * the dots under it bring a card to the front. With reduced motion the five cards are laid out flat,
+ * one after the other.
  */
 export function Checks() {
   const scene = useRef<HTMLDivElement>(null);
   const cards = useRef<(HTMLLIElement | null)[]>([]);
-  const state = useRef({ pos: 0, goal: null as number | null, held: false });
+  const state = useRef({ pos: 0, vel: 0, goal: 0, rest: 0, held: false });
   const [front, setFront] = useState(0);
   const [flat, setFlat] = useState(true);
 
@@ -71,7 +79,7 @@ export function Checks() {
     const hold = (on: boolean) => (): void => {
       s.held = on;
       if (on) s.goal = Math.round(s.pos);
-      else s.goal = null;
+      else s.rest = 0;
     };
     const enter = hold(true);
     const leave = hold(false);
@@ -95,22 +103,28 @@ export function Checks() {
     place();
     const stop = animate(sc, (_now, dt) => {
       const secs = Math.min(dt, 64) / 1000;
-      if (s.goal !== null) {
-        // Settle on a card (the nearest one while held, the one a dot asked for otherwise).
-        const toGo = s.goal - s.pos;
-        s.pos += toGo * Math.min(1, secs * 5);
-        if (Math.abs(toGo) < 0.001) {
-          s.pos = s.goal;
-          if (!s.held) s.goal = null;
+      // A spring toward the goal card; a dot or the next swing moves the goal.
+      const accel = STIFF * (s.goal - s.pos) - 2 * DAMP * Math.sqrt(STIFF) * s.vel;
+      s.vel += accel * secs;
+      s.pos += s.vel * secs;
+      if (Math.abs(s.goal - s.pos) < 0.0006 && Math.abs(s.vel) < 0.004) {
+        s.pos = s.goal;
+        s.vel = 0;
+        s.rest += secs;
+        if (!s.held && s.rest >= DWELL) {
+          s.goal += 1;
+          s.rest = 0;
         }
-      } else {
-        const frac = s.pos - Math.floor(s.pos);
-        // Quick between cards, slow through each one.
-        const slow = 0.22 + 0.78 * ease(segment(Math.min(frac, 1 - frac), 0, 0.3));
-        s.pos += RATE * slow * 2.4 * secs;
       }
-      if (s.pos >= N) s.pos -= N;
-      if (s.pos < 0) s.pos += N;
+      // Keep the numbers small: a whole turn of the ring changes nothing.
+      if (s.pos >= N && s.goal >= N) {
+        s.pos -= N;
+        s.goal -= N;
+      }
+      if (s.pos < 0 && s.goal < 0) {
+        s.pos += N;
+        s.goal += N;
+      }
       place();
       const f = Math.round(wrap(s.pos)) % N;
       if (f !== shown) {
@@ -136,22 +150,23 @@ export function Checks() {
     if (d > N / 2) d -= N;
     if (d < -N / 2) d += N;
     s.goal = base + d;
+    s.rest = 0;
     setFront(i);
   };
 
   return (
-    <Sheet n="03" name="The checks" tone="amber" className="sheet-ck" labelledBy="ck-title">
+    <Sheet n="04" name="The checks" tone="red" className="sheet-ck" labelledBy="ck-title">
+      <SectionHead
+        lead={6}
+        title={
+          <span id="ck-title">
+            Your own device does the <Key shape="loop">checking.</Key>
+          </span>
+        }
+        text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
+      />
       <div className={`ck-layout${flat ? " ck-is-flat" : ""}`}>
-        <div className="ck-text">
-          <SectionHead
-            stacked
-            title={
-              <span id="ck-title">
-                Your own device does the <Key shape="loop">checking.</Key>
-              </span>
-            }
-            text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
-          />
+        <div className="ck-text" data-rise="2">
           <div className="ck-foot">
             <p className="ck-caption" aria-live="polite">
               <strong>{CHECKS[front]?.title}.</strong> The reference payout, recorded.
@@ -173,7 +188,7 @@ export function Checks() {
             computed from the bytes
           </Note>
         </div>
-        <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene}>
+        <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene} data-rise="3">
           <ol className="ck-ring">
             {CHECKS.map((c, i) => (
               <li

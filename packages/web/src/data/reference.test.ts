@@ -16,6 +16,9 @@ import {
   exampleReasonFor,
   isExampleTreasury,
   isReferenceTreasury,
+  packFromSearch,
+  packVerifyPath,
+  REFERENCE_PACK_NAMES,
   REFERENCE_PACKS,
   REFERENCE_PAYEE,
   REFERENCE_PAYOUT_PROPOSAL,
@@ -122,6 +125,33 @@ test("the classic pair is of the classic reference treasury, and the changed pac
   for (const t of CLASSIC_REFERENCE_TRANSACTIONS) assert.match(t.hash, /^[0-9a-f]{64}$/);
   const payments = CLASSIC_REFERENCE_TRANSACTIONS.slice(2).map((t) => t.hash);
   for (const h of payments) assert.ok(hashes.has(h), `payment ${h.slice(0, 8)} is in the pack`);
+});
+
+test("each of the four sample links on the Verify page names one committed pack, by name only, and opens the file the first page checks", () => {
+  assert.deepEqual([...REFERENCE_PACK_NAMES].sort(), [
+    "changed",
+    "honest",
+    "smart-changed",
+    "smart-honest",
+  ]);
+  for (const which of REFERENCE_PACK_NAMES) {
+    const path = packVerifyPath(which);
+    assert.match(path, /^\/verify\?pack=[a-z-]+$/);
+    assert.equal(packFromSearch(path.slice(path.indexOf("?"))), which);
+    // The file it loads is the very file the first page's button loads, and it is a pack Verify can read.
+    const kind = packFile(REFERENCE_PACKS[which].file).statement.kind;
+    assert.equal(kind, which.startsWith("smart") ? "smart" : "classic");
+  }
+  // A name that is not one of the four, a path, or a URL loads nothing.
+  const refused = [
+    "",
+    "?pack=",
+    "?pack=other",
+    "?pack=../honest",
+    "?pack=https://x/a.json",
+    "?file=honest",
+  ];
+  for (const bad of refused) assert.equal(packFromSearch(bad), undefined, bad);
 });
 
 test("the smart pair is still shipped, and the sentence under it says why its chain checks age", () => {

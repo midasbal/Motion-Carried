@@ -1,11 +1,10 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import { REFERENCE_PAYOUT_PROPOSAL } from "../../data/reference.js";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
-import { Key, Note } from "../marks.js";
+import { Key } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import { APPROVERS, ORDER, PAYOUT, STEPS, TREASURY, WALK_PAYOUT } from "./facts.js";
-import { ease, enter, follow, setVar } from "./frame.js";
 import { SectionHead } from "./head.js";
 import { hostedPath } from "./links.js";
 import "./features.css";
@@ -18,6 +17,8 @@ const LOCKOUT_FIRST =
 const LOCKOUT_LAST = "Add a replacement governance rule first, in an earlier proposal.";
 
 interface RowProps {
+  /** Which of the three, 0 to 2: the order the columns arrive in. */
+  readonly n: number;
   readonly title: ReactNode;
   readonly text: string;
   readonly link: ReactNode;
@@ -25,28 +26,25 @@ interface RowProps {
 }
 
 /**
- * One feature: its words above, a light interface card under them. Both rise into place a short way
- * as the sheet comes into the window, over the page's one entrance distance; both are a function of
- * the row's position, so they run backwards on the way up.
+ * One feature: its title, words and link, and a light interface card under them. The three features
+ * share their rows (the row is a subgrid of the section's), so titles, texts, links and cards line up
+ * across the columns whatever the length of a text, and the three cards are one height.
  */
-function Row({ title, text, link, card }: RowProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    return follow(el, (box, vh) => {
-      setVar(el, "--ci", ease(enter(box.top, vh, 0.96, 0.58)));
-      setVar(el, "--ti", ease(enter(box.top, vh, 0.92, 0.54)));
-    });
-  }, []);
+function Row({ n, title, text, link, card }: RowProps) {
   return (
-    <div className="ft-row" ref={ref}>
-      <div className="ft-words">
-        <h3 className="ft-title">{title}</h3>
-        <p className="ft-text">{text}</p>
-        <p className="ft-link">{link}</p>
+    <div className="ft-row">
+      <h3 className="ft-title" data-rise={2 + n}>
+        {title}
+      </h3>
+      <p className="ft-text" data-rise={2 + n}>
+        {text}
+      </p>
+      <p className="ft-link" data-rise={2 + n}>
+        {link}
+      </p>
+      <div className="ft-cardwrap" data-rise={5 + n}>
+        {card}
       </div>
-      <div className="ft-cardwrap">{card}</div>
     </div>
   );
 }
@@ -61,7 +59,10 @@ function PayoutsCard() {
     { what: WALK_PAYOUT.label, amount: WALK_PAYOUT.amount, ledger: WALK_PAYOUT.executedLedger },
   ];
   return (
-    <figure className="ft-card" aria-label="Two payouts of the reference treasury, both executed">
+    <figure
+      className="ft-card pcard"
+      aria-label="Two payouts of the reference treasury, both executed"
+    >
       <div className="ft-card-head">
         <span>Payouts</span>
         <span>Reference treasury, recorded</span>
@@ -88,7 +89,7 @@ function PayoutsCard() {
 function RefusalCard() {
   return (
     <figure
-      className="ft-card"
+      className="ft-card pcard"
       aria-label="A governance change the app refuses before anything is sent"
     >
       <div className="ft-card-head">
@@ -106,7 +107,10 @@ function RefusalCard() {
 
 function PasskeysCard() {
   return (
-    <figure className="ft-card" aria-label="The two passkeys that approved the reference payout">
+    <figure
+      className="ft-card pcard"
+      aria-label="The two passkeys that approved the reference payout"
+    >
       <div className="ft-card-head">
         <span>Approvals</span>
         <span>Rule {PAYOUT.rule}: 2 of 3 passkeys</span>
@@ -132,60 +136,25 @@ function PasskeysCard() {
   );
 }
 
-/** The standing order as one quiet row: its real terms and what it has paid, in the reference treasury. */
-function StandingOrder() {
-  const facts: readonly (readonly [string, string])[] = [
-    ["Pays exactly", `${ORDER.amount} ${ORDER.asset}`],
-    ["At most once every", `${ORDER.everySeconds} seconds`],
-    ["Payments sent", `${ORDER.sent.length} of ${ORDER.allowed}`],
-    ["Signature needed", "none"],
-  ];
-  return (
-    <div className="ft-order">
-      <div className="ft-words">
-        <h3 className="ft-title">The chain can pay on a schedule.</h3>
-        <p className="ft-text">
-          A standing order lets the chain pay one amount to one payee, no more than once in a
-          period, with no signature needed. This is the reference treasury's, and what it has paid.
-        </p>
-        <p className="ft-link">
-          <a className="link-line" href={hosted(`/treasury/${TREASURY}`)}>
-            Open the reference treasury
-          </a>
-        </p>
-      </div>
-      <dl className="ft-facts">
-        {facts.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <Note aim="ur" className="ft-note">
-        paid with no signature
-      </Note>
-    </div>
-  );
-}
-
-/** What you get: three things, each with a card made of the reference treasury's recorded facts, and the standing order. */
+/** What you get: three things, each with a card made of the reference treasury's recorded facts. */
 export function Features() {
   const guide = useGuide();
   return (
-    <Sheet n="02" name="What you get" tone="green" className="sheet-ft" labelledBy="ft-title">
+    <Sheet n="02" name="What you get" tone="amber" className="sheet-ft" labelledBy="ft-title">
       <SectionHead
+        lead={9}
         title={
           <span id="ft-title">
             Everything the chain does, <Key shape="swoop">readable.</Key>
           </span>
         }
-        text="Four things the app gives you, with the reference treasury's recorded facts."
+        text="Three things the app gives you, each shown with the reference treasury's recorded facts."
       />
       <div className="ft-rows">
         <Row
+          n={0}
           title="Read it before you sign it."
-          text="A payout is shown as a plain sentence with its amount, its payee and the rule that allows it. It runs only once the approvals that rule asks for are in."
+          text="A payout reads as a plain sentence: amount, payee and the rule that allows it. It runs only once that rule's approvals are in."
           link={
             <a className="link-line" href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
               Open the reference payout
@@ -194,8 +163,9 @@ export function Features() {
           card={<PayoutsCard />}
         />
         <Row
+          n={1}
           title="Refused before it is sent."
-          text="Signers, rules and limits can be changed by a proposal like any payout. A change that would leave nobody able to change the treasury again is refused, with the reason."
+          text="Signers, rules and limits change by proposal, like any payout. A change that would lock everyone out is refused, with the reason."
           link={
             <a className="link-line" href={hosted(`/govern/${TREASURY}`)}>
               Open the change page of the reference treasury
@@ -204,8 +174,9 @@ export function Features() {
           card={<RefusalCard />}
         />
         <Row
+          n={2}
           title="Keys that stay put."
-          text="Signers are passkeys. A private key never leaves the device that made it, and no page of this site ever holds one."
+          text="Signers are passkeys. A private key never leaves its device, and no page of this site ever holds a signer's key."
           link={
             <Link className="link-line" href="/create" onClick={() => guide.start("own")}>
               Make your own treasury
@@ -213,7 +184,6 @@ export function Features() {
           }
           card={<PasskeysCard />}
         />
-        <StandingOrder />
       </div>
     </Sheet>
   );

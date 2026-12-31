@@ -6,6 +6,7 @@ import { Doors } from "./doors.js";
 import { Features } from "./features.js";
 import { How } from "./how.js";
 import { Closing } from "./laurel.js";
+import { Standing } from "./standing.js";
 
 /**
  * The sections of the first page between the film and the verify box. This file is the one the
@@ -17,6 +18,7 @@ export function SectionsBefore() {
     <div className="lp" data-testid="landing-sections">
       <How />
       <Features />
+      <Standing />
       <Checks />
       <Books />
       <Currents />

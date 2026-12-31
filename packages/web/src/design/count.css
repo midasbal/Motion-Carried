@@ -1,0 +1,43 @@
+/*
+ * A counting figure (count.tsx): its real text takes the width and is what is read; the layer that
+ * counts sits exactly over it. Ticks draw themselves by `--tk1` and `--tk2`, which default to done.
+ */
+.count {
+  display: inline-grid;
+  font-variant-numeric: tabular-nums;
+}
+.count > * {
+  grid-area: 1 / 1;
+}
+.count-start {
+  justify-items: start;
+}
+.count-end {
+  justify-items: end;
+}
+.count-final {
+  opacity: 0;
+}
+
+.tick {
+  width: 0.9em;
+  height: 0.72em;
+  margin-left: 0.18em;
+  overflow: visible;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tick path {
+  stroke-dasharray: 1;
+}
+.tick-1 path {
+  stroke-dashoffset: calc(1 - var(--tk1, 1));
+  opacity: clamp(0, calc(var(--tk1, 1) * 40), 1);
+}
+.tick-2 path {
+  stroke-dashoffset: calc(1 - var(--tk2, 1));
+  opacity: clamp(0, calc(var(--tk2, 1) * 40), 1);
+}

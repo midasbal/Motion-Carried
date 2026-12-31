@@ -57,7 +57,7 @@ export function Closing() {
     });
   }, []);
   return (
-    <Sheet n="08" name="Make your own" tone="red" className="sheet-lr" labelledBy="lr-title">
+    <Sheet n="09" name="Make your own" tone="blue" className="sheet-lr" labelledBy="lr-title">
       <div className="lr" ref={sec}>
         <div className="lr-wreath" aria-hidden="true">
           <svg viewBox="-400 -400 800 800" focusable="false" role="presentation">
@@ -70,14 +70,14 @@ export function Closing() {
           </svg>
         </div>
         <div className="lr-in">
-          <h2 className="lr-title" id="lr-title">
+          <h2 className="lr-title" id="lr-title" data-rise="0">
             Make your <Key shape="swoop">own</Key> treasury.
           </h2>
-          <p className="lr-text">
+          <p className="lr-text" data-rise="1">
             Create a smart treasury with passkey signers from your browser, on the test network, and
             have its first payout checked on every signer's device.
           </p>
-          <p className="lr-action">
+          <p className="lr-action" data-rise="2">
             <Link className="pill" href="/create" onClick={() => guide.start("own")}>
               Make your own <span className="pill-arrow">&rarr;</span>
             </Link>

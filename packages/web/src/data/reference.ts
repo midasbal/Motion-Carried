@@ -116,18 +116,22 @@ export const REFERENCE_PACKS = {
   honest: {
     file: "/reference/audit-pack-classic.json",
     line: "an honest pack: Verify says it holds",
+    says: "Every line of its books is rechecked against the chain.",
   },
   changed: {
     file: "/reference/audit-pack-classic-one-payee-changed.json",
     line: "the same pack with one payee changed: Verify says where",
+    says: "The line that differs from the chain is named.",
   },
   "smart-honest": {
     file: "/reference/audit-pack.json",
     line: "the smart treasury's honest pack",
+    says: "Its arithmetic and its signatures verify.",
   },
   "smart-changed": {
     file: "/reference/audit-pack-one-payee-changed.json",
     line: "the smart treasury's pack with one payee changed",
+    says: "The changed payee is named while the chain can still be read.",
   },
 } as const;
 
@@ -140,6 +144,20 @@ export const smartPacksCheckable = (oldestLedger: number): boolean =>
   oldestLedger <= SMART_REFERENCE_CREATED_LEDGER;
 
 export type ReferencePack = keyof typeof REFERENCE_PACKS;
+
+const PACK_PARAM = "pack";
+
+/** The names of the four committed packs, as the Verify page's address names them (`/verify?pack=honest`). */
+export const REFERENCE_PACK_NAMES = Object.keys(REFERENCE_PACKS) as readonly ReferencePack[];
+
+/** The Verify page's address for one committed pack: opening it checks that pack at once. */
+export const packVerifyPath = (which: ReferencePack): string => `/verify?${PACK_PARAM}=${which}`;
+
+/** Which committed pack an address query (the part of a URL from the question mark) names, by name only; anything else is none. */
+export function packFromSearch(search: string): ReferencePack | undefined {
+  const name = new URLSearchParams(search).get(PACK_PARAM);
+  return REFERENCE_PACK_NAMES.find((n) => n === name);
+}
 
 export interface ReferenceLink {
   readonly href: string;

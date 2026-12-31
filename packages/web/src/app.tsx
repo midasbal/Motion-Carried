@@ -16,6 +16,7 @@ import type { PageProps } from "./pages/props.js";
 import { RentPage } from "./pages/rent.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
+import { VerifyRoute } from "./pages/verify-route.js";
 import { findRoute, pageKey } from "./route-match.js";
 import { Link, navigate, usePath } from "./router.js";
 
@@ -48,6 +49,7 @@ const routes: Route[] = [
   { path: "/propose/:address", Page: ProposePage },
   { path: "/govern/:address", Page: GovernPage },
   { path: "/rent/:address", Page: RentPage },
+  { path: "/verify", Page: VerifyRoute },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },
@@ -131,7 +133,8 @@ function Footer() {
   return (
     <footer>
       <nav aria-label="More pages" data-testid="more-pages">
-        <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
+        <Link href="/verify">Verify a file</Link> <Link href="/tokens">Read tokens</Link>{" "}
+        <Link href="/passkey">Register a passkey</Link>{" "}
         <Link href="/inspect">Inspect a mainnet account</Link>{" "}
         <Link href="/create/resume">Finish a creation</Link>
         {LAB_ENABLED && (

@@ -1,5 +1,5 @@
 import { recognise } from "@motion-carried/core";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { withDeadline } from "../data/deadline.js";
 import { failureText } from "../data/text.js";
 import {
@@ -15,6 +15,7 @@ import { keyed, Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
+import "../design/verify-form.css";
 
 type Phase = "idle" | "loading" | "ready" | "error";
 
@@ -70,12 +71,27 @@ export type VerifyOutcome =
   | { readonly kind: "error"; readonly text: string }
   | { readonly kind: "replaced" };
 
+/** The sentence beside a pack when its check has ended: the verdict first, then where the rest is. */
+export function endedText(outcome: VerifyOutcome): string {
+  switch (outcome.kind) {
+    case "audit":
+      return `${outcome.text} The whole result is below.`;
+    case "error":
+      return `The check could not be made: ${outcome.text}`;
+    case "replaced":
+      return "Another check was started, so this one was dropped.";
+    case "other":
+      return "Checked. The result is below.";
+  }
+}
+
 export function VerifyPage({
   app,
   above,
   request,
   heading = "Verify anything",
   beforeForm,
+  afterResult,
   suggest,
 }: PageProps & {
   readonly above?: ReactNode;
@@ -84,6 +100,8 @@ export function VerifyPage({
   readonly heading?: ReactNode;
   /** Shown between the heading and the form (the reference packs, on the first page). */
   readonly beforeForm?: ReactNode;
+  /** Shown under the result (the sample packs, on the Verify page). */
+  readonly afterResult?: ReactNode;
   /** A value the box offers to fill itself with when it is pressed. */
   readonly suggest?: { readonly label: string; readonly value: string };
 }) {
@@ -91,6 +109,9 @@ export function VerifyPage({
   const [recognised, setRecognised] = useState("");
   const [result, setResult] = useState<VerifyResult>();
   const [error, setError] = useState<string>();
+  /** The name of the file chosen, shown beside the button that chooses it. */
+  const [chosen, setChosen] = useState("");
+  const fieldId = useId();
   const latest = useRef(0);
   const lastText = useRef("");
 
@@ -148,7 +169,7 @@ export function VerifyPage({
   };
 
   return (
-    <main data-state={phase}>
+    <main data-state={phase} className="vp">
       {above}
       {above === undefined ? <h1>{heading}</h1> : <h2>{heading}</h2>}
       {beforeForm}
@@ -157,57 +178,67 @@ export function VerifyPage({
         or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
         says is taken on trust.
       </p>
-      <form onSubmit={submit}>
-        <p>
-          <label>
-            Proposal id, hash, address or transaction{" "}
-            <input
-              data-testid="verify-input"
-              name="input"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-            />
+      <form onSubmit={submit} className="vf">
+        <div className="vf-field">
+          <label htmlFor={`${fieldId}-input`} className="vf-label">
+            Proposal id, hash, address or transaction
           </label>
+          <input
+            id={`${fieldId}-input`}
+            data-testid="verify-input"
+            name="input"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            className="vf-input"
+          />
           {suggest && (
-            <>
-              {" "}
-              <button
-                type="button"
-                data-testid="verify-suggest"
-                onClick={(e) => {
-                  const field = e.currentTarget.form?.elements.namedItem(
-                    "input",
-                  ) as HTMLInputElement | null;
-                  if (!field) return;
-                  field.value = suggest.value;
-                  field.focus();
-                }}
-              >
-                {suggest.label}
-              </button>
-            </>
+            <button
+              type="button"
+              data-testid="verify-suggest"
+              className="vf-quiet"
+              onClick={(e) => {
+                const field = e.currentTarget.form?.elements.namedItem(
+                  "input",
+                ) as HTMLInputElement | null;
+                if (!field) return;
+                field.value = suggest.value;
+                field.focus();
+              }}
+            >
+              {suggest.label}
+            </button>
           )}
-        </p>
-        <p>
-          <label>
-            Or a proposal file or audit pack{" "}
+        </div>
+        <div className="vf-field vf-file">
+          <span className="vf-label" id={`${fieldId}-file-label`}>
+            Or a proposal file or audit pack
+          </span>
+          <div className="vf-pick">
             <input
+              id={`${fieldId}-file`}
               name="file"
               type="file"
               accept=".json,application/json"
+              className="vf-file-input"
+              aria-labelledby={`${fieldId}-file-label`}
               onChange={(e) => {
                 // The field is emptied, so what is on show and what Verify reads stay the same.
                 const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
                 if (field) field.value = "";
+                setChosen(e.target.files?.[0]?.name ?? "");
                 void choose(e.target.files?.[0]);
               }}
             />
-          </label>
-        </p>
-        <p>
-          <button type="submit">Verify</button>
-        </p>
+            <label htmlFor={`${fieldId}-file`} className="vf-choose">
+              Choose a file
+            </label>
+            <span className="vf-chosen">{chosen === "" ? "No file chosen" : chosen}</span>
+          </div>
+        </div>
+        <button type="submit" className="vf-go">
+          Verify
+        </button>
       </form>
       <p data-testid="recognised">{recognised}</p>
       <section data-testid="result">
@@ -229,6 +260,7 @@ export function VerifyPage({
         )}
         {result && <Result app={app} result={result} />}
       </section>
+      {afterResult}
     </main>
   );
 }

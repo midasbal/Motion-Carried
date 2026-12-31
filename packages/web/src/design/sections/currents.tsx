@@ -9,6 +9,9 @@ import "./currents.css";
 
 type Kind = "signers" | "auditors";
 
+/** Lines a second the dots travel along a line (a full line takes about nine seconds): slow and steady. */
+const FLOW_RATE = 0.11;
+
 interface Pt {
   readonly x: number;
   readonly y: number;
@@ -136,11 +139,11 @@ function Drawing({ kind }: { kind: Kind }) {
       geo.lines.forEach((l, li) => {
         const [c1, c2] = ctrl(l);
         for (const o of l.offsets) {
-          const t = (o + (clock * 0.16 * l.speed * quick) / 1) % 1;
+          // Slowly and without a stop: toward the document for the signers, outward to the books for the auditors.
+          const t = (o + clock * FLOW_RATE * l.speed * quick) % 1;
           const p = bez(l.a, c1, c2, l.b, t);
           const on = kind === "signers" ? (lit[li] ?? 0) * fade : 1;
-          ctx.globalAlpha =
-            kind === "signers" ? 0.15 + 0.85 * on : 0.4 + 0.6 * Math.sin(Math.PI * t);
+          ctx.globalAlpha = 0.4 + 0.6 * Math.sin(Math.PI * t);
           ctx.fillStyle = on > 0.5 || kind !== "signers" ? accent : light;
           ctx.beginPath();
           ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
@@ -189,7 +192,7 @@ function Drawing({ kind }: { kind: Kind }) {
           const l = geo.lines[i];
           if (l) {
             for (const o of l.offsets) {
-              const t = (o + clock * 0.16 * l.speed * quick) % 1;
+              const t = (o + clock * FLOW_RATE * l.speed * quick) % 1;
               flash = Math.max(
                 flash,
                 ease(segment(t, 0.9, 1)) * (1 - ease(segment(t, 0.995, 1.0001))),
@@ -254,7 +257,7 @@ function Card({
   button: ReactNode;
 }) {
   return (
-    <article className={`cu-card cu-${kind}`}>
+    <article className={`cu-card pcard cu-${kind}`} data-rise={kind === "signers" ? 2 : 3}>
       <p className="cu-label">{label}</p>
       <div className="cu-art">
         <Drawing kind={kind} />
@@ -278,9 +281,10 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Currents() {
   const guide = useGuide();
   return (
-    <Sheet n="05" name="Who it is for" tone="blue" className="sheet-cu" labelledBy="cu-title">
+    <Sheet n="06" name="Who it is for" tone="blue" className="sheet-cu" labelledBy="cu-title">
       <div className="cu-in">
         <SectionHead
+          lead={7}
           title={
             <span id="cu-title">
               For the people who sign and the people who <Key shape="swoop">check.</Key>

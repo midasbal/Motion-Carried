@@ -13,13 +13,13 @@
   position: relative;
   display: grid;
   place-items: center;
-  min-height: calc(100vh - var(--sheet-top));
+  min-height: calc(100vh - var(--header-h));
   text-align: center;
   overflow: clip;
 }
 @supports (height: 100svh) {
   .lr {
-    min-height: calc(100svh - var(--sheet-top));
+    min-height: calc(100svh - var(--header-h));
   }
 }
 .lr-wreath {

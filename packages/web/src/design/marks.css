@@ -64,7 +64,7 @@
 /* ---------- The arrow and the note ---------- */
 
 .note {
-  --ne: clamp(0, calc((var(--se, 1) - 0.3) * 1.45), 1);
+  --ne: var(--rd, 1);
   display: inline-flex;
   align-items: flex-start;
   gap: 0.15rem;
@@ -100,8 +100,10 @@
 }
 .note-words {
   padding-top: 1.1rem;
-  opacity: clamp(0, calc((var(--se, 1) - 0.1) * 2.2), 1);
-  transform: translate3d(0, calc((1 - clamp(0, calc((var(--se, 1) - 0.1) * 2.2), 1)) * 0.4rem), 0);
+}
+/* A heading's underline draws by its heading's arrival (`--rd`, set by sheet.tsx). */
+.sh-title {
+  --ue: var(--rd, 1);
 }
 /* The arrow's head is up and to the left of its tail; the other three aims turn it over. */
 .note-ur {
@@ -127,11 +129,4 @@
 }
 .note-dr .note-arrow {
   transform: scale(-1, -1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .note-words {
-    opacity: 1;
-    transform: none;
-  }
 }

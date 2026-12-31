@@ -19,49 +19,37 @@
 
 /* ---------- Section heading: one heading size, a lead; the number and name are on the sheet's tab ---------- */
 
+/* The head is the same in every section: the heading on the left, the lead on the right. The lead
+   starts in the column (`--lead`, of the twelve) where the right-hand content below it starts, and its
+   first line is level with the heading's first line (the two share a first baseline). One gap
+   (`--gap-head`) from the head to the content, the same everywhere. */
 .sh {
-  --sh-n: 7;
+  --lead: 7;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--col-gap);
   row-gap: var(--space-stack);
-  align-items: end;
+  align-items: baseline;
   margin-bottom: var(--gap-head);
 }
 .sh-title {
-  grid-column: 1 / span var(--sh-n);
+  grid-column: 1 / var(--lead);
   margin: 0;
+  padding-bottom: 0.12em;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
   letter-spacing: var(--display-tracking);
-  line-height: 1.02;
+  line-height: 1.04;
   text-wrap: balance;
   color: var(--ink);
-  opacity: var(--hi, 1);
-  transform: translate3d(0, calc((1 - var(--hi, 1)) * var(--enter-distance)), 0);
 }
 .sh-text {
-  grid-column: calc(var(--sh-n) + 1) / -1;
+  grid-column: var(--lead) / -1;
   max-width: var(--measure-lead);
   font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--ink-muted);
-  opacity: var(--di, 1);
-  transform: translate3d(0, calc((1 - var(--di, 1)) * var(--enter-distance)), 0);
-}
-/* A heading that sits in the text column of a side-by-side section: one column. */
-.sh-stacked {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  margin-bottom: 0;
-}
-.sh-stacked .sh-title,
-.sh-stacked .sh-text {
-  grid-column: 1;
-}
-.sh-stacked .sh-text {
-  margin-top: 0.4rem;
 }
 
 @media (max-width: 52rem) {
@@ -74,7 +62,7 @@
   }
 }
 
-/* ---------- Cards and panels: a light surface, a hairline, no shadow ---------- */
+/* ---------- Cards and panels: a light surface, a hairline, the plate that steps out on a hover (sheet.css) ---------- */
 
 .lp-card {
   border: 1px solid var(--line-strong);
@@ -99,30 +87,56 @@
   line-height: 1.25;
   text-decoration: none;
   cursor: pointer;
-  transition: transform 0.18s ease;
+  transition: transform 0.16s ease;
 }
 .pill:hover {
   text-decoration: none;
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
 .pill:active {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.985);
+  transition-duration: 0.04s;
 }
 .pill:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 3px solid var(--tone, var(--accent));
   outline-offset: 3px;
 }
 .pill-arrow {
+  display: inline-block;
   font-family: var(--font-mono);
   font-weight: 500;
+  transition: transform 0.18s ease;
+}
+.pill:hover .pill-arrow {
+  transform: translateX(3px);
 }
 .link-line {
+  position: relative;
   color: inherit;
   font-weight: 650;
   font-size: var(--t-small);
   text-decoration: underline;
   text-underline-offset: 0.25em;
   text-decoration-thickness: 1px;
+}
+/* On a hover the link draws a second, coloured line from its left end to its right. */
+.link-line::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -0.2em;
+  height: 2px;
+  background: var(--tone, var(--accent));
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.28s ease;
+}
+.link-line:hover::after,
+.link-line:focus-visible::after {
+  transform: scaleX(1);
+}
+.link-line:focus-visible {
+  outline: 3px solid var(--tone, var(--accent));
+  outline-offset: 4px;
 }
 
 /* ---------- The check-a-file sheet (the page's own verify box, restyled; its markup and behaviour are unchanged) ---------- */
@@ -131,15 +145,27 @@
 #check-file .verify-note {
   margin: 0.2rem 0 0 1rem;
 }
+/* The head, as everywhere: the heading on the left, the lead from the right-hand column, level on their first lines. */
 #check-file .sheet-body > main {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  align-items: start;
+  width: auto;
   max-width: none;
   margin: 0;
   padding: 0;
   box-sizing: border-box;
   font-size: var(--t-body);
 }
+#check-file .sheet-body > main > * {
+  grid-column: 1 / -1;
+}
 #check-file .sheet-body > main > h2 {
-  margin: 0 0 var(--space-stack);
+  grid-column: 1 / 7;
+  grid-row: 1;
+  align-self: baseline;
+  margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
@@ -147,31 +173,70 @@
   letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
-#check-file .sheet-body > main > p {
+#check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
+  grid-column: 7 / -1;
+  grid-row: 1;
+  align-self: baseline;
+  margin: 0;
   max-width: var(--measure-lead);
   font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--ink-muted);
 }
+#check-file .sheet-body > main > p {
+  max-width: var(--measure-lead);
+  font-size: var(--t-body);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+#check-file .sheet-body > main > ul[data-testid="reference-packs"] {
+  margin-top: var(--gap-head);
+}
+/* The sample packs: four equal cards, two across, each a label, what Verify will say, and two actions. */
 #check-file ul[data-testid^="reference-packs"] {
   display: grid;
-  gap: 0.6rem;
-  margin: 1rem 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--col-gap);
+  margin: var(--gap-item) 0 0;
   padding: 0;
   list-style: none;
 }
 #check-file ul[data-testid^="reference-packs"] > li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.9rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
+  --tone: var(--tone-green);
+  display: grid;
+  /* The label above, what Verify says under it, the two actions at the foot of every card, level across the row. */
+  grid-template-rows: auto 1fr auto;
+  gap: 0.8rem;
+  margin: 0;
+  padding: clamp(1.4rem, 3svh, 2rem) clamp(1.25rem, 2.2vw, 1.75rem);
+  min-width: 0;
 }
-#check-file ul[data-testid^="reference-packs"] button {
-  border: 1px solid var(--ink);
-  border-radius: var(--radius);
-  background: var(--surface);
+#check-file ul[data-testid^="reference-packs"] > li > .pk-actions {
+  margin-top: 0.5rem;
+}
+#check-file ul[data-testid^="reference-packs"] > li[data-kind="changed"] {
+  --tone: var(--tone-red);
+}
+#check-file details[data-testid="reference-transactions"],
+#check-file details[data-testid="reference-packs-record"] {
+  margin-top: var(--gap-item);
+}
+#check-file .pk-own {
+  margin: var(--gap-item) 0 0;
+}
+#check-file .vf {
+  margin-top: var(--gap-head);
+}
+@media (max-width: 52rem) {
+  #check-file .sheet-body > main > h2,
+  #check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+  #check-file .sheet-body > main > p[data-testid="reference-packs-lead"] {
+    margin-top: var(--space-stack);
+  }
+  #check-file ul[data-testid^="reference-packs"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

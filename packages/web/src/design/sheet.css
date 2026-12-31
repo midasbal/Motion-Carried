@@ -1,12 +1,18 @@
 /*
  * The landing as a ledger: every section below the film is a sheet of the page's own paper with a
  * hard top edge, a darker plate showing just above that edge, and an index tab in the sheet's colour.
- * The sheets are sticky, so the next one slides up over the one before, which stays in place beneath
- * it. Every edge is hard: the plate is a plain strip of a darker paper.
+ * The sheets follow one another in the normal flow, one below the other: nothing slides over anything.
+ * Every edge is hard: the plate is a plain strip of a darker paper.
  *
- * `--sh-h` (the sheet's own height) is set by sheet.tsx; until it is, a sheet never sticks, so no part
- * of a tall sheet can be hidden. With reduced motion, or in a window too short to stack, the sheets
- * simply follow one another with their tabs and plates, still.
+ * A sheet is at least one screen tall under the header and its content sits in the middle of that;
+ * above and below the content is the same room (`--section-pad`), so a tab, which stands on the edge
+ * in that room, never touches the content of the section above. A section whose content is taller
+ * than a screen is simply taller.
+ *
+ * Arrival: sheet.tsx writes `--tp` (the tab) on the sheet and `--rp`, `--rd` (0 to 1) on each block
+ * marked `data-rise`: the tab slides out from the plate, the head rises, the content follows in a
+ * stagger. All are functions of the scroll position and transform and opacity only. Each defaults to
+ * 1, so with no script and with reduced motion everything is in place.
  */
 
 .ledger {
@@ -20,31 +26,28 @@
 .lp {
   display: contents;
 }
-.lp p {
+/* Paragraphs start flat; a rule of a section's own class (lower specificity here on purpose) sets its margins. */
+:where(.lp) p {
   margin: 0;
 }
 
 .sheet {
   --tone: var(--tone-blue);
-  --se: 1;
-  position: sticky;
-  top: var(--sheet-top);
+  position: relative;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  /* One sheet fills the window under the header and its own tab, and its content sits in the middle. */
-  min-height: calc(100vh - var(--sheet-top));
-  padding-block: clamp(1.1rem, 3.4svh, 2.75rem) max(var(--tab-h), clamp(1.1rem, 3.4svh, 2.75rem));
+  /* One screen under the header at least, with the content in the middle of it. */
+  min-height: calc(100vh - var(--header-h));
+  padding-block: var(--section-pad);
   background: var(--bg);
   border-top: 1px solid var(--ink);
   scroll-margin-top: var(--sheet-top);
 }
 @supports (height: 100svh) {
   .sheet {
-    min-height: calc(100svh - var(--sheet-top));
-    /* A sheet taller than the window sticks only when its own end reaches the bottom of the window. */
-    top: min(var(--sheet-top), calc(100svh - var(--sh-h, 99999px)));
+    min-height: calc(100svh - var(--header-h));
   }
 }
 .sheet[data-tone="green"] {
@@ -66,17 +69,7 @@
   background: var(--plate);
 }
 
-/* A sheet laid down under its tab also covers the strip above its edge, so nothing of a taller sheet beneath shows through there. */
-.sheet[data-laid="1"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 calc(100% + 1px);
-  height: var(--tab-h);
-  background: var(--bg);
-  z-index: -1;
-}
-
-/* The index tab: one width, one place on every sheet, so a sheet laid over another covers its tab exactly. */
+/* The index tab: one width, one place on every sheet, standing on the edge. It slides out from the plate. */
 .sheet-tab {
   position: absolute;
   bottom: 100%;
@@ -85,7 +78,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  width: 13.5rem;
+  width: 15rem;
   height: var(--tab-h);
   margin: 0;
   padding: 0 0.95rem;
@@ -98,6 +91,8 @@
   letter-spacing: 0.12em;
   text-transform: uppercase;
   white-space: nowrap;
+  opacity: var(--tp, 1);
+  translate: 0 calc((1 - var(--tp, 1)) * 70%);
 }
 .sheet-n {
   font-weight: 700;
@@ -110,9 +105,52 @@
   margin-inline: auto;
 }
 
-@media (prefers-reduced-motion: reduce), (max-height: 34rem) {
-  .sheet {
-    position: relative;
-    top: auto;
+/* A block that arrives: it rises a short way as it fades in. One distance for the whole page. */
+[data-rise] {
+  opacity: var(--rp, 1);
+  translate: 0 calc((1 - var(--rp, 1)) * var(--enter-distance));
+}
+/* A block that moves by its own transform keeps it; the arrival is only its opacity and place. */
+
+/* Cards answer the pointer: the plate behind a card steps out a few pixels and the border takes the sheet's colour. */
+.pcard {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+  transition: border-color 0.2s ease;
+}
+.pcard::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--plate);
+  opacity: 0;
+  transition:
+    translate 0.22s ease,
+    opacity 0.22s ease;
+}
+.pcard:hover,
+.pcard:focus-within {
+  border-color: var(--tone);
+}
+.pcard:hover::before,
+.pcard:focus-within::before {
+  opacity: 1;
+  translate: 5px 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-rise],
+  .sheet-tab {
+    translate: none;
+    opacity: 1;
+  }
+  .pcard::before,
+  .pcard {
+    transition: none;
   }
 }

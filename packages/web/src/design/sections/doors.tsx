@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { watchRefusalLink } from "../../data/reference.js";
 import { Key, Note } from "../marks.js";
 import { Sheet } from "../sheet.js";
-import { animate, prefersReducedMotion } from "./frame.js";
+import { animate, clamp01, ease, enter, follow, prefersReducedMotion } from "./frame.js";
 import { SectionHead } from "./head.js";
 import "./doors.css";
 
@@ -57,8 +57,23 @@ function Figure({ kind }: { kind: Kind }) {
     let into = 0;
     let target = 0;
     let clock = 0;
+    // How far the dots have come together as the card arrives, 0 (scattered) to 1 (the figure).
+    let asm = 1;
     let stamp: Pt[] = [];
     let tick: Pt[] = [];
+    /** Where a dot starts from: a fixed scatter per dot, so the same figure forms each time. */
+    const scatter = (k: number): Pt => {
+      const a = Math.sin(k * 12.9898) * 43758.5453;
+      const b = Math.sin(k * 78.233 + 1.7) * 24634.6345;
+      return { x: (a - Math.floor(a) - 0.5) * 2, y: (b - Math.floor(b) - 0.5) * 2 };
+    };
+    /** A dot's place while assembling: its figure position plus the scatter, shrinking as it settles. */
+    const gather = (x: number, y: number, k: number): Pt => {
+      if (asm >= 1) return { x, y };
+      const s = scatter(k);
+      const away = (1 - asm) ** 2;
+      return { x: x + s.x * w * 0.5 * away, y: y + s.y * h * 0.7 * away };
+    };
 
     const size = (): void => {
       const r = cv.getBoundingClientRect();
@@ -122,6 +137,7 @@ function Figure({ kind }: { kind: Kind }) {
             let fill = muted;
             const ring = Math.abs(d - R);
             const inner = Math.abs(d - R * 0.62);
+            const seal = ring < STEP * 0.55 || inner < STEP * 0.5;
             if (ring < STEP * 0.55) {
               r = 4.2 - ring * 0.12;
               fill = light;
@@ -140,12 +156,16 @@ function Figure({ kind }: { kind: Kind }) {
               r = onCross ? 4.2 * Math.min(1, edge * 3) : 1.1;
               fill = onCross ? accent : muted;
             }
+            // Only the seal's dots fly in; the quiet lattice is simply there.
+            const at = seal && asm < 1 ? gather(x, y, i * 97 + j) : { x, y };
             ctx.beginPath();
-            ctx.arc(x, y, Math.max(0.6, r), 0, Math.PI * 2);
+            ctx.arc(at.x, at.y, Math.max(0.6, r), 0, Math.PI * 2);
+            ctx.globalAlpha = seal ? 0.25 + 0.75 * asm : 1;
             ctx.fillStyle = fill;
             ctx.fill();
           }
         }
+        ctx.globalAlpha = 1;
         if (reach > 4) {
           ctx.beginPath();
           ctx.arc(px, py, reach, 0, Math.PI * 2);
@@ -175,18 +195,22 @@ function Figure({ kind }: { kind: Kind }) {
           ctx.fill();
         }
       }
-      for (const p of stamp) {
+      ctx.globalAlpha = 0.25 + 0.75 * asm;
+      stamp.forEach((p, k) => {
+        const at = gather(p.x, p.y, k + 1);
         ctx.beginPath();
-        ctx.arc(p.x + mx * (mid[0] ?? 0), p.y + my * (mid[1] ?? 0), 3.4, 0, Math.PI * 2);
+        ctx.arc(at.x + mx * (mid[0] ?? 0), at.y + my * (mid[1] ?? 0), 3.4, 0, Math.PI * 2);
         ctx.fillStyle = light;
         ctx.fill();
-      }
-      for (const p of tick) {
+      });
+      tick.forEach((p, k) => {
+        const at = gather(p.x, p.y, k + 301);
         ctx.beginPath();
-        ctx.arc(p.x + mx * (front[0] ?? 0), p.y + my * (front[1] ?? 0), 5.2, 0, Math.PI * 2);
+        ctx.arc(at.x + mx * (front[0] ?? 0), at.y + my * (front[1] ?? 0), 5.2, 0, Math.PI * 2);
         ctx.fillStyle = accent;
         ctx.fill();
-      }
+      });
+      ctx.globalAlpha = 1;
     };
 
     const host = cv.parentElement ?? cv;
@@ -209,9 +233,16 @@ function Figure({ kind }: { kind: Kind }) {
       clock += secs;
       draw();
     });
+    // The dots gather as the card comes up the window, and scatter again if it is scrolled back down.
+    const unfollow = prefersReducedMotion()
+      ? () => {}
+      : follow(cv, (box, vh) => {
+          asm = ease(clamp01(enter(box.top, vh, 0.98, 0.5)));
+        });
     if (prefersReducedMotion()) draw();
     return () => {
       stop();
+      unfollow();
       ro.disconnect();
       host.removeEventListener("pointermove", move);
       host.removeEventListener("pointerleave", leave);
@@ -231,9 +262,10 @@ const toCheck = (e: { preventDefault: () => void }): void => {
 export function Doors() {
   const watch = watchRefusalLink(window.location.origin);
   return (
-    <Sheet n="06" name="Try it" tone="green" className="sheet-dr" labelledBy="dr-title">
+    <Sheet n="07" name="Try it" tone="amber" className="sheet-dr" labelledBy="dr-title">
       <div className="dr-in">
         <SectionHead
+          lead={7}
           title={
             <span id="dr-title">
               Two things to try, <Key shape="loop">no wallet needed.</Key>
@@ -242,7 +274,7 @@ export function Doors() {
           text="Both are real pages of this site. Open one, and see the check happen on your own device."
         />
         <div className="dr-cards">
-          <article className="dr-card">
+          <article className="dr-card pcard" data-rise="2">
             <div className="dr-art">
               <Figure kind="refuse" />
             </div>
@@ -263,7 +295,7 @@ export function Doors() {
               </p>
             )}
           </article>
-          <article className="dr-card">
+          <article className="dr-card pcard" data-rise="3">
             <div className="dr-art">
               <Figure kind="check" />
             </div>

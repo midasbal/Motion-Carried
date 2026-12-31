@@ -1,38 +1,27 @@
 /*
- * "What you get": three columns, each with its words over a light interface card of the reference
- * treasury's recorded facts, and the standing order as one strip under them, so the whole sheet is
- * one screen. The words and the card rise into place by the page's one entrance distance as a function
- * of the row's place in the window (`--ci`, `--ti`, 0 to 1; 1 when there is no script). Cards are a
- * light surface with a hairline.
+ * "What you get": three columns that share their rows, so the three titles, the three texts, the three
+ * links and the three cards line up across the columns whatever the length of a text. Each card is a
+ * light interface card of the reference treasury's recorded facts; the three are one height and their
+ * tops are level. The status pills stamp onto the cards as they arrive: each starts a little large and
+ * a little tilted and settles (a function of the card's arrival, `--rp`, so it runs backwards too).
  */
 
-.sheet-ft .sh {
-  --sh-n: 8;
-}
 .ft-rows {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* title, text, link, card */
+  grid-template-rows: auto auto auto 1fr;
   column-gap: var(--col-gap);
-  row-gap: var(--gap-item);
 }
-/* Words over card; the three cards share one height, so their feet line up. */
 .ft-row {
-  --ci: 1;
-  --ti: 1;
+  grid-row: span 4;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  row-gap: clamp(0.5rem, 1.6svh, 1.1rem);
-}
-.ft-words {
-  display: grid;
-  align-content: start;
-  gap: 0.5rem;
-  justify-items: start;
-  opacity: var(--ti);
-  transform: translate3d(0, calc((1 - var(--ti)) * var(--enter-distance)), 0);
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  min-width: 0;
 }
 .ft-title {
-  margin: 0;
+  margin: 0 0 0.75rem;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h3);
@@ -41,35 +30,30 @@
   text-wrap: balance;
 }
 .ft-text {
+  margin: 0 0 1rem;
   font-size: var(--t-body);
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--ink-muted);
 }
 .ft-link {
-  margin-top: 0.1rem;
+  margin: 0 0 var(--gap-item);
 }
-
 .ft-cardwrap {
   display: grid;
-  opacity: var(--ci);
-  transform: translate3d(0, calc((1 - var(--ci)) * var(--enter-distance)), 0);
 }
 .ft-card {
   margin: 0;
   display: grid;
   align-content: space-between;
-  gap: clamp(0.5rem, 1.4svh, 1rem);
-  padding: clamp(0.7rem, 1.9svh, 1.3rem) clamp(1rem, 1.5vw, 1.4rem);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--card-radius);
-  background: var(--surface);
+  gap: 1.1rem;
+  padding: 1.35rem clamp(1rem, 1.6vw, 1.5rem);
 }
 .ft-card-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding-bottom: 0.6rem;
+  padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: var(--t-label);
@@ -89,7 +73,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 0.75rem;
-  padding: clamp(0.3rem, 1svh, 0.7rem) 0;
+  padding: 0.65rem 0;
   border-bottom: 1px solid var(--line);
 }
 .ft-item:last-child {
@@ -120,7 +104,9 @@
 .ft-mono.ft-muted {
   font-size: var(--t-label);
 }
+/* A status pill: it stamps in as its card arrives. */
 .ft-tag {
+  --tg: clamp(0, calc((var(--rp, 1) - 0.4) * 2.4), 1);
   display: inline-block;
   padding: 0.1rem 0.5rem;
   border: 1px solid currentColor;
@@ -129,6 +115,9 @@
   font-size: 0.7rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  opacity: var(--tg);
+  scale: calc(1 + (1 - var(--tg)) * 0.75);
+  rotate: calc((1 - var(--tg)) * -9deg);
 }
 .ft-tag-ok {
   color: var(--success);
@@ -149,147 +138,28 @@
   line-height: 1.45;
 }
 .ft-card-foot {
-  padding-top: 0.6rem;
+  padding-top: 0.75rem;
   border-top: 1px solid var(--line);
   font-size: var(--t-small);
   line-height: 1.4;
   color: var(--ink-muted);
 }
 
-/* The standing order: one strip across the sheet, its terms in a row, the key values in the sheet's colour. */
-.ft-order {
-  --ci: 1;
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  grid-template-rows: auto auto;
-  column-gap: var(--col-gap);
-  align-items: center;
-  padding-top: var(--gap-item);
-  border-top: 1px solid var(--line);
-}
-.ft-order .ft-words {
-  --ti: 1;
-  grid-column: 1 / span 7;
-  grid-row: 1 / span 2;
-  max-width: 48rem;
-}
-.ft-facts {
-  grid-column: 8 / -1;
-  grid-row: 1;
-  align-self: end;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0;
-  opacity: var(--ci);
-}
-.ft-facts > div {
-  display: grid;
-  align-content: start;
-  gap: 0.3rem;
-  padding: 0 0.9rem;
-  border-left: 1px solid var(--line);
-}
-.ft-facts > div:first-child {
-  padding-left: 0;
-  border-left: 0;
-}
-.ft-facts dt {
-  font-size: var(--t-small);
-  line-height: 1.3;
-  color: var(--ink-muted);
-}
-.ft-facts dd {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--t-small);
-  font-weight: 500;
-  color: var(--tone);
-}
-/* The note sits under the facts, at the right, its arrow pointing up at the last one. */
-.ft-note {
-  grid-column: 8 / -1;
-  grid-row: 2;
-  align-self: start;
-  justify-self: end;
-}
-
-/* A laptop window: the same sheet, set a little tighter so the three cards and the strip share one screen. */
-@media (min-width: 64.01rem) and (max-height: 860px) {
-  .ft-text {
-    line-height: 1.36;
-  }
-  .ft-words {
-    gap: 0.3rem;
-  }
-  .ft-card {
-    gap: 0.4rem;
-    padding-block: 0.6rem;
-  }
-  .ft-card-head {
-    padding-bottom: 0.4rem;
-  }
-  .ft-card-foot {
-    padding-top: 0.4rem;
-    line-height: 1.32;
-  }
-  .ft-item {
-    padding-block: 0.25rem;
-  }
-  .ft-quote {
-    line-height: 1.34;
-  }
-  .ft-order {
-    padding-top: 0.6rem;
-  }
-  .ft-order .ft-words {
-    gap: 0.2rem;
-  }
-  .sheet-ft {
-    padding-top: 0.45rem;
-  }
-  .sheet-ft .sh {
-    margin-bottom: 0.55rem;
-  }
-  .ft-row {
-    row-gap: 0.45rem;
-  }
-}
 @media (max-width: 64rem) {
   .ft-rows {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: var(--space-head);
   }
-  .ft-order {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--gap-item);
-  }
-  .ft-order .ft-words,
-  .ft-facts,
-  .ft-note {
-    grid-column: 1;
+  .ft-row {
     grid-row: auto;
-  }
-  .ft-note {
-    justify-self: start;
-  }
-}
-@media (max-width: 40rem) {
-  .ft-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 0.9rem;
-  }
-  .ft-facts > div:nth-child(odd) {
-    padding-left: 0;
-    border-left: 0;
-  }
-  .ft-note {
-    display: none;
+    grid-template-rows: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ft-words,
-  .ft-cardwrap {
-    transform: none;
+  .ft-tag {
     opacity: 1;
+    scale: none;
+    rotate: none;
   }
 }

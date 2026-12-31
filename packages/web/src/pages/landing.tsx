@@ -25,7 +25,7 @@ import { Sheet } from "../design/sheet.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
-import { type VerifyOutcome, VerifyPage, type VerifyRequest } from "./verify.js";
+import { endedText, VerifyPage, type VerifyRequest } from "./verify.js";
 
 /** The sections under the film are their own chunk, fetched after the first paint. */
 const sectionsChunk = () => import("../design/sections/sections.js");
@@ -58,51 +58,44 @@ function PackList(props: {
   const busy = props.status?.checking === true;
   return (
     <ul data-testid={props.testid}>
-      {props.keys.map((which) => (
-        <li key={which}>
-          {REFERENCE_PACKS[which].line}:{" "}
-          <button
-            type="button"
-            data-testid={`check-pack-${which}`}
-            aria-busy={busy && props.status?.which === which}
-            disabled={busy}
-            onClick={() => void props.check(which)}
-          >
-            Check it here
-          </button>{" "}
-          <a href={REFERENCE_PACKS[which].file} download>
-            Download it
-          </a>
+      {props.keys.map((which, i) => (
+        <li
+          key={which}
+          className="pcard"
+          data-kind={which.endsWith("changed") ? "changed" : "honest"}
+          data-rise={2 + i}
+        >
+          <span className="pk-line">{REFERENCE_PACKS[which].line}</span>
+          <span className="pk-says">{REFERENCE_PACKS[which].says}</span>
+          <span className="pk-actions">
+            <button
+              type="button"
+              className="pk-check"
+              data-testid={`check-pack-${which}`}
+              aria-busy={busy && props.status?.which === which}
+              disabled={busy}
+              onClick={() => void props.check(which)}
+            >
+              Check it here
+            </button>
+            <a className="pk-download" href={REFERENCE_PACKS[which].file} download>
+              Download it
+            </a>
+          </span>
           {props.status?.which === which && (
-            <>
-              {" "}
-              <span
-                data-testid={`pack-status-${which}`}
-                data-checking={props.status.checking}
-                role="status"
-              >
-                {props.status.text}
-              </span>
-            </>
+            <span
+              className="pk-status"
+              data-testid={`pack-status-${which}`}
+              data-checking={props.status.checking}
+              role="status"
+            >
+              {props.status.text}
+            </span>
           )}
         </li>
       ))}
     </ul>
   );
-}
-
-/** The sentence beside a pack when its check has ended: the verdict first, then where the rest is. */
-function endedText(outcome: VerifyOutcome): string {
-  switch (outcome.kind) {
-    case "audit":
-      return `${outcome.text} The whole result is below.`;
-    case "error":
-      return `The check could not be made: ${outcome.text}`;
-    case "replaced":
-      return "Another check was started, so this one was dropped.";
-    case "other":
-      return "Checked. The result is below.";
-  }
 }
 
 /**
@@ -276,19 +269,6 @@ export function LandingPage(props: PageProps) {
           status={status}
           check={checkPack}
         />
-        <details data-testid="reference-transactions">
-          <summary>Its transactions</summary>
-          <ul>
-            {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
-              <li key={t.hash}>
-                {t.what}:{" "}
-                <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
-                  {t.hash}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </details>
         {smartCheckable === true ? (
           <PackList
             keys={["smart-honest", "smart-changed"]}
@@ -308,7 +288,25 @@ export function LandingPage(props: PageProps) {
             />
           </details>
         )}
+        <details data-testid="reference-transactions">
+          <summary>Its transactions</summary>
+          <ul>
+            {CLASSIC_REFERENCE_TRANSACTIONS.map((t) => (
+              <li key={t.hash}>
+                {t.what}:{" "}
+                <a href={explorerTx("testnet", t.hash)} rel="noopener noreferrer">
+                  {t.hash}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
         {problem && <p role="alert">{problem}</p>}
+        <p className="pk-own">
+          <Link className="pk-own-link" href="/verify">
+            Open Verify on a page of its own
+          </Link>
+        </p>
       </>
     );
 
@@ -319,7 +317,7 @@ export function LandingPage(props: PageProps) {
         <Suspense fallback={<div className="lp-hold" aria-hidden="true" />}>
           <SectionsBefore />
         </Suspense>
-        <Sheet id="check-file" n="07" name="Verify" tone="amber" labelledBy="verify-title">
+        <Sheet id="check-file" n="08" name="Verify" tone="red" labelledBy="verify-title">
           <VerifyPage
             {...props}
             above={null}

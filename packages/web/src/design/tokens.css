@@ -132,12 +132,15 @@
   --lp-width: 80rem;
   --edge: max(var(--page-gutter), calc((100% - var(--lp-width)) / 2));
   --col-gap: clamp(1rem, 2.4vw, 2rem);
-  /* Space: there is no gap between two sections (one sheet is laid on the next); the gap from a
-     heading to its content and between items follow the window's height, so a sheet fits a screen. */
+  /* Space: the sections follow one another in the flow. One token is the room above and below the
+     content of every section (`--section-pad`), one is the gap from a section's head to its content
+     (`--gap-head`), one is the gap between items of a section (`--gap-item`). A section is at least
+     one screen tall under the header, and its content sits in the middle of that. */
   --space-head: clamp(2rem, 3.6vw, 3rem);
   --space-item: clamp(1rem, 2.2vw, 1.75rem);
-  --gap-head: clamp(0.9rem, 3svh, 2.25rem);
-  --gap-item: clamp(0.7rem, 2.2svh, 1.5rem);
+  --section-pad: clamp(4.5rem, 11svh, 8rem);
+  --gap-head: clamp(2.25rem, 5svh, 3.5rem);
+  --gap-item: clamp(1.1rem, 2.6svh, 1.75rem);
   --space-stack: 0.9rem;
   /* Cards and panels */
   --card-radius: 6px;

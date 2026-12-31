@@ -91,7 +91,10 @@ export function Note({
   className?: string;
 }) {
   return (
-    <p className={`note note-${aim}${className === undefined ? "" : ` ${className}`}`}>
+    <p
+      className={`note note-${aim}${className === undefined ? "" : ` ${className}`}`}
+      data-rise="9"
+    >
       <svg className="note-arrow" viewBox="0 0 86 52" aria-hidden="true" focusable="false">
         <path className="s1" pathLength="1" d="M82 34 C 62 44, 34 40, 11 15" />
         <path className="s2" pathLength="1" d="M21.4 18.7 L 11 15 L 13.8 25.6" />

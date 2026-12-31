@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { REFERENCE_PACKS } from "../../data/reference.js";
+import { amountAt, Count } from "../count.js";
 import { Key, Note } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import {
@@ -47,7 +48,9 @@ function linePath(): string {
 
 interface Stage {
   readonly name: string;
+  /** The recorded figure and what follows it ("XLM", "XLM each"): the figure counts to its value. */
   readonly value: string;
+  readonly rest: string;
   readonly where: string;
   /** Where along the chart the stage starts, 0 to 1. */
   readonly from: number;
@@ -56,30 +59,35 @@ interface Stage {
 const frac = (ledger: number): number => (ledger - X0) / (X1 - X0);
 
 const STAGES: readonly Stage[] = [
-  { name: "Opens", value: "0 XLM", where: `ledger ${OPENING_LEDGER}`, from: 0 },
+  { name: "Opens", value: "0", rest: " XLM", where: `ledger ${OPENING_LEDGER}`, from: 0 },
   {
     name: "Funded",
-    value: "+10,000 XLM",
+    value: "+10,000",
+    rest: " XLM",
     where: `ledger ${MOVEMENTS[0]?.ledger}`,
     from: frac(MOVEMENTS[0]?.ledger ?? X0),
   },
   {
     name: "A payout",
-    value: `${lumens(MOVEMENTS[1]?.delta ?? 0n)} XLM`,
+    value: lumens(MOVEMENTS[1]?.delta ?? 0n),
+    rest: " XLM",
     where: `ledger ${MOVEMENTS[1]?.ledger}`,
     from: frac(MOVEMENTS[1]?.ledger ?? X0),
   },
   {
     name: "Standing order, twice",
-    value: `${lumens(MOVEMENTS[2]?.delta ?? 0n)} XLM each`,
+    value: lumens(MOVEMENTS[2]?.delta ?? 0n),
+    rest: " XLM each",
     where: `ledgers ${ORDER.sent[0].ledger} and ${ORDER.sent[1].ledger}`,
     from: frac(MOVEMENTS[2]?.ledger ?? X0),
   },
   {
     name: "Closes",
-    value: `${lumens(CLOSING_BALANCE)} XLM`,
+    value: lumens(CLOSING_BALANCE),
+    rest: " XLM",
     where: `ledger ${PROVED_THROUGH}`,
-    from: frac(PROVED_THROUGH) - 0.0001,
+    // Lit as the line reaches its end, and fully lit once it has been drawn whole.
+    from: frac(PROVED_THROUGH) - 0.02,
   },
 ];
 
@@ -120,12 +128,14 @@ export function Books() {
     };
     // Drawn whole to begin with (and for good with reduced motion); the scroll then takes it back.
     place(1);
-    return follow(el, (box, vh) => place(ease(clamp01(enter(box.top, vh, 0.9, 0.12)))));
+    // The line draws itself once the chart has come up the window, a beat after the words and figures.
+    return follow(el, (box, vh) => place(ease(clamp01(enter(box.top, vh, 0.8, 0.3)))));
   }, []);
   return (
-    <Sheet n="04" name="The books" tone="red" className="sheet-bk" labelledBy="bk-title">
+    <Sheet n="05" name="The books" tone="green" className="sheet-bk" labelledBy="bk-title">
       <div className="bk-in">
         <SectionHead
+          lead={5}
           title={
             <span id="bk-title">
               Every lumen <Key shape="double">accounted for.</Key>
@@ -139,6 +149,7 @@ export function Books() {
               <li
                 className="bk-stage"
                 key={s.name}
+                data-rise={2 + i * 0.6}
                 ref={(n) => {
                   if (n) {
                     n.style.setProperty("--from", s.from.toFixed(4));
@@ -148,7 +159,14 @@ export function Books() {
               >
                 <p className="bk-where">{s.where}</p>
                 <p className="bk-name">{s.name}</p>
-                <p className="bk-value">{s.value}</p>
+                <p className="bk-value">
+                  {s.value === "0" ? (
+                    s.value
+                  ) : (
+                    <Count final={s.value} at={amountAt(s.value)} align="end" />
+                  )}
+                  {s.rest}
+                </p>
                 <span className="bk-bar" aria-hidden="true" />
               </li>
             ))}
@@ -156,6 +174,7 @@ export function Books() {
           <figure className="bk-figure">
             <svg
               className="bk-chart"
+              data-rise="3"
               viewBox={`0 0 ${W} ${H}`}
               role="img"
               aria-label={`The reference treasury's lumen balance from ledger ${X0} to ledger ${X1}: funded with 10,000, then three payments out, closing at ${lumens(CLOSING_BALANCE)}.`}
@@ -249,14 +268,14 @@ export function Books() {
                 </text>
               </g>
             </svg>
-            <figcaption className="bk-proof">
+            <figcaption className="bk-proof" data-rise="5">
               <span>The audit pack records: {BOOKS_PROOF} The difference is 0.</span>
               <a className="link-line" href={REFERENCE_PACKS["smart-honest"].file} download>
                 Download the audit pack
               </a>
             </figcaption>
             <Note aim="ul" className="bk-note-hand">
-              difference: 0
+              difference: <span className="bk-zero">0</span>
             </Note>
           </figure>
         </div>

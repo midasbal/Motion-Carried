@@ -149,6 +149,7 @@ test("the first page below the film is one ground with one scale: no dark band, 
     "t-body",
     "t-small",
     "t-label",
+    "section-pad",
     "gap-head",
     "gap-item",
     "lp-width",
@@ -196,32 +197,45 @@ test("every section sheet has a colour from the palette, readable on the paper, 
   // The four are four different hues.
   assert.equal(new Set(["blue", "green", "amber", "red"].map((t) => hex(`tone-${t}`))).size, 4);
   const css = readFileSync(here("src/design/sheet.css"), "utf8");
-  assert.ok(
-    /\.sheet\s*\{[^}]*position:\s*sticky/.test(css),
-    "a sheet lays itself over the one before",
-  );
+  const sheetRule = /\.sheet\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.ok(!/position:\s*sticky/.test(sheetRule), "sections follow one another: none slides over");
+  assert.ok(/padding-block:\s*var\(--section-pad\)/.test(sheetRule), "one room above and below");
+  assert.ok(/min-height:/.test(sheetRule), "a section is at least a screen tall");
   assert.ok(
     /\.sheet::before\s*\{[^}]*background:\s*var\(--plate\)/.test(css),
     "a plate under the top edge",
   );
-  assert.equal((css.match(/\.sheet-tab\s*\{/g) ?? []).length, 1, "one tab rule for every sheet");
+  assert.equal((css.match(/^\.sheet-tab\s*\{/gm) ?? []).length, 1, "one tab rule for every sheet");
   assert.ok(
     css.includes("prefers-reduced-motion"),
     "sheets follow one another still with reduced motion",
   );
   // Every section below the film is a sheet with a tab: the number and name come from one place each.
-  const names = new Map<string, string>();
+  const names = new Map<string, { name: string; tone: string }>();
   for (const file of readdirSync(here("src/design/sections/")).filter((f) => f.endsWith(".tsx"))) {
     const text = readFileSync(here(`src/design/sections/${file}`), "utf8");
     for (const m of text.matchAll(/<Sheet\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g))
-      names.set(m[1] ?? "", `${m[2]} ${m[3]}`);
+      names.set(m[1] ?? "", { name: m[2] ?? "", tone: m[3] ?? "" });
   }
   const landing = readFileSync(here("src/pages/landing.tsx"), "utf8");
   for (const m of landing.matchAll(
     /<Sheet\s+id="[^"]+"\s+n="(\d\d)"\s+name="([^"]+)"\s+tone="(\w+)"/g,
   ))
-    names.set(m[1] ?? "", `${m[2]} ${m[3]}`);
-  assert.deepEqual([...names.keys()].sort(), ["01", "02", "03", "04", "05", "06", "07", "08"]);
+    names.set(m[1] ?? "", { name: m[2] ?? "", tone: m[3] ?? "" });
+  const order = [...names.keys()].sort();
+  assert.deepEqual(order, ["01", "02", "03", "04", "05", "06", "07", "08", "09"]);
+  // Colour by meaning: no two neighbouring sections share a colour, and red is only where something is caught.
+  const sections = order.map((k) => names.get(k) ?? { name: "", tone: "" });
+  for (let i = 1; i < sections.length; i++)
+    assert.notEqual(
+      sections[i]?.tone,
+      sections[i - 1]?.tone,
+      `${sections[i]?.name} and its neighbour differ`,
+    );
+  const red = sections.filter((s) => s.tone === "red").map((s) => s.name);
+  assert.deepEqual(red, ["The checks", "Verify"]);
+  const green = sections.filter((s) => s.tone === "green").map((s) => s.name);
+  assert.deepEqual(green, ["The standing order", "The books"]);
 });
 
 const RECORD: CardRecord = {
