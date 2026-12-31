@@ -74,6 +74,21 @@
   --success-bg: #e1f1df;
 }
 
+/* ---------- The slip: the hero's card, Paper's own ink as a dark card lying on the paper ----------
+ * Its ground is the ink (`--slip-bg`), its plate is the accent, and every text colour on it is a
+ * light tint of the paper or the accent, each checked at WCAG AA against the ground by design.test.ts.
+ */
+:root {
+  --slip-bg: #16140f;
+  --slip-line: #4a4538;
+  --slip-text: #e8e2d1;
+  --slip-muted: #b3ac98;
+  --slip-value: #b4c3fa;
+  --slip-figure: #d9e0ff;
+  --slip-warn: #e7b866;
+  --slip-bad: #f2a294;
+}
+
 /* ---------- The first page below the film: one type scale, one grid, one rhythm ----------
  * The hero headline is the only very large type; everything below it is read at these sizes. Sizes
  * are in CSS pixels as the eye reads them (the display face is not scaled up again). One ground

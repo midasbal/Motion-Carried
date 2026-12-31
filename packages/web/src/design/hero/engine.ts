@@ -1,4 +1,3 @@
-import { DESIGN_EVENT } from "../options.js";
 import { heroBytes } from "./bytes.js";
 import {
   CARD_SPREAD,
@@ -938,12 +937,6 @@ export function startHero(parts: HeroParts): { destroy(): void } {
   const onFonts = (): void => later();
   document.fonts?.addEventListener("loadingdone", onFonts);
   void document.fonts?.ready.then(later);
-  const onDesign = (): void => {
-    // A different card: let its fonts arrive, then measure and draw again.
-    void document.fonts?.ready.then(() => setTimeout(later, 60));
-    later();
-  };
-  window.addEventListener(DESIGN_EVENT, onDesign);
   const onMedia = (): void => {
     if (media.matches) {
       if (raf) cancelAnimationFrame(raf);
@@ -990,7 +983,6 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       io.disconnect();
       ro.disconnect();
       document.fonts?.removeEventListener("loadingdone", onFonts);
-      window.removeEventListener(DESIGN_EVENT, onDesign);
       media.removeEventListener("change", onMedia);
       parts.card.removeEventListener("focusin", onFocus);
       parts.skip.removeEventListener("click", onSkip);

@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { CardRecord } from "../data/first-minute.js";
 import { faceOf } from "./card/model.js";
-import { patternRings, RINGS } from "./card/print-pattern.js";
 import {
   APPROVALS,
   CALL_AMOUNT,
@@ -38,67 +37,28 @@ import {
   skipOpacity,
   strikeAmount,
 } from "./hero/timeline.js";
-import {
-  attributeOf,
-  choicesFor,
-  choicesLine,
-  choicesQuery,
-  DEFAULT_CHOICES,
-  DESIGN_KEYS,
-  DESIGN_OPTIONS,
-  parseChoices,
-  previewOn,
-} from "./options.js";
 
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
-test("the card choice parses from the address first, the store second, the default last", () => {
-  const other = DESIGN_OPTIONS.card.options.find((o) => o.id !== DEFAULT_CHOICES.card)?.id ?? "";
-  assert.ok(other.length > 0);
-  assert.equal(parseChoices(`?card=${other}&card2=x`, "card=slip").card, other);
-  assert.equal(parseChoices("?card=nonsense", `card=${other}`).card, other);
-  assert.equal(parseChoices("?card=nonsense", "card=nonsense").card, DEFAULT_CHOICES.card);
-  assert.deepEqual(Object.keys(parseChoices("?palette=ivory&field=ledger", null)), ["card"]);
-  assert.deepEqual(parseChoices("", null), DEFAULT_CHOICES);
-});
-
-test("the choice survives being written to an address and read back", () => {
-  for (const o of DESIGN_OPTIONS.card.options) {
-    const picked = { ...DEFAULT_CHOICES, card: o.id };
-    assert.deepEqual(parseChoices(`?${choicesQuery(picked)}`, null), picked);
-  }
-  const line = choicesLine(DEFAULT_CHOICES, "https://example.test");
-  for (const key of DESIGN_KEYS) assert.ok(line.includes(DESIGN_OPTIONS[key].label));
-  assert.ok(line.includes("https://example.test/?design=1"));
-  assert.ok(!/[\u2013\u2014]/.test(line));
-});
-
-test("production without the parameter wears the default and ignores what was stored", () => {
-  const env = {
-    previewBuild: false,
-    search: "?card=print",
-    stored: "card=minutes",
-    sessionOn: false,
-  };
-  assert.equal(previewOn(env), false);
-  assert.deepEqual(choicesFor(env), DEFAULT_CHOICES);
-  assert.equal(previewOn({ ...env, search: "?design=1&card=print" }), true);
-  assert.equal(choicesFor({ ...env, search: "?design=1&card=print" }).card, "print");
-  assert.equal(previewOn({ ...env, previewBuild: true }), true);
-  assert.equal(attributeOf("card"), "data-d-card");
-});
-
-test("the only choice left is the card, and each design of it has a name, an idea and its styles", () => {
-  const css = readFileSync(here("src/design/card/card.css"), "utf8");
-  assert.deepEqual([...DESIGN_KEYS], ["card"]);
-  assert.ok(DESIGN_OPTIONS.card.options.length >= 3);
-  for (const o of DESIGN_OPTIONS.card.options) {
-    assert.ok(o.name.length > 0 && o.idea.length > 0);
-    assert.ok(!/[\u2013\u2014]/.test(o.idea));
-  }
-  // A card design that the default names exists, and every design has its own root class in the styles.
-  assert.ok(DESIGN_OPTIONS.card.options.some((o) => o.id === DEFAULT_CHOICES.card));
-  for (const cls of ["slip", "sheet", "plate"]) assert.ok(css.includes(`.${cls} {`), cls);
+test("the card is the dark notched slip, the only design left: its plate, its notches, its tilt and the two numbers it reads from the film", () => {
+  const dir = here("src/design/card/");
+  assert.deepEqual(readdirSync(dir).sort(), ["card.css", "card.tsx", "model.ts", "slip.tsx"]);
+  const css = readFileSync(new URL("card.css", dir), "utf8");
+  assert.ok(css.includes(".slip {"));
+  // The plate: a hard-edged offset in the accent, 12 to 16 px down and to the right.
+  const plate = /box-shadow:\s*(\d+)px (\d+)px 0 var\(--accent\)/.exec(css);
+  assert.ok(plate, "a solid plate of the accent colour behind the card");
+  assert.ok(Number(plate[1]) >= 12 && Number(plate[1]) <= 16 && plate[1] === plate[2]);
+  assert.ok(/border-radius:\s*12px/.test(css), "rounded corners of about 12 px");
+  // A notch in each side edge, on the hairline above the figure.
+  assert.ok(css.includes(".slip-tear::before") && css.includes(".slip-tear::after"));
+  // It arrives tilted (rotateX 6, rotateY -8, rotateZ -3 at most) and settles flat; the lines are written by --rp.
+  assert.ok(/rotateX\(calc\(var\(--set, 0\) \* 6deg\)\)/.test(css));
+  assert.ok(/rotateY\(calc\(var\(--set, 0\) \* -8deg\)\)/.test(css));
+  assert.ok(/rotateZ\(calc\(var\(--set, 0\) \* -3deg\)\)/.test(css));
+  assert.ok(css.includes("var(--rp, 1)"), "with no film the record is complete");
+  assert.ok(!/gradient|blur\(|drop-shadow/.test(css), "no gradient, blur or glow");
+  assert.ok(!css.includes("data-d-card"), "there is no card choice any more");
 });
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -143,6 +103,22 @@ test("in the Paper palette every text colour reads at WCAG AA on the backgrounds
   check("line-strong", "bg-2", 3);
   check("on-accent", "accent", 4.5);
   for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
+  // The slip is dark: every text colour on it passes AA on its own ground, and its hairline is lighter than the card.
+  for (const fg of [
+    "slip-text",
+    "slip-muted",
+    "slip-value",
+    "slip-figure",
+    "slip-warn",
+    "slip-bad",
+  ])
+    check(fg, "slip-bg", 4.5);
+  assert.equal(get("slip-bg"), get("ink"), "the slip is Paper's own ink");
+  assert.ok(luminance(get("slip-line")) > luminance(get("slip-bg")));
+  assert.ok(
+    luminance(get("slip-figure")) > luminance(get("slip-value")),
+    "the figure is the brightest",
+  );
   // Paper is a light ground.
   assert.ok(luminance(get("bg")) > 0.7);
 });
@@ -177,14 +153,6 @@ test("the first page below the film is one ground with one scale: no dark band, 
     if (file.endsWith(".css"))
       assert.ok(!/gradient|blur\(|drop-shadow/.test(text), `${file} has no gradient, blur or glow`);
   }
-});
-
-test("the card on the first page is Print unless a choice says otherwise", () => {
-  assert.equal(DEFAULT_CHOICES.card, "print");
-  assert.deepEqual(parseChoices("", null), { card: "print" });
-  // The other two stay in the switcher.
-  const ids = DESIGN_OPTIONS.card.options.map((o) => o.id);
-  assert.ok(ids.includes("slip") && ids.includes("minutes") && ids.includes("print"));
 });
 
 const RECORD: CardRecord = {
@@ -257,18 +225,41 @@ test("a card face shows only what the recompute produced, and closes on success 
   assert.equal(unread.closing, "Recomputed");
 });
 
-test("the print's pattern is drawn from the digest: the same digest, the same picture; one changed byte, another", () => {
-  const digest = "3d5e5faa8a830e6893180bada2d0d1ef327bf3a79e1a465548b8a967ae0004a1";
-  const a = patternRings(digest);
-  assert.equal(a.length, RINGS);
-  assert.deepEqual(patternRings(digest), a);
-  for (let i = 0; i < 32; i++) {
-    const bytes = Buffer.from(digest, "hex");
-    bytes[i] = (bytes[i] ?? 0) ^ 1;
-    const b = patternRings(bytes.toString("hex"));
-    assert.notDeepEqual(b, a, `byte ${i} changes the picture`);
+test("the slip's three lines are the id, the digest and the chain, and a state with no record leaves them empty", () => {
+  const done = faceOf({ kind: "done", text: "t", record: RECORD });
+  const lines = done.facts.filter((f) => f.id !== "signatures");
+  assert.deepEqual(
+    lines.map((f) => f.label),
+    ["Proposal id", "Digest signed", "On the chain"],
+  );
+  assert.deepEqual(
+    lines.map((f) => f.value),
+    [
+      `${"ab".repeat(4)}\u2026${"ab".repeat(3)}`,
+      `${"cd".repeat(4)}\u2026${"cd".repeat(3)}`,
+      "ledger 1234",
+    ],
+  );
+  for (const card of [
+    undefined,
+    { kind: "pool-silent", text: "t" },
+    { kind: "pool-lacks", text: "t" },
+    { kind: "problem", text: "t" },
+  ] as const) {
+    const face = faceOf(card);
+    const blank = face.facts.filter((f) => f.id !== "signatures");
+    assert.equal(blank.length, 3);
+    assert.ok(blank.every((f) => f.value === undefined && f.full === undefined));
+    assert.equal(face.figure, undefined, "no figure unless the recompute ran");
   }
-  for (const ring of a) assert.ok(/^M[-\d. ,L]+Z$/.test(ring.d), "a closed path");
+  // The chain was not read: the figure is there (the recompute ran) and the chain line is empty.
+  const unread = faceOf({
+    kind: "chain-unread",
+    text: "t",
+    record: { ...RECORD, chain: { kind: "unread", why: "no network" } },
+  });
+  assert.deepEqual(unread.figure, { agree: 7, of: 7 });
+  assert.equal(unread.facts.find((f) => f.id === "chain")?.value, undefined);
 });
 
 test("the third scene's look-alike ending is the one the lying-pool demo swaps in, and its reason is the core's own", () => {

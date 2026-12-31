@@ -1,79 +1,73 @@
-import type { CSSProperties } from "react";
-import { heroBytes } from "../hero/bytes.js";
-import type { DesignProps } from "./card.js";
+import type { CSSProperties, ReactNode } from "react";
+import type { CardFace } from "./model.js";
 
-/** The signed bytes of the reference payout as hex, set as the slip's microprint along its foot. */
-const MICROPRINT = Array.from(heroBytes(), (b) => b.toString(16).padStart(2, "0")).join("");
+/** What the slip is given: the face, the sentence of the state, and the way to ask again. */
+export interface SlipProps {
+  readonly face: CardFace;
+  /** The honest sentence. Where the card has no record it is the card's words; with a record it is kept for readers who cannot see the card. */
+  readonly note: ReactNode;
+  /** The "Try again" control, when the state has one. */
+  readonly retry: ReactNode;
+}
 
-/** Four facts and the figure: the five things the slip writes, in turn, as the film closes. */
-const STEPS = 5;
+/** Three lines of the record and the large figure: the four things the slip writes, in turn, as the film closes. */
+const STEPS = 4;
 
 const at = (i: number): CSSProperties => ({ "--i": i, "--n": STEPS }) as CSSProperties;
 
 /**
- * A printed slip with a perforated tear line and a notch cut from each side where it runs. It lies
- * tilted in the scene when it arrives and settles flat as the visitor scrolls to it (the film's
- * `--set`); its blanks are filled in by the recompute, one after another (`--rp`), and the result
- * of the independent check is its one large figure. Where nothing was checked the blanks stay empty.
+ * The dark notched slip: the verification record of the reference payout. It lies tilted in the
+ * scene when it arrives and settles flat as the film ends (the film's `--set`); its lines are written
+ * one after another as the recompute completes (`--rp`), and the independent check's result is its one
+ * large figure. Whatever the recompute did not produce stays an empty line: a value is only ever set
+ * from the record, and the figure only when the check really ran.
  */
-export function Slip({ face, note, retry }: DesignProps) {
+export function Slip({ face, note, retry }: SlipProps) {
+  const rows = face.facts.filter((f) => f.id !== "signatures");
+  // With a record the corner counts the comparisons the check made; a chain that was not read says so instead.
+  const counted = face.record !== undefined && face.state === "done";
+  const corner = counted ? `${face.record?.checks} checks` : face.status;
+  const tone = counted ? "muted" : face.tone;
   return (
     <div className="slip">
       <header className="slip-head">
         <span>Verification record</span>
-        <span className="slip-status" data-tone={face.tone}>
-          {face.status}
+        <span className="slip-corner" data-tone={tone}>
+          {corner}
         </span>
       </header>
-      <dl className="slip-facts">
-        {face.facts.map((f, i) => (
-          <div className="fact" key={f.id} style={at(i)}>
+      <div className="slip-hair" aria-hidden="true" />
+      <dl className="slip-rows">
+        {rows.map((f, i) => (
+          <div className="srow" key={f.id} style={at(i)}>
             <dt>{f.label}</dt>
-            <dd>
+            <dd className={f.value === undefined ? "empty" : undefined}>
               <code title={f.full}>{f.value ?? ""}</code>
             </dd>
           </div>
         ))}
       </dl>
       <div className="slip-tear" data-rule aria-hidden="true" />
-      {face.figure === undefined ? (
-        <div className="slip-body">
-          {note}
-          {retry}
-        </div>
-      ) : (
-        <div className="slip-body">
-          <div className="figure" style={at(4)}>
-            <p className="figure-label">Independent check</p>
-            <p className="figure-num">
-              <b>{face.figure.agree}</b>
-              <span>of</span>
-              <b>{face.figure.of}</b>
+      <div className="slip-result">
+        {face.figure !== undefined && (
+          <div className="slip-fig" style={at(3)}>
+            <p className="slip-fig-label">Independent check</p>
+            <p className="slip-fig-num">
+              {face.figure.agree} / {face.figure.of}
             </p>
-            <svg
-              className="figure-stroke"
-              viewBox="0 0 260 14"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <path pathLength="1" d="M3 9 C 50 3, 96 12, 150 6 S 230 10, 257 4" />
-            </svg>
           </div>
-          <p className="figure-what">
-            comparisons agree, made by a second implementation in Rust, run here as WebAssembly
-          </p>
-          {note}
-          {retry}
-        </div>
-      )}
-      <div className="slip-fine">
-        {face.record !== undefined && (
-          <p>Recomputed on this device just now, from the bytes the pool sent.</p>
         )}
-        <p className="slip-micro" aria-hidden="true">
-          {MICROPRINT}
-        </p>
+        {note}
+        {retry}
       </div>
+      {face.state === "done" && (
+        <>
+          <div className="slip-hair" aria-hidden="true" />
+          <p className="slip-fine">
+            Recomputed on this device from the bytes the pool sent, not taken on the pool's word.
+          </p>
+        </>
+      )}
     </div>
   );
 }

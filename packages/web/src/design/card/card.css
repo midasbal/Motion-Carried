@@ -1,29 +1,22 @@
 /*
- * The recompute card, in three designs (slip, minutes, print), chosen by `data-d-card` on the
- * document element. Every colour is a Paper token; there is no gradient, blur or glow, and any
- * shadow is a plain offset with a hard edge.
+ * The recompute card: the dark notched slip. A dark card with rounded corners lying on the paper, a
+ * solid ink-blue plate of the same shape behind it, offset down and to the right with a hard edge
+ * (a plain offset shadow), a hairline border a little lighter than the card, and a small semicircle
+ * notch cut into each side edge, level with the hairline above the large figure. Every colour is a
+ * token from tokens.css, and the only shadow is the hard-edged plate.
  *
  * Two numbers come from the film, both set on the card's own element by the engine and both read
  * here, so the card runs backwards exactly when the page is scrolled back:
- *   --rp   how far the record is written (0 to 1): each blank is filled in turn;
+ *   --rp   how far the record is written (0 to 1): each line is written in turn, by opacity and a
+ *          few pixels of rise;
  *   --set  how far the card still lies tilted in the scene (1 on arrival, 0 flat).
  * With no film (reduced motion, a short window) neither is set: the record is written and the card lies flat.
  */
 
 :root {
-  --card-w: 27rem;
-  --card-h: 25rem;
-  --card-h-m: 24rem;
-}
-:root[data-d-card="minutes"] {
-  --card-w: 28rem;
-  --card-h: 26rem;
-  --card-h-m: 25rem;
-}
-:root[data-d-card="print"] {
-  --card-w: 31rem;
-  --card-h: 21rem;
-  --card-h-m: 24rem;
+  --card-w: clamp(22rem, 24vw, 26rem);
+  --card-h: 23rem;
+  --card-h-m: 23rem;
 }
 
 .rc {
@@ -32,12 +25,10 @@
   transform: scale(var(--fit, 1));
   font-size: 0.96rem;
   line-height: 1.5;
-  color: var(--ink);
 }
 .rc p,
 .rc dl,
-.rc dd,
-.rc ol {
+.rc dd {
   margin: 0;
 }
 .rc code {
@@ -45,588 +36,228 @@
   background: none;
   font-family: var(--font-mono);
 }
+
+.slip {
+  --pad: clamp(1.25rem, 1.8vw, 1.75rem);
+  --notch: 1.2rem;
+  position: relative;
+  box-sizing: border-box;
+  padding: var(--pad) var(--pad) calc(var(--pad) * 0.85);
+  background: var(--slip-bg);
+  color: var(--slip-text);
+  border: 1px solid var(--slip-line);
+  border-radius: 12px;
+  /* The plate: the same shape, offset down and to the right, hard edged. */
+  box-shadow: 14px 14px 0 var(--accent);
+  transform-origin: 50% 50%;
+  transform: perspective(1300px) rotateX(calc(var(--set, 0) * 6deg))
+    rotateY(calc(var(--set, 0) * -8deg)) rotateZ(calc(var(--set, 0) * -3deg));
+}
+
+/* What was written, how far: each line takes its turn as the record fills in. */
+.srow,
+.slip-fig {
+  --mk: clamp(0, calc(var(--rp, 1) * var(--n, 4) * var(--pace) - var(--i, 0)), 1);
+}
+
+.slip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding-bottom: 0.95rem;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--slip-muted);
+}
+.slip-corner {
+  white-space: nowrap;
+}
+.slip-corner[data-tone="ok"] {
+  color: var(--slip-value);
+}
+.slip-corner[data-tone="warn"] {
+  color: var(--slip-warn);
+}
+.slip-corner[data-tone="bad"] {
+  color: var(--slip-bad);
+}
+.slip-hair {
+  height: 0;
+  border-top: 1px solid var(--slip-line);
+}
+
+.slip-rows {
+  padding: 0.45rem 0 0;
+}
+.srow {
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  padding: 0.6rem 0;
+}
+.srow dt {
+  flex: none;
+  font-size: 0.84rem;
+  color: var(--slip-text);
+}
+.srow dd {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.4em;
+  text-align: right;
+}
+/* A line the recompute has not produced stays an empty place, never a made-up value. */
+.srow dd.empty {
+  border-bottom: 1px dotted var(--slip-line);
+}
+.srow code {
+  display: inline-block;
+  font-size: 0.8rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--slip-value);
+  opacity: var(--mk);
+  transform: translate3d(0, calc((1 - var(--mk)) * 5px), 0);
+}
+
+/* The hairline the notches sit on: it runs the full width of the card. */
+.slip-tear {
+  position: relative;
+  height: 0;
+  margin: 0.55rem calc(var(--pad) * -1) 0;
+  border-top: 1px solid var(--slip-line);
+}
+.slip-tear::before,
+.slip-tear::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--notch) / -2);
+  width: var(--notch);
+  height: var(--notch);
+  box-sizing: border-box;
+  border: 1px solid var(--slip-line);
+  border-radius: 50%;
+}
+/* Each notch is the half of a circle that lies inside the card, centred on its outer edge: the other half is what the card was cut from. */
+.slip-tear::before {
+  left: calc(var(--notch) / -2 - 1px);
+  background: var(--bg);
+  clip-path: inset(-2px -2px -2px 50%);
+}
+.slip-tear::after {
+  right: calc(var(--notch) / -2 - 1px);
+  background: var(--accent);
+  clip-path: inset(-2px 50% -2px -2px);
+}
+
+.slip-result {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1.15rem 0 1.1rem;
+}
+.slip-fig {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  opacity: var(--mk);
+  transform: translate3d(0, calc((1 - var(--mk)) * 6px), 0);
+}
+.slip-fig-label {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 500;
+  white-space: nowrap;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--slip-muted);
+}
+.slip-fig-num {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-size: clamp(2.6rem, 3.1vw, 3.3rem);
+  line-height: 1;
+  letter-spacing: -0.06em;
+  white-space: nowrap;
+  color: var(--slip-figure);
+}
+.slip-fine {
+  padding-top: 0.95rem;
+  text-wrap: balance;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  color: var(--slip-muted);
+}
+
+/* The honest sentence of a state with no record, and the way to ask again. */
 .rc-text {
-  font-size: 0.94rem;
+  font-size: 0.9rem;
   line-height: 1.5;
+  color: var(--slip-text);
+}
+/* The chain-not-read sentence carries the whole record and the reason, so it is longer: smaller, so the card stays the size of the others. */
+.rc[data-state="chain"] .rc-text {
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--slip-muted);
 }
 .rc-retry {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.4rem 0.9rem;
-  margin-top: 0.8rem;
 }
 .rc-retry button {
   margin: 0;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--slip-muted);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--slip-text);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.rc-retry button:hover {
+  background: var(--slip-line);
+  color: var(--slip-text);
+}
+.rc-retry button:focus-visible {
+  outline: 2px solid var(--slip-value);
+  outline-offset: 2px;
 }
 .rc-why {
   flex: 1 1 12rem;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   line-height: 1.45;
-  color: var(--ink-muted);
+  color: var(--slip-muted);
 }
 
-/* What was written, how far: each piece takes its turn as the record fills in. */
-.fact,
-.figure,
-.clauses li,
-.sheet-close,
-.plate-facts > div,
-.roundel path,
-.roundel figcaption {
-  --mk: clamp(0, calc(var(--rp, 1) * var(--n, 5) * var(--pace) - var(--i, 0)), 1);
-}
-
-[data-tone="ok"] {
-  color: var(--accent);
-}
-[data-tone="warn"] {
-  color: var(--warning);
-}
-[data-tone="bad"] {
-  color: var(--critical);
-}
-[data-tone="muted"] {
-  color: var(--ink-muted);
-}
-
-.slip-head,
-.sheet-head,
-.plate-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  font-family: var(--font-mono);
-  font-size: 0.64rem;
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-/* ---------- Slip: a printed slip, notched where it tears, tilted until it settles ---------- */
-
-.slip {
-  position: relative;
-  padding: 1.1rem 1.5rem 0;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  box-shadow:
-    0 3px 0 var(--bg-2),
-    0 4px 0 var(--line-strong);
-  transform-origin: 50% 80%;
-  transform: perspective(1300px) rotateX(calc(var(--set, 0) * 26deg))
-    rotateY(calc(var(--set, 0) * -19deg)) rotateZ(calc(var(--set, 0) * -3.4deg));
-}
-.slip-head {
-  padding-bottom: 0.85rem;
-}
-.slip-facts {
-  padding: 0;
-}
-.fact {
-  display: flex;
-  align-items: baseline;
-  gap: 0.7rem;
-  padding: 0.3rem 0;
-}
-.fact dt {
-  flex: none;
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-}
-.fact dd {
-  flex: 1;
-  min-width: 0;
-  min-height: 1.5em;
-  text-align: right;
-  border-bottom: 1px dotted var(--line-strong);
-}
-.fact code {
-  display: inline-block;
-  padding-bottom: 0.05em;
-  font-size: 0.74rem;
-  color: var(--accent);
-  clip-path: inset(0 calc((1 - var(--mk)) * 100%) 0 0);
-}
-.slip-tear {
-  position: relative;
-  height: 0;
-  margin: 1.05rem -1.5rem 1.05rem;
-  border-top: 2px dotted var(--line-strong);
-}
-.slip-tear::before,
-.slip-tear::after {
-  content: "";
-  position: absolute;
-  top: -0.8rem;
-  width: 1.6rem;
-  height: 1.6rem;
-  box-sizing: border-box;
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
-  background: var(--bg);
-}
-/* Each notch is the half of a circle that lies inside the slip: the other half is the ground it was cut from. */
-.slip-tear::before {
-  left: -0.8rem;
-  clip-path: inset(-2px -2px -2px 50%);
-}
-.slip-tear::after {
-  right: -0.8rem;
-  clip-path: inset(-2px 50% -2px -2px);
-}
-.slip-body {
-  padding-bottom: 0.9rem;
-}
-.figure {
-  position: relative;
-}
-.figure-label {
-  font-family: var(--font-mono);
-  font-size: 0.64rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.figure-num {
-  display: flex;
-  align-items: baseline;
-  gap: 0.55rem;
-  margin-top: 0.15rem;
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 6.4rem;
-  line-height: 0.84;
-  color: var(--accent);
-  clip-path: inset(-0.1em calc((1 - var(--mk)) * 100%) -0.1em 0);
-}
-.figure-num span {
-  font-size: 1.7rem;
-  font-weight: 700;
-  color: var(--ink-muted);
-}
-.figure-stroke {
-  display: block;
-  width: 11.5rem;
-  height: 0.7rem;
-  margin-top: 0.15rem;
-  overflow: visible;
-}
-.figure-stroke path {
-  fill: none;
-  stroke: var(--detail);
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-dasharray: 1;
-  stroke-dashoffset: calc(1 - var(--mk));
-  opacity: clamp(0, calc(var(--mk) * 30), 1);
-}
-.figure-what {
-  max-width: 21rem;
-  margin-top: 0.55rem;
-  font-size: 0.8rem;
-  line-height: 1.4;
-  color: var(--ink-muted);
-}
-.slip-fine {
-  padding-top: 0.2rem;
-}
-.slip-fine p {
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
-  line-height: 1.55;
-  letter-spacing: 0.02em;
-  color: var(--ink-muted);
-}
-.slip-fine .slip-micro {
-  overflow: hidden;
-  margin: 0.7rem -1.5rem 0;
-  padding: 0.32rem 1.5rem 0.36rem;
-  background: var(--bg-2);
-  border-top: 1px solid var(--line);
-  white-space: nowrap;
-  font-size: 0.4rem;
-  line-height: 1.2;
-  letter-spacing: 0.1em;
-}
-
-/* ---------- Minutes: a sheet of findings, the result as its closing line ---------- */
-
-.sheet {
-  position: relative;
-  isolation: isolate;
-  padding: 1.15rem 1.6rem 1.35rem;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  transform-origin: 50% 90%;
-  transform: rotate(calc(var(--set, 0) * -2.2deg)) translateY(calc(var(--set, 0) * 14px));
-}
-/* A second sheet beneath, a little askew: the minutes of a meeting are never one page. */
-.sheet::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--bg-2);
-  border: 1px solid var(--line-strong);
-  transform: rotate(1.4deg) translate(5px, 5px);
-}
-.sheet-head {
-  padding-bottom: 0.6rem;
-  border-bottom: 2px solid var(--ink);
-}
-.clauses {
-  padding: 0;
-  list-style: none;
-  counter-reset: clause;
-}
-.clauses li {
-  position: relative;
-  counter-increment: clause;
-  padding: 0.55rem 0 0.55rem 2.2rem;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.92rem;
-  line-height: 1.48;
-  opacity: var(--mk);
-  transform: translateY(calc((1 - var(--mk)) * 0.4rem));
-}
-.clauses li::before {
-  content: counter(clause);
-  position: absolute;
-  left: 0;
-  top: 0.4rem;
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 1.7rem;
-  line-height: 1;
-  color: var(--accent);
-}
-.clauses code {
-  font-size: 0.77rem;
-  color: var(--accent);
-  white-space: nowrap;
-}
-.clauses b {
-  font-weight: 600;
-}
-.sheet-close {
-  padding-top: 0.5rem;
-}
-.closing {
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 5.6rem;
-  line-height: 0.88;
-  letter-spacing: -0.005em;
-  color: var(--ink);
-  clip-path: inset(-0.1em calc((1 - var(--mk)) * 100%) -0.1em 0);
-}
-.closing[data-long="true"] {
-  font-size: 4.2rem;
-}
-.signed {
-  position: relative;
-  display: inline-block;
-  margin-top: 0.35rem;
-}
-.hand-sign {
-  display: inline-block;
-  padding-right: 1.6rem;
-  font-family: var(--font-hand);
-  font-size: 1.4rem;
-  line-height: 1;
-  color: var(--detail);
-  opacity: var(--mk);
-  transform: rotate(-2deg);
-  transform-origin: left bottom;
-}
-.sign-stroke {
-  display: block;
-  width: 100%;
-  height: 0.6rem;
-  overflow: visible;
-}
-.sign-stroke path {
-  fill: none;
-  stroke: var(--detail);
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-dasharray: 1;
-  stroke-dashoffset: calc(1 - var(--mk));
-  opacity: clamp(0, calc(var(--mk) * 30), 1);
-}
-.sign-note {
-  margin-top: 0.3rem;
-  font-size: 0.74rem;
-  color: var(--ink-muted);
-}
-.sheet-body {
-  padding: 0.9rem 0 0.2rem;
-}
-
-/* ---------- Print: a certificate, its roundel engraved from the digest ---------- */
-
-.plate {
-  position: relative;
-  padding: 1rem 1.5rem 1rem;
-  background: var(--surface);
-  border: 1px solid var(--ink);
-  box-shadow:
-    inset 0 0 0 0.4rem var(--surface),
-    inset 0 0 0 calc(0.4rem + 1px) var(--line-strong);
-  transform-origin: 50% 80%;
-  transform: perspective(1500px) rotateX(calc(var(--set, 0) * 14deg))
-    rotateZ(calc(var(--set, 0) * 1.8deg));
-}
-.plate-head {
-  padding: 0.3rem 0.4rem 0.8rem;
-}
-.plate-body {
-  display: grid;
-  grid-template-columns: 10.2rem minmax(0, 1fr);
-  align-items: center;
-  gap: 1.3rem;
-  padding: 0 0.4rem;
-}
-.roundel {
-  position: relative;
-  width: 10.2rem;
-  margin: 0;
-}
-.roundel svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-}
-.roundel-rim {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 0.7;
-}
-.roundel-core {
-  fill: var(--surface);
-}
-.roundel path {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 0.6;
-  stroke-linejoin: round;
-  stroke-dasharray: 1;
-  stroke-dashoffset: calc(1 - var(--mk));
-  opacity: clamp(0, calc(var(--mk) * 30), 1);
-}
-.roundel figcaption {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  font-family: var(--font-display);
-  font-weight: 800;
-  opacity: var(--mk);
-}
-.roundel figcaption b {
-  font-size: 3.5rem;
-  line-height: 0.8;
-  color: var(--accent);
-}
-.roundel figcaption span {
-  margin-top: 0.15rem;
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.plate-text {
-  min-width: 0;
-}
-.plate-facts > div {
-  margin-bottom: 0.6rem;
-  opacity: var(--mk);
-  transform: translateY(calc((1 - var(--mk)) * 0.3rem));
-}
-.plate-facts > div:last-child {
-  margin-bottom: 0;
-}
-.plate-facts dt {
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.plate-facts code {
-  display: block;
-  font-size: 0.6rem;
-  line-height: 1.5;
-  letter-spacing: 0.01em;
-  color: var(--accent);
-  overflow-wrap: anywhere;
-}
-.plate-facts code span {
-  display: block;
-}
-.plate-pair {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.8rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid var(--line);
-}
-.plate-facts .plate-pair code {
-  font-size: 0.7rem;
-}
-.plate-fine {
-  margin: 0.9rem 0.4rem 0;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--line);
-}
-.plate-fine p {
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
-  line-height: 1.55;
-  letter-spacing: 0.02em;
-  color: var(--ink-muted);
-}
-
-/* ---------- A phone: the same objects, narrower ---------- */
-
+/* A phone: the same object, a little tighter. */
 @media (max-width: 40rem) {
   .slip {
-    padding: 0.9rem 1.15rem 0;
-  }
-  .slip-tear {
-    margin: 0.85rem -1.15rem 0.85rem;
-  }
-  .slip-fine .slip-micro {
-    margin: 0.55rem -1.15rem 0;
-    padding: 0.28rem 1.15rem 0.3rem;
-  }
-  .slip-head,
-  .sheet-head,
-  .plate-head {
-    letter-spacing: 0.06em;
-    font-size: 0.6rem;
+    --pad: 1.1rem;
+    --notch: 1.05rem;
+    box-shadow: 10px 10px 0 var(--accent);
   }
   .slip-head {
-    padding-bottom: 0.55rem;
+    padding-bottom: 0.75rem;
   }
-  .fact {
-    padding: 0.2rem 0;
+  .srow {
+    padding: 0.45rem 0;
   }
-  /* The figure and what it counts sit side by side: a phone has no height to spare. */
-  .figure {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: 0.9rem;
-    align-items: end;
+  .slip-result {
+    padding: 0.9rem 0 0.8rem;
   }
-  .figure-label {
-    grid-column: 1 / -1;
-  }
-  .figure-num {
-    font-size: 4.2rem;
-  }
-  .figure-num span {
-    font-size: 1.3rem;
-  }
-  .figure-stroke {
-    grid-column: 1;
-    width: 100%;
-  }
-  .figure-what {
-    grid-column: 2;
-    grid-row: 2 / span 2;
-    align-self: center;
-    margin: 0;
-    font-size: 0.72rem;
-  }
-  .slip-body {
-    padding-bottom: 0.5rem;
-  }
-  .rc[data-state="chain"] .slip-fine p:not(.slip-micro) {
-    display: none;
-  }
-  .rc-retry {
-    margin-top: 0.5rem;
-  }
-  .rc-why {
-    font-size: 0.74rem;
-    line-height: 1.38;
-  }
-  .sheet {
-    padding: 0.75rem 1rem 0.8rem;
-  }
-  .sheet-head {
-    padding-bottom: 0.45rem;
-  }
-  .clauses li {
-    padding: 0.32rem 0 0.32rem 1.7rem;
-    font-size: 0.78rem;
-    line-height: 1.38;
-  }
-  .clauses li::before {
-    top: 0.28rem;
-    font-size: 1.3rem;
-  }
-  .clauses code {
-    font-size: 0.7rem;
-  }
-  .sheet-close {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    column-gap: 0.8rem;
-    padding-top: 0.3rem;
-  }
-  .closing {
-    font-size: 3.4rem;
-  }
-  .closing[data-long="true"] {
-    font-size: 2.6rem;
-  }
-  .signed {
-    flex: 1 1 auto;
-    margin: 0 0 0.25rem;
-  }
-  .hand-sign {
-    font-size: 1.15rem;
-  }
-  .sign-note {
-    flex-basis: 100%;
-    margin-top: 0.15rem;
-    font-size: 0.66rem;
-  }
-  .plate {
-    padding: 0.8rem 1rem;
-  }
-  .plate-body {
-    grid-template-columns: 6.6rem minmax(0, 1fr);
-    gap: 0.9rem;
-    padding: 0;
-  }
-  .roundel {
-    width: 6.6rem;
-  }
-  .roundel figcaption b {
-    font-size: 2.2rem;
-  }
-  .roundel figcaption span {
-    font-size: 0.5rem;
-  }
-  .plate-head {
-    padding: 0.2rem 0 0.6rem;
-  }
-  .plate-fine {
-    margin: 0.6rem 0 0;
-  }
-  .plate-facts code {
-    font-size: 0.52rem;
+  .slip-fig-num {
+    font-size: 2.5rem;
   }
 }

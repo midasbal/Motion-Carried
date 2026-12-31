@@ -47,7 +47,7 @@
 .hero-chapter {
   position: absolute;
   top: clamp(0.8rem, 2.4svh, 1.4rem);
-  left: var(--edge);
+  left: var(--gutter);
   z-index: 4;
   margin: 0;
   display: grid;
@@ -75,7 +75,7 @@
 .hero-skip {
   position: absolute;
   top: clamp(0.5rem, 2svh, 1.1rem);
-  right: var(--edge);
+  right: var(--gutter);
   z-index: 4;
   display: none;
   margin: 0;
@@ -103,8 +103,8 @@
 
 .hero-left {
   position: absolute;
-  left: var(--edge);
-  right: var(--edge);
+  left: var(--gutter);
+  right: var(--gutter);
   bottom: clamp(1.1rem, 4.5svh, 3rem);
   z-index: 3;
   display: flex;
@@ -223,8 +223,8 @@
 
 .hero-mid {
   position: absolute;
-  left: var(--edge);
-  right: var(--edge);
+  left: var(--gutter);
+  right: var(--gutter);
   top: 2.4rem;
   bottom: var(--actions-h);
   z-index: 2;
@@ -274,7 +274,7 @@
 .hero-side {
   display: grid;
   width: min(34rem, 40vw);
-  /* The room the finished card takes (each design says how much), kept from the start so its arrival moves nothing. */
+  /* The room the finished card takes, kept from the start so its arrival moves nothing. */
   min-height: var(--card-h);
   align-items: center;
 }
@@ -284,8 +284,9 @@
 }
 .hero-card {
   box-sizing: border-box;
-  width: min(var(--card-w), 100%);
-  justify-self: center;
+  /* A little narrower than its room: the plate behind the card sticks out to the right and below. */
+  width: min(var(--card-w), calc(100% - 1rem));
+  justify-self: end;
   opacity: 0;
   visibility: hidden;
 }
@@ -384,7 +385,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.8rem;
-  padding: 1.6rem var(--edge) 0.4rem;
+  padding: 1.6rem var(--gutter) 0.4rem;
 }
 .hero-more p {
   margin: 0;
@@ -556,7 +557,7 @@
     display: flex;
     flex-direction: column;
     gap: 3rem;
-    padding: clamp(2.5rem, 8vh, 5rem) var(--edge) 3rem;
+    padding: clamp(2.5rem, 8vh, 5rem) var(--gutter) 3rem;
   }
   .hero-field,
   .hero-chapter,

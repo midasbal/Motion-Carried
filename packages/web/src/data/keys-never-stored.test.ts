@@ -74,7 +74,6 @@ test("only the storage modules and the passkey page write to a storage at all", 
     "data/passkey.ts",
     "data/sent-notes.ts",
     "data/tokens.ts",
-    "design/boot.ts",
     "pages/passkey.tsx",
   ]);
 });

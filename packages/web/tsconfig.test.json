@@ -8,10 +8,8 @@
   },
   "include": [
     "src/data",
-    "src/design/options.ts",
     "src/design/design.test.ts",
     "src/design/card/model.ts",
-    "src/design/card/print-pattern.ts",
     "src/design/sections/facts.ts",
     "src/design/sections/facts.test.ts",
     "src/design/sections/frame.ts",
