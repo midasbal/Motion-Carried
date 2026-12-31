@@ -1,22 +1,39 @@
 /*
- * The checks stack: five cards on a ring that turns about its upright axis, in perspective. The
- * front card is crisp and the others recede and show their backs. Only transform and opacity change.
- * Flat (no motion): five cards laid out one after the other.
+ * The checks, side by side: the words and the dots take the left five columns, the stack the right
+ * seven, their middles level. The stack is five cards on a ring that turns about its upright axis,
+ * in perspective; the front card is crisp and the others recede and show their backs. Only transform
+ * and opacity change. Flat (no motion): five cards laid out one after the other under the words.
  */
 
+.ck-layout {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  align-items: center;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
+}
+.ck-text {
+  grid-column: 1 / span 5;
+  grid-row: 1;
+  display: grid;
+  gap: clamp(1.5rem, 3vw, 2.25rem);
+}
 .ck-scene {
-  --ck-r: clamp(12rem, 22vw, 19rem);
+  --ck-r: clamp(12.5rem, 21vw, 19rem);
+  grid-column: 6 / -1;
+  grid-row: 1;
   position: relative;
-  height: clamp(22rem, 33vw, 25rem);
-  perspective: 1500px;
+  height: clamp(27rem, 38vw, 36rem);
+  perspective: 1700px;
   perspective-origin: 50% 36%;
   display: grid;
   place-items: center;
 }
 .ck-ring {
   position: relative;
-  width: clamp(15rem, 19vw, 16.5rem);
-  height: clamp(18rem, 23vw, 19.5rem);
+  width: clamp(18rem, 23vw, 23rem);
+  height: clamp(22rem, 29vw, 28rem);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -41,8 +58,8 @@
 .ck-front {
   display: grid;
   align-content: start;
-  gap: 0.7rem;
-  padding: 1.2rem 1.2rem 1.1rem;
+  gap: 0.85rem;
+  padding: 1.5rem 1.5rem 1.35rem;
   background: var(--surface);
 }
 .ck-back {
@@ -54,7 +71,7 @@
   color: var(--ink);
 }
 .ck-back span {
-  padding: 0.4rem 0.9rem;
+  padding: 0.5rem 1rem;
   border: 1px solid var(--line-strong);
   font-family: var(--font-mono);
   font-weight: 500;
@@ -79,7 +96,7 @@
 }
 .ck-value {
   margin-top: 0.3rem;
-  padding: 0.6rem 0;
+  padding: 0.7rem 0;
   border-block: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: var(--t-small);
@@ -89,20 +106,18 @@
 }
 .ck-line {
   font-size: var(--t-small);
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--ink-muted);
 }
 
 .ck-foot {
   display: grid;
-  justify-items: center;
-  gap: 1rem;
-  margin-top: 0.5rem;
+  justify-items: start;
+  gap: 1.1rem;
 }
 .ck-caption {
   font-size: var(--t-small);
   color: var(--ink-muted);
-  text-align: center;
 }
 .ck-caption strong {
   color: var(--ink);
@@ -137,16 +152,25 @@
   inset: -0.8rem -0.35rem;
 }
 
-/* Flat: no motion. The cards come one after the other and the dots are not needed. */
+/* Flat: no motion. The cards come one after the other, across all twelve columns, and the dots are not needed. */
+.ck-is-flat .ck-text {
+  grid-column: 1 / -1;
+}
+.ck-is-flat .ck-foot {
+  display: none;
+}
 .ck-flat {
+  grid-column: 1 / -1;
+  grid-row: 2;
   height: auto;
+  margin-top: var(--space-head);
   perspective: none;
   display: block;
 }
 .ck-flat .ck-ring {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
-  gap: var(--space-item);
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--col-gap);
   width: auto;
   height: auto;
   transform: none;
@@ -156,22 +180,45 @@
 }
 .ck-flat .ck-front {
   position: relative;
-  min-height: 14rem;
+  min-height: 15rem;
 }
 .ck-flat .ck-back {
   display: none;
 }
-.ck-flat + .ck-foot {
-  display: none;
-}
 
-@media (max-width: 40rem) {
+/* A narrow window: the words, then the stack, then the dots under the stack. */
+@media (max-width: 52rem) {
+  .ck-layout {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-item);
+  }
+  .ck-text {
+    display: contents;
+  }
+  .ck-text > .sh {
+    grid-column: 1;
+    grid-row: 1;
+  }
   .ck-scene {
     --ck-r: 13rem;
-    height: 22rem;
+    grid-column: 1;
+    grid-row: 2;
+    height: 25rem;
+  }
+  .ck-foot {
+    grid-column: 1;
+    grid-row: 3;
+    justify-items: center;
+    text-align: center;
   }
   .ck-ring {
-    width: min(74vw, 16rem);
-    height: 19rem;
+    width: min(70vw, 17rem);
+    height: 22rem;
+  }
+  .ck-is-flat .ck-text > .sh {
+    grid-column: 1;
+  }
+  .ck-flat {
+    grid-row: 2;
   }
 }

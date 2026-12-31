@@ -174,6 +174,7 @@ export function Features() {
         <SectionHead
           label="What you get"
           title={<span id="ft-title">Everything the chain does, readable.</span>}
+          text="Four things the app gives you, each shown here with the reference treasury's recorded facts."
         />
         <div className="ft-rows">
           <Row

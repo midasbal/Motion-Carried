@@ -8,6 +8,8 @@ export interface HeadProps {
   /** The heading's lines; `Key` marks a word of it that gets the hand-drawn underline. */
   readonly title: ReactNode;
   readonly text?: ReactNode;
+  /** The heading sits in one column of a side-by-side section, with no rule of its own. */
+  readonly stacked?: boolean;
 }
 
 /**
@@ -16,7 +18,7 @@ export interface HeadProps {
  * a key word, where there is one, draws last. All of it is one pure function of where the block sits
  * in the window, so scrolling back lowers it again exactly; with reduced motion it is in place.
  */
-export function SectionHead({ label, title, text }: HeadProps) {
+export function SectionHead({ label, title, text, stacked }: HeadProps) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -28,7 +30,7 @@ export function SectionHead({ label, title, text }: HeadProps) {
     });
   }, []);
   return (
-    <header className="sh" ref={ref}>
+    <header className={stacked === true ? "sh sh-stacked" : "sh"} ref={ref}>
       {label !== undefined && <p className="sh-label">{label}</p>}
       <h2 className="sh-title">{title}</h2>
       {text !== undefined && <p className="sh-text">{text}</p>}

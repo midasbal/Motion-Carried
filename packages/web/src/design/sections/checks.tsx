@@ -139,12 +139,32 @@ export function Checks() {
 
   return (
     <section className="lp-band ck" aria-labelledby="ck-title">
-      <div className="lp-in">
-        <SectionHead
-          label="On your device"
-          title={<span id="ck-title">Your own device does the checking.</span>}
-          text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
-        />
+      <div className={`lp-in ck-layout${flat ? " ck-is-flat" : ""}`}>
+        <div className="ck-text">
+          <SectionHead
+            stacked
+            label="On your device"
+            title={<span id="ck-title">Your own device does the checking.</span>}
+            text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
+          />
+          <div className="ck-foot">
+            <p className="ck-caption" aria-live="polite">
+              <strong>{CHECKS[front]?.title}.</strong> The reference payout, recorded.
+            </p>
+            <div className="ck-dots">
+              {CHECKS.map((c, i) => (
+                <button
+                  key={c.title}
+                  type="button"
+                  className="ck-dot"
+                  aria-label={`Show check ${i + 1}: ${c.title}`}
+                  aria-current={i === front ? "true" : undefined}
+                  onClick={() => bring(i)}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
         <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene}>
           <ol className="ck-ring">
             {CHECKS.map((c, i) => (
@@ -170,23 +190,6 @@ export function Checks() {
               </li>
             ))}
           </ol>
-        </div>
-        <div className="ck-foot">
-          <p className="ck-caption" aria-live="polite">
-            <strong>{CHECKS[front]?.title}.</strong> The reference payout, recorded.
-          </p>
-          <div className="ck-dots">
-            {CHECKS.map((c, i) => (
-              <button
-                key={c.title}
-                type="button"
-                className="ck-dot"
-                aria-label={`Show check ${i + 1}: ${c.title}`}
-                aria-current={i === front ? "true" : undefined}
-                onClick={() => bring(i)}
-              />
-            ))}
-          </div>
         </div>
       </div>
     </section>

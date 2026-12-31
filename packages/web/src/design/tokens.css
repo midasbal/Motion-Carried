@@ -82,18 +82,23 @@
  */
 :root {
   /* Type */
-  --t-h2: clamp(1.9rem, 2.9vw, 2.6rem);
-  --t-h3: clamp(1.3rem, 1.75vw, 1.5rem);
-  --t-lead: 1.125rem;
-  --t-body: 1rem;
-  --t-small: 0.8125rem;
-  --t-label: 0.72rem;
+  --t-h2: clamp(2rem, 3.6vw, 3.1rem);
+  --t-h3: clamp(1.4rem, 1.9vw, 1.65rem);
+  --t-lead: clamp(1.1875rem, 1.45vw, 1.25rem);
+  --t-body: 1.0625rem;
+  --t-small: 0.875rem;
+  --t-label: 0.75rem;
   --label-tracking: 0.14em;
   /* Line lengths: about 65 characters */
-  --measure: 32rem;
-  --measure-lead: 36rem;
-  /* Grid: one left edge (the film's own gutter) and one content width */
+  --measure: 34rem;
+  --measure-lead: 38rem;
+  /* Grid: one centred container, shared by the header, the film's content and every section, with
+     twelve columns and one gap. --edge is the space from the window's side to the container's side
+     (equal on both sides, because a percentage here is the width of the block it is used in). */
+  --page-gutter: clamp(1.5rem, 4vw, 3.5rem);
   --lp-width: 80rem;
+  --edge: max(var(--page-gutter), calc((100% - var(--lp-width)) / 2));
+  --col-gap: clamp(1rem, 2.4vw, 2rem);
   /* Space: the gap between two sections, the gap from a heading to its content, the gap between items */
   --space-section: clamp(5rem, 12vw, 10rem);
   --space-head: clamp(2rem, 3.6vw, 3rem);

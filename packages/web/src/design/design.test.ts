@@ -161,12 +161,15 @@ test("the first page below the film is one ground with one scale: no dark band, 
     "lp-width",
   ])
     assert.ok(tokens.includes(`--${name}:`), `the scale defines --${name}`);
-  // Headings are 36 to 44 px on a laptop: the clamp's fluid and top values bracket that.
+  // Headings are 46 to 50 px on a laptop and 32 to 34 px on a phone: the clamp's three values bracket that.
   const h2 = /--t-h2:\s*clamp\(([\d.]+)rem,\s*([\d.]+)vw,\s*([\d.]+)rem\)/.exec(tokens);
   assert.ok(h2, "the heading size is a clamp");
-  assert.ok(Number(h2[1]) * 16 <= 32 && Number(h2[1]) * 16 >= 28, "a phone heading is 28 to 32 px");
-  assert.ok(Number(h2[3]) * 16 <= 44 && Number(h2[3]) * 16 >= 36, "a wide heading is 36 to 44 px");
-  assert.ok((Number(h2[2]) / 100) * 1366 <= 44, "a laptop heading is at most 44 px");
+  const phone = Number(h2[1]) * 16;
+  const laptop = (Number(h2[2]) / 100) * 1366;
+  const widest = Number(h2[3]) * 16;
+  assert.ok(phone >= 32 && phone <= 34, "a phone heading is 32 to 34 px");
+  assert.ok(laptop >= 46 && laptop <= 50, "a laptop heading is 46 to 50 px");
+  assert.ok(widest >= 46 && widest <= 50, "a wide heading is at most 50 px");
   const dir = here("src/design/sections/");
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".css") || f.endsWith(".tsx"))) {
     const text = readFileSync(new URL(file, dir), "utf8");

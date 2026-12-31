@@ -1,10 +1,14 @@
 /*
  * What every section of the first page below the film shares, written once from the tokens in
- * design/tokens.css: one ground (the page's own paper, no section sets a ground of its own), one left
- * edge and one content width, one gap between sections, one heading with one entrance, one button.
- * A shadow is never used; cards are a light surface with a hairline. The custom properties the motion
- * reads (`--hi`, `--di`, `--ue`) default to "finished", so with no script and with reduced motion
- * everything is in place and drawn.
+ * design/tokens.css: one ground (the page's own paper, no section sets a ground of its own), one
+ * centred container with twelve columns (the same container the header and the film's words sit in),
+ * one gap between sections, one heading with one entrance, one button. A shadow is never used; cards
+ * are a light surface with a hairline. The custom properties the motion reads (`--hi`, `--di`,
+ * `--ue`) default to "finished", so with no script and with reduced motion everything is in place.
+ *
+ * The pair rules: a text and a visual share the twelve columns as 6 and 6 or as 5 and 7, the same
+ * split for the same kind of section, their outer edges on the container's edges and their middles
+ * level with each other; cards in one section are one width; on a narrow window everything stacks.
  */
 
 .lp {
@@ -14,26 +18,38 @@
 }
 .lp-band {
   position: relative;
-  padding: var(--space-section) var(--gutter) 0;
+  padding: var(--space-section) 0 0;
 }
-/* The left edge is the film's own (the gutter); the width stops at one content width. */
+/* The container: centred, equal sides at every width. */
 .lp-in {
-  max-width: var(--lp-width);
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  margin-inline: auto;
 }
 .lp p {
   margin: 0;
+}
+/* Twelve columns and one gap. */
+.g12 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
 }
 
 /* ---------- Section heading: a hairline, a mono label, one heading size, a lead ---------- */
 
 .sh {
+  --sh-n: 6;
   display: grid;
-  gap: var(--space-stack);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  row-gap: var(--space-stack);
+  align-items: start;
   margin-bottom: var(--space-head);
   padding-top: 1.1rem;
   border-top: 1px solid var(--line);
 }
 .sh-label {
+  grid-column: 1 / -1;
   font-family: var(--font-mono);
   font-size: var(--t-label);
   font-weight: 500;
@@ -42,8 +58,8 @@
   color: var(--ink-muted);
 }
 .sh-title {
+  grid-column: 1 / span var(--sh-n);
   margin: 0;
-  max-width: 17em;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
@@ -55,12 +71,39 @@
   transform: translate3d(0, calc((1 - var(--hi, 1)) * var(--enter-distance)), 0);
 }
 .sh-text {
+  grid-column: calc(var(--sh-n) + 1) / -1;
   max-width: var(--measure-lead);
   font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--ink-muted);
   opacity: var(--di, 1);
   transform: translate3d(0, calc((1 - var(--di, 1)) * var(--enter-distance)), 0);
+}
+/* A heading that sits in the text column of a side-by-side section: no rule of its own, one column. */
+.sh-stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.sh-stacked .sh-label,
+.sh-stacked .sh-title,
+.sh-stacked .sh-text {
+  grid-column: 1;
+}
+.sh-stacked .sh-text {
+  margin-top: 0.4rem;
+}
+
+@media (max-width: 52rem) {
+  .sh {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sh-title,
+  .sh-text {
+    grid-column: 1;
+  }
 }
 
 /* ---------- The hand-drawn underline (at most twice on the page) ---------- */
@@ -115,7 +158,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.7rem 1.2rem;
+  padding: 0.75rem 1.3rem;
   border: 0;
   border-radius: var(--radius);
   background: var(--accent);
@@ -158,10 +201,11 @@
   padding: 0;
 }
 #check-file > main {
-  max-width: var(--lp-width);
-  margin: 0;
-  padding: var(--space-section) var(--gutter) 0;
-  box-sizing: content-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  max-width: none;
+  margin: 0 auto;
+  padding: var(--space-section) 0 0;
+  box-sizing: border-box;
   font-size: var(--t-body);
 }
 #check-file > main > h2 {

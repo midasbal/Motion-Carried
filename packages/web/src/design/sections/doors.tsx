@@ -233,6 +233,7 @@ export function Doors() {
         <SectionHead
           label="Try it"
           title={<span id="dr-title">Two things to try, no wallet needed.</span>}
+          text="Both are real pages of this site. Open one, and see the check happen on your own device."
         />
         <div className="dr-cards">
           <article className="dr-card">

@@ -9,22 +9,31 @@
   display: grid;
   gap: var(--space-head);
 }
+/* Words and card: six columns each, their middles level; the card fills its six columns. */
 .ft-row,
 .ft-order {
   --ci: 1;
   --ti: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--space-item) clamp(2rem, 6vw, 6rem);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  row-gap: var(--space-item);
   align-items: center;
 }
 .ft-words {
+  grid-column: 1 / span 6;
+  grid-row: 1;
   display: grid;
   gap: var(--space-stack);
   justify-items: start;
   max-width: var(--measure);
   opacity: var(--ti);
   transform: translate3d(0, calc((1 - var(--ti)) * var(--enter-distance)), 0);
+}
+.ft-cardwrap,
+.ft-facts {
+  grid-column: 7 / span 6;
+  grid-row: 1;
 }
 .ft-title {
   margin: 0;
@@ -48,26 +57,21 @@
   opacity: var(--ci);
   transform: translate3d(0, calc((1 - var(--ci)) * var(--enter-distance)), 0);
 }
-/* The rows that put the card first. */
+/* The rows that put the card first: it takes the left six columns, the words the right six. */
 .ft-left .ft-words {
-  order: 2;
-  justify-self: end;
+  grid-column: 7 / span 6;
 }
 .ft-left .ft-cardwrap {
-  order: 1;
+  grid-column: 1 / span 6;
 }
 .ft-card {
   margin: 0;
   display: grid;
-  gap: 1rem;
-  max-width: 28rem;
-  padding: 1.1rem 1.2rem 1rem;
+  gap: 1.1rem;
+  padding: 1.5rem 1.6rem 1.35rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--card-radius);
   background: var(--surface);
-}
-.ft-right .ft-card {
-  margin-left: auto;
 }
 .ft-card-head {
   display: flex;
@@ -94,7 +98,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding: 0.7rem 0;
+  padding: 0.85rem 0;
   border-bottom: 1px solid var(--line);
 }
 .ft-item:last-child {
@@ -131,7 +135,7 @@
   border: 1px solid currentColor;
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: 0.7rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -169,9 +173,6 @@
 .ft-facts {
   display: grid;
   margin: 0;
-  max-width: 28rem;
-  justify-self: end;
-  width: 100%;
   opacity: var(--ci);
 }
 .ft-facts > div {
@@ -179,7 +180,7 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 1rem;
-  padding: 0.65rem 0;
+  padding: 0.85rem 0;
   border-bottom: 1px solid var(--line);
 }
 .ft-facts > div:first-child {
@@ -200,19 +201,13 @@
   .ft-order {
     grid-template-columns: minmax(0, 1fr);
   }
+  .ft-words,
   .ft-left .ft-words,
-  .ft-left .ft-cardwrap {
-    order: 0;
-  }
-  .ft-left .ft-words {
-    justify-self: start;
-  }
-  .ft-card,
-  .ft-right .ft-card,
+  .ft-cardwrap,
+  .ft-left .ft-cardwrap,
   .ft-facts {
-    margin: 0;
-    max-width: none;
-    justify-self: stretch;
+    grid-column: 1;
+    grid-row: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {

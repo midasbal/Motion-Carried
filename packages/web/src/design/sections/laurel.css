@@ -22,7 +22,7 @@
   pointer-events: none;
 }
 .lr-wreath svg {
-  width: min(96vw, 40rem);
+  width: min(96vw, 46rem);
   height: auto;
   max-height: 100%;
   overflow: visible;
@@ -54,8 +54,7 @@
   display: grid;
   gap: var(--space-stack);
   justify-items: center;
-  max-width: 19rem;
-  padding: 0 var(--gutter);
+  max-width: 22rem;
 }
 .lr-title {
   margin: 0;
@@ -67,7 +66,7 @@
   text-wrap: balance;
 }
 .lr-text {
-  font-size: 0.9375rem;
+  font-size: var(--t-body);
   line-height: 1.5;
   color: var(--ink-muted);
 }
@@ -85,6 +84,6 @@
     max-height: none;
   }
   .lr-in {
-    max-width: 13.5rem;
+    max-width: 15rem;
   }
 }

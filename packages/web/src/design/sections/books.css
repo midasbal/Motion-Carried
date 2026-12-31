@@ -11,7 +11,7 @@
 .bk-stages {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: clamp(0.8rem, 2vw, 1.6rem);
+  gap: var(--col-gap);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -66,8 +66,7 @@
 .bk-figure {
   margin: 0;
   display: grid;
-  gap: 1rem;
-  max-width: 56rem;
+  gap: 1.25rem;
 }
 .bk-chart {
   display: block;
@@ -144,10 +143,10 @@
 @media (max-width: 40rem) {
   /* A thousand units wide drawn on a phone: bigger marks, and the words on the chart left to the stages above it. */
   .bk-tick {
-    font-size: 25px;
+    font-size: 33px;
   }
   .bk-axis {
-    font-size: 21px;
+    font-size: 27px;
   }
   .bk-notes {
     display: none;

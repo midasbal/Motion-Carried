@@ -280,6 +280,7 @@ export function Currents() {
         <SectionHead
           label="Who it is for"
           title={<span id="cu-title">For the people who sign and the people who check.</span>}
+          text="The same record, read by the people who approve payouts and by the people who check the books afterwards."
         />
         <div className="cu-cards">
           <Card
