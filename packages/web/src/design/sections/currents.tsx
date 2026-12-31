@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
-import { Key, Note } from "../marks.js";
+import { Key } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
 import { SectionHead } from "./head.js";
@@ -243,6 +243,14 @@ function Drawing({ kind }: { kind: Kind }) {
   return <canvas className="cu-canvas" ref={canvas} />;
 }
 
+/** What each drawing shows, for a screen reader: the drawing itself is a picture and carries no text. */
+const DESCRIPTIONS: Record<Kind, string> = {
+  signers:
+    "Illustration: four signers each send a line of small dots to one document, the payout. The dots are approvals on their way.",
+  auditors:
+    "Illustration: one treasury sends a line of small dots to each row of its books, one row for every payment.",
+};
+
 function Card({
   kind,
   label,
@@ -261,7 +269,7 @@ function Card({
       <p className="cu-label">{label}</p>
       <div className="cu-art">
         <Drawing kind={kind} />
-        <span className="cu-illustration">Illustration</span>
+        <span className="sr-only">{DESCRIPTIONS[kind]}</span>
       </div>
       <h3 className="cu-title">{title}</h3>
       <p className="cu-text">{text}</p>
@@ -283,14 +291,14 @@ export function Currents() {
               For the people who sign and the people who <Key shape="swoop">check.</Key>
             </span>
           }
-          text="The same record, read by the people who approve payouts and by the people who check the books afterwards."
+          text="The same facts, for the people who approve payouts and the people who check the books later."
         />
         <div className="cu-cards">
           <Card
             kind="signers"
             label="For signers"
             title="Several approve, one payout."
-            text="Each signer approves on their own device, after that device has checked what the chain will do. A payout runs only once enough of them have."
+            text="Each signer approves on their own device, after it checks what the payout will do. It runs only when enough signers have approved."
             button={
               <Link className="pill" href="/create" onClick={() => guide.start("own")}>
                 Make your own <span className="pill-arrow">&rarr;</span>
@@ -300,17 +308,12 @@ export function Currents() {
           <Card
             kind="auditors"
             label="For auditors"
-            title="Every movement, one set of books."
-            text="Each movement out of the treasury lands in its books, and the books are proved against the chain. The audit pack can be checked by anyone."
+            title="Every payment goes in the books."
+            text="Each payment out of the treasury lands in its books, and the books are checked against Stellar. Anyone can check the audit pack, the file that holds them."
             button={
-              <>
-                <Link className="pill" href="/verify" data-testid="audit-check-pack">
-                  Check an audit pack <span className="pill-arrow">&rarr;</span>
-                </Link>
-                <Note aim="ul" className="cu-note">
-                  anyone can check the pack
-                </Note>
-              </>
+              <Link className="pill" href="/verify" data-testid="audit-check-pack">
+                Check an audit pack <span className="pill-arrow">&rarr;</span>
+              </Link>
             }
           />
         </div>

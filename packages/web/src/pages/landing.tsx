@@ -14,9 +14,9 @@ const sectionsChunk = () => import("../design/sections/sections.js");
 const SectionsBefore = lazy(() => sectionsChunk().then((m) => ({ default: m.SectionsBefore })));
 const SectionsAfter = lazy(() => sectionsChunk().then((m) => ({ default: m.SectionsAfter })));
 
-/** The sentence under the name: what the product is, in the sponsor's terms. */
+/** The sentence under the name: what the product is, in plain words that still name the sponsor's account. */
 export const WHAT_IT_IS =
-  "Teams run OpenZeppelin smart accounts with passkeys, spending limits and policies, and every signer approves exactly what the chain will do, recomputed on their own device instead of taken from our server's word.";
+  "A shared treasury for Stellar teams, built on OpenZeppelin smart accounts. Each signer's own device checks what a payout will do before they approve it.";
 
 /**
  * The card under the name: the reference payout read from the pool and recomputed on this device,
@@ -87,7 +87,7 @@ function MoreSteps({ unfinished }: { unfinished: boolean }) {
           </a>
         )}
         <Link href="/create" data-testid="make-your-own" onClick={() => guide.start("own")}>
-          Make your own
+          Make your own treasury
         </Link>
         {unfinished && (
           <Link href="/create/resume" data-testid="finish-creation">

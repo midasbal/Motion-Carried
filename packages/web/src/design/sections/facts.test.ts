@@ -3,9 +3,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   APPROVERS,
+  BOOKS_DIFFERENCE,
   BOOKS_PROOF,
+  CHAIN_BALANCE,
   CLOSING_BALANCE,
   lumens,
+  MONEY_IN,
+  MONEY_OUT,
   MOVEMENTS,
   OPENING_BALANCE,
   OPENING_LEDGER,
@@ -31,7 +35,13 @@ interface Pack {
       opening: string;
       closing: string;
       lines: Line[];
-      proof: { text: string };
+      totals: { received: string; sent: string };
+      proof: {
+        text: string;
+        computed: string;
+        difference: string;
+        chain: { balance: string; ledger: number };
+      };
     }[];
   };
   provenance: { ruleIds: number[]; approvers: { label: string }[] }[];
@@ -76,6 +86,15 @@ test("the sections' figures about the reference treasury are the recorded pack's
   }
   assert.equal(running, CLOSING_BALANCE);
   assert.ok(xlm.proof.text.startsWith(BOOKS_PROOF.slice(0, -1)));
+  // The books chart's two big figures and its add-up: what the pack computed, what the chain reported, the difference, and the totals in and out.
+  assert.equal(BigInt(xlm.proof.computed), CLOSING_BALANCE);
+  assert.equal(BigInt(xlm.proof.chain.balance), CHAIN_BALANCE);
+  assert.equal(xlm.proof.chain.ledger, PROVED_THROUGH);
+  assert.equal(BigInt(xlm.proof.difference), BOOKS_DIFFERENCE);
+  assert.equal(CHAIN_BALANCE - CLOSING_BALANCE, BOOKS_DIFFERENCE);
+  assert.equal(BigInt(xlm.totals.received), MONEY_IN);
+  assert.equal(BigInt(xlm.totals.sent), MONEY_OUT);
+  assert.equal(OPENING_BALANCE + MONEY_IN - MONEY_OUT, CLOSING_BALANCE);
 });
 
 test("the life of the payout is the record's: its proposal, its approvals, its ledgers", () => {

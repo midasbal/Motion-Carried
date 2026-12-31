@@ -57,6 +57,13 @@
   color: var(--ink-muted);
 }
 
+/* The note stands on a row of its own under the button, its arrow pointing up at it, with clear paper between. */
+.dr-note {
+  flex-basis: 100%;
+  justify-content: flex-start;
+  margin: 0.9rem 0 0 1.4rem;
+}
+
 @media (max-width: 52rem) {
   .dr-cards {
     grid-template-columns: minmax(0, 1fr);

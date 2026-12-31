@@ -49,10 +49,10 @@
   align-self: center;
   font-size: 1.1rem;
 }
-/* The arrow's tip sits just under the first letter of "none", so it points at the word. */
+/* The arrow's tip sits a clear step under the first letter of "none", so it points at the word without touching it. */
 .so-note {
   justify-self: start;
-  margin: -0.45rem 0 0 -0.1rem;
+  margin: 0.3rem 0 0 -0.1rem;
   white-space: normal;
 }
 .so-note .note-words {

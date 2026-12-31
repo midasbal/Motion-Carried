@@ -152,7 +152,7 @@
 }
 .how-cap {
   grid-row: 2;
-  align-self: center;
+  align-self: end;
   font-family: var(--font-mono);
   font-size: var(--t-label);
   letter-spacing: 0.08em;
@@ -163,9 +163,11 @@
 .how-note {
   grid-row: 2;
   grid-column: 2;
+  align-self: end;
   display: grid;
   justify-items: end;
-  margin: 0;
+  /* The room above the words is the arrow's: clear paper between the card's plate and the words. */
+  margin: 2.1rem 0 0;
   color: var(--detail);
   font-family: var(--font-hand);
   font-size: clamp(1.2rem, 1.55vw, 1.5rem);
@@ -205,12 +207,6 @@
   display: grid;
   gap: clamp(0.7rem, 1.6vh, 1rem);
   padding: clamp(1.1rem, 2.4vh, 1.6rem) clamp(1.1rem, 2vw, 1.75rem);
-}
-/* The note's arrow runs up the card's right margin, a lane of its own beside the text. */
-@media (min-width: 40.01rem) {
-  .hw {
-    padding-right: calc(clamp(1.1rem, 2vw, 1.75rem) + 1.1rem);
-  }
 }
 .hw p,
 .hw dl,

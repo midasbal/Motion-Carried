@@ -59,13 +59,10 @@ function PayoutsCard() {
     { what: WALK_PAYOUT.label, amount: WALK_PAYOUT.amount, ledger: WALK_PAYOUT.executedLedger },
   ];
   return (
-    <figure
-      className="ft-card pcard"
-      aria-label="Two payouts of the reference treasury, both executed"
-    >
+    <figure className="ft-card pcard" aria-label="Two payouts of the example treasury, both paid">
       <div className="ft-card-head">
         <span>Payouts</span>
-        <span>Reference treasury, recorded</span>
+        <span>Example treasury, recorded</span>
       </div>
       <ul className="ft-list">
         {rows.map((r) => (
@@ -75,7 +72,7 @@ function PayoutsCard() {
               <span className="ft-mono">{r.amount}</span>
             </span>
             <span className="ft-item-side">
-              <Tag tone="ok">Executed</Tag>
+              <Tag tone="ok">Paid</Tag>
               <span className="ft-mono ft-muted">ledger {r.ledger}</span>
             </span>
           </li>
@@ -90,17 +87,17 @@ function RefusalCard() {
   return (
     <figure
       className="ft-card pcard"
-      aria-label="A governance change the app refuses before anything is sent"
+      aria-label="A change to the treasury that the app refuses before anything is sent"
     >
       <div className="ft-card-head">
         <span>Change the treasury</span>
         <Tag tone="stop">Refused</Tag>
       </div>
-      <p className="ft-change">Remove rule 1, the governance rule</p>
+      <p className="ft-change">Remove rule 1, the rule that controls changes</p>
       <p className="ft-quote">
         <strong>LOCKOUT:</strong> {LOCKOUT_FIRST} {LOCKOUT_LAST}
       </p>
-      <p className="ft-card-foot">The words the app shows. Nothing is sent to the chain.</p>
+      <p className="ft-card-foot">These are the app's own words. Nothing was sent.</p>
     </figure>
   );
 }
@@ -124,13 +121,13 @@ function PasskeysCard() {
             </span>
             <span className="ft-item-side">
               <Tag tone="ok">Approved</Tag>
-              <span className="ft-mono ft-muted">seen in ledger {STEPS[i + 1]?.ledger}</span>
+              <span className="ft-mono ft-muted">ledger {STEPS[i + 1]?.ledger}</span>
             </span>
           </li>
         ))}
       </ul>
       <p className="ft-card-foot">
-        Standing order rule {ORDER.rule} has no signers at all: the chain checks it alone.
+        The standing order's rule {ORDER.rule} needs no signers. Stellar enforces it by itself.
       </p>
     </figure>
   );
@@ -145,38 +142,38 @@ export function Features() {
         lead={9}
         title={
           <span id="ft-title">
-            Everything the chain does, <Key shape="swoop">readable.</Key>
+            Every payout in plain <Key shape="swoop">words.</Key>
           </span>
         }
-        text="Three things the app gives you, each shown with the reference treasury's recorded facts."
+        text="Three things you get, each shown with real records from the example treasury."
       />
       <div className="ft-rows">
         <Row
           n={0}
           title="Read it before you sign it."
-          text="A payout reads as a plain sentence: amount, payee and the rule that allows it. It runs only once that rule's approvals are in."
+          text="A payout reads as one plain sentence: how much, to whom, and which rule allows it. It runs only when enough people have approved."
           link={
             <a className="link-line" href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
-              Open the reference payout
+              Open the example payout
             </a>
           }
           card={<PayoutsCard />}
         />
         <Row
           n={1}
-          title="Refused before it is sent."
-          text="Signers, rules and limits change by proposal, like any payout. A change that would lock everyone out is refused, with the reason."
+          title="Stopped before it is sent."
+          text="Signers and rules change by proposal, like any payout. A change that would lock everyone out is refused, with the reason."
           link={
             <a className="link-line" href={hosted(`/govern/${TREASURY}`)}>
-              Open the change page of the reference treasury
+              Open the change page of the example treasury
             </a>
           }
           card={<RefusalCard />}
         />
         <Row
           n={2}
-          title="Keys that stay put."
-          text="Signers are passkeys. A private key never leaves its device, and no page of this site ever holds a signer's key."
+          title="Your keys stay with you."
+          text="Each signer approves with a passkey, which never leaves their own device. No page of this site ever holds a signer's key."
           link={
             <Link className="link-line" href="/create" onClick={() => guide.start("own")}>
               Make your own treasury

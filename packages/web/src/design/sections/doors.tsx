@@ -265,17 +265,17 @@ export function Doors() {
               Two things to try, <Key shape="loop">no wallet needed.</Key>
             </span>
           }
-          text="Both are real pages of this site. Open one, and see the check happen on your own device."
+          text="Both are real pages of this site. Open one and watch your own device do the check."
         />
         <div className="dr-cards">
           <article className="dr-card pcard" data-rise="2">
             <div className="dr-art">
               <Figure kind="refuse" />
             </div>
-            <h3 className="dr-title">Watch your device refuse a lying pool.</h3>
+            <h3 className="dr-title">Watch your device catch a lie.</h3>
             <p className="dr-text">
-              Make the pool tell your device one thing while the bytes say another, and see the
-              device say no.
+              Our server, the pool, is made to say one thing while the raw data says another. Your
+              device says no.
             </p>
             {watch && (
               <p className="dr-action">
@@ -295,8 +295,8 @@ export function Doors() {
             </div>
             <h3 className="dr-title">Check a file yourself.</h3>
             <p className="dr-text">
-              Open an audit pack, or paste a payout id or a transaction, and your own browser checks
-              it against the chain.
+              Open an audit pack, or paste a payout id or a transaction. Your own browser checks it
+              against Stellar.
             </p>
             <p className="dr-action">
               <Link className="pill" href="/verify" data-testid="try-check-file">

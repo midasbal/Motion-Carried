@@ -1,283 +1,222 @@
 import { useEffect, useRef } from "react";
 import { REFERENCE_PACKS } from "../../data/reference.js";
-import { amountAt, Count } from "../count.js";
-import { Key, Note } from "../marks.js";
+import { amountAt } from "../count.js";
+import { Key } from "../marks.js";
 import { Sheet } from "../sheet.js";
 import {
-  BOOKS_PROOF,
+  BOOKS_DIFFERENCE,
+  CHAIN_BALANCE,
   CLOSING_BALANCE,
   lumens,
+  MONEY_IN,
+  MONEY_OUT,
   MOVEMENTS,
-  OPENING_LEDGER,
-  ORDER,
+  OPENING_BALANCE,
   PROVED_THROUGH,
 } from "./facts.js";
-import { clamp01, ease, enter, follow, setAttr, setVar } from "./frame.js";
+import { clamp01, ease, follow, segment, setVar } from "./frame.js";
 import { SectionHead } from "./head.js";
+import "../count.css";
 import "./books.css";
 
-// The chart's own space: ledgers along the bottom, lumens up the side, the axis starting at 9,996.
-const W = 1000;
-const H = 350;
-const PLOT = { l: 78, r: 976, t: 34, b: 288 };
-const Y0 = 9996;
-const Y1 = 10001;
-const X0 = OPENING_LEDGER;
-const X1 = PROVED_THROUGH;
+// Every figure below is the recorded pack's (facts.ts, checked against the pack by facts.test.ts).
+const OURS = lumens(CLOSING_BALANCE);
+const CHAIN = lumens(CHAIN_BALANCE);
+const START = lumens(OPENING_BALANCE);
+const IN = `+${lumens(MONEY_IN)}`;
+const OUT = `-${lumens(MONEY_OUT)}`;
+const DIFFERENCE = lumens(BOOKS_DIFFERENCE);
 
-const px = (ledger: number): number => PLOT.l + ((ledger - X0) / (X1 - X0)) * (PLOT.r - PLOT.l);
-const py = (xlm: number): number => PLOT.b - ((xlm - Y0) / (Y1 - Y0)) * (PLOT.b - PLOT.t);
-const xlm = (stroops: bigint): number => Number(stroops) / 1e7;
+const STANDING = MOVEMENTS.filter(
+  (m) => m.delta < 0n && m.what.startsWith("Standing order"),
+).length;
+const PAYOUTS = MOVEMENTS.filter((m) => m.delta < 0n).length - STANDING;
 
-/** The line: from the bottom of the plot (the account held nothing), up at the funding, down a step at each payment. */
-function linePath(): string {
-  const parts = [
-    `M${px(X0).toFixed(1)} ${PLOT.b}`,
-    `L${px(MOVEMENTS[0]?.ledger ?? X0).toFixed(1)} ${PLOT.b}`,
-  ];
-  let before = 0;
-  for (const m of MOVEMENTS) {
-    const after = xlm(m.after);
-    parts.push(`L${px(m.ledger).toFixed(1)} ${py(Math.max(before, Y0)).toFixed(1)}`);
-    parts.push(`L${px(m.ledger).toFixed(1)} ${py(after).toFixed(1)}`);
-    before = after;
-  }
-  parts.push(`L${px(X1).toFixed(1)} ${py(xlm(CLOSING_BALANCE)).toFixed(1)}`);
-  return parts.join("");
-}
+/** Where each bar sits along its track, as a share of the money that came in (the money out is a sliver of it). */
+const SCALE = Number(MONEY_IN);
+const KEPT = Number(CLOSING_BALANCE) / SCALE;
 
-interface Stage {
-  readonly name: string;
-  /** The recorded figure and what follows it ("XLM", "XLM each"): the figure counts to its value. */
-  readonly value: string;
-  readonly rest: string;
-  readonly where: string;
-  /** Where along the chart the stage starts, 0 to 1. */
+type Phase = "r1" | "r2" | "r3" | "r4" | "tot";
+
+interface Row {
+  readonly key: Phase;
+  readonly op: string;
+  readonly what: string;
+  readonly amount: string;
+  readonly sub: string;
+  /** The bar's start and end as a share of the track. */
   readonly from: number;
+  readonly to: number;
 }
 
-const frac = (ledger: number): number => (ledger - X0) / (X1 - X0);
-
-const STAGES: readonly Stage[] = [
-  { name: "Opens", value: "0", rest: " XLM", where: `ledger ${OPENING_LEDGER}`, from: 0 },
+/** How the books got to their figure: where they started, what came in, what went out, the total. */
+const ROWS: readonly Row[] = [
+  { key: "r1", op: "", what: "Started with", amount: START, sub: "", from: 0, to: 0 },
+  { key: "r2", op: "+", what: "Money in", amount: IN, sub: "", from: 0, to: 1 },
   {
-    name: "Funded",
-    value: "+10,000",
-    rest: " XLM",
-    where: `ledger ${MOVEMENTS[0]?.ledger}`,
-    from: frac(MOVEMENTS[0]?.ledger ?? X0),
+    key: "r3",
+    op: "-",
+    what: "Money out",
+    amount: OUT,
+    sub: `${PAYOUTS} payout and ${STANDING} standing order payments`,
+    from: KEPT,
+    to: 1,
   },
-  {
-    name: "A payout",
-    value: lumens(MOVEMENTS[1]?.delta ?? 0n),
-    rest: " XLM",
-    where: `ledger ${MOVEMENTS[1]?.ledger}`,
-    from: frac(MOVEMENTS[1]?.ledger ?? X0),
-  },
-  {
-    name: "Standing order, twice",
-    value: lumens(MOVEMENTS[2]?.delta ?? 0n),
-    rest: " XLM each",
-    where: `ledgers ${ORDER.sent[0].ledger} and ${ORDER.sent[1].ledger}`,
-    from: frac(MOVEMENTS[2]?.ledger ?? X0),
-  },
-  {
-    name: "Closes",
-    value: lumens(CLOSING_BALANCE),
-    rest: " XLM",
-    where: `ledger ${PROVED_THROUGH}`,
-    // Lit as the line reaches its end, and fully lit once it has been drawn whole.
-    from: frac(PROVED_THROUGH) - 0.02,
-  },
+  { key: "r4", op: "=", what: "Total", amount: OURS, sub: "", from: 0, to: KEPT },
 ];
 
-const TICKS_X = [6459650, 6459675, 6459700, 6459725, 6459750];
-const TICKS_Y = [9996, 9997, 9998, 9999, 10000, 10001];
+/** A figure that counts to its recorded text: the text is in the markup for readers, the count sits over it (count.css). */
+function Num({
+  final,
+  phase,
+  align = "end",
+}: {
+  final: string;
+  phase: Phase;
+  align?: "start" | "end";
+}) {
+  return (
+    <span className={`count count-${align}`}>
+      <span className="count-final">{final}</span>
+      <span className="count-now" aria-hidden="true" data-count={phase} data-final={final}>
+        {final}
+      </span>
+    </span>
+  );
+}
 
-/** The balance at a ledger, as the chart draws it (nothing before the funding). */
-function balanceAt(ledger: number): number {
-  let b = 0n;
-  for (const m of MOVEMENTS) if (m.ledger <= ledger) b = m.after;
-  return xlm(b);
+/** The match mark: a ring with an equals sign in it, drawn and stamped by `--mark`. */
+function Mark() {
+  return (
+    <svg className="bk-stamp" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+      <circle className="bk-ring" cx="60" cy="60" r="52" pathLength="1" />
+      <circle className="bk-ring-fine" cx="60" cy="60" r="44" pathLength="1" />
+      <path className="bk-eq bk-eq-1" d="M36 50 H84" pathLength="1" />
+      <path className="bk-eq bk-eq-2" d="M36 71 H84" pathLength="1" />
+    </svg>
+  );
 }
 
 /**
- * The books as a line: five labelled stages above, and the reference treasury's lumen balance by
- * ledger drawn from left to right as the section crosses the window, the stage the line has reached
- * lit. Drawing is a function of scroll position (reversible); with reduced motion it is drawn whole.
+ * The books in one idea: our books say a figure, the chain says the same figure, and they match.
+ * Underneath, the add-up that got the books there (where they started, money in, money out, the total),
+ * and the difference, 0, last. The page's scroll position draws it in that order: the rows one after
+ * another, then the two big figures count to their values, then the match mark stamps in, then the
+ * difference settles. It is a function of position, so it runs backwards when scrolled back; with
+ * reduced motion everything is shown, still.
  */
 export function Books() {
-  const sec = useRef<HTMLDivElement>(null);
-  const cursorLine = useRef<SVGLineElement>(null);
-  const cursorDot = useRef<SVGCircleElement>(null);
+  const body = useRef<HTMLElement>(null);
   useEffect(() => {
-    const el = sec.current;
-    const cl = cursorLine.current;
-    const cd = cursorDot.current;
-    if (!el || !cl || !cd) return;
-    // Where the drawing has got to, 0 to 1: the line's front is a vertical rule with a dot on the balance.
-    const place = (d: number): void => {
-      setVar(el, "--dr", d);
-      const ledger = X0 + d * (X1 - X0);
-      const x = px(ledger);
-      const y = d <= 0 ? PLOT.b : py(Math.max(Y0, balanceAt(ledger)));
-      setAttr(cl, "x1", x.toFixed(2));
-      setAttr(cl, "x2", x.toFixed(2));
-      setAttr(cd, "cx", x.toFixed(2));
-      setAttr(cd, "cy", y.toFixed(2));
-    };
-    // Drawn whole to begin with (and for good with reduced motion); the scroll then takes it back.
-    place(1);
-    // The line draws itself once the chart has come up the window, a beat after the words and figures.
-    return follow(el, (box, vh) => place(ease(clamp01(enter(box.top, vh, 0.8, 0.3)))));
+    const el = body.current;
+    if (!el) return;
+    const counts = [...el.querySelectorAll<HTMLElement>("[data-count]")].map((node) => ({
+      node,
+      phase: node.dataset.count as Phase,
+      final: node.dataset.final ?? "",
+      at: amountAt(node.dataset.final ?? "0"),
+    }));
+    return follow(el, (box, vh) => {
+      // 0 as the upper part of the panel comes up into the window, 1 once the whole panel is in it.
+      const anchor = box.top + box.height * 0.4;
+      const p = clamp01((vh * 0.92 - anchor) / (vh * 0.38));
+      const v: Record<Phase, number> = {
+        r1: ease(segment(p, 0, 0.14)),
+        r2: ease(segment(p, 0.12, 0.36)),
+        r3: ease(segment(p, 0.36, 0.56)),
+        r4: ease(segment(p, 0.56, 0.74)),
+        tot: ease(segment(p, 0.72, 0.9)),
+      };
+      for (const k of Object.keys(v) as Phase[]) setVar(el, `--${k}`, v[k]);
+      setVar(el, "--mark", segment(p, 0.88, 0.98));
+      setVar(el, "--zero", ease(segment(p, 0.94, 1)));
+      for (const c of counts) {
+        const text = v[c.phase] >= 1 ? c.final : c.at(v[c.phase]);
+        if (c.node.textContent !== text) c.node.textContent = text;
+      }
+    });
   }, []);
   return (
     <Sheet n="05" name="The books" tone="green" className="sheet-bk" labelledBy="bk-title">
       <div className="bk-in">
         <SectionHead
-          lead={5}
+          lead={7}
           title={
             <span id="bk-title">
-              Every lumen <Key shape="double">accounted for.</Key>
+              Every coin <Key shape="double">accounted for.</Key>
             </span>
           }
-          text="The treasury's balance, movement by movement, from the ledger it opened in to the one its books were closed at."
+          text="Our books and Stellar's own record must agree. Here are the example treasury's, added up in front of you."
         />
-        <div className="bk-body" ref={sec}>
-          <ol className="bk-stages">
-            {STAGES.map((s, i) => (
-              <li
-                className="bk-stage"
-                key={s.name}
-                data-rise={2 + i * 0.6}
-                ref={(n) => {
-                  if (n) {
-                    n.style.setProperty("--from", s.from.toFixed(4));
-                    n.style.setProperty("--to", (STAGES[i + 1]?.from ?? 1.0001).toFixed(4));
-                  }
-                }}
-              >
-                <p className="bk-where">{s.where}</p>
-                <p className="bk-name">{s.name}</p>
-                <p className="bk-value">
-                  {s.value === "0" ? (
-                    s.value
-                  ) : (
-                    <Count final={s.value} at={amountAt(s.value)} align="end" />
-                  )}
-                  {s.rest}
-                </p>
-                <span className="bk-bar" aria-hidden="true" />
-              </li>
-            ))}
-          </ol>
-          <figure className="bk-figure pcard" data-rise="3">
-            <svg
-              className="bk-chart"
-              viewBox={`0 0 ${W} ${H}`}
-              role="img"
-              aria-label={`The reference treasury's lumen balance from ledger ${X0} to ledger ${X1}: funded with 10,000, then three payments out, closing at ${lumens(CLOSING_BALANCE)}.`}
-            >
-              <defs>
-                <clipPath id="bk-reveal">
-                  <rect
-                    className="bk-reveal"
-                    x={PLOT.l - 4}
-                    y="0"
-                    width={PLOT.r - PLOT.l + 8}
-                    height={H}
-                  />
-                </clipPath>
-              </defs>
-              <rect
-                className="bk-plot"
-                x={PLOT.l}
-                y={PLOT.t}
-                width={PLOT.r - PLOT.l}
-                height={PLOT.b - PLOT.t}
-              />
-              {TICKS_Y.map((v) => (
-                <g key={v}>
-                  <line className="bk-grid" x1={PLOT.l} x2={PLOT.r} y1={py(v)} y2={py(v)} />
-                  <text className="bk-tick" x={PLOT.l - 12} y={py(v) + 4} textAnchor="end">
-                    {v.toLocaleString("en-US")}
-                  </text>
-                </g>
+        <figure
+          className="bk-figure pcard"
+          data-rise="2"
+          ref={body}
+          aria-label={`Our books say ${OURS} XLM. The chain says ${CHAIN} XLM. They match. The books started with ${START}, took in ${lumens(MONEY_IN)} and paid out ${lumens(MONEY_OUT)}. The difference is ${DIFFERENCE}.`}
+        >
+          <div className="bk-match">
+            <div className="bk-side bk-ours">
+              <p className="bk-label">Our books</p>
+              <p className="bk-big">
+                <Num final={OURS} phase="tot" align="start" />
+                <span className="bk-unit">XLM</span>
+              </p>
+              <p className="bk-cap">added up from every payment</p>
+            </div>
+            <div className="bk-mid">
+              <Mark />
+              <p className="bk-says">They match</p>
+            </div>
+            <div className="bk-side bk-chain">
+              <p className="bk-label">The chain</p>
+              <p className="bk-big">
+                <Num final={CHAIN} phase="tot" align="start" />
+                <span className="bk-unit">XLM</span>
+              </p>
+              <p className="bk-cap">Stellar's own record, ledger {PROVED_THROUGH}</p>
+            </div>
+          </div>
+
+          <div className="bk-add">
+            <p className="bk-add-title">How our books got there</p>
+            <ol className="bk-rows">
+              {ROWS.map((r) => (
+                <li className={`bk-row bk-${r.key}`} key={r.key}>
+                  <p className="bk-what">
+                    <span className="bk-op" aria-hidden="true">
+                      {r.op}
+                    </span>
+                    {r.what}
+                  </p>
+                  <span className="bk-track" aria-hidden="true">
+                    <span
+                      className="bk-bar"
+                      ref={(n) => {
+                        if (n) {
+                          n.style.setProperty("--from", r.from.toFixed(5));
+                          n.style.setProperty("--to", r.to.toFixed(5));
+                        }
+                      }}
+                    />
+                  </span>
+                  <p className="bk-amt">
+                    <Num final={r.amount} phase={r.key} />
+                    <span className="bk-amt-unit">XLM</span>
+                  </p>
+                  {r.sub !== "" && <p className="bk-sub">{r.sub}</p>}
+                </li>
               ))}
-              <g className="bk-xs">
-                {TICKS_X.map((v) => (
-                  <g key={v}>
-                    <line className="bk-grid" x1={px(v)} x2={px(v)} y1={PLOT.t} y2={PLOT.b} />
-                    <text className="bk-tick" x={px(v)} y={PLOT.b + 24} textAnchor="middle">
-                      {v.toLocaleString("en-US")}
-                    </text>
-                  </g>
-                ))}
-              </g>
-              <text className="bk-axis" x={PLOT.l} y={PLOT.t - 12}>
-                XLM, axis from 9,996
-              </text>
-              <text className="bk-axis" x={PLOT.r} y={H - 6} textAnchor="end">
-                ledger
-              </text>
-              <g clipPath="url(#bk-reveal)">
-                <path className="bk-line" d={linePath()} fill="none" />
-                {MOVEMENTS.map((m) => (
-                  <circle
-                    className="bk-dot"
-                    key={m.ledger}
-                    r="5"
-                    cx={px(m.ledger)}
-                    cy={py(xlm(m.after))}
-                  />
-                ))}
-              </g>
-              <line className="bk-cursor-line" ref={cursorLine} y1={PLOT.t} y2={PLOT.b} />
-              <circle className="bk-cursor-dot" ref={cursorDot} r="6.5" />
-              <g className="bk-notes">
-                <text
-                  className="bk-note"
-                  x={px(MOVEMENTS[0]?.ledger ?? X0) + 12}
-                  y={py(10000) + 24}
-                >
-                  Funded
-                </text>
-                <text
-                  className="bk-note"
-                  x={px(MOVEMENTS[1]?.ledger ?? X0) + 12}
-                  y={py(9999.5) + 4}
-                >
-                  Payout
-                </text>
-                <text
-                  className="bk-note"
-                  x={px(MOVEMENTS[2]?.ledger ?? X0) - 8}
-                  y={py(9997.9) + 26}
-                  textAnchor="end"
-                >
-                  Standing order, twice
-                </text>
-                <text
-                  className="bk-note"
-                  x={px(X1) - 10}
-                  y={py(xlm(CLOSING_BALANCE)) + 34}
-                  textAnchor="end"
-                >
-                  {`Closes at ${lumens(CLOSING_BALANCE)}`}
-                </text>
-              </g>
-            </svg>
-            <figcaption className="bk-proof" data-rise="5">
-              <span>The audit pack records: {BOOKS_PROOF} The difference is 0.</span>
-              <a className="link-line" href={REFERENCE_PACKS["smart-honest"].file} download>
-                Download the audit pack
-              </a>
-            </figcaption>
-            <Note aim="ul" className="bk-note-hand">
-              difference: <span className="bk-zero">0</span>
-            </Note>
-          </figure>
-        </div>
+            </ol>
+          </div>
+
+          <div className="bk-diff">
+            <p className="bk-diff-label">The difference between the two</p>
+            <p className="bk-diff-fig">{DIFFERENCE}</p>
+            <a className="link-line bk-pack" href={REFERENCE_PACKS["smart-honest"].file} download>
+              Download the audit pack
+            </a>
+          </div>
+        </figure>
       </div>
     </Sheet>
   );

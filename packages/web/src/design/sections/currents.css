@@ -15,8 +15,7 @@
   display: grid;
   grid-template-rows: auto auto auto 1fr auto;
   gap: var(--space-stack);
-  /* The bottom is deeper: the auditors' note stands in it, under its button. */
-  padding: clamp(1.4rem, 3svh, 1.9rem) clamp(1.35rem, 2.2vw, 1.85rem) clamp(2.6rem, 5svh, 3.2rem);
+  padding: clamp(1.4rem, 3svh, 1.9rem) clamp(1.35rem, 2.2vw, 1.85rem) clamp(1.6rem, 3.4svh, 2.1rem);
 }
 .cu-label {
   font-family: var(--font-mono);
@@ -25,27 +24,16 @@
   text-transform: uppercase;
   color: var(--tone);
 }
-/* The drawing sits on the card with no rules around it: it is about two fifths of the card's height. */
+/* The drawing sits on the card with no rules or labels around it: it is about two fifths of the card's height. */
 .cu-art {
   position: relative;
   height: clamp(9rem, 22svh, 12.5rem);
   touch-action: pan-y;
 }
-/* The drawing stops above the word "Illustration", which has a line of its own under it. */
 .cu-canvas {
   display: block;
   width: 100%;
-  height: calc(100% - 1.1rem);
-}
-.cu-illustration {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  height: 100%;
 }
 .cu-title {
   margin: 0.3rem 0 0;
@@ -63,24 +51,11 @@
   color: var(--ink-muted);
 }
 .cu-action {
-  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 1rem;
   margin-top: 0.4rem;
-}
-.cu-note {
-  position: absolute;
-  left: 3.4rem;
-  top: calc(100% + 0.05rem);
-  width: max-content;
-}
-
-@media (max-width: 40rem) {
-  .cu-note {
-    display: none;
-  }
 }
 
 @media (max-width: 66rem) {
@@ -91,8 +66,5 @@
 @media (max-width: 40rem) {
   .cu-cards {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .cu-card {
-    padding-bottom: clamp(1.4rem, 3svh, 1.9rem);
   }
 }

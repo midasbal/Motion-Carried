@@ -70,14 +70,14 @@ export interface HeroParts {
   readonly actions: HTMLElement;
 }
 
-interface Rgb {
+export interface Rgb {
   readonly r: number;
   readonly g: number;
   readonly b: number;
 }
 
 /** A small seeded generator, so a field is the same field every time it is built. */
-function mulberry(seed: number): () => number {
+export function mulberry(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -88,7 +88,7 @@ function mulberry(seed: number): () => number {
   };
 }
 
-function rgbOf(value: string, fallback: Rgb): Rgb {
+export function rgbOf(value: string, fallback: Rgb): Rgb {
   const m = /^#?([0-9a-f]{6})$/i.exec(value.trim());
   if (!m?.[1]) return fallback;
   const n = Number.parseInt(m[1], 16);
@@ -166,7 +166,7 @@ interface Geometry {
 }
 
 /** One glyph cell of the atlas: the smallest box that holds every digit's ink, and where it sits from the unit's centre. */
-interface Atlas {
+export interface Atlas {
   readonly image: HTMLCanvasElement;
   readonly cw: number;
   readonly ch: number;
@@ -176,6 +176,141 @@ interface Atlas {
 }
 
 const ALPHA_BINS = 10;
+
+/**
+ * The glyphs of the sixteen hex digits, drawn once in the ink colour into an atlas whose cell is
+ * the smallest box that holds the ink of every digit, so a frame copies a few dozen pixels per
+ * unit instead of a cell cut for the font's whole em box. Where a digit sits against the unit's
+ * centre is exactly where it sat before the cell was cut down, so nothing on the screen moves.
+ * The hero's field and the closing's field both draw from an atlas made here.
+ */
+export function buildAtlas(ink: Rgb, fontPx: number, dpr: number): Atlas | undefined {
+  const family =
+    getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() ||
+    "monospace";
+  const cell = Math.ceil(fontPx * 1.5 * dpr);
+  const wide = document.createElement("canvas");
+  wide.width = cell * 16;
+  wide.height = cell;
+  const c = wide.getContext("2d", { willReadFrequently: true });
+  if (!c) return undefined;
+  c.fillStyle = `rgb(${ink.r}, ${ink.g}, ${ink.b})`;
+  c.font = `500 ${fontPx * dpr}px ${family}`;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  for (let v = 0; v < 16; v++)
+    c.fillText(v.toString(16), cell * v + cell / 2, cell / 2 + dpr * 0.5);
+  // The ink of all sixteen, found by reading the alpha back once.
+  const pixels = c.getImageData(0, 0, wide.width, cell).data;
+  let x0 = cell;
+  let x1 = -1;
+  let y0 = cell;
+  let y1 = -1;
+  for (let v = 0; v < 16; v++) {
+    for (let y = 0; y < cell; y++) {
+      for (let x = 0; x < cell; x++) {
+        if ((pixels[(y * wide.width + v * cell + x) * 4 + 3] ?? 0) === 0) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < x0 || y1 < y0) return undefined;
+  const cw = x1 - x0 + 1;
+  const ch = y1 - y0 + 1;
+  const tight = document.createElement("canvas");
+  tight.width = cw * 16;
+  tight.height = ch;
+  const t = tight.getContext("2d");
+  if (!t) return undefined;
+  for (let v = 0; v < 16; v++) t.drawImage(wide, v * cell + x0, y0, cw, ch, v * cw, 0, cw, ch);
+  return { image: tight, cw, ch, offX: x0 - (cell >> 1), offY: y0 - (cell >> 1) };
+}
+
+/**
+ * Paints units from an atlas as cheaply as a canvas allows: a frame gives every unit its device
+ * pixel place and a brightness level (0 to 10), then `paint` sorts them into the ten levels by a
+ * counting sort, so the alpha is set ten times, never once for each unit, and copies each digit on
+ * whole device pixels with no resampling. Its arrays are made once and reused.
+ */
+export class FieldBlitter {
+  /** How many units of the last frame were bright enough to draw. */
+  live = 0;
+  private X = new Float32Array(0);
+  private Y = new Float32Array(0);
+  private binOf = new Uint8Array(0);
+  private sorted = new Uint32Array(0);
+  private readonly counts = new Uint32Array(ALPHA_BINS + 1);
+  private readonly starts = new Uint32Array(ALPHA_BINS + 2);
+  private readonly cursor = new Uint32Array(ALPHA_BINS + 1);
+
+  /** Room for `n` units: made when a field is measured, so a frame makes nothing. */
+  ensure(n: number): void {
+    if (this.X.length >= n) return;
+    this.X = new Float32Array(n);
+    this.Y = new Float32Array(n);
+    this.binOf = new Uint8Array(n);
+    this.sorted = new Uint32Array(n);
+  }
+
+  /** Starts a frame. */
+  begin(n: number): void {
+    this.ensure(n);
+    this.counts.fill(0);
+    this.live = 0;
+  }
+
+  /** Unit `i` is at device pixel (`x`, `y`) at brightness level `bin` (0 draws nothing). */
+  put(i: number, x: number, y: number, bin: number): void {
+    this.X[i] = x;
+    this.Y[i] = y;
+    this.binOf[i] = bin;
+    this.counts[bin] = (this.counts[bin] ?? 0) + 1;
+    if (bin > 0) this.live++;
+  }
+
+  /** Draws the frame's units: digit `q[i]` of the atlas for each. */
+  paint(
+    ctx: CanvasRenderingContext2D,
+    atlas: Atlas,
+    q: Uint8Array,
+    n: number,
+    width: number,
+    height: number,
+  ): void {
+    const { counts, starts, cursor, binOf, sorted, X, Y } = this;
+    // A counting sort by brightness: the alpha is set once for each level, never once for each unit.
+    starts[0] = 0;
+    for (let b = 0; b <= ALPHA_BINS; b++) starts[b + 1] = (starts[b] ?? 0) + (counts[b] ?? 0);
+    for (let b = 0; b <= ALPHA_BINS; b++) cursor[b] = starts[b] ?? 0;
+    for (let i = 0; i < n; i++) {
+      const b = binOf[i] ?? 0;
+      sorted[cursor[b] ?? 0] = i;
+      cursor[b] = (cursor[b] ?? 0) + 1;
+    }
+    // Copied on whole device pixels (no resampling), and not at all when the digit is off the canvas.
+    const { image, cw, ch, offX, offY } = atlas;
+    for (let b = 1; b <= ALPHA_BINS; b++) {
+      const from = starts[b] ?? 0;
+      const to = starts[b + 1] ?? 0;
+      if (to === from) continue;
+      ctx.globalAlpha = Math.min(1, b / ALPHA_BINS);
+      for (let k = from; k < to; k++) {
+        const i = sorted[k] ?? 0;
+        const px = Math.round(X[i] ?? 0) + offX;
+        const py = Math.round(Y[i] ?? 0) + offY;
+        if (px + cw < 0 || py + ch < 0 || px > width || py > height) continue;
+        ctx.drawImage(image, (q[i] ?? 0) * cw, 0, cw, ch, px, py, cw, ch);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** The brightness levels a field is drawn in (a unit's alpha rounded to a tenth). */
+export const FIELD_LEVELS = ALPHA_BINS;
 /** How far from a text block a point is dimmed to nothing, and how far it is nudged away, in pixels. */
 const KEEP_FEATHER = 20;
 const KEEP_PUSH = 36;
@@ -257,55 +392,6 @@ export function startHero(parts: HeroParts): { destroy(): void } {
 
   function readColours(): void {
     ink = rgbOf(getComputedStyle(root).getPropertyValue("--ink"), ink);
-  }
-
-  /**
-   * The glyphs of the sixteen hex digits, drawn once in the ink colour into an atlas whose cell is
-   * the smallest box that holds the ink of every digit, so a frame copies a few dozen pixels per
-   * unit instead of a cell cut for the font's whole em box. Where a digit sits against the unit's
-   * centre is exactly where it sat before the cell was cut down, so nothing on the screen moves.
-   */
-  function buildGlyphs(fontPx: number, dpr: number): void {
-    const family = getComputedStyle(root).getPropertyValue("--font-mono").trim() || "monospace";
-    const cell = Math.ceil(fontPx * 1.5 * dpr);
-    const wide = document.createElement("canvas");
-    wide.width = cell * 16;
-    wide.height = cell;
-    const c = wide.getContext("2d", { willReadFrequently: true });
-    if (!c) return;
-    c.fillStyle = `rgb(${ink.r}, ${ink.g}, ${ink.b})`;
-    c.font = `500 ${fontPx * dpr}px ${family}`;
-    c.textAlign = "center";
-    c.textBaseline = "middle";
-    for (let v = 0; v < 16; v++)
-      c.fillText(v.toString(16), cell * v + cell / 2, cell / 2 + dpr * 0.5);
-    // The ink of all sixteen, found by reading the alpha back once.
-    const pixels = c.getImageData(0, 0, wide.width, cell).data;
-    let x0 = cell;
-    let x1 = -1;
-    let y0 = cell;
-    let y1 = -1;
-    for (let v = 0; v < 16; v++) {
-      for (let y = 0; y < cell; y++) {
-        for (let x = 0; x < cell; x++) {
-          if ((pixels[(y * wide.width + v * cell + x) * 4 + 3] ?? 0) === 0) continue;
-          if (x < x0) x0 = x;
-          if (x > x1) x1 = x;
-          if (y < y0) y0 = y;
-          if (y > y1) y1 = y;
-        }
-      }
-    }
-    if (x1 < x0 || y1 < y0) return;
-    const cw = x1 - x0 + 1;
-    const ch = y1 - y0 + 1;
-    const tight = document.createElement("canvas");
-    tight.width = cw * 16;
-    tight.height = ch;
-    const t = tight.getContext("2d");
-    if (!t) return;
-    for (let v = 0; v < 16; v++) t.drawImage(wide, v * cell + x0, y0, cw, ch, v * cw, 0, cw, ch);
-    atlas = { image: tight, cw, ch, offX: x0 - (cell >> 1), offY: y0 - (cell >> 1) };
   }
 
   /** Everything that depends on the size of the stage, the fonts and the card: measured here, never in a frame. */
@@ -409,7 +495,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       swirl[i] = (1 - Math.hypot(ox[i] ?? 0, oy[i] ?? 0) / rmax) ** 1.4;
       rank[i] = (i * 0.6180339887498949) % 1;
     }
-    buildGlyphs(Math.max(8, Math.min(13, Math.round(cellW * 0.46))), dpr);
+    atlas = buildAtlas(ink, Math.max(8, Math.min(13, Math.round(cellW * 0.46))), dpr) ?? atlas;
 
     // ---- The sentence: its lines as the page sets them, drawn on a scratch canvas to find the pixels of the letters.
     const scratch = document.createElement("canvas");
@@ -542,12 +628,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     const trackTop = track.getBoundingClientRect().top + window.scrollY;
     const pinTop = Number.parseFloat(getComputedStyle(stage).top) || 0;
     // The arrays a frame writes into, made here so a frame makes none.
-    if (X.length < n) {
-      X = new Float32Array(n);
-      Y = new Float32Array(n);
-      binOf = new Uint8Array(n);
-      sorted = new Uint32Array(n);
-    }
+    blitter.ensure(n);
     geo = {
       w,
       h,
@@ -618,13 +699,7 @@ export function startHero(parts: HeroParts): { destroy(): void } {
     }
   }
 
-  let X = new Float32Array(0);
-  let Y = new Float32Array(0);
-  let binOf = new Uint8Array(0);
-  let sorted = new Uint32Array(0);
-  const counts = new Uint32Array(ALPHA_BINS + 1);
-  const starts = new Uint32Array(ALPHA_BINS + 2);
-  const cursor = new Uint32Array(ALPHA_BINS + 1);
+  const blitter = new FieldBlitter();
   const kx0 = new Float32Array(MAX_KEEPS);
   const ky0 = new Float32Array(MAX_KEEPS);
   const kx1 = new Float32Array(MAX_KEEPS);
@@ -678,13 +753,11 @@ export function startHero(parts: HeroParts): { destroy(): void } {
       K++;
     }
 
-    counts.fill(0);
-    let live = 0;
+    blitter.begin(n);
     for (let i = 0; i < n; i++) {
       const soft = clamp01((keepShare - (u.rank[i] ?? 0)) * 10);
       if (soft <= 0) {
-        binOf[i] = 0;
-        counts[0] = (counts[0] ?? 0) + 1;
+        blitter.put(i, 0, 0, 0);
         continue;
       }
       const g0 = PHASES.gather[0] + GATHER_SPREAD * (u.d1[i] ?? 0);
@@ -773,42 +846,10 @@ export function startHero(parts: HeroParts): { destroy(): void } {
         a *= lerp(1, clamp01(dist / KEEP_FEATHER), weight);
       }
 
-      const b = Math.min(ALPHA_BINS, Math.round(a * ALPHA_BINS));
-      X[i] = x * dpr;
-      Y[i] = y * dpr;
-      binOf[i] = b;
-      counts[b] = (counts[b] ?? 0) + 1;
-      if (b > 0) live++;
+      blitter.put(i, x * dpr, y * dpr, Math.min(ALPHA_BINS, Math.round(a * ALPHA_BINS)));
     }
-    if (live === 0) return;
-    // A counting sort by brightness: the alpha is set once for each level, never once for each unit.
-    starts[0] = 0;
-    for (let b = 0; b <= ALPHA_BINS; b++) starts[b + 1] = (starts[b] ?? 0) + (counts[b] ?? 0);
-    for (let b = 0; b <= ALPHA_BINS; b++) cursor[b] = starts[b] ?? 0;
-    for (let i = 0; i < n; i++) {
-      const b = binOf[i] ?? 0;
-      sorted[cursor[b] ?? 0] = i;
-      cursor[b] = (cursor[b] ?? 0) + 1;
-    }
-    if (!atlas) return;
-    // Copied on whole device pixels (no resampling), and not at all when the digit is off the canvas.
-    const { image, cw, ch, offX, offY } = atlas;
-    const maxX = canvas.width;
-    const maxY = canvas.height;
-    for (let b = 1; b <= ALPHA_BINS; b++) {
-      const from = starts[b] ?? 0;
-      const to = starts[b + 1] ?? 0;
-      if (to === from) continue;
-      ctx.globalAlpha = Math.min(1, b / ALPHA_BINS);
-      for (let k = from; k < to; k++) {
-        const i = sorted[k] ?? 0;
-        const px = Math.round(X[i] ?? 0) + offX;
-        const py = Math.round(Y[i] ?? 0) + offY;
-        if (px + cw < 0 || py + ch < 0 || px > maxX || py > maxY) continue;
-        ctx.drawImage(image, (u.q[i] ?? 0) * cw, 0, cw, ch, px, py, cw, ch);
-      }
-    }
-    ctx.globalAlpha = 1;
+    if (blitter.live === 0 || !atlas) return;
+    blitter.paint(ctx, atlas, u.q, n, canvas.width, canvas.height);
   }
 
   function applyDom(p: number): void {

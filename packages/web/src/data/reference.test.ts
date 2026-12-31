@@ -42,12 +42,12 @@ test("on the hosted site the reference treasury opens inside the app, from any o
   assert.deepEqual(here, {
     href: `/treasury/${TREASURY}`,
     hosted: false,
-    label: "Open the reference treasury",
+    label: "Open the example treasury",
   });
   const local = referenceLink("http://127.0.0.1:5173", TREASURY);
   assert.equal(local?.href, `${REFERENCE_SITE}/treasury/${TREASURY}`);
   assert.equal(local?.hosted, true);
-  assert.match(local?.label ?? "", /hosted site.*hosted pool/);
+  assert.match(local?.label ?? "", /hosted site.*kept there/);
 });
 
 test("with no reference treasury there is no link, and the committed one is a valid address", () => {

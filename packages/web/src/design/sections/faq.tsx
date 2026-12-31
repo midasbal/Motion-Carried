@@ -19,7 +19,7 @@ interface Question {
 const QUESTIONS: readonly Question[] = [
   {
     q: "What if the pool lies?",
-    a: "Then it is caught, which is rather the point of asking. Your device rebuilds the proposal's id and digest from the raw bytes and refuses a pool that changes the payee, the amount or the digest. The pool only passes proposals and signatures along; it never holds a key.",
+    a: "Then it is caught, which is rather the point. The pool is our server, and your device rebuilds the payout from its raw data. If the server changes the payee, the amount or the fingerprint, your device refuses it.",
     link: () => {
       const watch = watchRefusalLink(window.location.origin);
       return watch === undefined ? null : (
@@ -31,20 +31,20 @@ const QUESTIONS: readonly Question[] = [
   },
   {
     q: "Do you hold anyone's keys?",
-    a: "We would rather not, thank you. A signer you make here is a passkey: its private key never leaves its device, and no page ever holds a signer's key. The only keys a page makes are throwaway ones that pay network fees, kept in memory and never saved; in a handover creation the paying key also holds the setup rule until the team's governance removes it.",
+    a: "We would rather not, thank you. Your passkey stays on your device, and no page ever holds it. Pages make only throwaway keys, to pay network fees and to set up a new treasury, kept in memory and never saved.",
   },
   {
     q: "What is a passkey doing here?",
-    a: "The job a seed phrase pretends to do, without anything to copy onto a sticky note. Your device makes the key and keeps it behind its own unlock, and your approval is a signature from it. The chain counts that signature toward the rule's threshold, 2 of 3 for the reference payout.",
+    a: "It does the job of a seed phrase, without anything to copy onto a sticky note. Your phone or laptop makes the key and keeps it behind its own unlock. Your approval counts toward the treasury's rule, 2 of 3 for the example payout.",
     link: () => (
       <a className="link-line" href={hostedPath(`/treasury/${TREASURY}`)}>
-        Open the reference treasury
+        Open the example treasury
       </a>
     ),
   },
   {
     q: "Do I need a wallet?",
-    a: "No wallet needed, no extension, no seed phrase. A browser that can make passkeys is enough to make a treasury, and any browser can read the reference one. A device that cannot make passkeys can still walk the whole route read only.",
+    a: "No wallet, no extension, no seed phrase. Any browser can read the example treasury, and one that can make passkeys can create a new one. If your device cannot make passkeys, you can still walk the whole route read only.",
     link: () => (
       <Link className="link-line" href="/create">
         Make your own
@@ -53,11 +53,11 @@ const QUESTIONS: readonly Question[] = [
   },
   {
     q: "What can a standing order do, and what can't it?",
-    a: "It pays one amount of one token to one payee, no more than once a period and for a fixed number of payments, with no signature each time. That is all it can do: nobody holds a key for it, it cannot be pointed anywhere else, and a missed period is not caught up. The treasury's own governance ends it by removing its rule.",
+    a: "It pays one amount of one coin to one payee, at most once a period, for a set number of payments. It needs no signature each time, and it cannot be pointed anywhere else. A missed payment is not made up later, and the team ends it by approving a proposal to remove it.",
   },
   {
     q: "How are the books proved?",
-    a: "A spreadsheet believes whatever was typed into it. Ours are added up again by whoever opens the audit pack: the opening balance plus every movement has to equal the balance the chain reports. The difference is printed, and anything but 0 is not proved.",
+    a: "A spreadsheet believes whatever you type into it. Ours are added up again by whoever opens the audit pack: the opening balance plus every movement must equal the balance Stellar reports. The difference is printed, and anything but 0 is not proved.",
     link: () => (
       <Link className="link-line" href={packVerifyPath("honest")}>
         Check a sample pack
@@ -66,11 +66,11 @@ const QUESTIONS: readonly Question[] = [
   },
   {
     q: "Can a change lock us out of our own treasury?",
-    a: "It can try. Signers, rules and limits change by proposal, like any payout, and a change that would leave nobody able to approve is refused, with the reason, before anything is sent. The app would rather argue with you than with the chain.",
+    a: "It can try. Changes to signers, rules and limits go through a proposal, like a payout, and one that would lock everyone out is refused with the reason. The app would rather argue with you than with Stellar.",
   },
   {
     q: "Is this real money?",
-    a: "No. The hosted copy runs on the Stellar test network, where lumens come free from a faucet and buy nothing, which is why you may press every button. The app can read a mainnet account, but it never signs for one.",
+    a: "No. This copy runs on Stellar's test network, where coins are free and worth nothing, so press every button. The app can read an account on the real network, but it never signs for one.",
   },
 ];
 
@@ -104,8 +104,8 @@ export function Faq() {
             Fair questions, <Key shape="swoop">checkable answers.</Key>
           </h2>
           <p className="sh-text fq-lead" data-rise="2">
-            Most products ask you to take their word. We would rather you checked, so where we can,
-            an answer points at the page that proves it.
+            Most products say trust us. We would rather you checked. Where we can, an answer links
+            to the page that proves it.
           </p>
           <Note aim="ur" className="fq-note">
             ask away

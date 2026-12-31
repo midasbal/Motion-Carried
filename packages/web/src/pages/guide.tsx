@@ -400,7 +400,7 @@ export function GuideContinue() {
 /** What the first page says where "Make your own" starts the route. */
 export function GuideCostNote() {
   return (
-    <small data-testid="guide-cost">A guided route over the real pages: {GUIDE_COST_LINE}</small>
+    <small data-testid="guide-cost">A guided walk through the real pages: {GUIDE_COST_LINE}</small>
   );
 }
 

@@ -116,22 +116,22 @@ export const REFERENCE_PACKS = {
   honest: {
     file: "/reference/audit-pack-classic.json",
     line: "an honest pack: Verify says it holds",
-    says: "Every line of its books is rechecked against the chain.",
+    says: "Every line of its books is checked again against Stellar.",
   },
   changed: {
     file: "/reference/audit-pack-classic-one-payee-changed.json",
     line: "the same pack with one payee changed: Verify says where",
-    says: "The line that differs from the chain is named.",
+    says: "The line that does not match Stellar is named.",
   },
   "smart-honest": {
     file: "/reference/audit-pack.json",
-    line: "the smart treasury's honest pack",
-    says: "Its arithmetic and its signatures verify.",
+    line: "an honest pack from the passkey treasury",
+    says: "Its sums and its signatures check out.",
   },
   "smart-changed": {
     file: "/reference/audit-pack-one-payee-changed.json",
-    line: "the smart treasury's pack with one payee changed",
-    says: "The changed payee is named while the chain can still be read.",
+    line: "the passkey treasury's pack with one payee changed",
+    says: "The changed payee is named, while Stellar can still be read.",
   },
 } as const;
 
@@ -180,12 +180,12 @@ export function referenceLink(
   if (treasury === undefined || treasury === "") return undefined;
   const path = `/treasury/${encodeURIComponent(treasury)}`;
   if (origin === REFERENCE_SITE) {
-    return { href: path, hosted: false, label: "Open the reference treasury" };
+    return { href: path, hosted: false, label: "Open the example treasury" };
   }
   return {
     href: `${REFERENCE_SITE}${path}`,
     hosted: true,
-    label: "Open the reference treasury on the hosted site (its history lives in the hosted pool)",
+    label: "Open the example treasury on the hosted site (its history is kept there)",
   };
 }
 
@@ -214,6 +214,6 @@ export function watchRefusalLink(origin: string): ReferenceLink | undefined {
         href: `${REFERENCE_SITE}${path}`,
         hosted: true,
         label,
-        explain: "Opens the hosted site's page, whose pool holds this proposal.",
+        explain: "Opens the hosted site, which holds this payout.",
       };
 }

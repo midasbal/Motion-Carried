@@ -17,33 +17,33 @@ import "./how.css";
 const COPY: readonly { readonly title: string; readonly text: string; readonly fact: string }[] = [
   {
     title: "Someone proposes a payout.",
-    text: "It says what the chain should do, as one plain sentence. Its id is computed from the payout's own bytes, so a changed payout is a different proposal.",
-    fact: `Opened with the treasury read at ledger ${STEPS[0]?.ledger}`,
+    text: "It says what will happen, in one plain sentence. Change anything in it and it becomes a different proposal.",
+    fact: `Opened at ledger ${STEPS[0]?.ledger}`,
   },
   {
-    title: "Each signer's device recomputes it.",
-    text: "Before anyone approves, their own device rebuilds the id and the digest from the bytes and compares them with the pool's. A pool that lies is refused.",
-    fact: `First approval seen in ledger ${STEPS[1]?.ledger}`,
+    title: "Each signer's device checks it.",
+    text: "Before approving, a signer's device rebuilds the payout from its raw data. It compares the result with what our server (the pool) sent. If they differ, it refuses.",
+    fact: `First approval at ledger ${STEPS[1]?.ledger}`,
   },
   {
     title: "Two passkeys approve.",
-    text: "The rule for this payout asks for two of the three passkeys. Each one approves on its own device, and the second makes the proposal ready.",
-    fact: `Second approval seen in ledger ${STEPS[2]?.ledger}`,
+    text: "This payout needs 2 of the 3 passkeys. A passkey is a key that stays on your phone or laptop, unlocked by your fingerprint, face or screen lock.",
+    fact: `Second approval at ledger ${STEPS[2]?.ledger}`,
   },
   {
-    title: "The chain executes it.",
-    text: `The treasury sends exactly what was approved, once. Its balance steps down by ${FLOW.amount} XLM and by nothing else.`,
-    fact: `Executed in ledger ${STEPS[3]?.ledger}`,
+    title: "Stellar sends the money.",
+    text: `The treasury pays exactly what was approved, once. Its balance drops by ${FLOW.amount} XLM and nothing else.`,
+    fact: `Paid at ledger ${STEPS[3]?.ledger}`,
   },
   {
     title: "The books prove it.",
-    text: "Every movement from the opening balance adds up to the balance the chain itself reports. The difference is 0.",
-    fact: `Proved through ledger ${STEPS[4]?.ledger}`,
+    text: "Start with the opening balance and add every movement. The total matches the balance Stellar reports. The difference is 0.",
+    fact: `Checked up to ledger ${STEPS[4]?.ledger}`,
   },
 ];
 
 /** The word on the card's corner at each step. */
-const STATES = ["Proposed", "Checked", "Approved", "Executed", "Proved"] as const;
+const STATES = ["Proposed", "Checked", "Approved", "Paid", "Proved"] as const;
 
 /** What the arrow's note says at each step: where the step wrote its line, in the words of that line. */
 const NOTES = [
@@ -53,9 +53,6 @@ const NOTES = [
   "sent once, as approved",
   "difference: 0",
 ] as const;
-
-/** The part of the card each step adds a line to, for the arrow to point at. */
-const TARGETS = [".hw-sentence", ".hw-ids", ".hw-slots", ".hw-s-chain", ".hw-s-books"] as const;
 
 /** Reduced motion, or a window too short to hold the pinned stage: a plain list beside the finished card. */
 const STATIC_QUERY = "(prefers-reduced-motion: reduce), (max-height: 34rem)";
@@ -129,7 +126,7 @@ function ProposalCard({ rest, states }: CardProps) {
       </div>
       <p className="hw-sentence">{FLOW.sentence}</p>
       <p className="hw-rule">
-        Allowed by rule {FLOW.rule}, which asks for {FLOW.needed} of {FLOW.signers} passkeys.
+        Allowed by rule {FLOW.rule}: {FLOW.needed} of {FLOW.signers} passkeys must approve.
       </p>
 
       <dl className="hw-ids">
@@ -142,7 +139,7 @@ function ProposalCard({ rest, states }: CardProps) {
           </dd>
         </div>
         <div className="hw-id">
-          <dt>Digest</dt>
+          <dt>Fingerprint</dt>
           <dd className="hw-swap">
             <span className="hw-ph hw-ph-rebuilt">rebuilt on each signer's device</span>
             <span className="hw-l hw-rebuilt">{brief(FLOW.digest)}</span>
@@ -154,10 +151,10 @@ function ProposalCard({ rest, states }: CardProps) {
       </dl>
       <p className="hw-note hw-swap">
         <span className="hw-ph hw-ph-rebuilt">
-          Each signer's device will rebuild both from the bytes and compare them with the pool's.
+          Each signer's device will rebuild both from the raw data and compare them with the pool's.
         </span>
         <span className="hw-l hw-rebuilt">
-          Both rebuilt from the bytes on the signer's device and compared with the pool's.
+          Both rebuilt from the raw data on the signer's device and compared with the pool's.
         </span>
       </p>
 
@@ -182,7 +179,7 @@ function ProposalCard({ rest, states }: CardProps) {
               </span>
               <span className={`hw-fill ${i === 0 ? "hw-approvalA" : "hw-approvalB"} hw-l`}>
                 <strong>{a.who}</strong>
-                <span className="hw-mono">approved, seen in ledger {a.ledger}</span>
+                <span className="hw-mono">approved, ledger {a.ledger}</span>
               </span>
               <span
                 className={`hw-stamp ${i === 0 ? "hw-stamp-a" : "hw-stamp-b"}`}
@@ -197,10 +194,10 @@ function ProposalCard({ rest, states }: CardProps) {
 
       <div className="hw-sec hw-s-chain">
         <div className="hw-sec-head">
-          <p className="hw-sub">On the chain</p>
+          <p className="hw-sub">On Stellar</p>
           <p className="hw-mono hw-swap">
-            <span className="hw-ph hw-ph-executed">Not sent yet</span>
-            <span className="hw-l hw-executed hw-ok">Executed, ledger {FLOW.executedLedger}</span>
+            <span className="hw-ph hw-ph-executed">Not paid yet</span>
+            <span className="hw-l hw-executed hw-ok">Paid, ledger {FLOW.executedLedger}</span>
           </p>
         </div>
         <div className="hw-bal">
@@ -227,7 +224,7 @@ function ProposalCard({ rest, states }: CardProps) {
           <span className="hw-ph hw-ph-books">This payout is not in the books yet.</span>
           <div className="hw-books hw-l">
             <p className="hw-cell">
-              <span>Opening</span>
+              <span>Opening balance</span>
               <strong className="hw-mono">{FLOW.books.opening}</strong>
             </p>
             <p className="hw-cell">
@@ -235,7 +232,7 @@ function ProposalCard({ rest, states }: CardProps) {
               <strong className="hw-mono">+{FLOW.books.net}</strong>
             </p>
             <p className="hw-cell">
-              <span>Chain, ledger {FLOW.books.throughLedger}</span>
+              <span>Stellar, ledger {FLOW.books.throughLedger}</span>
               <strong className="hw-mono">{FLOW.books.chain}</strong>
             </p>
             <p className="hw-cell hw-ok">
@@ -269,18 +266,21 @@ function StepWords({ index }: StepWordsProps) {
   );
 }
 
-/** The arrow's two strokes for one step, from the note's words up to the line the step writes. */
+/**
+ * The arrow's two strokes, from the note's words up to the card. The arrow stays in the clear space
+ * under the card: its tip stops a hand's width below the card's plate and never touches the card.
+ */
 function arrowPath(
   fig: DOMRect,
   words: DOMRect,
-  target: DOMRect,
+  card: DOMRect,
 ): { readonly shaft: string; readonly head: string } {
-  const tx = fig.width - 17;
-  // The tail leaves from above the note's right end and runs up the card's right margin, where no text stands.
+  const tx = fig.width - 24;
   const sx = Math.min(tx + 6, words.right - fig.left - 10);
   const sy = words.top - fig.top - 4;
-  const ty = Math.max(14, target.top - fig.top + Math.min(target.height / 2, 30));
-  const shaft = `M${sx.toFixed(1)} ${sy.toFixed(1)} C${sx.toFixed(1)} ${(sy - 24).toFixed(1)}, ${tx.toFixed(1)} ${(ty + 60).toFixed(1)}, ${tx.toFixed(1)} ${(ty + 5).toFixed(1)}`;
+  // The tip is just under the card's plate, and never closer to the words than the head is tall.
+  const ty = Math.min(card.bottom - fig.top + 22, sy - 20);
+  const shaft = `M${sx.toFixed(1)} ${sy.toFixed(1)} C${sx.toFixed(1)} ${(sy - 10).toFixed(1)}, ${tx.toFixed(1)} ${(ty + 28).toFixed(1)}, ${tx.toFixed(1)} ${(ty + 5).toFixed(1)}`;
   const head = `M${(tx - 7).toFixed(1)} ${(ty + 15).toFixed(1)} L${tx.toFixed(1)} ${(ty + 4).toFixed(1)} L${(tx + 7).toFixed(1)} ${(ty + 15).toFixed(1)}`;
   return { shaft, head };
 }
@@ -291,8 +291,8 @@ function arrowPath(
  * payout, gains one visible change at each step and keeps the earlier ones, a little quieter. Both are
  * one function of how far through the pinned stretch the page is (how-flow.ts), so scrolling back
  * runs them backwards exactly, and it releases at both ends. Under the card its caption is on the left
- * and a handwritten note on the right whose arrow points up into the card at the line the step just
- * wrote. With reduced motion, or in a window too short to pin, the steps are a plain list beside the
+ * and a handwritten note on the right whose arrow points up at the card from the clear space under
+ * it, never touching it. With reduced motion, or in a window too short to pin, the steps are a plain list beside the
  * finished card. On a phone there is no pinned stage: each step is a block of its own, with the card
  * as it stands at the end of that step.
  */
@@ -317,13 +317,14 @@ export function How() {
     // Where each step's arrow goes is read from the laid-out card, again whenever its size changes.
     const aim = (): void => {
       const f = fig.getBoundingClientRect();
-      TARGETS.forEach((sel, i) => {
-        const target = fig.querySelector(sel);
-        const words = noteWords.current[i];
+      const card = fig.querySelector(".how-card");
+      if (!card) return;
+      const cardBox = card.getBoundingClientRect();
+      noteWords.current.forEach((words, i) => {
         const shaft = shafts.current[i];
         const head = heads.current[i];
-        if (!target || !words || !shaft || !head) return;
-        const d = arrowPath(f, words.getBoundingClientRect(), target.getBoundingClientRect());
+        if (!words || !shaft || !head) return;
+        const d = arrowPath(f, words.getBoundingClientRect(), cardBox);
         shaft.setAttribute("d", d.shaft);
         head.setAttribute("d", d.head);
       });
@@ -390,7 +391,7 @@ export function How() {
           One payout, <Key shape="overdraw">start to finish.</Key>
         </span>
       }
-      text="This is the reference treasury's first payout, from its recorded ledgers. Scroll through it."
+      text="A real payout from our example treasury, step by step. A ledger is one numbered page of Stellar's record."
     />
   );
   return (
@@ -448,7 +449,7 @@ export function How() {
                   <ProposalCard states={states} />
                 </div>
                 <figcaption className="how-cap" data-rise="4">
-                  Recorded: the reference payout, every figure from its ledgers.
+                  A real payout. Every figure comes from Stellar's record.
                 </figcaption>
                 <p className="how-note" data-rise="5" aria-hidden="true">
                   {NOTES.map((words, i) => (

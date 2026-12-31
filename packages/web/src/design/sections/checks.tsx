@@ -17,27 +17,27 @@ const CHECKS: readonly Check[] = [
   {
     title: "The proposal's id",
     value: shorten(PAYOUT.id, 8, 8),
-    line: "Recomputed on your device from the bytes, and it matches the id the pool gave.",
+    line: "Your device works the id out again from the raw data. It matches the id our server gave.",
   },
   {
-    title: "The digest",
+    title: "The fingerprint",
     value: shorten(DIGEST, 8, 8),
-    line: "What each passkey signs, rebuilt from the same bytes instead of read from the pool.",
+    line: "The code each passkey signs. Your device rebuilds it instead of trusting our server.",
   },
   {
     title: "The signatures",
     value: `${PAYOUT.signatures} of ${PAYOUT.signatures}`,
-    line: "Two passkey signatures, each checked against that digest.",
+    line: "Both passkey signatures are checked against that fingerprint.",
   },
   {
-    title: "The independent check",
+    title: "A second opinion",
     value: `${PAYOUT.checks} of ${PAYOUT.checks}`,
-    line: "A second implementation, in Rust, run here as WebAssembly, agrees on every comparison.",
+    line: "A separate program, built on its own, checks the same data and agrees on every point.",
   },
   {
-    title: "The chain",
+    title: "Stellar's record",
     value: `ledger ${PAYOUT.executedLedger}`,
-    line: "Where the payout was executed, once. The chain, not the pool, is the record.",
+    line: "Where the payout was paid, once. Stellar's record is the truth, not our server.",
   },
 ];
 
@@ -163,13 +163,13 @@ export function Checks() {
             Your own device does the <Key shape="loop">checking.</Key>
           </span>
         }
-        text="Five checks it runs on the reference payout before anyone signs, with the real values. Hover to hold the stack."
+        text="Five checks your device runs on the example payout before anyone signs. Hover to pause the stack."
       />
       <div className={`ck-layout${flat ? " ck-is-flat" : ""}`}>
         <div className="ck-text" data-rise="2">
           <div className="ck-foot">
             <p className="ck-caption" aria-live="polite">
-              <strong>{CHECKS[front]?.title}.</strong> The reference payout, recorded.
+              <strong>{CHECKS[front]?.title}.</strong> The example payout, recorded.
             </p>
             <div className="ck-dots">
               {CHECKS.map((c, i) => (
@@ -185,7 +185,7 @@ export function Checks() {
             </div>
           </div>
           <Note aim="ur" className="ck-note">
-            computed from the bytes
+            worked out from the raw data
           </Note>
         </div>
         <div className={`ck-scene${flat ? " ck-flat" : ""}`} ref={scene} data-rise="3">

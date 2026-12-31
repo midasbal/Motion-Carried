@@ -1047,7 +1047,7 @@ try {
     await g.waitForSelector(tid("make-your-own"), 60_000);
     const cost = (await g.text(tid("guide-cost"))).replace(/\s+/g, " ");
     must(
-      /7 steps, about 8 minutes, 4 test faucet requests, test network only/.test(cost),
+      /7 steps, about 8 minutes, 4 requests for free test coins, test network only/.test(cost),
       `the first page says "${cost}"`,
     );
     must(

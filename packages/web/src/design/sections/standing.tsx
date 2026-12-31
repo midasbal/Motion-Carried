@@ -25,10 +25,10 @@ export function Standing() {
         lead={7}
         title={
           <span id="so-title">
-            The chain can <Key shape="loop">pay on a schedule.</Key>
+            Payments that run <Key shape="loop">on a schedule.</Key>
           </span>
         }
-        text="A standing order lets the chain pay one amount to one payee, no more than once in a period, with no signature needed. This is the reference treasury's, and what it has paid."
+        text="A standing order pays one amount to one payee, at most once per period. It needs no new signature each time. This is the example treasury's, and what it has paid."
       />
       <dl className="so-facts">
         <div className="so-fact pcard" data-rise="2">
@@ -62,7 +62,7 @@ export function Standing() {
           </dd>
         </div>
         <div className="so-fact so-fact-none pcard" data-rise="5">
-          <dt>Signature needed</dt>
+          <dt>New signature needed</dt>
           <dd className="so-none">none</dd>
           <Note aim="ul" className="so-note">
             no new signature each time
@@ -71,7 +71,7 @@ export function Standing() {
       </dl>
       <p className="so-link" data-rise="6">
         <a className="link-line" href={hostedPath(`/treasury/${TREASURY}`)}>
-          Open the reference treasury
+          Open the example treasury
         </a>
       </p>
     </Sheet>

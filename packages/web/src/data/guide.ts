@@ -48,7 +48,7 @@ export const STEP_HONESTY: Readonly<Record<Step, string>> = {
 
 /** What the route costs, said where it starts. */
 export const GUIDE_COST_LINE =
-  "7 steps, about 8 minutes, 4 test faucet requests, test network only.";
+  "7 steps, about 8 minutes, 4 requests for free test coins, test network only.";
 
 /** The walk on the reference treasury for a device that cannot make a passkey. */
 export const TWIN_LINE =

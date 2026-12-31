@@ -918,7 +918,7 @@ try {
       if (tagline !== "Approve what you can read.") throw new Error(`the tagline is "${tagline}"`);
       if (
         what !==
-        "Teams run OpenZeppelin smart accounts with passkeys, spending limits and policies, and every signer approves exactly what the chain will do, recomputed on their own device instead of taken from our server's word."
+        "A shared treasury for Stellar teams, built on OpenZeppelin smart accounts. Each signer's own device checks what a payout will do before they approve it."
       )
         throw new Error(`the sentence is "${what}"`);
       const reference = await t.evaluate<{ href: string; text: string }>(

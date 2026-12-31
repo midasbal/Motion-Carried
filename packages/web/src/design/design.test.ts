@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { CardRecord } from "../data/first-minute.js";
+import { GUIDE_COST_LINE } from "../data/guide.js";
 import { faceOf } from "./card/model.js";
 import {
   APPROVALS,
@@ -37,7 +38,6 @@ import {
   skipOpacity,
   strikeAmount,
 } from "./hero/timeline.js";
-import { FLOW } from "./sections/how-flow.js";
 
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
@@ -365,37 +365,59 @@ test("the questions: six to eight, each answer at most three sentences, in a pla
   assert.ok(css.includes("prefers-reduced-motion") && css.includes("position: sticky"));
 });
 
-test("the close is a seal and the foot of the minutes read from the record, with no laurel left and nothing typed by hand", () => {
-  const tsx = readFileSync(here("src/design/sections/closing.tsx"), "utf8");
-  const css = readFileSync(here("src/design/sections/closing.css"), "utf8");
-  // The two passkeys that approved, and what the rule asked, are the record's.
-  assert.equal(FLOW.approvals.length, 2);
-  for (const a of FLOW.approvals) assert.match(a.who, /^passkey [0-9a-f]{8}$/);
-  assert.equal(`${FLOW.needed} of ${FLOW.signers}`, "2 of 3");
-  // Every figure on the seal and the lines comes from the record's files, never from the markup.
-  assert.ok(tsx.includes('from "./facts.js"') && tsx.includes('from "./how-flow.js"'));
-  assert.ok(!/\b\d{6,}\b/.test(tsx), "no ledger number is written by hand");
-  assert.ok(!/\b[0-9a-f]{8,}\b/.test(tsx), "no id is written by hand");
-  assert.ok(tsx.includes("FLOW.approvals") && tsx.includes("FLOW.executedLedger"));
-  assert.ok(tsx.includes("not needed"), "the third line is left blank and says so");
-  assert.equal((tsx.match(/<Signature\s/g) ?? []).length, 1, "two signatures from one list");
-  // The way in is the one it always was.
-  assert.ok(tsx.includes('href="/create"') && tsx.includes('guide.start("own")'));
-  // Signatures are in the note colour, the ring and the stamp are flat colour; no laurel is left anywhere.
+test("the close has two finales behind one temporary switch, both with the same way in and nothing of the old seal left", () => {
+  const dir = "src/design/sections/";
+  const read = (file: string): string => readFileSync(here(dir + file), "utf8");
+  const close = read("closing.tsx");
+  const parts = read("closing-parts.tsx");
+  const slip = read("closing-slip.tsx");
+  const field = read("closing-field.ts");
+  const css = read("closing.css");
+  // The way in is the one it always was, and is written once for both finales.
+  assert.ok(parts.includes('href="/create"') && parts.includes('guide.start("own")'));
+  assert.ok(parts.includes('data-testid="closing-walk"') && parts.includes('href="/"'));
+  assert.ok(parts.includes('guide.start("twin")') && parts.includes("REFERENCE_TREASURY"));
+  assert.ok(close.includes("StartButton") && slip.includes("StartButton"));
+  assert.ok(close.includes("WalkLink") && slip.includes("WalkLink"));
+  // The switch is read in one place, the landing's close, and names exactly the two finales.
+  const readers = readdirSync(here("src"), { recursive: true, encoding: "utf8" })
+    .filter((f) => /\.tsx?$/.test(f) && !f.endsWith(".test.ts"))
+    .filter((f) => readFileSync(here(`src/${f}`), "utf8").includes('get("closing")'));
+  assert.deepEqual(readers, ["design/sections/closing.tsx"]);
+  assert.ok(/CLOSING_DEFAULT: ClosingName = "(field|slip)"/.test(close));
+  assert.ok(close.includes('asked === "field" || asked === "slip"'));
+  // The field is the hero's own: the glyph atlas and the painter are the film engine's, not copies.
+  assert.ok(field.includes('from "../hero/engine.js"') && field.includes("buildAtlas"));
+  assert.ok(field.includes("FieldBlitter") && field.includes("heroBytes"));
+  assert.ok(!field.includes("getImageData"), "no second atlas is built here");
+  // It ticks only on screen through the one frame loop, and a still frame is drawn with reduced motion.
+  assert.ok(field.includes("animate(stage") && field.includes("follow(stage"));
+  assert.ok(field.includes("prefersReducedMotion()") && field.includes("const still"));
+  // The slip uses the film's own classes, and every line it prints is something the create page does.
   assert.ok(
-    /\.cl-hand\s*\{[^}]*fill:\s*var\(--detail\)/.test(css),
-    "a signature is in the note colour",
+    slip.includes('"slip"') && slip.includes("slip-rows") && slip.includes("card/card.css"),
   );
-  assert.ok(/\.cl-flourish\s*\{[^}]*stroke:\s*var\(--detail\)/.test(css));
-  for (const file of readdirSync(here("src/design/sections/"))) {
-    const text = readFileSync(here(`src/design/sections/${file}`), "utf8");
-    assert.ok(!/laurel|wreath/i.test(text), `${file} has no laurel`);
-  }
+  const lines = [...slip.matchAll(/\{ label: "([^"]+)", value: "([^"]+)" \}/g)].map((m) => m[2]);
+  assert.deepEqual(lines, [
+    "Your passkeys",
+    "You choose, like 2 of 3",
+    "Yours to set",
+    "Test network",
+    "About 8 minutes",
+  ]);
+  assert.match(GUIDE_COST_LINE, /about 8 minutes/);
+  assert.match(GUIDE_COST_LINE, /test network/);
   // It is written by custom properties that default to finished, so reduced motion shows it whole and still.
-  for (const v of ["--ring", "--sg1", "--sg2", "--stamp"])
+  for (const v of ["--feed", "--rp", "--tear"])
     assert.ok(new RegExp(`${v}:\\s*1;`).test(css), `${v} defaults to written`);
-  assert.ok(/prefers-reduced-motion[^{]*\{[^}]*\.cl-turn\s*\{\s*transform:\s*none/.test(css));
-  assert.ok(!/style=/.test(tsx), "the close sets custom properties from script, no style text");
+  assert.ok(/\.cl-field\s*\{[^}]*pointer-events:\s*none/.test(css));
+  // Nothing of the seal is left anywhere in the sections.
+  for (const file of readdirSync(here(dir))) {
+    const text = read(file);
+    assert.ok(!/laurel|wreath|cl-seal|cl-stamp|cl-ring|Signature\b/.test(text), `${file}: no seal`);
+  }
+  for (const text of [close, parts, slip, field, css])
+    assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
 });
 
 const RECORD: CardRecord = {

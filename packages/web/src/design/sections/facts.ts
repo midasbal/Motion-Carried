@@ -118,6 +118,14 @@ export const MOVEMENTS: readonly Movement[] = [
 
 export const CLOSING_BALANCE = 99967654322n;
 
+/** What the chain itself reported at the ledger the books were closed at, and what the pack printed as the difference (the pack's own figures). */
+export const CHAIN_BALANCE = 99967654322n;
+export const BOOKS_DIFFERENCE = 0n;
+
+/** All the money that came in and all that went out, added up from the movements. */
+export const MONEY_IN = MOVEMENTS.reduce((sum, m) => (m.delta > 0n ? sum + m.delta : sum), 0n);
+export const MONEY_OUT = MOVEMENTS.reduce((sum, m) => (m.delta < 0n ? sum - m.delta : sum), 0n);
+
 /** The sentence the pack gives for the lumen books, word for word but for the RPC's address. */
 export const BOOKS_PROOF =
   "The opening balance plus every movement through ledger 6459762 equals the balance the chain reported at ledger 6459762.";

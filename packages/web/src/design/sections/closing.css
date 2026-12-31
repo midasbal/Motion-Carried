@@ -1,261 +1,205 @@
 /*
- * The close: the last page of the minutes. On the left a page of the minutes (a card of the page's one
- * treatment) holding a seal and, beside it, the foot of the minutes with its three signature lines; on
- * the right the words and the way in. The seal is flat colour and hairlines: a ring of the record's
- * values set along a circle in mono type, and a stamp in the middle in the sheet's colour.
+ * The close: the way in to making a treasury, in two finales that are chosen between on the live page.
  *
- * The parts are written one after another by custom properties the close sets on the card from its
- * place in the window (`--ring`, `--sg1`, `--sg2`, `--stamp`, 0 to 1) and `--spin` (degrees, once the
- * ring is written). They all default to "finished", so with reduced motion, or no script, the seal is
- * shown whole and still. Only transform, opacity and stroke change.
+ * "field": the hero's field of bytes lies across the whole section (a canvas, drawn by
+ * closing-field.ts) behind a large condensed headline, with the lead, the buttons and the note in front.
+ *
+ * "slip": the film's own dark notched slip (card/card.css) prints the treasury the visitor is about to
+ * make. It feeds up out of a printer's slot as the section arrives (`--feed`), writes its lines one
+ * after another (`--rp`, the same property the film writes its record by) and is torn off at the end
+ * (`--tear`). All three are set from the section's place in the window and default to "finished", so
+ * with reduced motion, or no script, the slip is shown whole and still. Only transform and opacity change.
  */
 
 .cl {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  column-gap: var(--col-gap);
-  align-items: center;
+  min-height: max(34rem, calc(100svh - 10rem));
 }
-.cl-minutes {
-  --ring: 1;
-  --sg1: 1;
-  --sg2: 1;
-  --stamp: 1;
-  --spin: 0deg;
-  grid-column: 1 / span 8;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-  align-items: center;
-  gap: clamp(1.25rem, 2.4vw, 2.25rem);
-  padding: clamp(1.4rem, 3.6svh, 2.6rem) clamp(1.25rem, 2.4vw, 2.1rem);
-}
-.cl-in {
-  grid-column: 9 / -1;
-  min-width: 0;
-  display: grid;
-  gap: var(--space-item);
-  justify-items: start;
-}
-
-/* ---------- The seal ---------- */
-
-.cl-seal {
-  display: block;
-  width: 100%;
-  max-width: 24rem;
-  height: auto;
-  overflow: visible;
-}
-.cl-rim {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 2;
-}
-.cl-rim-fine {
-  stroke-width: 1;
-}
-.cl-turn {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  transform: rotate(var(--spin));
-}
-/* The ring of type is uncovered around the circle by a thick stroke that draws itself along it. */
-.cl-reveal {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 52;
-  stroke-dasharray: 1;
-  stroke-dashoffset: calc(1 - var(--ring));
-}
-.cl-ring {
-  fill: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 13.5px;
-  font-weight: 500;
-}
-
-/* The stamp presses down last: it starts a little large and slightly off its tilt, and settles. */
-.cl-stamp {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  transform: rotate(calc(-7deg + (1 - var(--stamp)) * 5deg))
-    scale(calc(1 + (1 - var(--stamp)) * 0.18));
-  opacity: clamp(0, calc(var(--stamp) * 3), 1);
-}
-.cl-stamp-ring {
-  fill: none;
-  stroke: var(--tone);
-  stroke-width: 5;
-}
-.cl-stamp-fine {
-  stroke-width: 1.25;
-}
-.cl-stamp-top {
-  fill: var(--tone);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.42em;
-}
-.cl-stamp-word {
-  fill: var(--tone);
-  font-family: var(--font-display);
-  font-weight: var(--display-weight);
-  font-size: 78px;
-  letter-spacing: 0.03em;
-}
-.cl-stamp-rule {
-  fill: none;
-  stroke: var(--tone);
-  stroke-width: 2;
-}
-.cl-stamp-ledger {
-  fill: var(--tone);
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-}
-
-/* ---------- The foot of the minutes ---------- */
-
-.cl-side {
-  display: grid;
-  gap: 0.3rem;
-  min-width: 0;
-}
-/* What was moved, in the record's own words, before the lines that carried it. */
-.cl-motion-label {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: var(--label-tracking);
-  text-transform: uppercase;
-  color: var(--tone);
-}
-.cl-motion {
-  margin: 0 0 clamp(0.5rem, 1.6svh, 1rem);
-  font-family: var(--font-display);
-  font-weight: var(--display-weight);
-  font-size: clamp(1.3rem, 1.9vw, 1.65rem);
-  line-height: 1.08;
-  letter-spacing: var(--display-tracking);
-  text-wrap: balance;
-}
-.cl-foot {
-  display: grid;
-  gap: clamp(0.5rem, 1.6svh, 1rem);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.cl-sig {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-}
-.cl-line {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 1.5;
-}
-.cl-blank .cl-line {
-  stroke: var(--line-strong);
-  stroke-dasharray: 2 5;
-  stroke-linecap: round;
-}
-/* A signature is written left to right: its place is uncovered by a block that grows along it. */
-.cl-wipe {
-  fill: #fff;
-  transform-box: fill-box;
-  transform-origin: 0 50%;
-}
-[data-which="a"] .cl-wipe {
-  transform: scaleX(var(--sg1));
-}
-[data-which="b"] .cl-wipe {
-  transform: scaleX(var(--sg2));
-}
-.cl-hand {
-  fill: var(--detail);
-  font-family: var(--font-hand);
-  font-size: 34px;
-  letter-spacing: 0.02em;
-}
-.cl-flourish {
-  fill: none;
-  stroke: var(--detail);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-}
-.cl-cap {
-  margin: 0.2rem 0 0;
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.06em;
-  color: var(--ink-muted);
-}
-
-/* ---------- The words ---------- */
-
 .cl-title {
   grid-column: auto;
-  max-width: 9em;
 }
 .cl-text {
-  max-width: 26rem;
+  max-width: 28rem;
   font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--ink-muted);
-}
-.cl-action {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem 1.4rem;
-  margin-top: 0.4rem;
-}
-/* The note stands under the button, its arrow pointing up at it. */
-.cl-note {
-  position: absolute;
-  left: 3.4rem;
-  top: calc(100% + 0.05rem);
-  width: max-content;
 }
 .cl-walk {
   color: var(--ink);
 }
 
+/* ---------- The field ---------- */
+
+.cl-a {
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+/* The canvas fills the sheet itself (the nearest positioned box), edge to edge, not just its centred container. */
+.cl-field {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cl-a-in {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-item);
+  padding: clamp(2rem, 6svh, 4rem) 0 clamp(3rem, 8svh, 5rem);
+}
+.cl-a .cl-title {
+  max-width: 9.5em;
+  margin-inline: auto;
+  font-size: clamp(3.6rem, 10.5vw, 9.5rem);
+  line-height: 0.94;
+  text-align: center;
+}
+.cl-a .cl-text {
+  margin-inline: auto;
+}
+.cl-action {
+  position: relative;
+  display: inline-grid;
+  justify-items: center;
+  margin-top: 0.6rem;
+}
+.cl-buttons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem 1.6rem;
+}
+/* The note stands under the button, its arrow pointing up at it. */
+.cl-note {
+  position: absolute;
+  left: 2.6rem;
+  top: calc(100% + 0.9rem);
+  width: max-content;
+}
+
+/* ---------- The slip ---------- */
+
+.cl-b {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  align-items: center;
+}
+.cl-b-words {
+  grid-column: 1 / span 6;
+  display: grid;
+  gap: var(--space-item);
+  justify-items: start;
+  min-width: 0;
+}
+.cl-b .cl-title {
+  max-width: 7em;
+  font-size: clamp(3.2rem, 7.4vw, 7rem);
+  line-height: 0.94;
+}
+.cl-b-print {
+  --feed: 1;
+  --rp: 1;
+  --tear: 1;
+  grid-column: 8 / -1;
+  min-width: 0;
+  padding-block: clamp(1.5rem, 4svh, 3rem);
+}
+
+/* The window the slip comes up through: it clips the slip until it is out, and leaves room for its plate. */
+.cl-b-window {
+  overflow: hidden;
+  padding: 0.7rem 1.5rem 3rem 0;
+}
+.cl-slip {
+  width: 100%;
+}
+.cl-slip .slip {
+  transform-origin: 50% 100%;
+  transform: translate3d(0, calc((1 - var(--feed)) * (100% + 3.4rem)), 0)
+    translate3d(0, calc(var(--tear) * -0.3rem), 0) rotate(calc(var(--tear) * -0.5deg));
+}
+/* The labels are written with their values, in the same turn. */
+.cl-slip .srow dt {
+  opacity: var(--mk);
+  transform: translate3d(0, calc((1 - var(--mk)) * 5px), 0);
+}
+.cl-slip .srow code {
+  font-size: calc(0.8rem * var(--k));
+}
+.cl-b-go {
+  --mk: clamp(0, calc(var(--rp, 1) * var(--n, 6) * var(--pace) - var(--i, 0)), 1);
+  padding: calc(1.15rem * var(--k)) 0 calc(1.1rem * var(--k));
+  opacity: var(--mk);
+  transform: translate3d(0, calc((1 - var(--mk)) * 6px), 0);
+}
+/* The button on the slip: the slip's own light colour, the full width of the slip. */
+.cl-slip .pill {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--slip-text);
+  color: var(--slip-bg);
+}
+.cl-slip .pill:focus-visible {
+  outline-color: var(--slip-value);
+}
+/* The printer's slot: a dark bar in front of the foot of the window, the slip comes up from behind it. */
+.cl-b-slot {
+  position: relative;
+  z-index: 2;
+  height: 1rem;
+  margin: -1.5rem 0.6rem 0 -0.7rem;
+  border-radius: 0.5rem;
+  background: var(--ink);
+  border-bottom: 3px solid var(--slip-line);
+}
+.cl-b-walk {
+  margin: 1.1rem 0 0;
+  text-align: left;
+}
+
 @media (max-width: 70rem) {
-  .cl-minutes {
-    grid-column: 1 / -1;
+  .cl-b-words {
+    grid-column: 1 / span 6;
   }
-  .cl-in {
-    grid-column: 1 / -1;
-    margin-top: var(--gap-head);
+  .cl-b-print {
+    grid-column: 7 / -1;
+  }
+}
+
+@media (max-width: 56rem) {
+  .cl-b {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--gap-head);
+    align-items: start;
+  }
+  .cl-b-words,
+  .cl-b-print {
+    grid-column: 1;
+  }
+  .cl-b-print {
+    max-width: 34rem;
   }
 }
 
 @media (max-width: 40rem) {
-  .cl-minutes {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
+  .cl-slip .srow code {
+    font-size: 0.7rem;
+    letter-spacing: 0.02em;
   }
-  .cl-seal {
-    max-width: 18rem;
+  .cl-a .cl-title {
+    font-size: clamp(3rem, 17vw, 4.6rem);
   }
-  .cl-side {
-    width: 100%;
-    max-width: 22rem;
+  .cl-b .cl-title {
+    font-size: clamp(3rem, 16vw, 4.4rem);
   }
   .cl-note {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cl-turn {
-    transform: none;
   }
 }

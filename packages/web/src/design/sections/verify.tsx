@@ -25,10 +25,10 @@ export function Verify() {
         lead={7}
         title={
           <span id="vf-title">
-            Check a file <Key shape="overdraw">yourself</Key>
+            Four sample files to <Key shape="overdraw">check</Key>
           </span>
         }
-        text="Four sample audit packs, two honest and two with one payee changed. Open one and read what Verify says."
+        text="An audit pack is a file that holds a treasury's books. Two of these are honest, and two have one payee changed. Open one and see what Verify says."
       />
       <ul className="pk-grid" data-testid="sample-packs">
         {REFERENCE_PACK_NAMES.map((name, i) => {
