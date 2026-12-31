@@ -1,0 +1,246 @@
+/*
+ * The design tokens: four palettes and four type pairings, each chosen by one attribute on the
+ * document element (see options.ts). Every colour the site uses is one of these tokens, there is no
+ * gradient token, and every text and background pair is checked against WCAG AA by
+ * design/contrast.test.ts, which reads the palettes from this file.
+ *
+ * The first block of each kind is the default, so the site is whole before any script runs.
+ */
+
+/* ---------- Fonts: self-hosted, Latin subsets, SIL Open Font License (see fonts/*.LICENSE.txt) ---------- */
+
+@font-face {
+  font-family: "Archivo";
+  src: url("./fonts/archivo.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("./fonts/hanken-grotesk.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("./fonts/fraunces.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Public Sans";
+  src: url("./fonts/public-sans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("./fonts/dm-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("./fonts/dm-mono-500.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("./fonts/instrument-serif.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/geist-mono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Big Shoulders Display";
+  src: url("./fonts/big-shoulders-display.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("./fonts/instrument-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("./fonts/martian-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Shadows Into Light Two";
+  src: url("./fonts/shadows-into-light-two.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* ---------- Palettes ---------- */
+
+/* Ledger: warm near-black, bone paper, one stamp vermilion. */
+:root,
+:root[data-d-palette="ledger"] {
+  color-scheme: dark;
+  --bg: #14110e;
+  --surface: #1d1915;
+  --ink: #efe8da;
+  --ink-muted: #aca391;
+  --line: #312a23;
+  --line-strong: #7a6f5f;
+  --accent: #f0603e;
+  --on-accent: #14110e;
+  --critical: #f27d8c;
+  --critical-bg: #3a1a20;
+  --warning: #e9b949;
+  --warning-bg: #35290f;
+  --success: #93c78f;
+  --success-bg: #1b2b1b;
+}
+
+/* Inkwell: blue-black ink, cool paper, one pale highlighter. */
+:root[data-d-palette="inkwell"] {
+  color-scheme: dark;
+  --bg: #0a1018;
+  --surface: #111a26;
+  --ink: #e5eaf1;
+  --ink-muted: #98a5b6;
+  --line: #222f40;
+  --line-strong: #5f7288;
+  --accent: #d3dc7c;
+  --on-accent: #0a1018;
+  --critical: #f28b82;
+  --critical-bg: #35181c;
+  --warning: #f0aa55;
+  --warning-bg: #33230f;
+  --success: #7fd0a4;
+  --success-bg: #10291d;
+}
+
+/* Paper: light paper, near-black ink, one deep ink-blue. */
+:root[data-d-palette="paper"] {
+  color-scheme: light;
+  --bg: #f5f1e7;
+  --surface: #fbf9f3;
+  --ink: #16140f;
+  --ink-muted: #5b5546;
+  --line: #d9d2c0;
+  --line-strong: #857e6a;
+  --accent: #1f3a9c;
+  --on-accent: #f5f1e7;
+  --critical: #a8231b;
+  --critical-bg: #fbe6e1;
+  --warning: #7d5200;
+  --warning-bg: #faedc9;
+  --success: #1c6a33;
+  --success-bg: #e1f1df;
+}
+
+/* Graphite: neutral graphite, one brass. */
+:root[data-d-palette="graphite"] {
+  color-scheme: dark;
+  --bg: #1a1c1f;
+  --surface: #24272b;
+  --ink: #ecebe6;
+  --ink-muted: #a0a4aa;
+  --line: #34393f;
+  --line-strong: #737a83;
+  --accent: #cba54f;
+  --on-accent: #1a1c1f;
+  --critical: #f27d74;
+  --critical-bg: #391d1c;
+  --warning: #e69a55;
+  --warning-bg: #352310;
+  --success: #88c68d;
+  --success-bg: #1b2b1d;
+}
+
+/* ---------- Type pairings: a display face for headings and the wordmark, a text face, a monospace ---------- */
+
+/* Heavy grotesk: a heavy, tightly set grotesk for the big headings. */
+:root,
+:root[data-d-type="grotesk"] {
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-text: "Hanken Grotesk", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --display-weight: 800;
+  --display-tracking: -0.045em;
+  --display-leading: 0.92;
+  --display-scale: 1;
+  --display-case: none;
+  --mark-weight: 800;
+  --mark-light: 400;
+  --mark-tracking: -0.03em;
+  --mark-case: none;
+}
+
+/* Editorial serif: a ledger and statute book feel. */
+:root[data-d-type="editorial"] {
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-text: "Public Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --display-weight: 700;
+  --display-tracking: -0.03em;
+  --display-leading: 0.98;
+  --display-scale: 0.98;
+  --display-case: none;
+  --mark-weight: 700;
+  --mark-light: 300;
+  --mark-tracking: -0.02em;
+  --mark-case: none;
+}
+
+/* Quiet serif: calm, spacious, light. */
+:root[data-d-type="serif"] {
+  --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-text: "Geist", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.02em;
+  --display-leading: 0.94;
+  --display-scale: 1.12;
+  --display-case: none;
+  --mark-weight: 400;
+  --mark-light: 400;
+  --mark-tracking: -0.01em;
+  --mark-case: none;
+}
+
+/* Condensed: signage and stamps. */
+:root[data-d-type="condensed"] {
+  --font-display: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  --font-text: "Instrument Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --display-weight: 800;
+  --display-tracking: -0.005em;
+  --display-leading: 0.9;
+  --display-scale: 1.22;
+  --display-case: none;
+  --mark-weight: 800;
+  --mark-light: 400;
+  --mark-tracking: 0.04em;
+  --mark-case: uppercase;
+}
+
+/* The handwriting of the note beside the arrow. */
+:root {
+  --font-hand: "Shadows Into Light Two", "Segoe Print", "Bradley Hand", cursive;
+}

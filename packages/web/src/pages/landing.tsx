@@ -18,6 +18,8 @@ import {
   SMART_PACKS_SHELF_LIFE,
   watchRefusalLink,
 } from "../data/reference.js";
+import { HandArrow } from "../design/hero/hand.js";
+import { Hero } from "../design/hero/hero.js";
 import { Link } from "../router.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
@@ -165,31 +167,32 @@ function NextSteps({ unfinished }: { unfinished: boolean }) {
   return (
     <>
       {watch && (
-        <p>
-          <a href={watch.href} data-testid="watch-refusal">
+        <p className="hero-primary">
+          <a href={watch.href} className="hero-cta" data-testid="watch-refusal">
             <strong>{watch.label}</strong>
           </a>
+          <span className="hand-note">
+            <HandArrow />
+            <span className="hand-note-text">no wallet needed</span>
+          </span>
         </p>
       )}
-      <p>
+      <p className="hero-secondary">
         {reference && (
           <a href={reference.href} data-testid="open-reference">
             {reference.label}
           </a>
         )}
-        {reference && " "}
         <Link href="/create" data-testid="make-your-own" onClick={() => guide.start("own")}>
           Make your own
         </Link>
         {unfinished && (
-          <>
-            {" "}
-            <Link href="/create/resume" data-testid="finish-creation">
-              Continue your creation
-            </Link>
-          </>
+          <Link href="/create/resume" data-testid="finish-creation">
+            Continue your creation
+          </Link>
         )}
-        <br />
+      </p>
+      <p className="hero-cost">
         <GuideCostNote />
       </p>
       <GuideContinue />
@@ -258,16 +261,12 @@ export function LandingPage(props: PageProps) {
     }
   }
 
-  const above = (
-    <section data-testid="landing">
-      <h1>Motion Carried</h1>
-      <p data-testid="tagline">
-        <strong>Approve what you can read.</strong>
-      </p>
-      <p data-testid="what-it-is">{WHAT_IT_IS}</p>
-      <RecomputeCard app={props.app} />
-      <NextSteps unfinished={unfinished} />
-    </section>
+  const hero = (
+    <Hero
+      what={WHAT_IT_IS}
+      card={<RecomputeCard app={props.app} />}
+      actions={<NextSteps unfinished={unfinished} />}
+    />
   );
 
   const packs =
@@ -322,17 +321,20 @@ export function LandingPage(props: PageProps) {
     );
 
   return (
-    <VerifyPage
-      {...props}
-      above={above}
-      heading="Check a file yourself"
-      beforeForm={packs}
-      suggest={
-        guide.record?.active && guide.record.mode === "own" && guide.record.proposal !== undefined
-          ? { label: "Use your payout's id", value: guide.record.proposal }
-          : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
-      }
-      {...(request ? { request } : {})}
-    />
+    <>
+      {hero}
+      <VerifyPage
+        {...props}
+        above={null}
+        heading="Check a file yourself"
+        beforeForm={packs}
+        suggest={
+          guide.record?.active && guide.record.mode === "own" && guide.record.proposal !== undefined
+            ? { label: "Use your payout's id", value: guide.record.proposal }
+            : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
+        }
+        {...(request ? { request } : {})}
+      />
+    </>
   );
 }

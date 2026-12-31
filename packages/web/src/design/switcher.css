@@ -1,0 +1,124 @@
+/* The review panel. It is part of the preview only, and is removed with switcher.tsx. */
+
+#design-switcher {
+  position: fixed;
+  right: 0.9rem;
+  bottom: 0.9rem;
+  z-index: 100;
+  font-family: var(--font-text);
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+.ds-toggle,
+.ds-panel {
+  box-shadow: none;
+}
+.ds-toggle {
+  margin: 0;
+  padding: 0.5rem 0.9rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 0;
+  border-radius: 999px;
+  font-weight: 650;
+}
+.ds-toggle:hover:not(:disabled) {
+  background: var(--accent);
+  border: 0;
+}
+.ds-panel {
+  box-sizing: border-box;
+  width: 21rem;
+  max-width: calc(100vw - 1.8rem);
+  max-height: calc(100vh - 6rem);
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 0.7rem 0.8rem 0.8rem;
+}
+.ds-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.ds-head strong {
+  font-size: 0.95rem;
+}
+.ds-sub {
+  color: var(--ink-muted);
+  flex: 1;
+}
+.ds-group {
+  margin: 0.55rem 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ds-label {
+  padding: 0;
+  color: var(--ink-muted);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 0.25rem;
+}
+.ds-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.ds-panel button {
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 550;
+  border-radius: 4px;
+}
+.ds-option[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+.ds-option[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.ds-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+}
+.ds-panel .ds-foot .ds-copy,
+.ds-panel .ds-foot .ds-copy:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.ds-state {
+  color: var(--ink-muted);
+}
+.ds-line {
+  width: 100%;
+  margin-top: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+@media (max-width: 40rem) {
+  #design-switcher {
+    left: 0.6rem;
+    right: 0.6rem;
+    bottom: 0.6rem;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .ds-panel {
+    width: 100%;
+    max-height: 62vh;
+  }
+}

@@ -1,0 +1,463 @@
+/*
+ * The first screen of the landing page. The default layout is the pinned one: a tall track with a
+ * sticky stage inside it, over which engine.ts plays the film. With reduced motion, or in a window
+ * too short to pin, the same parts are a plain page (the block at the end of this file).
+ * Only transform and opacity are ever changed while it plays.
+ */
+
+.hero {
+  --stage-h: calc(100vh - var(--header-h));
+  --travel: calc(var(--stage-h) * 2.6);
+  --actions-h: 11.5rem;
+  position: relative;
+}
+@supports (height: 100svh) {
+  .hero {
+    --stage-h: calc(100svh - var(--header-h));
+  }
+}
+@media (max-width: 40rem) {
+  .hero {
+    --travel: calc(var(--stage-h) * 2.2);
+  }
+}
+.hero-track {
+  position: relative;
+  height: calc(var(--stage-h) + var(--travel));
+}
+.hero-stage {
+  position: sticky;
+  top: var(--header-h);
+  height: var(--stage-h);
+  overflow: clip;
+  background: var(--bg);
+}
+.hero-field {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  display: block;
+  pointer-events: none;
+}
+
+/* ---------- The headline, the sentence under it, and what the person does next ---------- */
+
+.hero-left {
+  position: absolute;
+  left: var(--gutter);
+  right: var(--gutter);
+  bottom: clamp(1.1rem, 4.5svh, 3rem);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(1rem, 3.2svh, 1.9rem);
+  pointer-events: none;
+}
+.hero-actions,
+.hero-actions a,
+.hero-actions button {
+  pointer-events: auto;
+}
+.hero-headline {
+  margin: 0;
+  max-width: 9.2em;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-tracking);
+  line-height: var(--display-leading);
+  text-transform: var(--display-case);
+  text-wrap: balance;
+  font-size: calc(clamp(3rem, min(9.6vw, 19svh), 10.75rem) * var(--display-scale));
+}
+@media (max-width: 40rem) {
+  .hero-headline {
+    font-size: calc(clamp(2.6rem, min(15.4vw, 10svh), 6rem) * var(--display-scale));
+  }
+}
+.hero-headline .wd {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+}
+.hero-headline .w {
+  display: inline-block;
+  vertical-align: top;
+  padding: 0.07em 0 0.17em;
+  margin: -0.07em 0 -0.17em;
+}
+.hero-headline .wi {
+  display: inline-block;
+}
+.hero-sub {
+  margin: clamp(1.3rem, 3.6svh, 2.2rem) 0 0;
+  max-width: 38rem;
+  font-size: clamp(1.02rem, 1.3vw, 1.3rem);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.hero-sub-in {
+  display: block;
+}
+
+.hero-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.8rem;
+}
+.hero-actions p {
+  margin: 0;
+}
+.hero-primary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.2rem;
+}
+.hero-cta {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.95rem 1.55rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--radius);
+  font-weight: 650;
+  font-size: 1.05rem;
+  line-height: 1.25;
+  text-decoration: none;
+  transition: transform 0.18s ease;
+}
+.hero-cta:hover {
+  transform: translateY(-1px);
+  text-decoration: none;
+}
+.hero-cta strong {
+  font-weight: inherit;
+}
+.hero-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.5rem;
+  font-size: 0.97rem;
+}
+.hero-secondary a {
+  color: var(--ink);
+  text-decoration-color: var(--line-strong);
+  text-decoration-thickness: 1px;
+}
+.hero-secondary a:hover {
+  text-decoration-color: var(--accent);
+}
+.hero-cost {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+.hero-cost small {
+  font-size: inherit;
+}
+
+/* ---------- The sentence the bytes say, and the card that checks it ---------- */
+
+.hero-mid {
+  position: absolute;
+  left: var(--gutter);
+  right: var(--gutter);
+  top: 0;
+  bottom: var(--actions-h);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(1.5rem, 4vw, 4rem);
+}
+.hero-sentence {
+  margin: 0;
+  opacity: 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-tracking);
+  line-height: var(--display-leading);
+  font-size: calc(clamp(2.4rem, min(5.7vw, 11svh), 6.6rem) * var(--display-scale));
+}
+.hero-sentence .line {
+  display: block;
+  white-space: nowrap;
+}
+.hero-card {
+  box-sizing: border-box;
+  width: min(34rem, 40vw);
+  opacity: 0;
+}
+.hero-card section {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 1.15rem 1.35rem;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.hero-card section[data-state="done"] {
+  border-left-color: var(--success);
+}
+.hero-card section[data-state="problem"] {
+  border-left-color: var(--critical);
+}
+.hero-card section[data-state="silent"],
+.hero-card section[data-state="lacks"],
+.hero-card section[data-state="chain"] {
+  border-left-color: var(--warning);
+}
+.hero-card section p {
+  margin: 0;
+}
+.hero-card section p + p {
+  margin-top: 0.75rem;
+}
+@media (max-width: 56rem) {
+  .hero-mid {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: clamp(0.8rem, 2.4svh, 1.4rem);
+    top: 0.5rem;
+  }
+  .hero-sentence {
+    font-size: calc(clamp(2rem, min(9.4vw, 6.4svh), 4.6rem) * var(--display-scale));
+  }
+  .hero-card {
+    width: 100%;
+    max-width: 36rem;
+  }
+  .hero-card section {
+    padding: 0.8rem 1rem;
+    font-size: 0.86rem;
+    line-height: 1.45;
+  }
+}
+
+/* ---------- The hand-drawn signature ---------- */
+
+.hand {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+.hand .stroke {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 150;
+  stroke-dashoffset: 150;
+  animation: hand-draw 0.62s cubic-bezier(0.45, 0.1, 0.2, 1) both;
+}
+.hand-underline {
+  left: 0;
+  top: 0.78em;
+  width: calc(100% - 0.26em);
+  height: 0.24em;
+}
+.hand-underline .s1 {
+  stroke-width: 3.3;
+  animation-delay: 0.95s;
+}
+.hand-underline .s2 {
+  stroke-width: 1.9;
+  animation-delay: 1.3s;
+}
+.hand-note {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  margin-left: 0.25rem;
+  color: var(--accent);
+  font-family: var(--font-hand);
+  font-size: 1.6rem;
+  line-height: 1;
+  white-space: nowrap;
+  transform: rotate(-3deg);
+  transform-origin: left center;
+}
+.hand-note .hand-arrow {
+  position: relative;
+  flex: none;
+  width: 4.4rem;
+  height: auto;
+  margin: 0.55rem 0.1rem 0 -0.3rem;
+}
+.hand-arrow .s1 {
+  stroke-width: 2.5;
+  animation-delay: 1.45s;
+}
+.hand-arrow .s2 {
+  stroke-width: 2.3;
+  animation-delay: 1.95s;
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+}
+.hand-note-text {
+  margin-top: 1rem;
+  animation: hero-fade 0.5s ease-out 1.75s both;
+}
+:root[data-d-hand="off"] .hand,
+:root[data-d-hand="off"] .hand-note {
+  display: none;
+}
+@keyframes hand-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes hero-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---------- Entrances: the headline finishes within about a second ---------- */
+
+@keyframes hero-rise {
+  from {
+    transform: translateY(112%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes hero-blur {
+  from {
+    opacity: 0;
+    filter: blur(14px);
+    transform: translateY(0.12em);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+@keyframes hero-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(7vw);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes hero-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-5vw);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes hero-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Rise: line by line, out of a mask. */
+:root:not([data-d-enter]) .hero-headline .w,
+:root[data-d-enter="rise"] .hero-headline .w {
+  overflow: clip;
+}
+:root:not([data-d-enter]) .hero-headline .wi,
+:root[data-d-enter="rise"] .hero-headline .wi {
+  animation: hero-rise 0.82s cubic-bezier(0.2, 0.75, 0.1, 1) both;
+  animation-delay: calc(var(--l, 0) * 110ms + 60ms);
+}
+:root:not([data-d-enter]) .hero-sub-in,
+:root[data-d-enter="rise"] .hero-sub-in {
+  animation: hero-up 0.8s cubic-bezier(0.2, 0.75, 0.1, 1) 0.32s both;
+}
+/* Words: word by word, out of a blur. */
+:root[data-d-enter="words"] .hero-headline .wi {
+  animation: hero-blur 0.72s cubic-bezier(0.2, 0.75, 0.1, 1) both;
+  animation-delay: calc(var(--w, 0) * 75ms + 40ms);
+}
+:root[data-d-enter="words"] .hero-sub-in {
+  animation: hero-up 0.8s cubic-bezier(0.2, 0.75, 0.1, 1) 0.4s both;
+}
+/* Sides: the heading from the right, the text from the left. */
+:root[data-d-enter="sides"] .hero-headline .wi {
+  animation: hero-from-right 0.9s cubic-bezier(0.2, 0.75, 0.1, 1) 0.05s both;
+}
+:root[data-d-enter="sides"] .hero-sub-in {
+  animation: hero-from-left 0.9s cubic-bezier(0.2, 0.75, 0.1, 1) 0.18s both;
+}
+.hero-actions {
+  animation: hero-up 0.8s cubic-bezier(0.2, 0.75, 0.1, 1) 0.5s both;
+}
+
+/* ---------- A plain page: reduced motion, or a window too short to pin ---------- */
+
+@media (prefers-reduced-motion: reduce), (max-height: 34rem) {
+  .hero-track {
+    height: auto;
+  }
+  .hero-stage {
+    position: relative;
+    top: auto;
+    height: auto;
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    gap: 3rem;
+    padding: clamp(2.5rem, 8vh, 5rem) var(--gutter) 3rem;
+  }
+  .hero-field {
+    display: none;
+  }
+  .hero-left,
+  .hero-mid {
+    position: static;
+    pointer-events: auto;
+  }
+  .hero-left {
+    order: 1;
+  }
+  .hero-mid {
+    order: 2;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 2.5rem;
+  }
+  .hero-sentence,
+  .hero-card,
+  .hero-headline .wd,
+  .hero-sub {
+    opacity: 1;
+    transform: none;
+  }
+  /* The entrance choices above are more specific than this block, and in a plain page none of them may play. */
+  .hero *,
+  .hero-actions {
+    /* biome-ignore lint/complexity/noImportantStyles: has to beat every entrance choice */
+    animation: none !important;
+  }
+  .hand .stroke {
+    /* biome-ignore lint/complexity/noImportantStyles: has to beat the drawing animation's start */
+    stroke-dashoffset: 0 !important;
+  }
+}

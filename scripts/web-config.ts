@@ -27,8 +27,8 @@ export function webOrigins(env: Readonly<Record<string, string | undefined>>): W
 }
 
 /**
- * The Content-Security-Policy of the deployed app: scripts, styles and images only from its own
- * origin, connections only to the pool, the Soroban RPC, the second RPC of the books proof and
+ * The Content-Security-Policy of the deployed app: scripts, styles, fonts (self-hosted woff2 files)
+ * and images only from its own origin, connections only to the pool, the Soroban RPC, the second RPC of the books proof and
  * Horizon (and the main network's Horizon, for the read-only inspect page), on the test network the
  * faucet that funds a creation and a new treasury (the only call that moves test funds), and no framing. The one
  * thing added for the independent check is `'wasm-unsafe-eval'`, which lets the page compile
@@ -45,6 +45,7 @@ export function contentSecurityPolicy(o: WebOrigins): string {
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
+    "font-src 'self'",
     "img-src 'self'",
     `connect-src ${connect.join(" ")}`,
     "base-uri 'none'",

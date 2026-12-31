@@ -8,6 +8,10 @@
   },
   "include": [
     "src/data",
+    "src/design/options.ts",
+    "src/design/design.test.ts",
+    "src/design/hero/bytes.ts",
+    "src/design/hero/timeline.ts",
     "src/route-match.ts",
     "src/route-match.test.ts",
     "src/nav-holds.ts",

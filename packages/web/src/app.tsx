@@ -1,6 +1,7 @@
 import { type ComponentType, type FormEvent, lazy, Suspense, useState } from "react";
 import { app } from "./data/app.js";
 import { treasuryEntry } from "./data/enter.js";
+import { Wordmark } from "./design/wordmark.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
@@ -87,7 +88,7 @@ function TreasuryBox() {
   return (
     <form onSubmit={submit} data-testid="header-address-form">
       <label>
-        Open a treasury{" "}
+        <span className="label-text">Open a treasury</span>{" "}
         <input
           name="treasury-address"
           type="text"
@@ -116,9 +117,9 @@ function TreasuryBox() {
 /** Three items: where you are, a treasury you open by its address, and making one. */
 function Header() {
   return (
-    <header>
+    <header className="site-header">
       <nav>
-        <strong>Motion Carried</strong> <Link href="/">Home</Link> {"env" in app && <TreasuryBox />}{" "}
+        <Wordmark /> <Link href="/">Home</Link> {"env" in app && <TreasuryBox />}{" "}
         <Link href="/create">Create</Link>
       </nav>
     </header>
