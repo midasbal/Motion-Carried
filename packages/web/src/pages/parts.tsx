@@ -197,7 +197,10 @@ export function StillNeeded({ text }: { text: string | undefined }) {
 export function CommandNote({ children }: { children: ReactNode }) {
   return (
     <p data-testid="command-note">
-      <small>Command line only, by design: {children} The README lists all of them.</small>
+      <small>
+        Command line only, by design: {children} The README lists all of them, and the{" "}
+        <Link href="/docs/command-line">command line docs</Link> give each command in full.
+      </small>
     </p>
   );
 }

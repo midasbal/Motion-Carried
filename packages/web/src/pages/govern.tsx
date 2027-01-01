@@ -68,6 +68,9 @@ export function GovernPage({ app, params }: PageProps) {
         </Notice>
         <Disclosure summary="Also on the command line">
           <pre>{`carried govern classic ${named.address}`}</pre>
+          <p>
+            <Link href="/docs/command-line">Every command line capability</Link>
+          </p>
         </Disclosure>
         <p>
           <Link href={`/treasury/${named.address}`}>Back to the treasury</Link>

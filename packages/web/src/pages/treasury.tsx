@@ -1,5 +1,6 @@
 import { recognise } from "@motion-carried/core";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { BooksLedgerAsset } from "../data/books-ledger.js";
 import { createRefusal, FUND_BUTTON_LABEL, FUND_NOTE, fundTreasury } from "../data/create.js";
 import { recordFollowingChain } from "../data/create-resume.js";
 import { browserListStore, creationLine, creationOfAccount } from "../data/creation-record.js";
@@ -51,6 +52,7 @@ import {
   Disclosure,
   EmptyState,
   KeyValue,
+  Ledger,
   Lifecycle,
   Notice,
   Page,
@@ -128,6 +130,61 @@ function withTokensLink(text: string): ReactNode {
       <Link href="/tokens">{name}</Link>
       {text.slice(at + name.length)}
     </>
+  );
+}
+
+/**
+ * The books as a ledger: for each asset its latest movements (when, what it was in plain words, in
+ * or out, the total after it) and the proof in words under them. The statement in the command
+ * line's words stays behind "The full text".
+ */
+function BooksLedgerView({
+  ledger,
+  text,
+}: {
+  readonly ledger: readonly BooksLedgerAsset[];
+  readonly text: string;
+}) {
+  return (
+    <div data-testid="books-ledger">
+      {ledger.length === 0 && (
+        <p data-testid="books-ledger-empty">
+          No money has moved in or out of this treasury yet, so there is nothing to list.
+        </p>
+      )}
+      {ledger.map((a) => (
+        <Ledger
+          key={a.title}
+          testId="books-ledger-asset"
+          caption={
+            a.count > a.rows.length
+              ? `${a.title}: the latest ${a.rows.length} of ${a.count} movements`
+              : `${a.title}: ${a.count} ${a.count === 1 ? "movement" : "movements"}`
+          }
+          columns={[
+            { key: "when", label: "When" },
+            { key: "what", label: "What it was" },
+            { key: "way", label: "In or out", end: true },
+            { key: "total", label: a.totalIsBalance ? "Running total" : "Read so far", end: true },
+          ]}
+          rows={a.rows.map((r) => ({
+            id: r.id,
+            cells: {
+              when: r.when,
+              what: r.what,
+              way: `${r.way === "in" ? "In" : "Out"} ${r.amount} ${a.unit}`,
+              total: `${r.total} ${a.unit}`,
+            },
+          }))}
+          empty={<p>No movements of {a.title} have been read yet.</p>}
+          foot={a.proof}
+          footTone={a.agrees ? "good" : "bad"}
+        />
+      ))}
+      <Disclosure testId="books-text" summary="The full text">
+        <Screen testid="statement" text={text} />
+      </Disclosure>
+    </div>
   );
 }
 
@@ -1162,19 +1219,15 @@ function Treasury({ app, address }: { app: PageProps["app"]; address: string }) 
             ))}
           </ul>
           <p className="pg-band-note">Read from {books.value.source}.</p>
+          <BooksLedgerView ledger={books.value.ledger} text={books.value.statement} />
           {example ? (
-            <Disclosure
-              testId="books-more"
-              summary="The statement, spending by payee and the audit pack"
-            >
-              <Screen testid="statement" text={books.value.statement} />
+            <Disclosure testId="books-more" summary="Spending by payee and the audit pack">
               <LookAlikes pending={books.value.lookAlikes} />
               <Spending files={books.value.spending} treasury={address} />
               <AuditPackPart make={books.value.makeAuditPack} />
             </Disclosure>
           ) : (
             <>
-              <Screen testid="statement" text={books.value.statement} />
               <LookAlikes pending={books.value.lookAlikes} />
               <Spending files={books.value.spending} treasury={address} />
               <AuditPackPart make={books.value.makeAuditPack} />

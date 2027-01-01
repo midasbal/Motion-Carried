@@ -4,6 +4,8 @@
  *
  *   Button, ButtonLink, Arrow   kit/button.css, with press.css and press.ts for the stamp's physics
  *   Card                        cards.css
+ *   DocsFrame, DocsHead, DocsSection, DocsRelated, DocsPager, Diagram, CodeBlock, Callout, Stat, StatRow
+ *                               kit/docs-frame.css, docs-topic.css, diagram.css, code-block.css, callout.css, stat.css
  *   Sheet (with its Tab)        sheet.css
  *   SectionHead                 sections/base.css (the head)
  *   Note, Underline             marks.css
@@ -43,11 +45,23 @@ export { AmountField } from "./amount-field.js";
 export { type Approval, ApprovalSlots } from "./approval-slots.js";
 export { BackLink } from "./back-link.js";
 export { Arrow, Button, ButtonLink } from "./button.js";
+export { Callout, type CalloutTone } from "./callout.js";
 export { Card } from "./card.js";
 export { Checkbox, RadioGroup, type RadioOption } from "./choice.js";
+export { CodeBlock } from "./code-block.js";
 export { ASK_WORDS, type Ask, Asks, ConfirmStep } from "./confirm-step.js";
 export { Confirmation } from "./confirmation.js";
+export { Diagram } from "./diagram.js";
 export { Disclosure } from "./disclosure.js";
+export { DocsFrame, type DocsIndexGroup, type DocsPart } from "./docs-frame.js";
+export {
+  DocsHead,
+  type DocsLinkTarget,
+  DocsPager,
+  DocsRelated,
+  DocsSection,
+  DocsTable,
+} from "./docs-topic.js";
 export { EmptyState } from "./empty-state.js";
 export { FileField, TextField } from "./field.js";
 export { FieldError, FieldHelp } from "./field-note.js";
@@ -61,6 +75,7 @@ export { Placeholder } from "./placeholder.js";
 export { Select } from "./select.js";
 export { ShortId } from "./short-id.js";
 export { Stamp } from "./stamp.js";
+export { Stat, StatRow } from "./stat.js";
 export { type Step, Steps } from "./steps.js";
 export { type TabItem, Tabs } from "./tabs.js";
 export { TextLink } from "./text-link.js";

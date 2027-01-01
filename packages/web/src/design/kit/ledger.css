@@ -63,6 +63,23 @@
 .lg-empty {
   min-width: 0;
 }
+/* Ledgers one after another (one per asset) keep a clear gap. */
+.lg + .lg {
+  margin-top: var(--sp-7);
+}
+/* The line under the rows: the proof in words, with the hard rule of a closing balance above it. */
+.lg-foot {
+  margin: var(--sp-3) 0 0;
+  padding-top: var(--sp-3);
+  border-top: var(--bw-strong) solid var(--ink);
+  font-weight: var(--w-medium);
+}
+.lg-foot[data-tone="good"] {
+  color: var(--tone-green);
+}
+.lg-foot[data-tone="bad"] {
+  color: var(--tone-red);
+}
 
 @media (max-width: 40rem) {
   .lg-table thead {
@@ -96,6 +113,9 @@
     gap: var(--sp-3);
     padding: var(--sp-1) 0;
     border: 0;
+    text-align: left;
+  }
+  .lg-table td[data-end] {
     text-align: left;
   }
   .lg-table td::before {

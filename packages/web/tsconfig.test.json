@@ -9,6 +9,7 @@
   "include": [
     "src/data",
     "src/design/design.test.ts",
+    "src/design/brand.test.ts",
     "src/design/card/model.ts",
     "src/design/kit/values.ts",
     "src/design/sections/facts.ts",
@@ -18,6 +19,8 @@
     "src/design/sections/how-flow.test.ts",
     "src/design/hero/bytes.ts",
     "src/design/hero/timeline.ts",
+    "src/docs/topics.ts",
+    "src/docs/docs.test.ts",
     "src/route-match.ts",
     "src/route-match.test.ts",
     "src/nav-holds.ts",

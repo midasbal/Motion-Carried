@@ -1,0 +1,355 @@
+/*
+ * DocsFrame: the docs' frame. The landing's container and gutters; three columns on a wide window
+ * (the index, the reading column at the product's reading measure, "On this page"), two on a laptop
+ * (the index and the column, "On this page" folded above the article) and one on a phone, where the
+ * index opens from a button as a sheet under the header. The index is the foot's ledger written
+ * for topics: a square in the group's colour, the group's name in the mono label, each topic a row
+ * with a hollow square, the name, a dotted leader and its number; the current row takes the accent,
+ * a filled square and a bar in the margin. Nothing here moves except the hover step of a row, and
+ * that is still with reduced motion.
+ */
+
+.dl {
+  box-sizing: border-box;
+  display: grid;
+  max-width: none;
+  overflow-wrap: break-word;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-6) var(--col-gap);
+  align-items: start;
+  width: 100%;
+  margin: 0;
+  padding: var(--sp-7) var(--gutter) var(--sp-11);
+}
+.dl-bar {
+  display: flex;
+}
+.dl-bar .kb,
+.dl-panel-bar .kb {
+  min-height: var(--tap);
+  min-width: var(--tap);
+}
+.dl-panel {
+  display: none;
+}
+.dl[data-menu="open"] .dl-panel {
+  position: fixed;
+  inset: var(--top-h) 0 0;
+  z-index: var(--z-guide);
+  display: block;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-5) var(--gutter) var(--sp-9);
+  background: var(--bg);
+  border-top: var(--bw-hair) solid var(--line);
+}
+.dl-panel-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-4);
+}
+.dl-scrim {
+  display: none;
+}
+.dl-main {
+  display: grid;
+  gap: var(--sp-7);
+  min-width: 0;
+}
+.dl-side {
+  display: none;
+}
+/* The article: the head, the sections a large step apart, the related cards and the pager. */
+.dl-article {
+  display: grid;
+  gap: var(--sp-7);
+  max-width: 46rem;
+  min-width: 0;
+}
+.dl-body {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+
+/* The index. */
+.dx {
+  display: grid;
+  gap: var(--sp-7);
+}
+.dx-group {
+  display: grid;
+  gap: var(--sp-3);
+}
+.dx-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.dx-sq {
+  --sq: var(--tone-blue);
+  flex: none;
+  width: 0.65rem;
+  height: 0.65rem;
+  background: var(--sq);
+}
+.dx-sq[data-tone="green"] {
+  --sq: var(--tone-green);
+}
+.dx-sq[data-tone="amber"] {
+  --sq: var(--tone-amber);
+}
+.dx-sq[data-tone="red"] {
+  --sq: var(--tone-red);
+}
+.dx-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--bw-hair) solid var(--line);
+}
+.dx-list li {
+  margin: 0;
+  border-bottom: var(--bw-hair) solid var(--line);
+}
+.dx-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  box-sizing: border-box;
+  min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
+  color: var(--ink);
+  font-size: var(--t-ui-s);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+  text-decoration: none;
+}
+a.dx-row,
+a.dx-row:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.dx-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 0.65rem;
+  height: 0.65rem;
+  border: var(--bw-mark) solid var(--ink-muted);
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+.dx-label {
+  min-width: 0;
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+.dx-dots {
+  flex: 1;
+  min-width: var(--sp-3);
+  align-self: flex-end;
+  margin-bottom: 0.4em;
+  border-bottom: var(--bw-mark) dotted var(--line-quiet);
+}
+.dx-n {
+  flex: none;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-mono);
+}
+.dx-row:hover .dx-mark,
+.dx-row:focus-visible .dx-mark {
+  transform: scale(1.3);
+}
+.dx-row:hover .dx-label,
+.dx-row:focus-visible .dx-label {
+  transform: translateX(var(--sp-1));
+}
+.dx-row:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+/* The current topic. */
+.dx-row[aria-current="page"] {
+  color: var(--accent);
+}
+a.dx-row[aria-current="page"],
+a.dx-row[aria-current="page"]:hover {
+  color: var(--accent);
+}
+.dx-row[aria-current="page"] .dx-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.dx-row[aria-current="page"] .dx-n {
+  color: var(--accent);
+}
+.dx-row[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(var(--sp-3) * -1);
+  width: var(--sp-1);
+  background: var(--accent);
+}
+
+/* On this page. */
+.dt-title,
+.dt summary {
+  margin: 0 0 var(--sp-3);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.dt-list {
+  display: grid;
+  margin: 0;
+  padding: 0 0 0 var(--sp-3);
+  list-style: none;
+  border-left: var(--bw-hair) solid var(--line);
+}
+.dt-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: var(--sp-1) 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-ui);
+  text-decoration: none;
+}
+a.dt-row,
+a.dt-row:hover {
+  color: var(--ink-muted);
+  text-decoration: none;
+}
+a.dt-row:hover {
+  color: var(--ink);
+}
+.dt-row:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+a.dt-row[aria-current="location"] {
+  color: var(--accent);
+  font-weight: var(--w-strong);
+}
+.dt-row[aria-current="location"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(var(--sp-3) * -1 - var(--bw-hair));
+  width: var(--sp-1);
+  background: var(--accent);
+}
+.dt-fold {
+  border: var(--bw-hair) solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.dt-fold summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  margin: 0;
+  padding: 0 var(--sp-4);
+  cursor: pointer;
+}
+.dt-fold summary:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+.dt-fold nav {
+  padding: 0 var(--sp-4) var(--sp-3);
+}
+
+/*
+ * With a mouse, the index's rows are a step shorter so the whole map stays in a laptop window; a
+ * finger, or any narrow window, keeps the 44 px rows.
+ */
+@media (min-width: 60rem) and (pointer: fine) {
+  .dx {
+    gap: var(--sp-6);
+  }
+  .dx-row {
+    min-height: 2.25rem;
+    padding-block: var(--sp-1);
+  }
+  .dt-row {
+    min-height: 2.25rem;
+  }
+}
+
+@media (min-width: 60rem) {
+  .dl {
+    grid-template-columns: 18rem minmax(0, 1fr);
+    gap: var(--sp-9) var(--sp-9);
+    padding-top: var(--sp-9);
+  }
+  .dl-bar {
+    display: none;
+  }
+  .dl-panel,
+  .dl[data-menu="open"] .dl-panel {
+    position: sticky;
+    inset: auto;
+    top: calc(var(--top-h) + var(--sp-6));
+    z-index: auto;
+    display: block;
+    grid-row: 1 / span 2;
+    max-height: calc(100svh - var(--top-h) - var(--sp-9));
+    overflow-y: auto;
+    padding: 0 var(--sp-3) var(--sp-4) var(--sp-3);
+    margin-left: calc(var(--sp-3) * -1);
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+    background: none;
+    border: 0;
+  }
+  .dl-panel-bar {
+    display: none;
+  }
+}
+@media (min-width: 78rem) {
+  .dl {
+    grid-template-columns: 18rem minmax(0, 1fr) 13rem;
+  }
+  .dl-panel,
+  .dl[data-menu="open"] .dl-panel {
+    grid-row: auto;
+  }
+  .dl-side {
+    position: sticky;
+    top: calc(var(--top-h) + var(--sp-6));
+    display: block;
+  }
+  .dl-main .dt-fold {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dx-mark,
+  .dx-label {
+    transition: none;
+  }
+  .dx-row:hover .dx-mark,
+  .dx-row:focus-visible .dx-mark,
+  .dx-row:hover .dx-label,
+  .dx-row:focus-visible .dx-label {
+    transform: none;
+  }
+}

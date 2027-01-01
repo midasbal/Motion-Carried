@@ -30,6 +30,7 @@ import {
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import { type rpc, StrKey } from "@stellar/stellar-sdk";
+import { type BooksLedgerAsset, booksLedger, decimalText } from "./books-ledger.js";
 import type { AppEnv } from "./env.js";
 import { sentenceOfProposal } from "./proposal.js";
 import { CLASSIC_REFERENCE_PROPOSALS_LINE, CLASSIC_REFERENCE_TREASURY } from "./reference.js";
@@ -384,6 +385,8 @@ export interface BooksSection {
   readonly proofs: readonly string[];
   /** What the treasury holds of each asset as the statement closes, as decimal text with its unit. */
   readonly balances: readonly { readonly unit: string; readonly value: string }[];
+  /** The latest movements of each asset as a ledger, with each asset's proof in words. */
+  readonly ledger: readonly BooksLedgerAsset[];
   /** The statement in the words of `carried books`. */
   readonly statement: string;
   readonly source: string;
@@ -427,14 +430,7 @@ const spendingOf = (statement: Statement): SpendingFiles[] =>
     };
   });
 
-/** A whole number of an asset's smallest unit as decimal text, with the asset's own decimals and no trailing zeros. */
-export function decimalText(base: string, decimals: number): string {
-  const n = BigInt(base);
-  const abs = n < 0n ? -n : n;
-  const unit = 10n ** BigInt(decimals);
-  const frac = (abs % unit).toString().padStart(decimals, "0").replace(/0+$/, "");
-  return `${n < 0n ? "-" : ""}${abs / unit}${frac === "" ? "" : `.${frac}`}`;
-}
+export { decimalText };
 
 /** The first sentence of the books: whether they are proved, and what the proof could not check. */
 export function booksHeadline(statement: Pick<Statement, "proven" | "opening">): string {
@@ -493,6 +489,7 @@ export async function loadBooksSection(
       unit: plain(a.meta.code),
       value: decimalText(a.closing, a.meta.decimals),
     })),
+    ledger: booksLedger(statement.assets, statement.opening.kind !== "unknown"),
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),
     source: plain(loaded.source),

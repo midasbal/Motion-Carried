@@ -1,4 +1,10 @@
-import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode, Ref } from "react";
+import {
+  type AnchorHTMLAttributes,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  type Ref,
+  useId,
+} from "react";
 import { Link } from "../../router.js";
 import "../press.css";
 import "./button.css";
@@ -28,6 +34,11 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   readonly ref?: Ref<HTMLButtonElement>;
   readonly press?: Press;
   readonly size?: Size;
+  /**
+   * Why the button is disabled, in one short line. It sits under the button, never beside it, and
+   * shows only while the button is disabled; the button points at it for a screen reader.
+   */
+  readonly reason?: string;
   readonly children: ReactNode;
 };
 
@@ -36,19 +47,32 @@ export function Button({
   size = "m",
   className,
   type = "button",
+  reason,
   children,
   ...rest
 }: ButtonProps) {
-  return (
+  const why = useId();
+  const showReason = reason !== undefined && rest.disabled === true;
+  const button = (
     <button
       type={type}
       className={className ? `kb ${className}` : "kb"}
       data-press={press}
       data-size={size === "m" ? undefined : size}
+      {...(showReason ? { "aria-describedby": why } : {})}
       {...rest}
     >
       {children}
     </button>
+  );
+  if (!showReason) return button;
+  return (
+    <span className="kb-reasoned">
+      {button}
+      <span className="kb-why" id={why}>
+        {reason}
+      </span>
+    </span>
   );
 }
 

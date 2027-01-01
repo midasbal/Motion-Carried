@@ -17,6 +17,10 @@ export const EXPLAINED_ORIGINS: Readonly<Record<string, string>> = {
   "https://react.dev": "the address printed in React's error messages, never fetched",
   "https://stellar.expert": "explorer links shown as text and anchors, never fetched",
   "https://treasury.example": "an example address inside a help sentence of core, never fetched",
+  "http://localhost:8787":
+    "the address a pool started on the same machine answers on, written as text in the docs, never fetched",
+  "http://127.0.0.1:8787":
+    "the same local pool address inside a command shown in the docs, never fetched",
   "https://soroban-rpc.testnet.stellar.gateway.fm":
     "the second RPC of the books proof: the test network build calls it (it is in the policy then), and every build carries its address in the indexer's code",
 };

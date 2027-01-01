@@ -1144,6 +1144,9 @@ export function CreatePage({ app }: PageProps) {
                       <p>
                         <code>{`carried govern remove-rule ${result.account} --rule 0 --key NAME`}</code>
                       </p>
+                      <p>
+                        <Link href="/docs/command-line">Every command line capability</Link>
+                      </p>
                     </Disclosure>
                   </div>
                   {proposer && (

@@ -43,6 +43,8 @@ interface StandaloneRoute {
 
 type Route = AppRoute | StandaloneRoute;
 
+const DocsRoute = lazy(() => import("./pages/docs.js"));
+
 const routes: Route[] = [
   { path: "/", Page: LandingPage },
   { path: "/treasury/:address", Page: TreasuryPage },
@@ -57,6 +59,9 @@ const routes: Route[] = [
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },
+  // The docs: /docs goes to the first topic, /docs/<topic> is one topic (the page reads its own address).
+  { path: "/docs", Page: DocsRoute, standalone: true },
+  { path: "/docs/:slug", Page: DocsRoute, standalone: true },
   // The kit's parts in every state: unlisted, linked from nowhere, and kept out of search engines.
   { path: "/kit", Page: lazy(() => import("./pages/kit-page.js")), standalone: true },
 ];

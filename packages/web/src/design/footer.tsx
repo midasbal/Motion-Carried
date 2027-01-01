@@ -168,6 +168,9 @@ export function Footer() {
                 <IndexRow href="/verify" testId="page-verify">
                   Verify a file
                 </IndexRow>
+                <IndexRow href="/docs" testId="page-docs">
+                  Docs
+                </IndexRow>
                 <IndexRow href="/tokens" testId="page-tokens">
                   Open a private treasury
                 </IndexRow>

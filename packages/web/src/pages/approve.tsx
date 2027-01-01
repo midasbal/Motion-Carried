@@ -273,6 +273,17 @@ function ApproveBody(props: {
     phase !== "working" &&
     blocked === undefined;
   const smart = view.proposal.kind === "smart";
+  // Why the buttons are off, in one line under each (nothing while a send is under way).
+  const reason =
+    ok || phase === "working"
+      ? undefined
+      : props.example
+        ? "This is an example: nothing can be approved here."
+        : props.checking
+          ? "Waiting for the payee check to finish."
+          : blocked !== undefined
+            ? "The second check stopped this payout."
+            : "Type the fingerprint shown above to continue.";
   return (
     <ConfirmStep
       testId="approve-step"
@@ -285,6 +296,7 @@ function ApproveBody(props: {
             <Button
               data-testid="approve-passkey"
               disabled={!ok}
+              {...(reason ? { reason } : {})}
               onClick={() => props.onPasskey(view)}
             >
               Approve with a passkey
@@ -294,11 +306,18 @@ function ApproveBody(props: {
             press="line"
             data-testid="approve-wallet"
             disabled={!ok}
+            {...(reason ? { reason } : {})}
             onClick={() => props.onWallet(view)}
           >
             Approve with a wallet
           </Button>
-          <Button press="line" data-testid="approve-paste" disabled={!ok} onClick={props.onPaste}>
+          <Button
+            press="line"
+            data-testid="approve-paste"
+            disabled={!ok}
+            {...(reason ? { reason } : {})}
+            onClick={props.onPaste}
+          >
             Approve with a signed result pasted back
           </Button>
         </div>

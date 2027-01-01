@@ -25,6 +25,12 @@ import { StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
+const TYPE_THE_ID = "Type the id shown above to continue.";
+
+/** True when the only thing missing is the typed id: that is what the line under a disabled button says. */
+const idReason = (phase: Phase, plan: Parameters<typeof checkTypedId>[0], typed: string): boolean =>
+  phase !== "working" && !checkTypedId(plan, typed);
+
 function Outcome({ outcome }: { outcome: ExecuteOutcome }) {
   return (
     <>
@@ -188,6 +194,7 @@ export function ExecuteSection({
               <Button
                 data-testid="execute-wallet"
                 disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
                 onClick={() => void wallet()}
               >
                 Connect a wallet and send
@@ -196,6 +203,7 @@ export function ExecuteSection({
                 press="line"
                 data-testid="execute-paste"
                 disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
                 onClick={() => void prepare()}
               >
                 Prepare the transaction to sign in any wallet
@@ -205,6 +213,7 @@ export function ExecuteSection({
                   press="line"
                   data-testid="execute-page-key"
                   disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                  {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
                   onClick={() => void pageKey()}
                 >
                   Pay the fees with a key made in this page (1 faucet request)

@@ -981,7 +981,7 @@ try {
       const panelItems = await t.evaluate<string[]>(
         `[...document.querySelectorAll('${section("header-panel")} nav a')].map((a) => (a.textContent ?? '').trim())`,
       );
-      if (panelItems.join(",") !== "How it works,Verify,Questions")
+      if (panelItems.join(",") !== "How it works,Verify,Questions,Docs")
         throw new Error(`the menu offers ${panelItems.join(", ")}`);
       await t.click(`${section("header-panel")} .hd-close`);
       const panelShut = await t.evaluate<boolean>(
@@ -996,7 +996,7 @@ try {
       );
       if (continuing)
         throw new Error("a new visitor is offered to continue a creation they never began");
-      if (navItems.join(",") !== "Motion Carried,How it works,Verify,Questions,Make your own")
+      if (navItems.join(",") !== "Motion Carried,How it works,Verify,Questions,Docs,Make your own")
         throw new Error(`the header offers ${navItems.join(", ")}`);
       if (headerState !== "full") throw new Error(`the header at the top is "${headerState}"`);
       if (headerMake !== "/create|/create")

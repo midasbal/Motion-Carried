@@ -339,7 +339,8 @@ function CommandLine() {
         <code>carried approve --key</code>), signing offline (<code>carried sign</code>), a wallet
         link for a classic proposal (<code>carried sep7</code>) and moving a proposal with its
         approvals to another pool (<code>carried export</code>, <code>carried import</code>). The
-        README lists all of them.
+        README lists all of them, and the{" "}
+        <TextLink href="/docs/command-line">command line docs</TextLink> give each command in full.
       </p>
     </Disclosure>
   );

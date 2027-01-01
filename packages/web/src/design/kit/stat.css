@@ -1,0 +1,59 @@
+/*
+ * Stat: a figure on a card. The number is the landing's figure face (display, tabular), the unit a
+ * smaller step beside it, the label in the text face and the source in the mono label. The plate
+ * under the card takes the stat's tone.
+ */
+
+.st-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--sp-6);
+  margin: 0;
+  padding: 0 var(--plate-card-hover) var(--plate-card-hover) 0;
+  list-style: none;
+}
+.st {
+  --tone: var(--tone-blue);
+  display: grid;
+  align-content: start;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--sp-5);
+}
+.st[data-tone="green"] {
+  --tone: var(--tone-green);
+}
+.st[data-tone="amber"] {
+  --tone: var(--tone-amber);
+}
+.st[data-tone="red"] {
+  --tone: var(--tone-red);
+}
+.st-figure {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-figure-s);
+  font-weight: var(--display-weight);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-display);
+  letter-spacing: var(--tr-display);
+}
+.st-unit {
+  margin-left: 0.2em;
+  font-size: var(--t-unit-l);
+}
+.st-label {
+  margin: 0;
+  font-size: var(--t-small);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+}
+.st-source {
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  letter-spacing: var(--tr-mono);
+  overflow-wrap: anywhere;
+}

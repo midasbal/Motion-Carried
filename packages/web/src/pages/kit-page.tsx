@@ -1,5 +1,5 @@
 import { fromHex, passkeyFingerprint } from "@motion-carried/core";
-import { type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import {
   AddressField,
   Amount,
@@ -11,11 +11,20 @@ import {
   BackLink,
   Button,
   ButtonLink,
+  Callout,
   Card,
   Checkbox,
+  CodeBlock,
   Confirmation,
   ConfirmStep,
+  Diagram,
   Disclosure,
+  DocsFrame,
+  DocsHead,
+  DocsPager,
+  DocsRelated,
+  DocsSection,
+  DocsTable,
   EmptyState,
   FieldError,
   FieldHelp,
@@ -35,6 +44,8 @@ import {
   Select,
   ShortId,
   Stamp,
+  Stat,
+  StatRow,
   Steps,
   stageOf,
   Tabs,
@@ -101,9 +112,17 @@ function historyOf(history: readonly { at: number; event: string; note: string; 
   }));
 }
 
-function Specimen({ name, children }: { readonly name: string; readonly children: ReactNode }) {
+function Specimen({
+  name,
+  wide = false,
+  children,
+}: {
+  readonly name: string;
+  readonly wide?: boolean;
+  readonly children: ReactNode;
+}) {
   return (
-    <figure className="kp-spec">
+    <figure className="kp-spec" data-wide={wide ? "" : undefined}>
       <figcaption className="kp-name">{name}</figcaption>
       <div className="kp-show">{children}</div>
     </figure>
@@ -128,6 +147,7 @@ const SECTIONS = [
   ["values", "Values"],
   ["lists", "Lists and records"],
   ["confirm", "Before signing"],
+  ["docs", "Docs parts"],
   ["older", "Landing parts"],
 ] as const;
 
@@ -181,6 +201,7 @@ export default function KitPage() {
         <ValuesSection />
         <ListsSection />
         <ConfirmSection />
+        <DocsPartsSection />
         <OlderSection />
       </Page>
     </ToastProvider>
@@ -675,6 +696,8 @@ function ListsSection() {
             { key: "amount", label: "Amount", end: true },
           ]}
           rows={rows}
+          foot="Our books and Stellar's record agree: difference 0."
+          footTone="good"
         />
       </Specimen>
       <States>
@@ -767,11 +790,155 @@ function ConfirmSection() {
             ]}
             code={{ value: code, typed, onType: setTyped }}
             action={
-              <Button disabled={typed.trim() !== code}>
+              <Button
+                disabled={typed.trim() !== code}
+                reason="Type the fingerprint shown above to continue."
+              >
                 Approve with your passkey <Arrow />
               </Button>
             }
           />
+        </Specimen>
+      </States>
+    </PageSection>
+  );
+}
+
+const DOC_GROUPS = [
+  {
+    id: "user",
+    name: "User docs",
+    tone: "amber" as const,
+    items: [
+      { href: "/docs/what-is-motion-carried", label: "What Motion Carried is" },
+      { href: "/docs/verify", label: "Verify" },
+    ],
+  },
+  {
+    id: "developer",
+    name: "Developer docs",
+    tone: "blue" as const,
+    items: [{ href: "/docs/fingerprint", label: "The fingerprint" }],
+  },
+];
+
+function DocsPartsSection() {
+  return (
+    <PageSection
+      id="docs"
+      title="Docs parts"
+      lead="What the docs are built from: the frame with its index and 'On this page', a topic's head, section, related cards and pager, the code block, the callout, the figure tile and the diagram frame."
+    >
+      <States>
+        <Specimen name="Frame, head and section" wide>
+          <div className="kp-docs">
+            <DocsFrame
+              embedded
+              groups={DOC_GROUPS}
+              current="/docs/verify"
+              topicKey="kit"
+              parts={[
+                { id: "kit-a", title: "First part" },
+                { id: "kit-b", title: "Second part" },
+              ]}
+            >
+              <DocsHead
+                label="User docs"
+                tone="amber"
+                title="A topic's head"
+                lead="One plain line on what the topic is for."
+              />
+              <DocsSection id="kit-a" title="First part">
+                <p>A section keeps the reading measure and the landing's rhythm.</p>
+              </DocsSection>
+              <DocsSection id="kit-b" title="Second part">
+                <p>
+                  <TextLink href="/docs/verify">A link inside text</TextLink>.
+                </p>
+              </DocsSection>
+            </DocsFrame>
+          </div>
+        </Specimen>
+        <Specimen name="Related topics and pager">
+          <DocsRelated
+            items={[
+              {
+                href: "/docs/verify",
+                title: "Verify",
+                lead: "Check a proposal or an audit pack on your own device.",
+                group: "User docs",
+              },
+            ]}
+          />
+          <DocsPager
+            prev={{ href: "/docs/verify", title: "Verify", lead: "" }}
+            next={{ href: "/docs/fingerprint", title: "The fingerprint", lead: "" }}
+          />
+        </Specimen>
+        <Specimen name="Table">
+          <DocsTable label="Example table">
+            <table>
+              <caption>A table that scrolls inside its own box</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Part</th>
+                  <th scope="col">May</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Device</td>
+                  <td>Sign with a passkey</td>
+                </tr>
+              </tbody>
+            </table>
+          </DocsTable>
+        </Specimen>
+        <Specimen name="Code block">
+          <CodeBlock label="A command" code={"carried --help"} />
+        </Specimen>
+        <Specimen name="Callouts">
+          <div className="kp-stack">
+            <Callout tone="note">A note beside the text.</Callout>
+            <Callout tone="limit">A limit that holds today.</Callout>
+            <Callout tone="never">Something that never happens.</Callout>
+          </div>
+        </Specimen>
+        <Specimen name="Stat">
+          <StatRow label="Example figures">
+            <Stat
+              value="12"
+              unit="prompts"
+              label="Passkey prompts to make a treasury"
+              tone="blue"
+            />
+            <Stat value="7" label="Steps of the guided walk" tone="green" />
+          </StatRow>
+        </Specimen>
+        <Specimen name="Diagram">
+          <Diagram
+            title="Example figure"
+            caption="The frame gives a drawing its caption, a text equivalent and its arrival."
+            text="Two boxes, a device and Stellar, with an arrow from the first to the second."
+            width={360}
+            height={90}
+          >
+            <g className="dg-step" style={{ "--i": 0 } as CSSProperties} data-tone="blue">
+              <rect className="dg-plate" x="10" y="14" width="120" height="50" />
+              <rect className="dg-box" x="4" y="8" width="120" height="50" />
+              <text className="dg-t" x="64" y="38" textAnchor="middle">
+                Device
+              </text>
+            </g>
+            <path className="dg-line dg-draw" pathLength={1} d="M130 33H224" />
+            <g className="dg-step" style={{ "--i": 2 } as CSSProperties} data-tone="green">
+              <rect className="dg-plate" x="236" y="14" width="120" height="50" />
+              <rect className="dg-box" x="230" y="8" width="120" height="50" />
+              <text className="dg-t" x="290" y="38" textAnchor="middle">
+                Stellar
+              </text>
+            </g>
+          </Diagram>
         </Specimen>
       </States>
     </PageSection>

@@ -19,8 +19,14 @@ export function Ledger({
   columns,
   rows,
   empty,
+  foot,
+  footTone,
   testId,
 }: {
+  /** A line under the rows, in words: what the rows add up to, or what is proved about them. */
+  readonly foot?: ReactNode;
+  /** "good" when the line says all is well, "bad" when it says something differs. */
+  readonly footTone?: "good" | "bad";
   readonly caption: ReactNode;
   readonly columns: readonly LedgerColumn[];
   readonly rows: readonly {
@@ -61,6 +67,11 @@ export function Ledger({
           ))}
         </tbody>
       </table>
+      {foot !== undefined && (
+        <p className="lg-foot" data-tone={footTone}>
+          {foot}
+        </p>
+      )}
     </div>
   );
 }

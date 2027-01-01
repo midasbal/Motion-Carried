@@ -71,6 +71,9 @@ function Line({ made }: { made: RegisteredLine }) {
         <pre>{commands.create}</pre>
         <p>To add it to a treasury you already have:</p>
         <pre>{commands.add}</pre>
+        <p>
+          <Link href="/docs/command-line">Every command line capability</Link>
+        </p>
       </Disclosure>
     </section>
   );

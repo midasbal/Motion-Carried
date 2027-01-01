@@ -54,7 +54,7 @@ const useNarrow = (): boolean =>
     () => false,
   );
 
-/** The links of the header: three plain ones, each to a page or a section that exists. */
+/** The links of the header: four plain ones, each to a page or a section that exists. */
 function Links({ onGo }: { readonly onGo?: () => void }) {
   const path = usePath();
   return (
@@ -73,6 +73,14 @@ function Links({ onGo }: { readonly onGo?: () => void }) {
       <SectionLink id="questions" className="hd-link" onClick={onGo}>
         Questions
       </SectionLink>
+      <Link
+        href="/docs"
+        className="hd-link"
+        aria-current={path === "/docs" || path.startsWith("/docs/") ? "page" : undefined}
+        onClick={onGo}
+      >
+        Docs
+      </Link>
     </>
   );
 }
