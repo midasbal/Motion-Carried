@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { browserListStore, unfinishedCreation } from "../data/creation-record.js";
 import { type CardOutcome, cardReadsOf, readReferenceCard } from "../data/first-minute.js";
 import { referenceLink, watchRefusalLink } from "../data/reference.js";
+import { useScrollToHash } from "../design/anchor.js";
 import { CardView } from "../design/card/card.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
@@ -16,7 +17,7 @@ const SectionsAfter = lazy(() => sectionsChunk().then((m) => ({ default: m.Secti
 
 /** The sentence under the name: what the product is, in plain words that still name the sponsor's account. */
 export const WHAT_IT_IS =
-  "A shared treasury for Stellar teams, built on OpenZeppelin smart accounts. Each signer's own device checks what a payout will do before they approve it.";
+  "A shared treasury for Stellar teams, on OpenZeppelin smart accounts with passkeys and spending limits. Each signer's own device checks a payout before they approve it.";
 
 /**
  * The card under the name: the reference payout read from the pool and recomputed on this device,
@@ -110,6 +111,8 @@ function MoreSteps({ unfinished }: { unfinished: boolean }) {
  */
 export function LandingPage(props: PageProps) {
   const unfinished = unfinishedCreation(browserListStore(), props.app.network.name) !== undefined;
+  // A link to a section (`/#questions`, from the header or the foot) scrolls there once it has loaded.
+  useScrollToHash();
 
   const hero = (
     <Hero

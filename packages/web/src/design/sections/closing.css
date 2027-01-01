@@ -1,37 +1,13 @@
 /*
- * The close: the way in to making a treasury, in two finales that are chosen between on the live page.
- *
- * "field": the hero's field of bytes lies across the whole section (a canvas, drawn by
- * closing-field.ts) behind a large condensed headline, with the lead, the buttons and the note in front.
- *
- * "slip": the film's own dark notched slip (card/card.css) prints the treasury the visitor is about to
- * make. It feeds up out of a printer's slot as the section arrives (`--feed`), writes its lines one
- * after another (`--rp`, the same property the film writes its record by) and is torn off at the end
- * (`--tear`). All three are set from the section's place in the window and default to "finished", so
- * with reduced motion, or no script, the slip is shown whole and still. Only transform and opacity change.
+ * The close: the way in to making a treasury. The hero's field of bytes lies across the whole sheet (a
+ * canvas, drawn by closing-field.ts) behind a large condensed headline, with the lead, the buttons and
+ * the note in front. The field's own motion is the canvas's; nothing here moves.
  */
 
 .cl {
-  min-height: max(34rem, calc(100svh - 10rem));
-}
-.cl-title {
-  grid-column: auto;
-}
-.cl-text {
-  max-width: 28rem;
-  font-size: var(--t-lead);
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-.cl-walk {
-  color: var(--ink);
-}
-
-/* ---------- The field ---------- */
-
-.cl-a {
   display: grid;
   place-items: center;
+  min-height: max(34rem, calc(100svh - 10rem));
   text-align: center;
 }
 /* The canvas fills the sheet itself (the nearest positioned box), edge to edge, not just its centred container. */
@@ -42,7 +18,7 @@
   height: 100%;
   pointer-events: none;
 }
-.cl-a-in {
+.cl-in {
   position: relative;
   z-index: 1;
   display: grid;
@@ -50,15 +26,23 @@
   gap: var(--space-item);
   padding: clamp(2rem, 6svh, 4rem) 0 clamp(3rem, 8svh, 5rem);
 }
-.cl-a .cl-title {
+.cl-title {
+  grid-column: auto;
   max-width: 9.5em;
   margin-inline: auto;
   font-size: clamp(3.6rem, 10.5vw, 9.5rem);
   line-height: 0.94;
   text-align: center;
 }
-.cl-a .cl-text {
+.cl-text {
+  max-width: 28rem;
   margin-inline: auto;
+  font-size: var(--t-lead);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.cl-walk {
+  color: var(--ink);
 }
 .cl-action {
   position: relative;
@@ -81,123 +65,9 @@
   width: max-content;
 }
 
-/* ---------- The slip ---------- */
-
-.cl-b {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  column-gap: var(--col-gap);
-  align-items: center;
-}
-.cl-b-words {
-  grid-column: 1 / span 6;
-  display: grid;
-  gap: var(--space-item);
-  justify-items: start;
-  min-width: 0;
-}
-.cl-b .cl-title {
-  max-width: 7em;
-  font-size: clamp(3.2rem, 7.4vw, 7rem);
-  line-height: 0.94;
-}
-.cl-b-print {
-  --feed: 1;
-  --rp: 1;
-  --tear: 1;
-  grid-column: 8 / -1;
-  min-width: 0;
-  padding-block: clamp(1.5rem, 4svh, 3rem);
-}
-
-/* The window the slip comes up through: it clips the slip until it is out, and leaves room for its plate. */
-.cl-b-window {
-  overflow: hidden;
-  padding: 0.7rem 1.5rem 3rem 0;
-}
-.cl-slip {
-  width: 100%;
-}
-.cl-slip .slip {
-  transform-origin: 50% 100%;
-  transform: translate3d(0, calc((1 - var(--feed)) * (100% + 3.4rem)), 0)
-    translate3d(0, calc(var(--tear) * -0.3rem), 0) rotate(calc(var(--tear) * -0.5deg));
-}
-/* The labels are written with their values, in the same turn. */
-.cl-slip .srow dt {
-  opacity: var(--mk);
-  transform: translate3d(0, calc((1 - var(--mk)) * 5px), 0);
-}
-.cl-slip .srow code {
-  font-size: calc(0.8rem * var(--k));
-}
-.cl-b-go {
-  --mk: clamp(0, calc(var(--rp, 1) * var(--n, 6) * var(--pace) - var(--i, 0)), 1);
-  padding: calc(1.15rem * var(--k)) 0 calc(1.1rem * var(--k));
-  opacity: var(--mk);
-  transform: translate3d(0, calc((1 - var(--mk)) * 6px), 0);
-}
-/* The button on the slip: the slip's own light colour, the full width of the slip. */
-.cl-slip .pill {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-  box-sizing: border-box;
-  background: var(--slip-text);
-  color: var(--slip-bg);
-}
-.cl-slip .pill:focus-visible {
-  outline-color: var(--slip-value);
-}
-/* The printer's slot: a dark bar in front of the foot of the window, the slip comes up from behind it. */
-.cl-b-slot {
-  position: relative;
-  z-index: 2;
-  height: 1rem;
-  margin: -1.5rem 0.6rem 0 -0.7rem;
-  border-radius: 0.5rem;
-  background: var(--ink);
-  border-bottom: 3px solid var(--slip-line);
-}
-.cl-b-walk {
-  margin: 1.1rem 0 0;
-  text-align: left;
-}
-
-@media (max-width: 70rem) {
-  .cl-b-words {
-    grid-column: 1 / span 6;
-  }
-  .cl-b-print {
-    grid-column: 7 / -1;
-  }
-}
-
-@media (max-width: 56rem) {
-  .cl-b {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--gap-head);
-    align-items: start;
-  }
-  .cl-b-words,
-  .cl-b-print {
-    grid-column: 1;
-  }
-  .cl-b-print {
-    max-width: 34rem;
-  }
-}
-
 @media (max-width: 40rem) {
-  .cl-slip .srow code {
-    font-size: 0.7rem;
-    letter-spacing: 0.02em;
-  }
-  .cl-a .cl-title {
+  .cl-title {
     font-size: clamp(3rem, 17vw, 4.6rem);
-  }
-  .cl-b .cl-title {
-    font-size: clamp(3rem, 16vw, 4.4rem);
   }
   .cl-note {
     display: none;

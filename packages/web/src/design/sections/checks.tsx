@@ -97,6 +97,10 @@ export function Checks() {
         c.style.transform = `rotateY(${d.toFixed(2)}deg) translateZ(var(--ck-r))`;
         // Opacity goes on the faces, not on the card: an opacity on the card would flatten its 3D.
         c.style.setProperty("--o", (0.62 + 0.38 * facing).toFixed(3));
+        // A card turned well away is a quiet blank face with only its number: its words would be
+        // squashed to a sliver, so they fade out before it turns that far, and back in as it comes round.
+        const words = Math.min(1, Math.max(0, (facing - 0.62) / 0.3));
+        c.style.setProperty("--w", words.toFixed(3));
         c.style.zIndex = String(Math.round(facing * 10));
       });
     };
@@ -155,7 +159,14 @@ export function Checks() {
   };
 
   return (
-    <Sheet n="04" name="The checks" tone="red" className="sheet-ck" labelledBy="ck-title">
+    <Sheet
+      n="04"
+      name="The checks"
+      tone="red"
+      className="sheet-ck"
+      labelledBy="ck-title"
+      id="the-checks"
+    >
       <SectionHead
         lead={6}
         title={

@@ -126,7 +126,7 @@ function PackList(props: { keys: readonly ReferencePack[]; testid: string; check
               Check it here
             </button>
             <a className="pk-download" href={REFERENCE_PACKS[which].file} download>
-              Download it
+              Download
             </a>
           </span>
           {status?.which === which && (

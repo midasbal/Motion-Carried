@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { REFERENCE_PACKS } from "../../data/reference.js";
+import { packVerifyPath, type ReferencePack } from "../../data/reference.js";
+import { Link } from "../../router.js";
 import { amountAt } from "../count.js";
 import { Key } from "../marks.js";
 import { Sheet } from "../sheet.js";
@@ -18,6 +19,9 @@ import { clamp01, ease, follow, segment, setVar } from "./frame.js";
 import { SectionHead } from "./head.js";
 import "../count.css";
 import "./books.css";
+
+/** The committed pack these books are read from (`/reference/audit-pack.json`, see facts.ts): Verify checks it by this name. */
+const BOOKS_PACK: ReferencePack = "smart-honest";
 
 // Every figure below is the recorded pack's (facts.ts, checked against the pack by facts.test.ts).
 const OURS = lumens(CLOSING_BALANCE);
@@ -137,7 +141,14 @@ export function Books() {
     });
   }, []);
   return (
-    <Sheet n="05" name="The books" tone="green" className="sheet-bk" labelledBy="bk-title">
+    <Sheet
+      n="05"
+      name="The books"
+      tone="green"
+      className="sheet-bk"
+      labelledBy="bk-title"
+      id="the-books"
+    >
       <div className="bk-in">
         <SectionHead
           lead={7}
@@ -212,9 +223,13 @@ export function Books() {
           <div className="bk-diff">
             <p className="bk-diff-label">The difference between the two</p>
             <p className="bk-diff-fig">{DIFFERENCE}</p>
-            <a className="link-line bk-pack" href={REFERENCE_PACKS["smart-honest"].file} download>
-              Download the audit pack
-            </a>
+            <Link
+              className="link-line bk-pack"
+              href={packVerifyPath(BOOKS_PACK)}
+              data-testid="books-check"
+            >
+              Check these books
+            </Link>
           </div>
         </figure>
       </div>

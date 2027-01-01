@@ -1,7 +1,7 @@
-import { type ComponentType, type FormEvent, lazy, Suspense, useState } from "react";
+import { type ComponentType, lazy, Suspense } from "react";
 import { app } from "./data/app.js";
-import { treasuryEntry } from "./data/enter.js";
-import { Wordmark } from "./design/wordmark.js";
+import { Footer } from "./design/footer.js";
+import { Header } from "./design/header.js";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
@@ -18,7 +18,7 @@ import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
 import { VerifyRoute } from "./pages/verify-route.js";
 import { findRoute, pageKey } from "./route-match.js";
-import { Link, navigate, usePath } from "./router.js";
+import { Link, usePath } from "./router.js";
 
 /** A page that is given the app's configured environment. */
 interface AppRoute {
@@ -72,88 +72,6 @@ function NotFound() {
   );
 }
 
-/** An address box: a valid smart or classic address opens its treasury page, anything else is refused in a sentence. */
-function TreasuryBox() {
-  const [problem, setProblem] = useState("");
-  const submit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const field = event.currentTarget.elements.namedItem("treasury-address") as HTMLInputElement;
-    const entry = treasuryEntry(field.value);
-    if ("problem" in entry) {
-      setProblem(entry.problem);
-      return;
-    }
-    setProblem("");
-    field.value = "";
-    navigate(entry.path);
-  };
-  return (
-    <form onSubmit={submit} data-testid="header-address-form">
-      <label>
-        <span className="label-text">Open a treasury</span>{" "}
-        <input
-          name="treasury-address"
-          type="text"
-          data-testid="header-address"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="C... or G..."
-        />
-      </label>{" "}
-      <button
-        type="button"
-        data-testid="header-address-open"
-        onClick={(e) => e.currentTarget.form?.requestSubmit()}
-      >
-        Open
-      </button>
-      {problem && (
-        <p role="alert" data-testid="header-address-problem">
-          {problem}
-        </p>
-      )}
-    </form>
-  );
-}
-
-/** Three items: where you are, a treasury you open by its address, and making one. */
-function Header() {
-  return (
-    <header className="site-header">
-      <nav>
-        <Wordmark /> <Link href="/">Home</Link> {"env" in app && <TreasuryBox />}{" "}
-        <Link href="/create">Create</Link>
-      </nav>
-    </header>
-  );
-}
-
-/** The pages that are not the way in, on a short list at the foot of every page. */
-function Footer() {
-  return (
-    <footer>
-      <nav aria-label="More pages" data-testid="more-pages">
-        <Link href="/verify">Verify a file</Link> <Link href="/tokens">Read tokens</Link>{" "}
-        <Link href="/passkey">Register a passkey</Link>{" "}
-        <Link href="/inspect">Inspect a mainnet account</Link>{" "}
-        <Link href="/create/resume">Finish a creation</Link>
-        {LAB_ENABLED && (
-          <>
-            {" "}
-            <Link href="/lab/passkeys">Lab: passkeys</Link>{" "}
-            <Link href="/lab/wallet">Lab: wallet</Link>
-          </>
-        )}
-      </nav>
-      {"problem" in app ? null : (
-        <p>
-          Network: {app.env.network.name}. Pool: {app.env.poolUrl ?? "none configured"}.
-        </p>
-      )}
-    </footer>
-  );
-}
-
 export function App() {
   const path = usePath();
   const found = findRoute(routes, path);
@@ -176,7 +94,9 @@ export function App() {
     <GuideProvider app={"env" in app ? app.env : undefined}>
       <Header />
       <GuideBar />
-      <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
+      <div className="page-grow">
+        <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
+      </div>
       <Footer />
     </GuideProvider>
   );

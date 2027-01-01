@@ -2,13 +2,13 @@ import { REFERENCE_TREASURY } from "../../data/reference.js";
 import { useGuide } from "../../pages/guide.js";
 import { Link } from "../../router.js";
 
-/** What both finales of the close share: the line under the headline and the two ways on. */
+/** What the close is made of: the line under the headline and the two ways on. */
 
-/** The one line under the headline, said the same way in both finales. */
+/** The one line under the headline. */
 export const CLOSING_LEAD =
   "Set up a shared treasury in your browser, with passkeys as signers. It runs on the test network, so nothing real is at stake.";
 
-/** The main button: it opens the create page and starts the guided walk, in both finales. */
+/** The main button: it opens the create page and starts the guided walk. */
 export function StartButton() {
   const guide = useGuide();
   return (

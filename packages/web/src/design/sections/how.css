@@ -346,6 +346,12 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* The plain name the app's own pages use for the fingerprint, on a line of its own under the word. */
+.hw-gloss {
+  display: block;
+  font-size: var(--t-label);
+  line-height: 1.3;
+}
 .hw-id .hw-ph {
   font-family: var(--font-body, inherit);
   font-size: var(--t-small);

@@ -54,9 +54,6 @@ export function Verify() {
                 >
                   Check it here
                 </Link>
-                <a className="pk-download" href={REFERENCE_PACKS[name].file} download>
-                  Download it
-                </a>
               </span>
             </li>
           );

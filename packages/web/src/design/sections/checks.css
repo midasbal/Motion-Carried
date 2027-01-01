@@ -6,38 +6,40 @@
  */
 
 .ck-layout {
+  /* The stack's size follows the window's height as well as its width, so head and stack fit one screen. */
+  --ck-h: clamp(17rem, 31svh, 21rem);
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: var(--col-gap);
   align-items: center;
 }
-/* The head sits above (heading left, lead on the stack's first column); under it the dots and the note on the left, the stack on the right. */
+/* Under the head (its gap is the section's own, `--gap-head`, set by the head): the words and dots on the left, level with the middle of the stack on the right. */
 .ck-text {
   grid-column: 1 / span 5;
   grid-row: 1;
   display: grid;
   gap: var(--gap-item);
 }
-/* The note sits under the dots, its arrow pointing across to the stack. */
+/* The note sits in the clear space between the words and the stack, its arrow pointing up and across at the front card. */
 .ck-note {
-  justify-self: start;
-  margin-left: 1.5rem;
+  justify-self: end;
+  margin-right: calc(-1 * clamp(2rem, 6vw, 7rem));
 }
 .ck-scene {
   --ck-r: clamp(12.5rem, 21vw, 19rem);
   grid-column: 6 / -1;
   grid-row: 1;
   position: relative;
-  height: clamp(26rem, 38vw, 36rem);
+  height: calc(var(--ck-h) + 2.5rem);
   perspective: 1700px;
-  perspective-origin: 50% 36%;
+  perspective-origin: 50% 40%;
   display: grid;
   place-items: center;
 }
 .ck-ring {
   position: relative;
-  width: clamp(18rem, 23vw, 23rem);
-  height: clamp(22rem, 29vw, 28rem);
+  width: clamp(17rem, 22vw, 22rem);
+  height: var(--ck-h);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -79,6 +81,10 @@
   font-size: var(--t-label);
   letter-spacing: var(--label-tracking);
   text-transform: uppercase;
+}
+/* The words of a card follow its turn (`--w`, set by the ring): full on the front card, gone on the ones turned away. */
+.ck-front > :not(.ck-n) {
+  opacity: var(--w, 1);
 }
 .ck-n {
   font-family: var(--font-mono);

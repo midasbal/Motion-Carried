@@ -120,6 +120,23 @@ test("in the Paper palette every text colour reads at WCAG AA on the backgrounds
   check("line-strong", "bg-2", 3);
   check("on-accent", "accent", 4.5);
   for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
+  // The foot's gold plane: every text on it reads at AA (ink, its second step, and the button's gold on ink),
+  // and it is the amber's own hue, tones adjusted within it only.
+  check("ink", "gold", 4.5);
+  check("gold-quiet", "gold", 4.5);
+  check("gold", "ink", 4.5);
+  const hue = (hex: string): number => {
+    const [r, g, b] = hexToRgb(hex).map((x) => x / 255) as [number, number, number];
+    const max = Math.max(r, g, b);
+    const d = max - Math.min(r, g, b);
+    if (max === r) return (60 * (((g - b) / d) % 6) + 360) % 360;
+    return max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+  };
+  for (const k of ["gold", "gold-quiet", "gold-line"])
+    assert.ok(
+      Math.abs(hue(get(k)) - hue(get("tone-amber"))) <= 6,
+      `${k} keeps the amber's hue (${hue(get(k)).toFixed(1)} against ${hue(get("tone-amber")).toFixed(1)})`,
+    );
   // The slip is dark: every text colour on it passes AA on its own ground, and its hairline is lighter than the card.
   for (const fg of [
     "slip-text",
@@ -365,27 +382,28 @@ test("the questions: six to eight, each answer at most three sentences, in a pla
   assert.ok(css.includes("prefers-reduced-motion") && css.includes("position: sticky"));
 });
 
-test("the close has two finales behind one temporary switch, both with the same way in and nothing of the old seal left", () => {
+test("the close is the field alone, with the way in written once, and nothing of the slip finale or the old seal left", () => {
   const dir = "src/design/sections/";
   const read = (file: string): string => readFileSync(here(dir + file), "utf8");
   const close = read("closing.tsx");
   const parts = read("closing-parts.tsx");
-  const slip = read("closing-slip.tsx");
   const field = read("closing-field.ts");
   const css = read("closing.css");
-  // The way in is the one it always was, and is written once for both finales.
+  // The way in is the one it always was, and is written once.
   assert.ok(parts.includes('href="/create"') && parts.includes('guide.start("own")'));
   assert.ok(parts.includes('data-testid="closing-walk"') && parts.includes('href="/"'));
   assert.ok(parts.includes('guide.start("twin")') && parts.includes("REFERENCE_TREASURY"));
-  assert.ok(close.includes("StartButton") && slip.includes("StartButton"));
-  assert.ok(close.includes("WalkLink") && slip.includes("WalkLink"));
-  // The switch is read in one place, the landing's close, and names exactly the two finales.
+  assert.ok(close.includes("StartButton") && close.includes("WalkLink"));
+  // The temporary switch and the second finale are gone: no file reads a "closing" query, and the
+  // slip finale's file and styles do not exist.
+  assert.ok(!readdirSync(here(dir)).includes("closing-slip.tsx"));
   const readers = readdirSync(here("src"), { recursive: true, encoding: "utf8" })
     .filter((f) => /\.tsx?$/.test(f) && !f.endsWith(".test.ts"))
-    .filter((f) => readFileSync(here(`src/${f}`), "utf8").includes('get("closing")'));
-  assert.deepEqual(readers, ["design/sections/closing.tsx"]);
-  assert.ok(/CLOSING_DEFAULT: ClosingName = "(field|slip)"/.test(close));
-  assert.ok(close.includes('asked === "field" || asked === "slip"'));
+    .filter((f) =>
+      /get\("closing"\)|SlipClosing|CLOSING_DEFAULT/.test(readFileSync(here(`src/${f}`), "utf8")),
+    );
+  assert.deepEqual(readers, []);
+  assert.ok(!/cl-b\b|cl-slip|cl-b-|--feed|--tear/.test(css), "no slip finale styles");
   // The field is the hero's own: the glyph atlas and the painter are the film engine's, not copies.
   assert.ok(field.includes('from "../hero/engine.js"') && field.includes("buildAtlas"));
   assert.ok(field.includes("FieldBlitter") && field.includes("heroBytes"));
@@ -393,30 +411,67 @@ test("the close has two finales behind one temporary switch, both with the same 
   // It ticks only on screen through the one frame loop, and a still frame is drawn with reduced motion.
   assert.ok(field.includes("animate(stage") && field.includes("follow(stage"));
   assert.ok(field.includes("prefersReducedMotion()") && field.includes("const still"));
-  // The slip uses the film's own classes, and every line it prints is something the create page does.
-  assert.ok(
-    slip.includes('"slip"') && slip.includes("slip-rows") && slip.includes("card/card.css"),
-  );
-  const lines = [...slip.matchAll(/\{ label: "([^"]+)", value: "([^"]+)" \}/g)].map((m) => m[2]);
-  assert.deepEqual(lines, [
-    "Your passkeys",
-    "You choose, like 2 of 3",
-    "Yours to set",
-    "Test network",
-    "About 8 minutes",
-  ]);
+  // The note under the button says what the guided walk's own cost line says.
+  assert.ok(close.includes("about 8 minutes, test network"));
   assert.match(GUIDE_COST_LINE, /about 8 minutes/);
   assert.match(GUIDE_COST_LINE, /test network/);
-  // It is written by custom properties that default to finished, so reduced motion shows it whole and still.
-  for (const v of ["--feed", "--rp", "--tear"])
-    assert.ok(new RegExp(`${v}:\\s*1;`).test(css), `${v} defaults to written`);
   assert.ok(/\.cl-field\s*\{[^}]*pointer-events:\s*none/.test(css));
   // Nothing of the seal is left anywhere in the sections.
   for (const file of readdirSync(here(dir))) {
     const text = read(file);
     assert.ok(!/laurel|wreath|cl-seal|cl-stamp|cl-ring|Signature\b/.test(text), `${file}: no seal`);
   }
-  for (const text of [close, parts, slip, field, css])
+  for (const text of [close, parts, field, css])
+    assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
+});
+
+test("the header has two states that move by transform and opacity alone, and the foot is one gold plane, the same on every page", () => {
+  const read = (file: string): string => readFileSync(here(`src/${file}`), "utf8");
+  const header = read("design/header.tsx");
+  const headerCss = read("design/header.css");
+  const footer = read("design/footer.tsx");
+  const footerCss = read("design/footer.css");
+  const shell = read("app.tsx");
+  // One header and one foot, in the page's frame, so every page has the same two.
+  assert.equal(shell.match(/<Header \/>/g)?.length, 1);
+  assert.equal(shell.match(/<Footer \/>/g)?.length, 1);
+  // The slide between the states changes transform and opacity only, and not at all with reduced motion.
+  const slide =
+    /\.hd\[data-ready\] \.hd-bar,\s*\.hd\[data-ready\] \.hd-pill\s*\{\s*transition:([^;]+);/.exec(
+      headerCss,
+    );
+  assert.ok(slide, "the two layers share one transition");
+  const properties = [...(slide[1] ?? "").matchAll(/(?:^|,)\s*([a-z-]+)\s/g)].map((m) => m[1]);
+  assert.deepEqual(properties, ["transform", "opacity"]);
+  assert.ok(/--hd-t:\s*(3\d\d|4\d\d)ms/.test(headerCss), "eased between 300 and 499 ms");
+  assert.ok(headerCss.includes("cubic-bezier(") && headerCss.includes("prefers-reduced-motion"));
+  // A short scroll in the new direction before the state changes, never while typing or with the menu open.
+  assert.ok(/const SETTLE = \{ down: \d+, up: \d+ \}/.test(header));
+  assert.ok(header.includes("typing") && header.includes("hold.current.menu"));
+  // The card is the page's card treatment; the hidden layer cannot be reached by keyboard or screen reader.
+  assert.ok(
+    header.includes("hd-pill pcard") &&
+      header.includes("inert={compact}") &&
+      header.includes("inert={!compact}"),
+  );
+  // The menu: a real button that says what it does, focus into the panel, Escape and a button close it, focus returns.
+  assert.ok(header.includes("aria-expanded={open}") && header.includes("aria-controls"));
+  assert.ok(header.includes('e.key === "Escape"') && header.includes(".focus()"));
+  assert.ok(header.includes("hd-close"));
+  // The main button is the landing's way in.
+  assert.ok(header.includes('href="/create"') && header.includes('guide.start("own")'));
+  assert.ok(footer.includes('href="/create"') && footer.includes('guide.start("own")'));
+  // No shadow, glow, blur or gradient anywhere in the header or the foot.
+  for (const css of [headerCss, footerCss])
+    assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
+  // The foot: the gold plane, the copyright exactly as the licence has it, and the name in the wordmark's style.
+  assert.ok(/\.ft\s*\{[^}]*background:\s*var\(--gold\)/.test(footerCss));
+  const licence = readFileSync(here("../../LICENSE"), "utf8");
+  const holders = /Copyright \(c\) 2026 (.+)/.exec(licence)?.[1];
+  assert.ok(holders && footer.includes(`Copyright (c) 2026 ${holders}`));
+  assert.ok(footer.includes("<Wordmark") && footerCss.includes("var(--fr, 1)"));
+  assert.ok(footer.includes('data-testid="more-pages"'));
+  for (const text of [header, headerCss, footer, footerCss])
     assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
 });
 

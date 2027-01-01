@@ -88,7 +88,14 @@ const COUNT_AT = wholeTo(COUNT);
 export function Faq() {
   const [open, setOpen] = useState<number | undefined>(undefined);
   return (
-    <Sheet n="09" name="Questions" tone="amber" className="sheet-fq" labelledBy="fq-title">
+    <Sheet
+      n="09"
+      name="Questions"
+      tone="amber"
+      className="sheet-fq"
+      labelledBy="fq-title"
+      id="questions"
+    >
       <div className="fq">
         <div className="fq-side">
           <div className="fq-tiles" data-rise="0">

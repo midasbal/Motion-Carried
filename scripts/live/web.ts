@@ -918,7 +918,7 @@ try {
       if (tagline !== "Approve what you can read.") throw new Error(`the tagline is "${tagline}"`);
       if (
         what !==
-        "A shared treasury for Stellar teams, built on OpenZeppelin smart accounts. Each signer's own device checks what a payout will do before they approve it."
+        "A shared treasury for Stellar teams, on OpenZeppelin smart accounts with passkeys and spending limits. Each signer's own device checks a payout before they approve it."
       )
         throw new Error(`the sentence is "${what}"`);
       const reference = await t.evaluate<{ href: string; text: string }>(
@@ -940,13 +940,52 @@ try {
       const finishing = await t.evaluate<string>(
         `[...document.querySelectorAll('${section("more-pages")} a')].find((a) => a.textContent === 'Finish a creation')?.getAttribute('href') ?? ''`,
       );
+      // The header at the top of the page is the full bar: the name, three plain links and the one main button (the address box's own button is "Open"). The harness window is narrow, so this is read at a wide one.
+      await t.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await t.waitFor<boolean>(
+        `(document.querySelector('${section("header-address")}')?.getClientRects().length ?? 0) > 0`,
+        "the full header bar at a wide window",
+        10_000,
+      );
       const navItems = await t.evaluate<string[]>(
-        `[...document.querySelectorAll('header a, header button')].map((a) => (a.textContent ?? '').trim()).filter((x) => x !== '' && x !== 'Open')`,
+        `[...document.querySelectorAll('${section("header-full")} a, ${section("header-full")} button')].filter((a) => a.getClientRects().length > 0).map((a) => (a.textContent ?? '').trim()).filter((x) => x !== '' && x !== 'Open')`,
+      );
+      await t.send("Emulation.clearDeviceMetricsOverride");
+      // In a narrow window the links and the address box are in a menu: a button that opens a panel with the three links, and a Close button that shuts it.
+      await t.waitFor<boolean>(
+        `!!document.querySelector('${section("header-menu")}')`,
+        "the menu button in a narrow window",
+        10_000,
+      );
+      await t.click(section("header-menu"));
+      const panelItems = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('${section("header-panel")} nav a')].map((a) => (a.textContent ?? '').trim())`,
+      );
+      if (panelItems.join(",") !== "How it works,Verify,Questions")
+        throw new Error(`the menu offers ${panelItems.join(", ")}`);
+      await t.click(`${section("header-panel")} .hd-close`);
+      const panelShut = await t.evaluate<boolean>(
+        `document.querySelector('${section("header-panel")}')?.hidden === true && document.querySelector('${section("header-menu")}')?.getAttribute('aria-expanded') === 'false'`,
+      );
+      if (!panelShut) throw new Error("the menu did not close on its Close button");
+      const headerState = await t.evaluate<string>(
+        `document.querySelector('header')?.getAttribute('data-state') ?? ''`,
+      );
+      const headerMake = await t.evaluate<string>(
+        `(document.querySelector('${section("header-make")}')?.getAttribute('href') ?? '') + '|' + (document.querySelector('${section("header-compact-make")}')?.getAttribute('href') ?? '')`,
       );
       if (continuing)
         throw new Error("a new visitor is offered to continue a creation they never began");
-      if (navItems.join(",") !== "Home,Create")
+      if (navItems.join(",") !== "Motion Carried,How it works,Verify,Questions,Make your own")
         throw new Error(`the header offers ${navItems.join(", ")}`);
+      if (headerState !== "full") throw new Error(`the header at the top is "${headerState}"`);
+      if (headerMake !== "/create|/create")
+        throw new Error(`the header's main buttons go to "${headerMake}"`);
       if (makeOwn !== "/create" || finishing !== "/create/resume")
         throw new Error(`the actions go to "${makeOwn}" and "${finishing}"`);
       // This copy of the app has its own pool, which does not hold the reference payout: the card says so in one sentence and never shows the success line.
@@ -1059,18 +1098,21 @@ try {
   await step(
     "the reference treasury's two audit packs are linked from the first page: the honest one is checked there and Verify says it holds, the same pack with one payee changed fails and Verify says where",
     async () => {
-      // The first page shows the four packs as cards: their files to download, and "Check it here" opening the Verify page on that pack.
+      // The first page shows the four packs as cards with "Check it here" opening the Verify page on that pack; the files to download are on /verify only.
       const t = await open("/");
       await t.waitForSelector(section("landing"), 60_000);
       await t.waitForSelector(section("sample-packs"), 30_000);
-      const sampleHrefs = await t.evaluate<string[]>(
-        `[...document.querySelectorAll('${section("sample-packs")} a[download]')].map((a) => a.getAttribute('href'))`,
+      const landingDownloads = await t.evaluate<number>(
+        `document.querySelectorAll('.lp a[download], ${section("sample-packs")} a[download]').length`,
       );
-      if (
-        sampleHrefs.join(",") !==
-        "/reference/audit-pack-classic.json,/reference/audit-pack-classic-one-payee-changed.json,/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
-      )
-        throw new Error(`the first page's pack links are ${sampleHrefs.join(", ")}`);
+      if (landingDownloads !== 0)
+        throw new Error(`the first page offers ${landingDownloads} downloads`);
+      // The books section ends on a link that opens the check of those books on Verify.
+      const booksCheck = await t.evaluate<string>(
+        `document.querySelector('${section("books-check")}')?.getAttribute('href') ?? ''`,
+      );
+      if (booksCheck !== "/verify?pack=smart-honest")
+        throw new Error(`the books link opens ${booksCheck}`);
       const opens = await t.evaluate<string[]>(
         `['honest', 'changed', 'smart-honest', 'smart-changed'].map((w) => document.querySelector('[data-testid="sample-check-' + w + '"]')?.getAttribute('href') ?? '')`,
       );
@@ -1104,6 +1146,15 @@ try {
         "/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
       )
         throw new Error(`the smart pack links are ${smartHrefs.join(", ")}`);
+      // All four files, in the order the cards had on the first page, are on this page.
+      const allHrefs = await t.evaluate<string[]>(
+        `[...document.querySelectorAll('${section("reference-packs")} a[download], ${section("reference-packs-smart")} a[download]')].map((a) => a.getAttribute('href'))`,
+      );
+      if (
+        allHrefs.join(",") !==
+        "/reference/audit-pack-classic.json,/reference/audit-pack-classic-one-payee-changed.json,/reference/audit-pack.json,/reference/audit-pack-one-payee-changed.json"
+      )
+        throw new Error(`the four pack links are ${allHrefs.join(", ")}`);
       // The smart pair is shown as a pair to try only while the RPC still holds its creation ledger; otherwise it sits closed under "Kept as a record" with one sentence that says why. Either is true of the page; which one depends on the network's retention at the time of the run.
       const health = (await (
         await fetch("https://soroban-testnet.stellar.org", {

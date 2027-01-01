@@ -1,0 +1,268 @@
+/*
+ * The foot of every page: one full-width plane of warm gold (`--gold`, tokens.css), ink on it. A top
+ * row (a line, two sentences and the main button on the left; four short columns of links on the
+ * right), a hairline, the small print in spaced capitals, and the name, huge, at the bottom edge,
+ * cut off by it. The name rises in as the end of the page comes into view (`--fr`, set from the
+ * scroll position by footer.tsx; it defaults to risen, so with reduced motion or without script it
+ * stands still in place). Only transform and opacity change.
+ */
+
+.ft {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--gold);
+  color: var(--ink);
+  border-top: 1px solid var(--ink);
+  font-size: 1rem;
+}
+.ft-in {
+  box-sizing: border-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  margin-inline: auto;
+  padding-top: clamp(3rem, 7vw, 5.5rem);
+  container-type: inline-size;
+}
+.ft a {
+  color: inherit;
+}
+
+/* ---------- The top row ---------- */
+
+.ft-top {
+  display: grid;
+  grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr);
+  column-gap: clamp(2.5rem, 6vw, 6rem);
+  row-gap: 3rem;
+  align-items: start;
+}
+.ft-lead {
+  display: grid;
+  justify-items: start;
+  gap: 1.1rem;
+}
+.ft-line {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: clamp(2.6rem, 4.4vw, 3.9rem);
+  line-height: 0.95;
+  letter-spacing: var(--display-tracking);
+}
+.ft-text {
+  max-width: 27rem;
+  margin: 0;
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.55;
+}
+.ft-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin-top: 0.6rem;
+  padding: 0.85rem 1.3rem;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--gold);
+  font-weight: 650;
+  text-decoration: none;
+  transition: transform 0.16s ease;
+}
+.ft a.ft-cta {
+  color: var(--gold);
+}
+.ft-cta:hover {
+  transform: translateY(-2px);
+}
+.ft-cta:active {
+  transform: translateY(1px) scale(0.985);
+  transition-duration: 0.04s;
+}
+.ft a.ft-cta:focus-visible {
+  outline-offset: 4px;
+}
+.ft-arrow,
+.ft-out {
+  flex: none;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+.ft-arrow {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+.ft-cta:hover .ft-arrow {
+  transform: translateX(3px);
+}
+
+/* ---------- The columns ---------- */
+
+.ft-cols {
+  display: grid;
+  grid-template-columns: 1fr 0.8fr 1.05fr 1.2fr;
+  gap: 2.5rem clamp(1.25rem, 2.4vw, 2.5rem);
+}
+.ft-label {
+  margin: 0 0 1.1rem;
+  color: var(--gold-quiet);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.ft-cols ul {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ft-cols li {
+  font-size: 0.98rem;
+  font-weight: 550;
+  line-height: 1.3;
+}
+/* A link in a column: plain, with a line drawn under it from its left end on a hover. */
+.ft-cols li > a {
+  position: relative;
+  display: inline-block;
+  text-decoration: none;
+}
+.ft-cols li > a::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -0.12em;
+  height: 1.5px;
+  background: currentcolor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.28s ease;
+}
+.ft-cols li > a:hover::after,
+.ft-cols li > a:focus-visible::after {
+  transform: scaleX(1);
+}
+/* Keyboard focus: one ink ring. */
+.ft a:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.ft-out {
+  width: 0.62em;
+  height: 0.62em;
+  margin-left: 0.3em;
+  vertical-align: 0.05em;
+}
+.ft-cols a:hover .ft-out {
+  transform: translate(1px, -1px);
+}
+
+/* The network: a filled dot for the network this site signs on, a ring for the one it only reads. */
+.ft-net {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+.ft-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.ft-dot[data-read] {
+  background: transparent;
+  border: 1.5px solid var(--ink);
+}
+.ft-cols .ft-pool {
+  color: var(--gold-quiet);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- The small print ---------- */
+
+.ft-rule {
+  height: 0;
+  margin: clamp(2.5rem, 6vw, 4.5rem) 0 1.25rem;
+  border: 0;
+  border-top: 1px solid var(--gold-line);
+}
+.ft-legal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.9rem;
+  margin: 0;
+  color: var(--gold-quiet);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+/* ---------- The name ---------- */
+
+/* The box is the width of the container and a little over half the name's height: the rest is cut by the page's edge. */
+.ft-mark {
+  box-sizing: border-box;
+  height: 0.74em;
+  margin-top: clamp(1.5rem, 4vw, 3.25rem);
+  overflow: hidden;
+  font-size: 13.9cqw;
+  line-height: 1;
+  user-select: none;
+}
+.ft-mark .wordmark {
+  display: block;
+  font-size: 1em;
+  line-height: 0.95;
+  text-align: center;
+  color: var(--ink);
+  opacity: calc(0.2 + 0.8 * var(--fr, 1));
+  transform: translate3d(0, calc((1 - var(--fr, 1)) * 80%), 0);
+  will-change: transform, opacity;
+}
+.ft-mark .wordmark .wm-b {
+  border-color: var(--ink);
+  border-width: 0.03em;
+  border-radius: 0.04em;
+  color: var(--ink);
+}
+
+@media (max-width: 62rem) {
+  .ft-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ft-text {
+    max-width: 34rem;
+  }
+}
+@media (max-width: 38rem) {
+  .ft-cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ft-legal {
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ft-cta,
+  .ft-arrow,
+  .ft-out,
+  .ft-cols li > a::after {
+    transition: none;
+  }
+}

@@ -27,7 +27,7 @@ const COPY: readonly { readonly title: string; readonly text: string; readonly f
   },
   {
     title: "Two passkeys approve.",
-    text: "This payout needs 2 of the 3 passkeys. A passkey is a key that stays on your phone or laptop, unlocked by your fingerprint, face or screen lock.",
+    text: "This payout needs 2 of the 3 passkeys. A passkey is a key that stays on your phone or laptop, unlocked by your face, your finger or your screen lock.",
     fact: `Second approval at ledger ${STEPS[2]?.ledger}`,
   },
   {
@@ -139,7 +139,9 @@ function ProposalCard({ rest, states }: CardProps) {
           </dd>
         </div>
         <div className="hw-id">
-          <dt>Fingerprint</dt>
+          <dt>
+            Fingerprint<span className="hw-gloss"> (the digest)</span>
+          </dt>
           <dd className="hw-swap">
             <span className="hw-ph hw-ph-rebuilt">rebuilt on each signer's device</span>
             <span className="hw-l hw-rebuilt">{brief(FLOW.digest)}</span>
@@ -395,7 +397,14 @@ export function How() {
     />
   );
   return (
-    <Sheet n="01" name="How it works" tone="blue" className="sheet-how" labelledBy="how-title">
+    <Sheet
+      n="01"
+      name="How it works"
+      tone="blue"
+      className="sheet-how"
+      labelledBy="how-title"
+      id="how-it-works"
+    >
       {phone ? (
         <>
           {head}
