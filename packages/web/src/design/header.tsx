@@ -12,8 +12,10 @@ import { treasuryEntry } from "../data/enter.js";
 import { useGuide } from "../pages/guide.js";
 import { Link, navigate, usePath } from "../router.js";
 import { SectionLink } from "./anchor.js";
+import { Button, ButtonLink, Notice } from "./kit/index.js";
 import { Wordmark } from "./wordmark.js";
 import "./cards.css";
+import "./kit/field.css";
 import "./header.css";
 
 /**
@@ -32,6 +34,8 @@ import "./header.css";
 const SETTLE = { down: 28, up: 24 } as const;
 /** Under this scroll position the full bar is always shown. */
 const TOP = 80;
+/** The foot counts as in view once its top edge is this far up the window (a share of its height). */
+const FOOT_IN = 0.85;
 /** The window width, in rem, under which the links and the address box are folded into the menu. */
 const NARROW = "(max-width: 62rem)";
 
@@ -96,24 +100,27 @@ function TreasuryBox({ onGo }: { readonly onGo?: () => void }) {
         <input
           name="treasury-address"
           type="text"
+          className="kf-input"
+          data-size="s"
           data-testid="header-address"
           autoComplete="off"
           spellCheck={false}
           placeholder="C... or G..."
+          aria-invalid={problem ? "true" : undefined}
         />
       </label>{" "}
-      <button
-        type="button"
-        data-press="line"
+      <Button
+        press="line"
+        size="s"
         data-testid="header-address-open"
         onClick={(e) => e.currentTarget.form?.requestSubmit()}
       >
         Open
-      </button>
+      </Button>
       {problem && (
-        <p role="alert" data-testid="header-address-problem">
+        <Notice tone="error" className="hd-problem" testId="header-address-problem">
           {problem}
-        </p>
+        </Notice>
       )}
     </form>
   );
@@ -129,9 +136,9 @@ function MakeButton({
 }) {
   const guide = useGuide();
   return (
-    <Link
+    <ButtonLink
       className="hd-cta"
-      data-press="solid"
+      size="s"
       href="/create"
       data-testid={testId}
       onClick={() => guide.start("own")}
@@ -140,7 +147,7 @@ function MakeButton({
       <svg className="hd-chev" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
         <path d="M4 1.8 8.2 6 4 10.2" />
       </svg>
-    </Link>
+    </ButtonLink>
   );
 }
 
@@ -153,10 +160,10 @@ interface MenuButtonProps {
 
 function MenuButton({ open, onToggle, buttonRef, testId }: MenuButtonProps) {
   return (
-    <button
-      type="button"
+    <Button
+      press="line"
+      size="s"
       className="hd-menu"
-      data-press="line"
       ref={buttonRef}
       aria-expanded={open}
       aria-controls="hd-panel"
@@ -165,7 +172,7 @@ function MenuButton({ open, onToggle, buttonRef, testId }: MenuButtonProps) {
     >
       <span className="hd-menu-bars" aria-hidden="true" />
       <span className="hd-menu-text">Menu</span>
-    </button>
+    </Button>
   );
 }
 
@@ -180,9 +187,17 @@ export function Header() {
   const path = usePath();
   const hasApp = "env" in app;
 
+  const [away, setAway] = useState(false);
+
   // What the scroll handler needs to know without being set up again.
-  const hold = useRef({ menu, compact });
-  hold.current = { menu, compact };
+  const hold = useRef({ menu, compact, away });
+  hold.current = { menu, compact, away };
+
+  // The state the rest of the page follows (the guide bar slims with the card and steps aside with it).
+  const shown = away ? "away" : compact ? "compact" : "full";
+  useEffect(() => {
+    document.documentElement.dataset.header = shown;
+  }, [shown]);
 
   // The two states, from the scroll position.
   useEffect(() => {
@@ -213,6 +228,15 @@ export function Header() {
         tone = s.dataset.tone ?? "";
       }
       if ((el.dataset.tone ?? "") !== tone) el.dataset.tone = tone;
+      // While the foot is in view the card steps aside, up out of the window with the same slide, and
+      // it comes back when the page is scrolled up out of the foot. The full bar at the top is never sent away.
+      const foot = document.querySelector<HTMLElement>(".ft");
+      const footIn =
+        y >= TOP &&
+        foot !== null &&
+        foot.getBoundingClientRect().top < window.innerHeight * FOOT_IN &&
+        !hold.current.menu;
+      if (footIn !== hold.current.away) setAway(footIn);
       if (hold.current.menu) return;
       const typing =
         el.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement;
@@ -291,10 +315,11 @@ export function Header() {
     <header
       className="site-header hd"
       data-state={compact ? "compact" : "full"}
+      data-away={away ? "" : undefined}
       data-menu={menu ? "open" : "closed"}
       ref={root}
     >
-      <div className="hd-bar" data-testid="header-full" inert={compact}>
+      <div className="hd-bar" data-testid="header-full" inert={compact || away}>
         <nav aria-label="Main">
           <Link href="/" className="hd-mark" aria-label="Motion Carried, the first page">
             <Wordmark />
@@ -320,7 +345,7 @@ export function Header() {
         </nav>
       </div>
       <div className="hd-float">
-        <div className="hd-pill pcard" data-testid="header-compact" inert={!compact}>
+        <div className="hd-pill pcard" data-testid="header-compact" inert={!compact || away}>
           <Link href="/" className="hd-mark" aria-label="Motion Carried, the first page">
             <Wordmark testId="wordmark-compact" />
           </Link>
@@ -347,14 +372,9 @@ export function Header() {
         >
           <div className="hd-panel-top">
             <span className="hd-panel-label">Menu</span>
-            <button
-              type="button"
-              className="hd-close"
-              data-press="line"
-              onClick={() => close(true)}
-            >
+            <Button press="line" size="s" className="hd-close" onClick={() => close(true)}>
               Close
-            </button>
+            </Button>
           </div>
           <nav aria-label="Menu" className="hd-panel-links">
             <Links onGo={() => close(false)} />

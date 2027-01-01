@@ -1,10 +1,7 @@
 import { useEffect, useRef } from "react";
 import { watchRefusalLink } from "../../data/reference.js";
-import { Link } from "../../router.js";
-import { Key, Note } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Arrow, ButtonLink, Underline as Key, Note, SectionHead, Sheet } from "../kit/index.js";
 import { animate, clamp01, ease, enter, follow, prefersReducedMotion } from "./frame.js";
-import { SectionHead } from "./head.js";
 import "./doors.css";
 
 type Kind = "refuse" | "check";
@@ -58,6 +55,10 @@ function Figure({ kind }: { kind: Kind }) {
     let into = 0;
     let target = 0;
     let clock = 0;
+    // The dots breathe for a few seconds once on screen, then only while the pointer is in: still once
+    // settled. Their gathering still follows the scroll.
+    let budget = 4;
+    let drawnAt = -1;
     // How far the dots have come together as the card arrives, 0 (scattered) to 1 (the figure).
     let asm = 1;
     let stamp: Pt[] = [];
@@ -231,7 +232,13 @@ function Figure({ kind }: { kind: Kind }) {
     const stop = animate(cv, (_now, dt) => {
       const secs = Math.min(dt, 64) / 1000;
       into += (target - into) * Math.min(1, secs * 5);
-      clock += secs;
+      const free = Math.min(secs, budget);
+      budget -= free;
+      clock += free + secs * into;
+      // Nothing moved (no breath, no pointer, no scroll since the last frame): the frame is not drawn again.
+      const state = clock + into * 1e3 + asm * 1e6;
+      if (Math.abs(state - drawnAt) < 1e-4) return;
+      drawnAt = state;
       draw();
     });
     // The dots gather as the card comes up the window, and scatter again if it is scrolled back down.
@@ -279,9 +286,9 @@ export function Doors() {
             </p>
             {watch && (
               <p className="dr-action">
-                <a className="pill" data-press="solid" href={watch.href}>
-                  {watch.label} <span className="pill-arrow">&rarr;</span>
-                </a>
+                <ButtonLink hosted href={watch.href}>
+                  {watch.label} <Arrow />
+                </ButtonLink>
                 {watch.explain && <span className="dr-explain">{watch.explain}</span>}
                 <Note aim="ul" className="dr-note">
                   watch your device say no
@@ -299,9 +306,9 @@ export function Doors() {
               against Stellar.
             </p>
             <p className="dr-action">
-              <Link className="pill" data-press="solid" href="/verify" data-testid="try-check-file">
-                Check a file <span className="pill-arrow">&rarr;</span>
-              </Link>
+              <ButtonLink href="/verify" data-testid="try-check-file">
+                Check a file <Arrow />
+              </ButtonLink>
             </p>
           </article>
         </div>

@@ -30,11 +30,13 @@ export interface SheetProps {
 
 /** The order of the arrival: the tab, then the head, then the content one block after another, then the notes. */
 const TAB = { from: 0, to: 0.22 } as const;
-const HEAD_START = 0.1;
+// The head and its lead are read first, so they settle early: both are done while the sheet's top is
+// still about two thirds of the way down the window.
+const HEAD_START = 0.04;
 const CONTENT_START = 0.3;
 const STEP = 0.055;
 const LAST_END = 0.94;
-const SPAN = 0.3;
+const SPAN = 0.26;
 
 interface Block {
   readonly el: HTMLElement;

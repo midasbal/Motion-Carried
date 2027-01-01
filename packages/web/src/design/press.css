@@ -16,7 +16,7 @@
  */
 
 [data-press] {
-  --po: 4px;
+  --po: var(--plate-button);
   position: relative;
   box-sizing: border-box;
   margin: 0;
@@ -39,14 +39,14 @@
 }
 /* The plate stays where the page holds it: the face's own lift is taken back out of its place. */
 [data-press]::before {
-  z-index: -2;
+  z-index: var(--z-under);
   background: var(--press-plate, var(--ink));
   translate: calc(var(--po) - var(--pt, 0px)) calc(var(--po) - var(--pt, 0px));
 }
 [data-press]::after {
-  z-index: -1;
+  z-index: var(--z-behind);
   background: var(--press-face, var(--accent));
-  border: 1.5px solid var(--press-edge, transparent);
+  border: var(--bw-mark) solid var(--press-edge, transparent);
 }
 [data-press="solid"] {
   color: var(--press-text, var(--on-accent));

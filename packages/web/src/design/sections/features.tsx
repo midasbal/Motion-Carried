@@ -1,11 +1,8 @@
 import type { ReactNode } from "react";
 import { REFERENCE_PAYOUT_PROPOSAL } from "../../data/reference.js";
 import { useGuide } from "../../pages/guide.js";
-import { Link } from "../../router.js";
-import { Key } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Underline as Key, SectionHead, Sheet, Stamp, TextLink } from "../kit/index.js";
 import { APPROVERS, ORDER, PAYOUT, STEPS, TREASURY, WALK_PAYOUT } from "./facts.js";
-import { SectionHead } from "./head.js";
 import { hostedPath } from "./links.js";
 import "./features.css";
 
@@ -50,7 +47,11 @@ function Row({ n, title, text, link, card }: RowProps) {
 }
 
 function Tag({ children, tone }: { children: string; tone: "ok" | "stop" }) {
-  return <span className={`ft-tag ft-tag-${tone}`}>{children}</span>;
+  return (
+    <Stamp tone={tone === "ok" ? "success" : "critical"} className="ft-tag">
+      {children}
+    </Stamp>
+  );
 }
 
 function PayoutsCard() {
@@ -160,9 +161,9 @@ export function Features() {
           title="Read it before you sign it."
           text="A payout reads as one plain sentence: how much, to whom, and which rule allows it. It runs only when enough people have approved."
           link={
-            <a className="link-line" href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
+            <TextLink hosted href={hosted(`/proposal/${REFERENCE_PAYOUT_PROPOSAL}`)}>
               Open the example payout
-            </a>
+            </TextLink>
           }
           card={<PayoutsCard />}
         />
@@ -171,9 +172,9 @@ export function Features() {
           title="Stopped before it is sent."
           text="Signers and rules change by proposal, like any payout. A change that would lock everyone out is refused, with the reason."
           link={
-            <a className="link-line" href={hosted(`/govern/${TREASURY}`)}>
+            <TextLink hosted href={hosted(`/govern/${TREASURY}`)}>
               Open the change page of the example treasury
-            </a>
+            </TextLink>
           }
           card={<RefusalCard />}
         />
@@ -182,9 +183,9 @@ export function Features() {
           title="Your keys stay with you."
           text="Each signer approves with a passkey, which never leaves their own device. No page of this site ever holds a signer's key."
           link={
-            <Link className="link-line" href="/create" onClick={() => guide.start("own")}>
+            <TextLink href="/create" onClick={() => guide.start("own")}>
               Make your own treasury
-            </Link>
+            </TextLink>
           }
           card={<PasskeysCard />}
         />

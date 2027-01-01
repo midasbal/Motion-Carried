@@ -19,16 +19,16 @@
 /* The head and the body are one pinned screen, centred in it. */
 .how-stage {
   position: sticky;
-  top: var(--header-h);
+  top: var(--top-h);
   box-sizing: border-box;
   display: grid;
   align-content: center;
-  height: calc(100vh - var(--header-h));
+  height: calc(100vh - var(--top-h));
   padding-block: 1.25rem;
 }
 @supports (height: 100svh) {
   .how-stage {
-    height: calc(100svh - var(--header-h));
+    height: calc(100svh - var(--top-h));
   }
 }
 .how-body {
@@ -73,7 +73,7 @@
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
   line-height: 1;
-  letter-spacing: 0.01em;
+  letter-spacing: var(--tr-display);
   color: var(--tone);
 }
 .how-title {
@@ -95,7 +95,7 @@
 .how-fact {
   font-family: var(--font-mono);
   font-size: var(--t-label);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tr-mono);
   color: var(--tone);
 }
 .how-progress {
@@ -155,7 +155,7 @@
   align-self: end;
   font-family: var(--font-mono);
   font-size: var(--t-label);
-  letter-spacing: 0.08em;
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
   color: var(--ink-muted);
 }
@@ -170,7 +170,7 @@
   margin: 2.1rem 0 0;
   color: var(--detail);
   font-family: var(--font-hand);
-  font-size: clamp(1.2rem, 1.55vw, 1.5rem);
+  font-size: var(--t-hand);
   line-height: 1;
   white-space: nowrap;
   rotate: -2deg;
@@ -303,7 +303,7 @@
 .hw-sentence {
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: clamp(1.5rem, 2.5vw, 2.25rem);
+  font-size: var(--t-sentence);
   line-height: 1.05;
   letter-spacing: var(--display-tracking);
   color: var(--ink);
@@ -452,7 +452,7 @@
 .hw-slot .hw-ph {
   font-family: var(--font-mono);
   font-size: var(--t-label);
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
 }
 .hw-fill {
@@ -469,25 +469,11 @@
   color: var(--ink-muted);
 }
 /* The stamp lands on the slot's corner as the approval is written: it starts large and settles, tilted like a rubber stamp. */
-.hw-stamp {
-  --st: 1;
+.kst.hw-stamp {
+  --st-bg: var(--card);
   align-self: start;
   justify-self: end;
   margin: -1.15rem -0.45rem 0 0;
-  padding: 0.12rem 0.4rem;
-  border: 1.5px solid var(--success);
-  border-radius: 3px;
-  background: var(--card);
-  color: var(--success);
-  font-family: var(--font-mono);
-  font-size: 0.625rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  opacity: var(--st);
-  scale: calc(1 + (1 - var(--st)) * 0.9);
-  rotate: -7deg;
-  pointer-events: none;
 }
 .hw-stamp-a {
   --st: clamp(0, calc((var(--on-approvalA, 1) - 0.5) * 2), 1);
@@ -558,7 +544,7 @@
 }
 .hw-cell span {
   font-size: var(--t-label);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tr-mono);
   color: var(--ink-muted);
 }
 .hw-cell strong {
@@ -611,11 +597,11 @@
     padding-bottom: 0.45rem;
   }
   .hw-sentence {
-    font-size: 1.45rem;
+    font-size: var(--t-sentence-narrow);
   }
   .hw-rule,
   .hw-note {
-    font-size: 0.8125rem;
+    font-size: var(--t-fine);
     line-height: 1.3;
   }
   .hw-id {
@@ -626,7 +612,7 @@
   .hw-id dt,
   .hw-id dd,
   .hw-id dd.hw-ok {
-    font-size: 0.8125rem;
+    font-size: var(--t-fine);
   }
   .hw-sec {
     gap: 0.4rem;
@@ -646,16 +632,16 @@
   }
   .hw-mono,
   .hw-cell strong {
-    font-size: 0.8125rem;
+    font-size: var(--t-fine);
   }
   .hw-fill strong {
-    font-size: 0.8125rem;
+    font-size: var(--t-fine);
   }
   .hw-fill .hw-mono {
-    font-size: 0.6875rem;
+    font-size: var(--t-micro);
   }
   .how-item .how-num {
-    font-size: 1.75rem;
+    font-size: var(--t-sentence-short);
   }
 }
 
@@ -672,7 +658,7 @@
     padding-bottom: 0.45rem;
   }
   .hw-sentence {
-    font-size: 1.7rem;
+    font-size: var(--t-sentence-short);
   }
   .hw-ids {
     padding-top: 0.3rem;
@@ -720,7 +706,7 @@
   .how-figure {
     align-self: start;
     position: sticky;
-    top: calc(var(--header-h) + 1.5rem);
+    top: calc(var(--top-h) + 1.5rem);
   }
   .hw-state span {
     transform: none;

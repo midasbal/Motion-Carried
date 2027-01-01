@@ -117,7 +117,7 @@
   --slip-tone-amber: #e0a23c;
   --slip-tone-red: #ee8676;
   --tab-h: 1.9rem;
-  --sheet-top: calc(var(--header-h) + var(--tab-h));
+  --sheet-top: calc(var(--top-h) + var(--tab-h));
 }
 
 /* ---------- The first page below the film: one type scale, one grid, one rhythm ----------
@@ -159,4 +159,146 @@
   --card-radius: 6px;
   /* One entrance for every section heading and its text */
   --enter-distance: 1.5rem;
+}
+
+/* ---------- The system: every size, space, edge, layer and motion the designed surfaces use ----------
+ * The landing, the header, the foot, the guide bar, Verify, the missing page and the kit
+ * (design/kit/) take every value from here; design.test.ts refuses a raw font size, duration or
+ * easing in their stylesheets, and any token they use that is not declared. The inner pages keep the
+ * base styles of styles.css.
+ */
+:root {
+  /* Type steps below the headings: each with its line height and tracking. */
+  --t-h1: clamp(2.1rem, 5vw, 3.2rem);
+  --t-h4: clamp(1.2rem, 1.55vw, 1.5rem);
+  --t-title: 1.125rem;
+  --t-ui: 1rem;
+  --t-ui-s: 0.9375rem;
+  --t-fine: 0.8125rem;
+  --t-micro: 0.6875rem;
+  --t-nano: 0.625rem;
+  --t-hand: clamp(1.2rem, 1.55vw, 1.5rem);
+  --t-hand-l: 1.6rem;
+  --t-mark: 1.3rem;
+  /* Figures: the counted numbers of the standing order and the books, and their units. */
+  --t-figure: clamp(2.5rem, 4.7vw, 5rem);
+  --t-figure-s: clamp(2.6rem, 4.4vw, 3.9rem);
+  --t-figure-narrow: clamp(2.4rem, 12vw, 3.6rem);
+  --t-figure-m: clamp(1.8rem, 2.6vw, 2.4rem);
+  --t-unit: 0.7em;
+  --t-unit-l: 0.85em;
+  /* A payout's one plain sentence on the How card: large on a laptop, smaller in a short window and on a phone. */
+  --t-sentence: clamp(1.5rem, 2.5vw, 2.25rem);
+  --t-sentence-short: 1.7rem;
+  --t-sentence-narrow: 1.45rem;
+  /* The film and the close: the only very large type. The film's headline and sentence follow the
+     room the stage has (`--sv`), so a guide bar above them never pushes them off a laptop's screen. */
+  --t-hero-h: calc(clamp(3rem, min(9.6vw, 19 * var(--sv)), 10.75rem) * var(--display-scale));
+  --t-hero-h-narrow: calc(clamp(2.4rem, min(13.4vw, 9 * var(--sv)), 5.4rem) * var(--display-scale));
+  --t-hero-sentence: calc(clamp(2.4rem, min(5.7vw, 11 * var(--sv)), 6.6rem) * var(--display-scale));
+  --t-hero-sentence-m: calc(
+    clamp(2rem, min(9.4vw, 6.4 * var(--sv)), 4.6rem) *
+    var(--display-scale)
+  );
+  --t-hero-lead: clamp(1.02rem, 1.3vw, 1.3rem);
+  --t-hero-slip: clamp(2.6rem, min(5.4vw, 10 * var(--sv)), 5rem);
+  --t-slip-value: 2.5rem;
+  --t-close: clamp(3.6rem, 10.5vw, 9.5rem);
+  --t-close-narrow: clamp(3rem, 17vw, 4.6rem);
+  /* The sign-off at the very end of the foot: whole inside its container, small enough that the foot fits a laptop window. */
+  --t-sign: clamp(2.25rem, 7cqw, 5.25rem);
+  /* On a phone the name is about 90 percent of the foot's width (it is about 7.25 times its size wide). */
+  --t-sign-narrow: min(12.5cqw, 4rem);
+
+  --lh-display: var(--display-leading);
+  --lh-heading: 1.04;
+  --lh-title: 1.2;
+  --lh-ui: 1.25;
+  --lh-label: 1.4;
+  --lh-body: 1.55;
+  --tr-display: var(--display-tracking);
+  --tr-label: 0.12em;
+  --tr-mono: 0.04em;
+  --tr-none: 0;
+
+  --w-regular: 400;
+  --w-medium: 500;
+  --w-strong: 600;
+  --w-bold: 700;
+
+  /* Space: one scale, a quarter rem apart at the small end. */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.25rem;
+  --sp-6: 1.5rem;
+  --sp-7: 2rem;
+  --sp-8: 2.5rem;
+  --sp-9: 3rem;
+  --sp-10: 4rem;
+  --sp-11: 5rem;
+
+  /* Edges */
+  --r-sm: 3px;
+  --r-md: var(--card-radius);
+  --r-lg: 8px;
+  --r-round: 999px;
+  --bw-hair: 1px;
+  --bw-mark: 1.5px;
+  --bw-strong: 2px;
+  --bw-edge: 7px;
+  /* The hard plates under a button, a card (and a card on a hover) and a slip. */
+  --plate-button: 4px;
+  --plate-card: 6px;
+  --plate-card-hover: 10px;
+  --plate-slip: 6px;
+
+  /* Layers */
+  --z-under: -2;
+  --z-behind: -1;
+  --z-raised: 1;
+  --z-over: 4;
+  --z-guide: 25;
+  --z-header: 30;
+  --z-panel: 40;
+
+  /* The guide bar's heights while it is shown (set by the bar; 0 without it): the whole bar, and its
+     first line, which is what covers the page once it is scrolled. `--top-h` is what covers the top
+     of the window while scrolling: the header's band and the docked bar. */
+  --guide-h: 0px;
+  --guide-dock: 0px;
+  --top-h: calc(var(--header-h) + var(--guide-dock));
+  /* The film's unit of height: 1svh, less a share of the guide bar when the bar is on. The film sizes
+     its headline and gaps by it; the words and buttons under the headline keep their size, so the
+     headline gives up the bar's height faster than the window does (a sixtieth, not a hundredth), and
+     with the bar on, the chapter label, the headline and the main button all keep to a laptop's
+     first screen without touching. */
+  --sv: calc(1svh - var(--guide-h) / 60);
+
+  /* Motion: a few durations and easings, shared by every transition; the film keeps its own timeline. */
+  --dur-tick: 75ms;
+  --dur-quick: 180ms;
+  --dur-base: 280ms;
+  --dur-slide: 440ms;
+  --dur-draw: 620ms;
+  --dur-arrive: 720ms;
+  --dur-rise: 800ms;
+  --delay-overlap: 60ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-film: cubic-bezier(0.2, 0.75, 0.1, 1);
+  --ease-draw: cubic-bezier(0.45, 0.1, 0.2, 1);
+  --ease-linear: linear;
+  /* The film's entrance: when each of its parts starts, after the page opens. */
+  --film-at-1: 40ms;
+  --film-at-2: 0.4s;
+  --film-at-3: 0.5s;
+  --film-at-4: 0.95s;
+  --film-at-5: 1.3s;
+  --film-at-6: 1.45s;
+  --film-at-7: 1.75s;
+  --film-at-8: 1.95s;
+  /* The headline's words start one after the other, this far apart. */
+  --film-word: 75ms;
+  --dur-fade: 0.5s;
 }

@@ -50,7 +50,7 @@
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: clamp(2.5rem, 4.7vw, 5rem);
+  font-size: var(--t-figure);
   line-height: 1;
   letter-spacing: var(--display-tracking);
   color: var(--ink);
@@ -63,8 +63,8 @@
 .bk-unit {
   font-family: var(--font-mono);
   font-weight: 500;
-  font-size: clamp(0.7rem, 0.95vw, 0.85rem);
-  letter-spacing: 0.1em;
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
   color: var(--tone);
 }
 .bk-cap {
@@ -183,7 +183,7 @@
   min-width: 0.8em;
   font-family: var(--font-mono);
   font-weight: 500;
-  font-size: 0.85em;
+  font-size: var(--t-unit-l);
   color: var(--tone);
 }
 .bk-track {
@@ -192,8 +192,16 @@
   position: relative;
   display: block;
   height: 0.9rem;
-  background: var(--line);
   overflow: hidden;
+}
+/* The track is a hairline, not a ground: only the fill reads as an amount, so a thin "money out" is
+   thin, not a nearly full bar. */
+.bk-track::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% - var(--bw-hair) / 2) 0 auto;
+  height: var(--bw-hair);
+  background: var(--line-strong);
 }
 .bk-bar {
   --from: 0;
@@ -202,7 +210,8 @@
   top: 0;
   bottom: 0;
   left: calc(var(--from) * 100%);
-  width: max(calc((var(--to) - var(--from)) * 100%), 4px);
+  /* In proportion, with a visible minimum, so the smallest amount is still a mark. */
+  width: max(calc((var(--to) - var(--from)) * 100%), var(--sp-2));
   background: var(--ink);
   transform: scaleX(var(--on, 1));
   transform-origin: left center;
@@ -241,8 +250,8 @@
   color: var(--tone);
 }
 .bk-amt-unit {
-  font-size: 0.7em;
-  letter-spacing: 0.1em;
+  font-size: var(--t-unit);
+  letter-spacing: var(--tr-label);
   color: var(--ink-muted);
 }
 .bk-sub {
@@ -276,7 +285,7 @@
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: clamp(1.8rem, 2.6vw, 2.4rem);
+  font-size: var(--t-figure-m);
   line-height: 1;
   color: var(--tone);
   scale: calc(1 + (1 - var(--zero)) * 0.5);
@@ -294,7 +303,7 @@
     row-gap: 0.9rem;
   }
   .bk-big {
-    font-size: clamp(2.4rem, 12vw, 3.6rem);
+    font-size: var(--t-figure-narrow);
   }
   .bk-stamp {
     width: 4.6rem;

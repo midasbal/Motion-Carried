@@ -1,10 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { useGuide } from "../../pages/guide.js";
-import { Link } from "../../router.js";
-import { Key } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Arrow, ButtonLink, Underline as Key, SectionHead, Sheet } from "../kit/index.js";
 import { animate, ease, prefersReducedMotion, segment } from "./frame.js";
-import { SectionHead } from "./head.js";
 import "./currents.css";
 
 type Kind = "signers" | "auditors";
@@ -87,6 +84,9 @@ function Drawing({ kind }: { kind: Kind }) {
     let ptr: Pt | undefined;
     let pull = 0; // how much the pointer is felt, eased
     let clock = 0;
+    // The dots flow by themselves for a few seconds once on screen, then only while the pointer is on
+    // the drawing: still once settled.
+    let budget = 6;
 
     const size = (): void => {
       const r = cv.getBoundingClientRect();
@@ -230,7 +230,11 @@ function Drawing({ kind }: { kind: Kind }) {
     const stop = animate(cv, (_now, dt) => {
       const secs = Math.min(dt, 64) / 1000;
       pull += (target - pull) * Math.min(1, secs * 6);
-      clock += secs * (1 + pull * 1.3);
+      const free = Math.min(secs, budget);
+      budget -= free;
+      const step = free + secs * pull * 2.3;
+      if (step < 0.0005) return;
+      clock += step;
       draw();
     });
     return () => {
@@ -307,14 +311,9 @@ export function Currents() {
             title="Several approve, one payout."
             text="Each signer approves on their own device, after it checks what the payout will do. It runs only when enough signers have approved."
             button={
-              <Link
-                className="pill"
-                data-press="solid"
-                href="/create"
-                onClick={() => guide.start("own")}
-              >
-                Make your own <span className="pill-arrow">&rarr;</span>
-              </Link>
+              <ButtonLink href="/create" onClick={() => guide.start("own")}>
+                Make your own <Arrow />
+              </ButtonLink>
             }
           />
           <Card
@@ -323,14 +322,9 @@ export function Currents() {
             title="Every payment goes in the books."
             text="Each payment out of the treasury lands in its books, and the books are checked against Stellar. Anyone can check the audit pack, the file that holds them."
             button={
-              <Link
-                className="pill"
-                data-press="solid"
-                href="/verify"
-                data-testid="audit-check-pack"
-              >
-                Check an audit pack <span className="pill-arrow">&rarr;</span>
-              </Link>
+              <ButtonLink href="/verify" data-testid="audit-check-pack">
+                Check an audit pack <Arrow />
+              </ButtonLink>
             }
           />
         </div>

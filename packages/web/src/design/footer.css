@@ -1,66 +1,51 @@
 /*
- * The foot of every page, the index of the ledger (footer.tsx). It is built from what the page above
- * it is built from and from nothing else: the paper and its steps, the ink, the hero's dark slip and its
- * tokens, the section colours, hard plates and ink edges, the card, the index tab, the notch, the mono
- * label, the condensed display face, the hand-drawn underline, the stamp wordmark.
+ * The foot of every page, the index of the ledger (footer.tsx), on the ink: the hero's dark slip grown
+ * to the full width, with its notched top edge and the hard plate line where it meets the page. It is
+ * built from what the page above it is built from and nothing else: the slip's tokens, the section
+ * colours as they read on the ink, the kit's button and index rows, the mono label, the condensed
+ * display face, the hand-drawn underline and the stamp wordmark.
  *
- * Two versions are live while one is chosen (`data-version` on the foot): "ink", the hero's slip grown
- * to the full width, with its notched top edge and its own text, muted, value and line colours; and
- * "paper", the ledger's last sheet on the page's own paper, with a hard top edge, a plate strip and an
- * index tab. Everything that differs is the few `--f-*` colours below; the layout is one.
+ * It fits: at 1366 by 768 and at 1920 by 1080, scrolled to the end, the whole foot (its top edge, the
+ * line, the index, the pages, the record, the colophon and the sign-off) is in one window. On a phone
+ * it is taller and stacks.
  *
  * Two motions, both functions of the scroll position (`--fd`, `--fs`, set by footer.tsx; each defaults
- * to "finished" so with reduced motion or without script everything stands in place): the underline of
- * the line is drawn, and the name is pressed in like a stamp. Only transform, opacity and a stroke move.
+ * to "finished", so with reduced motion or without script everything stands in place): the underline
+ * of the line is drawn, and the name is pressed in like a stamp. Only transform, opacity and a stroke
+ * move, and the stamp never grows past its own box.
  */
 
 .ft {
-  --f-bg: var(--bg);
-  --f-text: var(--ink);
-  --f-muted: var(--ink-quiet);
-  --f-value: var(--detail);
-  --f-line: var(--line-quiet);
-  --f-plate: var(--tone-blue);
-  --f-blue: var(--tone-blue);
-  --f-green: var(--tone-green);
-  --f-amber: var(--tone-amber);
-  --f-red: var(--tone-red);
-  position: relative;
-  flex: none;
-  box-sizing: border-box;
-  background: var(--f-bg);
-  color: var(--f-text);
-  font-size: 1rem;
-}
-.ft[data-version="ink"] {
   --f-bg: var(--slip-bg);
   --f-text: var(--slip-text);
   --f-muted: var(--slip-muted);
   --f-value: var(--slip-value);
   --f-line: var(--slip-line);
   --f-plate: var(--accent);
-  --f-blue: var(--slip-tone-blue);
-  --f-green: var(--slip-tone-green);
-  --f-amber: var(--slip-tone-amber);
-  --f-red: var(--slip-tone-red);
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  /* The name's press starts a little large; it is clipped to the page's width, never scrolled sideways. */
+  overflow-x: clip;
+  background: var(--f-bg);
+  color: var(--f-text);
+  font-size: var(--t-ui);
   /* The hard plate line where the slip meets the page: the slip's own plate colour. */
-  border-top: 7px solid var(--accent);
-}
-.ft[data-version="paper"] {
-  /* Room for the index tab, which stands on the edge as a sheet's does. */
-  margin-top: var(--tab-h);
-  border-top: 1px solid var(--ink);
-}
-/* The plate: the same sheet of paper a step darker, showing just above the top edge. */
-.ft[data-version="paper"]::before {
-  content: "";
-  position: absolute;
-  inset: -7px 0 auto;
-  height: 6px;
-  background: var(--plate);
+  border-top: var(--bw-edge) solid var(--f-plate);
 }
 .ft a {
   color: inherit;
+}
+.ft .ix {
+  --ix-text: var(--f-text);
+  --ix-muted: var(--f-muted);
+  --ix-line: var(--f-line);
+  --ix-blue: var(--slip-tone-blue);
+  --ix-green: var(--slip-tone-green);
+  --ix-amber: var(--slip-tone-amber);
+  --ix-red: var(--slip-tone-red);
+  --ix-focus: var(--f-value);
+  --ix-pad: 0.3rem;
 }
 
 /* The slip's notches, along its top edge: half circles cut into it, the plate showing through. */
@@ -72,54 +57,31 @@
   pointer-events: none;
 }
 .ft-perf circle {
-  fill: var(--accent);
-}
-
-/* The index tab: one width and one place, as on every sheet. */
-.ft-tab {
-  position: absolute;
-  bottom: 100%;
-  left: var(--edge);
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  width: 15rem;
-  height: var(--tab-h);
-  margin: 0;
-  padding: 0 0.95rem;
-  border-radius: 6px 6px 0 0;
-  background: var(--ink);
-  color: var(--bg);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  white-space: nowrap;
+  fill: var(--f-plate);
 }
 
 .ft-in {
   box-sizing: border-box;
   width: min(100% - 2 * var(--page-gutter), var(--lp-width));
   margin-inline: auto;
-  padding-top: clamp(3.5rem, 8vw, 6rem);
-  padding-bottom: clamp(2.5rem, 5vw, 4rem);
+  padding-top: var(--sp-9);
+  padding-bottom: var(--sp-7);
   container-type: inline-size;
 }
 
-/* ---------- The main row ---------- */
+/* ---------- The main row: the line, the sheets, the pages and the record ---------- */
 
 .ft-main {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  column-gap: clamp(2.5rem, 6vw, 6rem);
-  row-gap: 3rem;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 3.5fr) minmax(0, 4.5fr);
+  column-gap: clamp(var(--sp-7), 4vw, var(--sp-10));
+  row-gap: var(--sp-8);
   align-items: start;
 }
 .ft-lead {
   display: grid;
   justify-items: start;
-  gap: 1.25rem;
+  gap: var(--sp-4);
 }
 /* The line, at the size of a section's heading; the underline under its key phrase is drawn by `--fd`. */
 .ft-line {
@@ -131,8 +93,8 @@
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
-  letter-spacing: var(--display-tracking);
-  line-height: 1.04;
+  letter-spacing: var(--tr-display);
+  line-height: var(--lh-heading);
   text-wrap: balance;
   color: var(--f-text);
 }
@@ -140,217 +102,78 @@
   max-width: 27rem;
   margin: 0;
   color: var(--f-text);
-  font-size: var(--t-body);
-  line-height: 1.55;
+  font-size: var(--t-ui);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
 }
-
-/* The main button (press.css gives it its plate, lift, lean and press). */
-.ft-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.7rem;
-  margin-top: 0.6rem;
-  padding: 0.85rem 1.3rem;
-  border-radius: var(--radius);
-  font-weight: 650;
-  line-height: 1.25;
-  text-decoration: none;
-}
-.ft a.ft-cta {
-  color: var(--press-text, var(--on-accent));
-}
-.ft[data-version="ink"] .ft-cta {
+/* The main button on the ink: the paper's face on the slip's blue plate. */
+.ft .ft-cta {
   --press-face: var(--slip-text);
   --press-text: var(--ink);
   --press-plate: var(--slip-tone-blue);
   --press-ring: var(--slip-value);
-}
-
-/* ---------- The index ---------- */
-
-.ft-right {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  column-gap: clamp(2rem, 4vw, 3.5rem);
-  row-gap: 2.5rem;
-  align-items: start;
+  margin-top: var(--sp-2);
 }
 .ft-side {
   display: grid;
-  gap: 2rem;
+  gap: var(--sp-5);
 }
 .ft-label {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--sp-2);
   color: var(--f-muted);
   font-family: var(--font-mono);
   font-size: var(--t-label);
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  font-weight: var(--w-medium);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
 }
-.ix {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ix li {
-  margin: 0;
-}
-.ix-row {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  padding: 0.5rem 0;
-  color: var(--f-text);
-  font-size: 1rem;
-  font-weight: 550;
-  line-height: 1.25;
-  text-decoration: none;
-}
-.ft a.ix-row:hover {
-  text-decoration: none;
-}
-.ix-sq {
-  --sq: var(--f-line);
-  flex: none;
-  width: 0.7rem;
-  height: 0.7rem;
-  box-sizing: border-box;
-  background: var(--sq);
-  transition: transform 0.2s ease;
-}
-/* A page has no colour of its own: its square is a hollow one. */
-.ix-sq:not([data-tone]) {
-  background: transparent;
-  border: 1.5px solid var(--f-muted);
-}
-.ix-sq[data-tone="blue"] {
-  --sq: var(--f-blue);
-}
-.ix-sq[data-tone="green"] {
-  --sq: var(--f-green);
-}
-.ix-sq[data-tone="amber"] {
-  --sq: var(--f-amber);
-}
-.ix-sq[data-tone="red"] {
-  --sq: var(--f-red);
-}
-.ix-name {
-  min-width: 0;
-  transition: transform 0.2s ease;
-}
-/* The leader: a dotted line from the name to the number. */
-.ix-dots {
-  flex: 1;
-  align-self: end;
-  min-width: 1rem;
-  margin-bottom: 0.5em;
-  border-bottom: 2px dotted var(--f-line);
-}
-.ix-n {
-  flex: none;
-  color: var(--f-muted);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-}
-.ix-go,
-.ix-out {
-  flex: none;
-  width: 0.8rem;
-  height: 0.8rem;
-  fill: none;
-  stroke: currentcolor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--f-muted);
-  transition: transform 0.2s ease;
-}
-/* The main button's own arrow leans forward on a hover, as the pills' do. */
-.ft-cta .ix-go {
-  color: currentcolor;
-}
-.ft-cta:hover .ix-go {
-  transform: translateX(3px);
-}
-.ix-row:hover .ix-name,
-.ix-row:focus-visible .ix-name {
-  transform: translateX(0.3rem);
-}
-.ix-row:hover .ix-sq,
-.ix-row:focus-visible .ix-sq {
-  transform: scale(1.3);
-}
-.ix-row:hover .ix-dots,
-.ix-row:focus-visible .ix-dots {
-  border-bottom-color: var(--f-muted);
-}
-.ix-row:hover .ix-go,
-.ix-row:focus-visible .ix-go {
-  transform: translateX(3px);
-}
-.ix-row:hover .ix-out,
-.ix-row:focus-visible .ix-out {
-  transform: translate(2px, -2px);
-}
-.ft a:focus-visible {
-  outline: 2px solid var(--f-value);
-  outline-offset: 4px;
-}
-.ft a.ft-cta:focus-visible {
-  outline: 3px solid var(--press-ring, var(--accent));
-  outline-offset: 5px;
+.ft a:not(.kb):focus-visible {
+  outline: var(--bw-strong) solid var(--f-value);
+  outline-offset: var(--sp-1);
 }
 
 /* ---------- The network record: a small slip ---------- */
 
 .ft-record {
-  --pad: 1.05rem;
-  --notch: 1rem;
-  --card-radius: 8px;
-  --tone: var(--f-plate);
+  --pad: var(--sp-4);
+  --notch: var(--sp-4);
   position: relative;
   isolation: isolate;
   box-sizing: border-box;
-  padding: 0.9rem var(--pad) 0.5rem;
-  border-radius: 8px;
+  padding: var(--sp-3) var(--pad) var(--sp-1);
+  border-radius: var(--r-lg);
 }
-/* On the ink, the record is a slip of its own: the same ground, a hairline edge and a plate in the slip's plate colour. */
-.ft[data-version="ink"] .ft-record::before,
-.ft[data-version="ink"] .ft-record::after {
+/* The record is a slip of its own on the ink: the same ground, a hairline edge and a plate in the slip's plate colour. */
+.ft-record::before,
+.ft-record::after {
   content: "";
   position: absolute;
   inset: 0;
   box-sizing: border-box;
-  border-radius: 8px;
+  border-radius: var(--r-lg);
   pointer-events: none;
 }
-.ft[data-version="ink"] .ft-record::before {
-  z-index: -2;
+.ft-record::before {
+  z-index: var(--z-under);
   background: var(--f-plate);
-  translate: 6px 6px;
+  translate: var(--plate-slip) var(--plate-slip);
 }
-.ft[data-version="ink"] .ft-record::after {
-  z-index: -1;
-  border: 1px solid var(--f-line);
+.ft-record::after {
+  z-index: var(--z-behind);
+  border: var(--bw-hair) solid var(--f-line);
   background: var(--f-bg);
-}
-.ft[data-version="paper"] .ft-record {
-  --off: 6px;
 }
 .ft-record .ft-label {
   margin: 0;
-  padding-bottom: 0.7rem;
+  padding-bottom: var(--sp-2);
 }
 /* The hairline the notches sit on, as on the hero's slip. */
 .ft-tear {
   position: relative;
   height: 0;
   margin: 0 calc(var(--pad) * -1);
-  border-top: 1px solid var(--f-line);
+  border-top: var(--bw-hair) solid var(--f-line);
 }
 .ft-tear::before,
 .ft-tear::after {
@@ -360,7 +183,7 @@
   width: var(--notch);
   height: var(--notch);
   box-sizing: border-box;
-  border: 1px solid var(--f-line);
+  border: var(--bw-hair) solid var(--f-line);
   border-radius: 50%;
 }
 .ft-tear::before {
@@ -378,71 +201,73 @@
 }
 .ft-record dl > div {
   display: grid;
-  grid-template-columns: 5.2rem minmax(0, 1fr);
-  column-gap: 0.75rem;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  column-gap: var(--sp-3);
   align-items: baseline;
-  padding: 0.5rem 0;
+  padding: var(--sp-2) 0;
 }
 .ft-record dl > div + div {
-  border-top: 1px dotted var(--f-line);
+  border-top: var(--bw-hair) dotted var(--f-line);
 }
 .ft-record dt {
   color: var(--f-muted);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.1em;
+  font-size: var(--t-micro);
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
 }
 .ft-record dd {
   margin: 0;
-  font-size: 0.9rem;
-  font-weight: 550;
-  line-height: 1.35;
+  font-size: var(--t-small);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
   overflow-wrap: anywhere;
 }
 .ft-record dd:last-child {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 500;
-  letter-spacing: 0;
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-none);
 }
 .ft-none {
   margin: 0;
-  padding: 0.6rem 0;
+  padding: var(--sp-2) 0;
   color: var(--f-muted);
-  font-size: 0.9rem;
+  font-size: var(--t-small);
 }
 
 /* ---------- The colophon, then the sign-off ---------- */
 
 .ft-rule {
-  margin: clamp(2.5rem, 5vw, 3.75rem) 0 1.1rem;
+  margin: var(--sp-8) 0 var(--sp-4);
   border: 0;
-  border-top: 1px solid var(--f-line);
+  border-top: var(--bw-hair) solid var(--f-line);
 }
 .ft-legal {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 2.25rem;
+  gap: var(--sp-2) var(--sp-7);
   margin: 0;
   color: var(--f-muted);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
-  line-height: 1.5;
+  font-size: var(--t-micro);
+  letter-spacing: var(--tr-mono);
+  line-height: var(--lh-label);
   text-transform: uppercase;
 }
+.ft-legal span {
+  text-wrap: balance;
+}
 
-/* The name is the wordmark's own stamp, whole and contained; it is pressed in as the end of the page arrives:
-   it starts a little large and straight, and settles tilted, as a stamp is pressed. */
+/* The name is the wordmark's own stamp, whole and contained; it is pressed in as the end of the page
+   arrives: it starts a little large and straight, and settles tilted, as a stamp is pressed. */
 .ft-sign {
   --fs: 1;
-  margin-top: clamp(2rem, 4vw, 3rem);
-  /* The name is about seven and a quarter times its font size wide: 13 container widths keep it inside at every width. */
-  font-size: min(13cqw, 9.5rem);
+  margin-top: var(--sp-6);
+  font-size: var(--t-sign);
   line-height: 1;
   transform-origin: 0 100%;
-  scale: calc(1 + (1 - var(--fs)) * 0.14);
+  scale: calc(1 + (1 - var(--fs)) * 0.1);
   opacity: clamp(0, calc(var(--fs) * 3), 1);
 }
 /* The box round "Carried" is tilted by the wordmark itself; it starts straight and settles into that tilt. */
@@ -451,7 +276,7 @@
   rotate: calc((1 - var(--fs)) * 2.5deg);
 }
 .ft-sign .wordmark {
-  display: block;
+  display: inline-flex;
   font-size: inherit;
   color: var(--f-text);
 }
@@ -466,23 +291,28 @@
 
 @media (max-width: 62rem) {
   .ft-main {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .ft-lead .ft-says {
+  .ft-lead {
+    grid-column: 1 / -1;
+  }
+  .ft-says {
     max-width: 34rem;
   }
 }
 @media (max-width: 40rem) {
-  .ft-right {
+  .ft-main {
     grid-template-columns: minmax(0, 1fr);
   }
   .ft-legal {
     flex-direction: column;
-    gap: 0.35rem;
+    gap: var(--sp-1);
   }
-  .ft-cta {
+  .ft .ft-cta {
     justify-self: stretch;
-    justify-content: center;
+  }
+  .ft-sign {
+    font-size: var(--t-sign-narrow);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -492,23 +322,5 @@
   }
   .ft-sign .wm-b {
     rotate: none;
-  }
-  .ix-name,
-  .ix-sq,
-  .ix-go,
-  .ix-out,
-  .ft-cta .ix-go {
-    transition: none;
-  }
-  .ix-row:hover .ix-name,
-  .ix-row:hover .ix-sq,
-  .ix-row:hover .ix-go,
-  .ix-row:hover .ix-out,
-  .ix-row:focus-visible .ix-name,
-  .ix-row:focus-visible .ix-sq,
-  .ix-row:focus-visible .ix-go,
-  .ix-row:focus-visible .ix-out,
-  .ft-cta:hover .ix-go {
-    transform: none;
   }
 }

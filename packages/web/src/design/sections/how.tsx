@@ -5,11 +5,9 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import { Key } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Underline as Key, SectionHead, Sheet, Stamp } from "../kit/index.js";
 import { STEPS, shorten } from "./facts.js";
 import { clamp01, ease, follow, segment, setVar } from "./frame.js";
-import { SectionHead } from "./head.js";
 import { FLOW, LAYERS, layers, STEP_COUNT, stepAt, weights } from "./how-flow.js";
 import "./how.css";
 
@@ -183,12 +181,14 @@ function ProposalCard({ rest, states }: CardProps) {
                 <strong>{a.who}</strong>
                 <span className="hw-mono">approved, ledger {a.ledger}</span>
               </span>
-              <span
+              <Stamp
+                shape="box"
+                tone="success"
                 className={`hw-stamp ${i === 0 ? "hw-stamp-a" : "hw-stamp-b"}`}
-                aria-hidden="true"
+                hidden
               >
                 approved
-              </span>
+              </Stamp>
             </li>
           ))}
         </ul>

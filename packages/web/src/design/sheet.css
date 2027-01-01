@@ -39,7 +39,7 @@
   flex-direction: column;
   justify-content: center;
   /* One screen under the header at least, with the content in the middle of it. */
-  min-height: calc(100vh - var(--header-h));
+  min-height: calc(100vh - var(--top-h));
   padding-block: var(--section-pad);
   background: var(--bg);
   border-top: 1px solid var(--ink);
@@ -47,7 +47,7 @@
 }
 @supports (height: 100svh) {
   .sheet {
-    min-height: calc(100svh - var(--header-h));
+    min-height: calc(100svh - var(--top-h));
   }
 }
 .sheet[data-tone="green"] {
@@ -86,9 +86,9 @@
   background: var(--tone);
   color: var(--on-tone);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
   white-space: nowrap;
   opacity: var(--tp, 1);

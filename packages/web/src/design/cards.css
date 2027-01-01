@@ -1,9 +1,10 @@
 /*
- * Cards and panels, one treatment for the whole page (the landing's sections and the Verify page).
- * The page is light, so a card has to stand off it: the card is on a darker step of the paper
- * (`--card`), has a full-strength ink edge, and sits on a hard solid plate in the section's colour,
- * offset down and right like the hero slip's own plate. On a hover or a focus inside, the plate steps
- * out a few pixels further. Everything is flat colour with hard edges.
+ * Card: the kit's card and panel, one treatment for the whole page (the landing's sections, the
+ * header's card and menu, and the Verify page). The page is light, so a card has to stand off it: the
+ * card is on a darker step of the paper (`--card`), has a full-strength ink edge, and sits on a hard
+ * solid plate in the section's colour, offset down and right like the hero slip's own plate. On a
+ * hover or a focus inside, the plate steps out a few pixels further. Everything is flat colour with
+ * hard edges.
  *
  * Both layers are the card's own two pseudo-elements, behind its content inside its own stacking
  * context (so a card that arrives by an opacity or a translate keeps its plate behind its face):
@@ -23,7 +24,7 @@ main.vp {
 }
 
 .pcard {
-  --off: 6px;
+  --off: var(--plate-card);
   --card-bg: var(--card);
   --card-edge: var(--ink);
   --card-plate: var(--tone);
@@ -40,19 +41,19 @@ main.vp {
   pointer-events: none;
 }
 .pcard::before {
-  z-index: -2;
+  z-index: var(--z-under);
   background: var(--card-plate);
   translate: var(--off) var(--off);
-  transition: translate 0.22s ease;
+  transition: translate var(--dur-quick) var(--ease-out);
 }
 .pcard::after {
-  z-index: -1;
-  border: 1.5px solid var(--card-edge);
+  z-index: var(--z-behind);
+  border: var(--bw-mark) solid var(--card-edge);
   background: var(--card-bg);
 }
 .pcard:hover,
 .pcard:focus-within {
-  --off: 10px;
+  --off: var(--plate-card-hover);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,9 +1,7 @@
 import { useEffect, useRef } from "react";
 import { packVerifyPath, type ReferencePack } from "../../data/reference.js";
-import { Link } from "../../router.js";
 import { amountAt } from "../count.js";
-import { Key } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Underline as Key, SectionHead, Sheet, TextLink } from "../kit/index.js";
 import {
   BOOKS_DIFFERENCE,
   CHAIN_BALANCE,
@@ -16,7 +14,6 @@ import {
   PROVED_THROUGH,
 } from "./facts.js";
 import { clamp01, ease, follow, segment, setVar } from "./frame.js";
-import { SectionHead } from "./head.js";
 import "../count.css";
 import "./books.css";
 
@@ -223,13 +220,13 @@ export function Books() {
           <div className="bk-diff">
             <p className="bk-diff-label">The difference between the two</p>
             <p className="bk-diff-fig">{DIFFERENCE}</p>
-            <Link
-              className="link-line bk-pack"
+            <TextLink
+              className="bk-pack"
               href={packVerifyPath(BOOKS_PACK)}
               data-testid="books-check"
             >
               Check these books
-            </Link>
+            </TextLink>
           </div>
         </figure>
       </div>

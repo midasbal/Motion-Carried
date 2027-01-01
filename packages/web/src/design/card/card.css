@@ -217,27 +217,18 @@
 .rc-retry {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.4rem 0.9rem;
+  align-items: center;
+  gap: 0.6rem 1.1rem;
 }
-.rc-retry button {
-  margin: 0;
-  padding: 0.4rem 0.9rem;
-  border: 1px solid var(--slip-muted);
-  border-radius: var(--radius);
-  background: transparent;
+/* The kit's line button, on the ink: the slip's ground for its face, its muted ink for the edge and
+   its line for the plate. */
+.rc-retry .kb {
+  --press-face: var(--slip-bg);
+  --press-edge: var(--slip-muted);
+  --press-plate: var(--slip-line);
+  --press-ring: var(--slip-value);
   color: var(--slip-text);
-  font: inherit;
   font-size: calc(0.84rem * var(--k));
-  font-weight: 600;
-}
-.rc-retry button:hover {
-  background: var(--slip-line);
-  color: var(--slip-text);
-}
-.rc-retry button:focus-visible {
-  outline: 2px solid var(--slip-value);
-  outline-offset: 2px;
 }
 .rc-why {
   flex: 1 1 12rem;

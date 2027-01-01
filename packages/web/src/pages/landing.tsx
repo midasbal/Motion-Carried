@@ -6,7 +6,7 @@ import { useScrollToHash } from "../design/anchor.js";
 import { CardView } from "../design/card/card.js";
 import { HandArrow } from "../design/hero/hand.js";
 import { Hero } from "../design/hero/hero.js";
-import { Link } from "../router.js";
+import { ButtonLink, TextLink } from "../design/kit/index.js";
 import { GuideContinue, GuideCostNote, useGuide } from "./guide.js";
 import type { PageProps } from "./props.js";
 
@@ -36,7 +36,7 @@ function RecomputeCard({ app }: { app: PageProps["app"] }) {
     if (app.poolUrl === undefined) {
       setCard({
         kind: "pool-lacks",
-        text: "This copy of the app has no pool configured, so the reference payout cannot be read here and nothing was recomputed. Open it on the hosted site to watch it recomputed.",
+        text: "This copy of the app has no pool configured, so the example payout cannot be read here and nothing was recomputed. Open it on the hosted site to watch it recomputed.",
       });
       return;
     }
@@ -61,9 +61,15 @@ function MainAction() {
     <>
       {watch && (
         <p className="hero-primary">
-          <a href={watch.href} className="hero-cta" data-press="solid" data-testid="watch-refusal">
+          <ButtonLink
+            hosted
+            size="l"
+            href={watch.href}
+            className="hero-cta"
+            data-testid="watch-refusal"
+          >
             <strong>{watch.label}</strong>
-          </a>
+          </ButtonLink>
           <span className="hand-note">
             <HandArrow />
             <span className="hand-note-text">no wallet needed</span>
@@ -83,17 +89,17 @@ function MoreSteps({ unfinished }: { unfinished: boolean }) {
     <>
       <p className="hero-secondary">
         {reference && (
-          <a href={reference.href} data-testid="open-reference">
+          <TextLink href={reference.href} hosted={reference.hosted} data-testid="open-reference">
             {reference.label}
-          </a>
+          </TextLink>
         )}
-        <Link href="/create" data-testid="make-your-own" onClick={() => guide.start("own")}>
+        <TextLink href="/create" data-testid="make-your-own" onClick={() => guide.start("own")}>
           Make your own treasury
-        </Link>
+        </TextLink>
         {unfinished && (
-          <Link href="/create/resume" data-testid="finish-creation">
+          <TextLink href="/create/resume" data-testid="finish-creation">
             Continue your creation
-          </Link>
+          </TextLink>
         )}
       </p>
       <p className="hero-cost">

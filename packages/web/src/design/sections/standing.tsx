@@ -1,9 +1,15 @@
 import { useRef } from "react";
-import { Count, Tick, useTickProgress, wholeTo } from "../count.js";
-import { Key, Note } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { useTickProgress, wholeTo } from "../count.js";
+import {
+  Figure as Count,
+  Underline as Key,
+  Note,
+  SectionHead,
+  Sheet,
+  TextLink,
+  Tick,
+} from "../kit/index.js";
 import { ORDER, TREASURY } from "./facts.js";
-import { SectionHead } from "./head.js";
 import { hostedPath } from "./links.js";
 import "./standing.css";
 
@@ -77,9 +83,9 @@ export function Standing() {
         </div>
       </dl>
       <p className="so-link" data-rise="6">
-        <a className="link-line" href={hostedPath(`/treasury/${TREASURY}`)}>
+        <TextLink hosted href={hostedPath(`/treasury/${TREASURY}`)}>
           Open the example treasury
-        </a>
+        </TextLink>
       </p>
     </Sheet>
   );

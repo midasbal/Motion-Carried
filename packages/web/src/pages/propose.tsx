@@ -253,7 +253,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
             </button>{" "}
             <small>
               {short(REFERENCE_PAYEE)}: {SUGGESTED_AMOUNT} XLM, labelled "{SUGGESTED_LABEL}", the
-              payee of the reference payout (an existing test network account). Replace any part of
+              payee of the example payout (an existing test network account). Replace any part of
               it.
             </small>
           </p>

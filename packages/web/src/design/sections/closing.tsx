@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Key, Note } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Underline as Key, Note, Sheet } from "../kit/index.js";
 import { startClosingField } from "./closing-field.js";
 import { CLOSING_LEAD, StartButton, WalkLink } from "./closing-parts.js";
 import "./closing.css";

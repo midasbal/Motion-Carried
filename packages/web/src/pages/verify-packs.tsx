@@ -9,6 +9,7 @@ import {
   referenceLink,
   SMART_PACKS_SHELF_LIFE,
 } from "../data/reference.js";
+import { Button, Stamp, TextLink } from "../design/kit/index.js";
 import type { PageProps } from "./props.js";
 import { endedText, type VerifyRequest } from "./verify.js";
 import "../design/cards.css";
@@ -109,26 +110,32 @@ function PackList(props: { keys: readonly ReferencePack[]; testid: string; check
           data-kind={which.endsWith("changed") ? "changed" : "honest"}
           aria-current={status?.which === which ? "true" : undefined}
         >
-          <span className="pk-stamp" aria-hidden="true">
+          <Stamp className="pk-stamp" hidden>
             {which.endsWith("changed") ? "changed" : "honest"}
-          </span>
+          </Stamp>
           <span className="pk-line">{REFERENCE_PACKS[which].line}</span>
           <span className="pk-says">{REFERENCE_PACKS[which].says}</span>
           <span className="pk-actions">
-            <button
-              type="button"
+            <Button
+              press="line"
+              size="s"
               className="pk-check"
-              data-press="solid"
               data-testid={`check-pack-${which}`}
               aria-busy={busy && status?.which === which}
               disabled={busy}
               onClick={() => void check(which)}
             >
               Check it here
-            </button>
-            <a className="pk-download" href={REFERENCE_PACKS[which].file} download>
+            </Button>
+            <TextLink
+              hosted
+              small
+              className="pk-download"
+              href={REFERENCE_PACKS[which].file}
+              download
+            >
               Download
-            </a>
+            </TextLink>
           </span>
           {status?.which === which && (
             <span

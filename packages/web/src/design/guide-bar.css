@@ -1,0 +1,256 @@
+/*
+ * The guide bar (pages/guide.tsx), built from the kit: the paper of the header, a hairline under it,
+ * on the header's own gutter so the step lines up with the wordmark.
+ *
+ *   first line   the step ("Step 3 of 7") in the mono label and its name in the display face, the
+ *                seven steps as small index squares, then the one next action and "Leave the guide"
+ *   second line  one plain sentence, and "How we know" for the own walk
+ *
+ * The bar is fixed under the header; `.gb-slot` holds its place in the page at its full height
+ * (`--guide-h`, measured by the bar), so nothing below moves when it changes. Scrolled down (the
+ * header's card showing, `html[data-header="compact"]`) the second line folds away and the bar is its
+ * first line only; while the foot is in view (`"away"`) it slides up out of the window with the
+ * header's own slide. With reduced motion every change is at once.
+ */
+
+.gb-slot {
+  height: var(--guide-h);
+}
+
+.gb {
+  position: fixed;
+  inset: var(--header-h) 0 auto;
+  z-index: var(--z-guide);
+  box-sizing: border-box;
+  background: var(--bg);
+  border-bottom: var(--bw-hair) solid var(--line-strong);
+  color: var(--ink);
+  transition:
+    transform var(--dur-slide) var(--ease-out),
+    opacity calc(var(--dur-slide) * 0.7) var(--ease-out);
+}
+html[data-header="away"] .gb {
+  opacity: 0;
+  transform: translate3d(0, calc(-100% - var(--header-h)), 0);
+  pointer-events: none;
+}
+
+.gb-in {
+  box-sizing: border-box;
+  padding: var(--sp-2) var(--gutter) 0;
+}
+
+/* ---------- The first line ---------- */
+
+.gb-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--sp-5);
+  row-gap: var(--sp-2);
+  min-height: 2.5rem;
+  padding-bottom: var(--sp-2);
+}
+.gb-step {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+  margin: 0;
+}
+.gb-n {
+  flex: none;
+  color: var(--ink-quiet);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  line-height: var(--lh-label);
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+.gb-name {
+  min-width: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-h4);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--tr-display);
+  line-height: var(--lh-title);
+}
+.gb-name::first-letter {
+  text-transform: uppercase;
+}
+
+/* The seven steps: small index squares, as the foot's index lists the sheets. */
+.gb-prog {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gb-prog li {
+  width: 0.55rem;
+  height: 0.55rem;
+  box-sizing: border-box;
+  border: var(--bw-mark) solid var(--line-strong);
+  transition:
+    background-color var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+.gb-prog li[data-state="done"] {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+.gb-prog li[data-state="now"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  transform: scale(1.3);
+}
+.gb-prog li[data-state="skip"] {
+  border-style: dotted;
+}
+
+.gb-act {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+/* The step done on this page: said, not linked, in the place of the next action. */
+.gb-here {
+  display: grid;
+  justify-items: end;
+  gap: var(--sp-1);
+  max-width: 34rem;
+  margin: 0;
+  font-size: var(--t-small);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+  text-align: right;
+  text-wrap: balance;
+}
+.gb-here-lead {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+/* "Leave the guide": quiet, a text button with an underline, always last on the line. */
+.gb-leave {
+  margin-left: auto;
+}
+.gb-act + .gb-leave {
+  margin-left: 0;
+}
+.gb .gb-leave,
+.gb .gb-leave:hover:not(:disabled) {
+  flex: none;
+  margin-block: 0;
+  margin-right: 0;
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-quiet);
+  font-size: var(--t-fine);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+  text-decoration: underline;
+  text-decoration-thickness: var(--bw-hair);
+  text-underline-offset: 0.25em;
+  cursor: pointer;
+}
+.gb .gb-leave:hover:not(:disabled) {
+  color: var(--ink);
+}
+.gb .gb-leave:focus-visible:not(:disabled) {
+  outline: var(--bw-strong) solid var(--accent);
+  outline-offset: var(--sp-1);
+  border-radius: var(--r-sm);
+}
+
+/* ---------- The second line: one sentence, folded away once the page is scrolled ---------- */
+
+.gb-say {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--dur-slide) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out);
+}
+.gb-say-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sp-5);
+  min-height: 0;
+  overflow: hidden;
+}
+.gb-sentence {
+  max-width: 64rem;
+  margin: 0;
+  padding-bottom: var(--sp-3);
+  color: var(--ink-muted);
+  font-size: var(--t-ui-s);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+.gb-why {
+  --dc-ink: var(--ink-quiet);
+  padding-bottom: var(--sp-2);
+}
+.gb-why .dc-body {
+  max-width: 44rem;
+}
+html[data-header="compact"] .gb-say,
+html[data-header="away"] .gb-say {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.gb-notice {
+  margin-bottom: var(--sp-3);
+}
+
+/* ---------- Narrow windows: the action goes under the step ---------- */
+
+/* On a phone: the step and "Leave the guide" on the first line, the next action on its own line under
+   them, then the sentence. The step count says where the visitor is, so the squares are left out. */
+@media (max-width: 40rem) {
+  .gb-top {
+    column-gap: var(--sp-3);
+  }
+  .gb-step {
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .gb-prog {
+    display: none;
+  }
+  .gb .gb-leave {
+    margin-left: 0;
+    align-self: start;
+  }
+  .gb-act {
+    order: 3;
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+  .gb-here {
+    justify-items: start;
+    text-align: left;
+  }
+  .gb-sentence {
+    font-size: var(--t-small);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gb,
+  .gb-say,
+  .gb-prog li {
+    transition: none;
+  }
+}

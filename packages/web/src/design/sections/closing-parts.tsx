@@ -1,6 +1,6 @@
 import { REFERENCE_TREASURY } from "../../data/reference.js";
 import { useGuide } from "../../pages/guide.js";
-import { Link } from "../../router.js";
+import { Arrow, ButtonLink, TextLink } from "../kit/index.js";
 
 /** What the close is made of: the line under the headline and the two ways on. */
 
@@ -12,9 +12,9 @@ export const CLOSING_LEAD =
 export function StartButton() {
   const guide = useGuide();
   return (
-    <Link className="pill" data-press="solid" href="/create" onClick={() => guide.start("own")}>
-      Make your own <span className="pill-arrow">&rarr;</span>
-    </Link>
+    <ButtonLink href="/create" onClick={() => guide.start("own")}>
+      Make your own <Arrow />
+    </ButtonLink>
   );
 }
 
@@ -23,13 +23,14 @@ export function WalkLink() {
   const guide = useGuide();
   if (REFERENCE_TREASURY === undefined) return null;
   return (
-    <Link
-      className="link-line cl-walk"
+    <TextLink
+      small
+      className="cl-walk"
       href="/"
       onClick={() => guide.start("twin")}
       data-testid="closing-walk"
     >
       or walk it read only
-    </Link>
+    </TextLink>
   );
 }

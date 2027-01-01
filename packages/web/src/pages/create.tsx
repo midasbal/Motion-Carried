@@ -409,7 +409,7 @@ export function CreatePage({ app }: PageProps) {
               <strong>This browser offers no passkeys. </strong>
             )}
             <Link href="/" onClick={() => guide.start("twin")} data-testid="guide-twin-start">
-              Walk the same route on the reference treasury.
+              Walk the same route on the example treasury.
             </Link>
           </p>
           <CommandNote>
@@ -442,7 +442,7 @@ export function CreatePage({ app }: PageProps) {
               <small>
                 {canMakePasskeys()
                   ? passkeyNamesLine(GUIDE_PASSKEY_NAMES)
-                  : "Off: this browser offers no passkeys. Walk the route on the reference treasury instead (above)."}
+                  : "Off: this browser offers no passkeys. Walk the route on the example treasury instead (above)."}
               </small>
             </p>
             <p>

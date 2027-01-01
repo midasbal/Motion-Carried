@@ -8,17 +8,21 @@
  * pointer events; the two states are two layers in it. Moving between them is one eased slide: the
  * bar goes up and fades while the card drops in from above, and back. Only transform and opacity
  * change, so it runs on the compositor, and a half-finished slide that is reversed turns round from
- * where it is. With reduced motion the states change at once. The card is the page's card (cards.css):
+ * where it is. With reduced motion the states change at once. The card is the kit's card (cards.css):
  * a darker step of the paper, an ink edge and a hard plate offset beneath it, in the colour of the
- * section it is over (`data-tone`, set from the scroll position) or in ink above the sections.
+ * section it is over (`data-tone`, set from the scroll position) or in ink above the sections. While
+ * the foot is in view (`data-away`) both layers step aside, up out of the window, with the same slide.
+ *
+ * Its buttons are the kit's (Button), its field the kit's (TextField's small input), its alert the
+ * kit's Notice.
  */
 
 .hd {
-  --hd-t: 440ms;
-  --hd-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hd-t: var(--dur-slide);
+  --hd-ease: var(--ease-out);
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: var(--z-header);
   flex: none;
   box-sizing: border-box;
   height: var(--header-h);
@@ -32,7 +36,7 @@
   inset: 0;
   box-sizing: border-box;
   background: var(--bg);
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--bw-hair) solid var(--line);
   pointer-events: auto;
   will-change: transform, opacity;
 }
@@ -41,7 +45,7 @@
   height: 100%;
   display: flex;
   align-items: center;
-  gap: clamp(0.9rem, 2.2vw, 1.9rem);
+  gap: clamp(var(--sp-4), 2.2vw, var(--sp-7));
   /* The bar sits on the film's own gutter, so the wordmark is directly above the headline. */
   padding: 0 var(--gutter);
 }
@@ -50,37 +54,37 @@
 }
 .hd-mark {
   display: inline-flex;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   color: inherit;
   text-decoration: none;
 }
 .hd-links {
   display: flex;
   align-items: center;
-  gap: clamp(1.1rem, 2vw, 1.9rem);
-  margin-left: clamp(0.25rem, 1.5vw, 1.5rem);
+  gap: clamp(var(--sp-4), 2vw, var(--sp-7));
+  margin-left: clamp(var(--sp-1), 1.5vw, var(--sp-6));
 }
 
 /* A link: quiet until it is pointed at, then a line is drawn under it from its left end. */
 .hd-link {
   position: relative;
-  padding-block: 0.4rem;
+  padding-block: var(--sp-2);
   color: var(--ink-muted);
-  font-size: 0.95rem;
-  font-weight: 550;
+  font-size: var(--t-ui-s);
+  font-weight: var(--w-strong);
   text-decoration: none;
   white-space: nowrap;
-  transition: color 0.18s ease;
+  transition: color var(--dur-quick) var(--ease-out);
 }
 .hd-link::after {
   content: "";
   position: absolute;
   inset: auto 0 0.15rem;
-  height: 1.5px;
+  height: var(--bw-mark);
   background: var(--ink);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform 0.28s ease;
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .hd-link:hover,
 .hd-link[aria-current="page"] {
@@ -97,57 +101,34 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: var(--sp-2);
   width: min(100%, 24rem);
 }
 .hd-find label {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--sp-3);
   flex: 1;
   min-width: 0;
   color: var(--ink-muted);
-  font-size: 0.8rem;
+  font-size: var(--t-fine);
   white-space: nowrap;
 }
-.hd-find input {
+.hd-find .kf-input {
   flex: 1;
   min-width: 0;
-  box-sizing: border-box;
+}
+.hd-find .kb {
   height: 2.3rem;
-  padding: 0 0.7rem;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
 }
-.hd-find input::placeholder {
-  color: var(--ink-muted);
-}
-.hd-find button {
-  margin: 0;
-  box-sizing: border-box;
-  height: 2.3rem;
-  padding: 0 0.85rem;
-  border-radius: var(--radius);
-  font-size: 0.85rem;
-  font-weight: 650;
-}
-.hd-find p[role="alert"] {
+/* The refusal of an address that is not one: the kit's notice, under the box. */
+.hd-problem {
   position: absolute;
-  top: calc(100% + 0.6rem);
+  top: calc(100% + var(--sp-3));
   right: 0;
-  z-index: 5;
+  z-index: var(--z-over);
   width: max-content;
   max-width: min(30rem, calc(100vw - 2rem));
-  margin: 0;
-  padding: 0.5rem 0.8rem;
-  background: var(--critical-bg);
-  border: 1px solid var(--critical);
-  border-radius: var(--radius);
-  font-size: 0.9rem;
   white-space: normal;
 }
 /* The label shows when the bar has the room; a screen reader always has it. */
@@ -168,19 +149,10 @@
   }
 }
 
-/* The main button, in both states: a solid ink-blue block with a chevron that leans forward on a hover. */
-.hd-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  box-sizing: border-box;
-  padding: 0.62rem 1rem 0.62rem 1.2rem;
-  border-radius: var(--radius);
-  font-size: 0.95rem;
-  font-weight: 650;
-  line-height: 1.2;
-  text-decoration: none;
-  white-space: nowrap;
+/* The main button, in both states: the kit's small button, with a chevron that leans forward on a hover. */
+.hd .hd-cta {
+  gap: var(--sp-2);
+  padding-right: var(--sp-4);
 }
 .hd-chev {
   width: 0.78rem;
@@ -190,24 +162,15 @@
   stroke-width: 1.7;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform 0.2s ease;
+  transition: transform var(--dur-quick) var(--ease-out);
 }
 .hd-cta:hover .hd-chev {
   transform: translateX(2px);
 }
 
 /* The menu button, shown in a narrow window. */
-.hd-menu {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  box-sizing: border-box;
+.hd .hd-menu {
   height: 2.35rem;
-  margin: 0;
-  padding: 0 0.85rem;
-  border-radius: var(--radius);
-  font-size: 0.9rem;
-  font-weight: 650;
 }
 .hd-menu-bars {
   position: relative;
@@ -219,7 +182,7 @@
   content: "";
   position: absolute;
   inset-inline: 0;
-  height: 1.5px;
+  height: var(--bw-mark);
   background: currentcolor;
 }
 .hd-menu-bars::before {
@@ -231,9 +194,8 @@
 
 /* Keyboard focus: one clear ring, in every state. */
 .hd a:not([data-press]):focus-visible,
-.hd button:not([data-press]):focus-visible,
-.hd input:focus-visible {
-  outline: 2px solid var(--accent);
+.hd button:not([data-press]):focus-visible {
+  outline: var(--bw-strong) solid var(--accent);
   outline-offset: 3px;
 }
 
@@ -241,7 +203,7 @@
 
 .hd-float {
   position: absolute;
-  inset: 0.8rem 0 auto;
+  inset: var(--sp-3) 0 auto;
   display: flex;
   justify-content: center;
   /* The card never reaches the window's sides, so a narrow window keeps its margin. */
@@ -252,10 +214,10 @@
   --card-plate: var(--ink);
   display: flex;
   align-items: center;
-  gap: clamp(1rem, 3vw, 2.4rem);
+  gap: clamp(var(--sp-4), 3vw, var(--sp-8));
   box-sizing: border-box;
   max-width: 100%;
-  padding: 0.55rem 0.55rem 0.55rem 1.35rem;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5);
   opacity: 0;
   transform: translate3d(0, -1.6rem, 0) scale(0.95);
   transform-origin: 50% 0;
@@ -275,7 +237,7 @@
   --card-plate: var(--tone-red);
 }
 .hd-pill .wordmark {
-  font-size: 1.3rem;
+  font-size: var(--t-mark);
 }
 
 /* ---------- The slide between the two ---------- */
@@ -298,7 +260,19 @@
 }
 /* The card starts a beat after the bar has begun to leave, so the two overlap as one movement. */
 .hd[data-ready][data-state="compact"] .hd-pill {
-  transition-delay: 60ms;
+  transition-delay: var(--delay-overlap);
+}
+/* While the foot is in view, the header steps aside: the card slides up out of the window the way the
+   bar leaves, and comes back the same way when the page is scrolled up out of the foot. */
+.hd[data-away] .hd-bar {
+  opacity: 0;
+  transform: translate3d(0, -100%, 0);
+  pointer-events: none;
+}
+.hd[data-away][data-state="compact"] .hd-pill {
+  opacity: 0;
+  transform: translate3d(0, calc(-100% - var(--sp-5)), 0);
+  pointer-events: none;
 }
 
 /* ---------- The menu panel ---------- */
@@ -307,16 +281,16 @@
   --card-plate: var(--ink);
   /* More specific than the card's own `position: relative` (cards.css), whichever sheet comes last. */
   position: absolute;
-  z-index: 3;
-  top: calc(var(--header-h) + 0.6rem);
+  z-index: var(--z-panel);
+  top: calc(var(--header-h) + var(--sp-2));
   right: var(--gutter);
   box-sizing: border-box;
   width: min(24rem, calc(100% - 2 * var(--gutter)));
-  padding: 1rem 1.25rem 1.25rem;
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
   display: grid;
-  gap: 1rem;
+  gap: var(--sp-4);
   pointer-events: auto;
-  animation: hd-panel-in 0.28s var(--hd-ease);
+  animation: hd-panel-in var(--dur-base) var(--hd-ease);
 }
 .hd-panel[hidden] {
   display: none;
@@ -335,31 +309,26 @@
 .hd-panel-label {
   color: var(--ink-quiet);
   font-family: var(--font-mono);
-  font-size: var(--t-label, 0.75rem);
-  letter-spacing: 0.14em;
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
   text-transform: uppercase;
-}
-.hd-close {
-  margin: 0;
-  padding: 0.3rem 0.7rem;
-  border-radius: var(--radius);
-  font-size: 0.85rem;
-  font-weight: 650;
 }
 .hd-panel-links {
   display: grid;
 }
 .hd-panel .hd-link {
-  padding: 0.75rem 0;
-  border-top: 1px solid var(--line-quiet);
+  padding: var(--sp-3) 0;
+  border-top: var(--bw-hair) solid var(--line-quiet);
   color: var(--ink);
-  font-size: 1.1rem;
+  font-size: var(--t-title);
 }
 .hd-panel .hd-link::after {
   display: none;
 }
 .hd-panel .hd-find {
   width: 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
 }
 .hd-panel .hd-find .label-text {
   position: static;
@@ -368,19 +337,15 @@
   overflow: visible;
   clip-path: none;
 }
-.hd-panel .hd-find {
-  flex-wrap: wrap;
-  align-items: flex-end;
-}
 .hd-panel .hd-find label {
   flex-direction: column;
   align-items: stretch;
-  gap: 0.4rem;
+  gap: var(--sp-2);
 }
-.hd-panel .hd-find input {
+.hd-panel .hd-find .kf-input {
   flex: none;
 }
-.hd-panel .hd-find p[role="alert"] {
+.hd-panel .hd-problem {
   position: static;
   flex-basis: 100%;
   max-width: none;
@@ -396,52 +361,36 @@
 
 @media (max-width: 40rem) {
   .hd-bar nav {
-    gap: 0.6rem;
-  }
-  .hd .wordmark {
-    font-size: 1.25rem;
+    gap: var(--sp-3);
   }
   .hd-pill {
-    gap: 0.7rem;
-    padding: 0.5rem 0.5rem 0.5rem 1rem;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
   }
   .hd-pill .wordmark {
-    font-size: 1.15rem;
-  }
-  .hd-cta {
-    padding: 0.55rem 0.8rem 0.55rem 0.95rem;
-    font-size: 0.9rem;
+    font-size: var(--t-title);
   }
 }
 /* The word "Menu" goes, and the icon stays, when there is no room for both. */
 @media (max-width: 30rem) {
   .hd-bar nav {
-    gap: 0.5rem;
+    gap: var(--sp-2);
   }
-  .hd-menu {
-    padding: 0 0.7rem;
+  .hd .hd-menu {
     gap: 0;
+    padding-inline: var(--sp-3);
   }
   .hd-pill {
-    gap: 0.55rem;
-    padding: 0.45rem 0.45rem 0.45rem 0.85rem;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
   }
-  .hd-pill .wordmark {
-    font-size: 1.05rem;
-  }
-  .hd-pill .hd-menu {
-    height: 2.1rem;
-  }
-  .hd-pill .hd-cta {
-    padding: 0.5rem 0.7rem 0.5rem 0.8rem;
-    font-size: 0.85rem;
-  }
+  .hd-pill .wordmark,
   .hd .hd-bar .wordmark {
-    font-size: 1.1rem;
+    font-size: var(--t-ui);
   }
-  .hd-bar .hd-cta {
-    padding: 0.55rem 0.75rem 0.55rem 0.85rem;
-    font-size: 0.88rem;
+  .hd .hd-cta {
+    padding-inline: var(--sp-3);
+    font-size: var(--t-small);
   }
   .hd-menu-text {
     position: absolute;

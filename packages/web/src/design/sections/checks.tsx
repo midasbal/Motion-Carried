@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Key, Note } from "../marks.js";
-import { Sheet } from "../sheet.js";
+import { Underline as Key, Note, SectionHead, Sheet } from "../kit/index.js";
 import { DIGEST, PAYOUT, shorten } from "./facts.js";
 import { animate, prefersReducedMotion } from "./frame.js";
-import { SectionHead } from "./head.js";
 import "./checks.css";
 
 interface Check {
@@ -58,7 +56,8 @@ const wrap = (x: number): number => ((x % N) + N) % N;
 
 /**
  * A small ring of five cards turning about its upright axis, the front card crisp and the others
- * receding, their backs showing as they come round. It rests on each card in turn and swings to the
+ * receding, their backs showing as they come round. It makes one round by itself, resting on each card
+ * in turn (then it rests on the first, still, until a dot or the pointer asks), and swings to the
  * next like a weighted dial, holds on the nearest card while the pointer or keyboard is on it, and
  * the dots under it bring a card to the front. With reduced motion the five cards are laid out flat,
  * one after the other.
@@ -66,7 +65,8 @@ const wrap = (x: number): number => ((x % N) + N) % N;
 export function Checks() {
   const scene = useRef<HTMLDivElement>(null);
   const cards = useRef<(HTMLLIElement | null)[]>([]);
-  const state = useRef({ pos: 0, vel: 0, goal: 0, rest: 0, held: false });
+  // `turns` counts the swings the ring makes by itself: one whole round, then it rests on the first card.
+  const state = useRef({ pos: 0, vel: 0, goal: 0, rest: 0, held: false, turns: 0 });
   const [front, setFront] = useState(0);
   const [flat, setFlat] = useState(true);
 
@@ -115,8 +115,9 @@ export function Checks() {
         s.pos = s.goal;
         s.vel = 0;
         s.rest += secs;
-        if (!s.held && s.rest >= DWELL) {
+        if (!s.held && s.rest >= DWELL && s.turns < N) {
           s.goal += 1;
+          s.turns += 1;
           s.rest = 0;
         }
       }

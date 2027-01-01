@@ -9,6 +9,7 @@ import {
   type VerifyResult,
   verifySource,
 } from "../data/verify.js";
+import { Button, FileField, Notice, TextField } from "../design/kit/index.js";
 import { Link } from "../router.js";
 import { AttestSection } from "./attest.js";
 import { keyed, Screen } from "./parts.js";
@@ -45,16 +46,42 @@ function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }
       );
     case "decode":
       return <Screen text={result.lines.join("\n")} />;
-    case "audit":
+    case "audit": {
+      const verdict = verdictOf(result.verdict.ok, result.verdict.text);
       return (
         <>
+          <Notice tone={verdict.tone} title={verdict.title} testId="verify-verdict">
+            {result.verdict.text}
+          </Notice>
           <Screen text={result.text} />
           {result.attest && <AttestSection app={app} pack={result.attest} />}
         </>
       );
+    }
     case "message":
-      return <p>{result.text}</p>;
+      return result.tone === "info" ? (
+        <Notice tone="info">{result.text}</Notice>
+      ) : (
+        <Notice tone="warning" title="This could not be checked">
+          {result.text}
+        </Notice>
+      );
   }
+}
+
+/**
+ * The verdict of a pack, said before its whole result: it holds (nothing failed and every check was
+ * made, which core says only once something was compared with the chain), something failed, or it
+ * could be checked only in part. It repeats the verification's own sentence under a short title; it
+ * adds nothing to what was checked.
+ */
+function verdictOf(
+  ok: boolean,
+  text: string,
+): { tone: "success" | "warning" | "error"; title: string } {
+  if (!ok) return { tone: "error", title: "Something in this pack failed" };
+  if (/every check could be made/.test(text)) return { tone: "success", title: "These books hold" };
+  return { tone: "warning", title: "Checked only in part" };
 }
 
 /** A text for the page to check as if it had been typed or chosen: a new `id` makes the page check it again. */
@@ -113,6 +140,8 @@ export function VerifyPage({
   /** The name of the file chosen, shown beside the button that chooses it. */
   const [chosen, setChosen] = useState("");
   const fieldId = useId();
+  /** What was given is not something Verify reads (recognisedSentence's "Not recognised"). */
+  const unread = recognised.startsWith("Not recognised");
   const latest = useRef(0);
   const lastText = useRef("");
 
@@ -175,91 +204,95 @@ export function VerifyPage({
       {above === undefined ? <h1>{heading}</h1> : <h2>{heading}</h2>}
       {beforeForm}
       <p>
-        Give a proposal id, a transaction hash, a treasury address, a transaction, a proposal file
-        or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
-        says is taken on trust.
+        Paste an id or an address, or open a file: your own browser works it out again from
+        Stellar's record, and takes nothing the pool or the file says on trust.
       </p>
       <form onSubmit={submit} className="vf pcard">
-        <div className="vf-field">
-          <label htmlFor={`${fieldId}-input`} className="vf-label">
-            Proposal id, hash, address or transaction
-          </label>
-          <input
-            id={`${fieldId}-input`}
-            data-testid="verify-input"
-            name="input"
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            className="vf-input"
-          />
-          {suggest && (
-            <button
-              type="button"
-              data-testid="verify-suggest"
-              className="vf-quiet"
-              onClick={(e) => {
-                const field = e.currentTarget.form?.elements.namedItem(
-                  "input",
-                ) as HTMLInputElement | null;
-                if (!field) return;
-                field.value = suggest.value;
-                field.focus();
-              }}
-            >
-              {suggest.label}
-            </button>
-          )}
-        </div>
-        <div className="vf-field vf-file">
-          <span className="vf-label" id={`${fieldId}-file-label`}>
-            Or a proposal file or audit pack
-          </span>
-          <div className="vf-pick">
-            <input
-              id={`${fieldId}-file`}
-              name="file"
-              type="file"
-              accept=".json,application/json"
-              className="vf-file-input"
-              aria-labelledby={`${fieldId}-file-label`}
-              onChange={(e) => {
-                // The field is emptied, so what is on show and what Verify reads stay the same.
-                const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
-                if (field) field.value = "";
-                setChosen(e.target.files?.[0]?.name ?? "");
-                void choose(e.target.files?.[0]);
-              }}
-            />
-            <label htmlFor={`${fieldId}-file`} className="vf-choose" data-press="line">
-              Choose a file
-            </label>
-            <span className="vf-chosen">{chosen === "" ? "No file chosen" : chosen}</span>
-          </div>
-        </div>
-        <button type="submit" className="vf-go" data-press="solid">
+        <TextField
+          label="Proposal id, hash, address or transaction"
+          id={`${fieldId}-input`}
+          data-testid="verify-input"
+          name="input"
+          aria-invalid={unread ? "true" : undefined}
+          after={
+            suggest && (
+              <button
+                type="button"
+                data-testid="verify-suggest"
+                className="kl"
+                data-size="s"
+                onClick={(e) => {
+                  const field = e.currentTarget.form?.elements.namedItem(
+                    "input",
+                  ) as HTMLInputElement | null;
+                  if (!field) return;
+                  field.value = suggest.value;
+                  field.focus();
+                }}
+              >
+                {suggest.label}
+              </button>
+            )
+          }
+        />
+        <FileField
+          label="Or a proposal file or audit pack"
+          name="file"
+          accept=".json,application/json"
+          chosen={chosen}
+          onChange={(e) => {
+            // The field is emptied, so what is on show and what Verify reads stay the same.
+            const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
+            if (field) field.value = "";
+            setChosen(e.target.files?.[0]?.name ?? "");
+            void choose(e.target.files?.[0]);
+          }}
+        />
+        <Button type="submit" size="l" className="vf-go">
           Verify
-        </button>
+        </Button>
       </form>
-      <p data-testid="recognised">{recognised}</p>
-      <section data-testid="result">
+      {unread ? (
+        <Notice tone="warning" title="Verify cannot read this" className="vf-state">
+          {/* The notice's title says it is not recognised; the sentence says why. */}
+          <p data-testid="recognised">{recognised.replace(/^Not recognised: /, "")}</p>
+        </Notice>
+      ) : (
+        <p data-testid="recognised" className="vf-recognised">
+          {recognised}
+        </p>
+      )}
+      <section data-testid="result" className="vf-result">
         {phase === "loading" && (
-          <>
-            <p>Loading...</p>
-            <StillWaiting
-              active
-              what="the answer to this lookup"
-              onRetry={() => void run(lastText.current)}
-            />
-          </>
+          <Notice
+            tone="info"
+            busy
+            title="Checking"
+            className="vf-state"
+            action={
+              <StillWaiting
+                active
+                what="the answer to this lookup"
+                onRetry={() => void run(lastText.current)}
+              />
+            }
+          >
+            Reading what it needs from Stellar's record and the pool, and recomputing it here.
+            Nothing is sent.
+          </Notice>
         )}
         {error && (
-          <>
-            <p role="alert">{error}</p>
-            <Retry onRetry={() => void run(lastText.current)} />
-          </>
+          <Notice
+            tone="error"
+            title="The check could not finish"
+            className="vf-state"
+            action={<Retry onRetry={() => void run(lastText.current)} />}
+          >
+            {error}
+          </Notice>
         )}
-        {result && <Result app={app} result={result} />}
+        {/* Input Verify cannot read is said once, in the notice above; the rest is its answer. */}
+        {result && !unread && <Result app={app} result={result} />}
       </section>
       {afterResult}
     </main>

@@ -291,23 +291,3 @@ hr {
   flex: 1 0 auto;
   min-width: 0;
 }
-
-/* ---------- The guided route's bar, under the header ---------- */
-
-section[data-testid="guide-bar"] {
-  box-sizing: border-box;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  padding: 0.7rem var(--edge);
-}
-section[data-testid="guide-bar"] p {
-  margin: 0.15rem 0;
-  max-width: 62rem;
-}
-section[data-testid="guide-bar"] [data-testid="guide-step"] {
-  font-weight: 650;
-}
-section[data-testid="guide-bar"] [data-testid="guide-honest"] {
-  color: var(--ink-muted);
-  font-size: 0.92rem;
-}

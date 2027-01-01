@@ -110,7 +110,7 @@ export function NewOrderForm({ app, address }: { app: AppEnv; address: string })
         </button>{" "}
         <small>
           {short(REFERENCE_PAYEE)}, {SUGGESTED_AMOUNT} XLM, named "{SUGGESTED_LABEL}": the payee of
-          the reference payout (an existing test network account). Replace any part of it.
+          the example payout (an existing test network account). Replace any part of it.
         </small>
       </p>
       <Field

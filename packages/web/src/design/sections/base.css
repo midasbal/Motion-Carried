@@ -1,8 +1,8 @@
 /*
  * What every section of the first page below the film shares, written once from the tokens in
  * design/tokens.css: one ground (the sheet's own paper), one centred container with twelve columns
- * (sheet.css lays the container), one heading with one entrance, one button. A card is cards.css's:
- * a darker paper, an ink edge and a hard plate in the section's colour. The custom properties the motion reads (`--hi`, `--di`,
+ * (sheet.css lays the container), and SectionHead, the kit's one heading. The buttons, links, cards
+ * and stamps are the kit's (design/kit). The custom properties the motion reads (`--hi`, `--di`,
  * `--ue`) default to "finished", so with no script and with reduced motion everything is in place.
  *
  * The pair rules: a text and a visual share the twelve columns as 6 and 6 or as 5 and 7, the same
@@ -36,20 +36,33 @@
   grid-column: 1 / var(--lead);
   margin: 0;
   padding-bottom: 0.12em;
+  color: var(--ink);
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: var(--t-h2);
+  line-height: var(--lh-heading);
   letter-spacing: var(--display-tracking);
-  line-height: 1.04;
   text-wrap: balance;
-  color: var(--ink);
 }
 .sh-text {
   grid-column: var(--lead) / -1;
   max-width: var(--measure-lead);
-  font-size: var(--t-lead);
-  line-height: 1.5;
   color: var(--ink-muted);
+  font-size: var(--t-lead);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+
+/* Every title and text of the sections wraps well: a title is balanced across its lines, a text never
+   ends on a lone word, and an opening quote hangs outside the text's edge where the browser can. */
+:is(.ck-title, .hw-sentence, .cl-title) {
+  text-wrap: balance;
+}
+:is(.cu-text, .dr-text, .ft-text, .ck-line, .how-text, .bk-cap, .cl-text, .so-text) {
+  text-wrap: pretty;
+}
+:is(.sh-title, .sh-text, .cl-title, .fq-a-in > p) {
+  hanging-punctuation: first;
 }
 
 @media (max-width: 52rem) {
@@ -60,59 +73,4 @@
   .sh-text {
     grid-column: 1;
   }
-}
-
-/* ---------- The button: the film's own, a solid accent (its plate, lift and press are press.css's) ---------- */
-
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.75rem 1.3rem;
-  border-radius: var(--radius);
-  font-family: inherit;
-  font-weight: 650;
-  font-size: var(--t-body);
-  line-height: 1.25;
-  text-decoration: none;
-}
-.pill:hover {
-  text-decoration: none;
-}
-.pill-arrow {
-  display: inline-block;
-  font-family: var(--font-mono);
-  font-weight: 500;
-  transition: transform 0.18s ease;
-}
-.pill:hover .pill-arrow {
-  transform: translateX(3px);
-}
-.link-line {
-  position: relative;
-  color: inherit;
-  font-weight: 650;
-  font-size: var(--t-small);
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
-  text-decoration-thickness: 1px;
-}
-/* On a hover the link draws a second, coloured line from its left end to its right. */
-.link-line::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -0.2em;
-  height: 2px;
-  background: var(--tone, var(--accent));
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.28s ease;
-}
-.link-line:hover::after,
-.link-line:focus-visible::after {
-  transform: scaleX(1);
-}
-.link-line:focus-visible {
-  outline: 3px solid var(--tone, var(--accent));
-  outline-offset: 4px;
 }

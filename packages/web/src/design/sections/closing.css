@@ -30,7 +30,7 @@
   grid-column: auto;
   max-width: 9.5em;
   margin-inline: auto;
-  font-size: clamp(3.6rem, 10.5vw, 9.5rem);
+  font-size: var(--t-close);
   line-height: 0.94;
   text-align: center;
 }
@@ -67,7 +67,7 @@
 
 @media (max-width: 40rem) {
   .cl-title {
-    font-size: clamp(3rem, 17vw, 4.6rem);
+    font-size: var(--t-close-narrow);
   }
   .cl-note {
     display: none;

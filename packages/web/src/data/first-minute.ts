@@ -75,7 +75,7 @@ export async function smartPairCheckable(
 
 /** The card's waiting line: said at once, before anything is read. */
 export const CARD_WAITING =
-  "Reading the reference payout from the pool, then recomputing it on this device. Nothing on this page waits for it.";
+  "Reading the example payout from the pool, then recomputing it on this device. Nothing on this page waits for it.";
 
 /** What the card reads and runs, narrowed to the two things it needs (the page gives it the app's own). */
 export interface CardReads {
@@ -92,7 +92,7 @@ export const cardReadsOf = (app: AppEnv): CardReads => ({
 
 const poolSilent = (): CardOutcome => ({
   kind: "pool-silent",
-  text: `The pool did not answer within ${CARD_POOL_SECONDS} seconds, so nothing was recomputed and this card shows nothing it did not check. Try again, or read the reference payout yourself on its proposal page.`,
+  text: `The pool did not answer within ${CARD_POOL_SECONDS} seconds, so nothing was recomputed and this card shows nothing it did not check. Try again, or read the example payout yourself on its proposal page.`,
 });
 
 /**
@@ -115,7 +115,7 @@ export async function readReferenceCard(
     if (e instanceof PoolError && e.code === "not_found") {
       return {
         kind: "pool-lacks",
-        text: "This pool does not hold the reference payout: it lives in the hosted pool, so nothing was recomputed here. Open it on the hosted site to watch it recomputed.",
+        text: "This pool does not hold the example payout: it lives in the hosted pool, so nothing was recomputed here. Open it on the hosted site to watch it recomputed.",
       };
     }
     return {

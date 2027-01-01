@@ -327,8 +327,15 @@ test("a card is one treatment everywhere: a darker paper, an ink edge and a hard
     /\.pcard::before\s*\{[^}]*translate:\s*var\(--off\) var\(--off\)/.test(css),
     "offset down and right",
   );
-  const rest = Number(/--off:\s*(\d+)px/.exec(css)?.[1]);
-  const hover = Number(/\.pcard:hover[^{]*\{\s*--off:\s*(\d+)px/.exec(css)?.[1]);
+  // The offsets are the system's plate tokens.
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  const px = (value: string | undefined): number => {
+    const name = /var\((--[\w-]+)\)/.exec(value ?? "")?.[1];
+    const raw = name ? new RegExp(`${name}:\\s*(\\d+)px`).exec(tokens)?.[1] : value;
+    return Number.parseInt(raw ?? "", 10);
+  };
+  const rest = px(/--off:\s*([^;]+);/.exec(css)?.[1]);
+  const hover = px(/\.pcard:hover[^{]*\{\s*--off:\s*([^;]+);/.exec(css)?.[1]);
   assert.ok(rest >= 4 && hover > rest, "the plate steps out on a hover");
   assert.ok(!/box-shadow|gradient|blur\(|drop-shadow/.test(css), "no shadow, gradient or blur");
   assert.ok(css.includes("prefers-reduced-motion"));
@@ -449,17 +456,30 @@ test("the header has two states that move by transform and opacity alone, and th
   assert.ok(slide, "the two layers share one transition");
   const properties = [...(slide[1] ?? "").matchAll(/(?:^|,)\s*([a-z-]+)\s/g)].map((m) => m[1]);
   assert.deepEqual(properties, ["transform", "opacity"]);
-  assert.ok(/--hd-t:\s*(3\d\d|4\d\d)ms/.test(headerCss), "eased between 300 and 499 ms");
-  assert.ok(headerCss.includes("cubic-bezier(") && headerCss.includes("prefers-reduced-motion"));
+  // Its time and easing are the system's: the slide token, between 300 and 499 ms, and the eased-out curve.
+  const tokens = read("design/tokens.css");
+  assert.ok(/--hd-t:\s*var\(--dur-slide\)/.test(headerCss));
+  assert.ok(/--dur-slide:\s*(3\d\d|4\d\d)ms/.test(tokens), "eased between 300 and 499 ms");
+  assert.ok(/--hd-ease:\s*var\(--ease-out\)/.test(headerCss));
+  assert.ok(
+    /--ease-out:\s*cubic-bezier\(/.test(tokens) && headerCss.includes("prefers-reduced-motion"),
+  );
   // A short scroll in the new direction before the state changes, never while typing or with the menu open.
   assert.ok(/const SETTLE = \{ down: \d+, up: \d+ \}/.test(header));
   assert.ok(header.includes("typing") && header.includes("hold.current.menu"));
-  // The card is the page's card treatment; the hidden layer cannot be reached by keyboard or screen reader.
+  // The card is the page's card treatment; the hidden layer cannot be reached by keyboard or screen
+  // reader, nor either layer while the foot is in view and the header has stepped aside.
   assert.ok(
     header.includes("hd-pill pcard") &&
-      header.includes("inert={compact}") &&
-      header.includes("inert={!compact}"),
+      header.includes("inert={compact || away}") &&
+      header.includes("inert={!compact || away}"),
   );
+  // Stepping aside for the foot uses the same slide, and the page learns which of the three it is.
+  assert.ok(/\.hd\[data-away\] \.hd-bar\s*\{[^}]*transform:/.test(headerCss));
+  assert.ok(
+    /\.hd\[data-away\]\[data-state="compact"\] \.hd-pill\s*\{[^}]*transform:/.test(headerCss),
+  );
+  assert.ok(header.includes("dataset.header"));
   // The menu: a real button that says what it does, focus into the panel, Escape and a button close it, focus returns.
   assert.ok(header.includes("aria-expanded={open}") && header.includes("aria-controls"));
   assert.ok(header.includes('e.key === "Escape"') && header.includes(".focus()"));
@@ -481,44 +501,46 @@ test("the header has two states that move by transform and opacity alone, and th
     assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
 });
 
-test("the foot is the index of the ledger, in two versions behind one temporary switch, made only of the page's own tokens", () => {
+test("the foot is the index of the ledger, on the ink only, made only of the page's own tokens and the kit", () => {
   const read = (file: string): string => readFileSync(here(`src/${file}`), "utf8");
   const footer = read("design/footer.tsx");
   const css = read("design/footer.css");
   const tokens = read("design/tokens.css");
-  // The switch is read once, in the foot itself, and nothing else reads it: ink is the address as it is, paper is `?footer=paper`.
-  assert.equal(footer.match(/get\("footer"\)/g)?.length, 1);
-  assert.ok(footer.includes('"paper"') && footer.includes('"ink"'));
-  for (const file of readdirSync(here("src/design"), { recursive: true, encoding: "utf8" })) {
-    if (!/\.(tsx?|css)$/.test(file) || file.endsWith("footer.tsx") || file.endsWith(".test.ts"))
-      continue;
-    assert.ok(
-      !read(`design/${file}`).includes('get("footer")'),
-      `${file} does not read the switch`,
-    );
+  // One foot: no switch, no paper version, nothing anywhere that reads `?footer=`.
+  assert.ok(!/data-version|"paper"/.test(footer + css), "the paper foot is gone");
+  for (const file of readdirSync(here("src"), { recursive: true, encoding: "utf8" })) {
+    if (!/\.(tsx?|css)$/.test(file) || file.endsWith(".test.ts")) continue;
+    assert.ok(!read(file).includes('get("footer")'), `${file} does not read a switch`);
   }
+  // Its parts are the kit's: the main button and the index rows.
+  assert.ok(footer.includes("<ButtonLink") && footer.includes("<IndexRow"));
   // Every colour is a token the page already has (or one of the four slip tones); none comes from anywhere else.
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(css), "no colour of its own");
   assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
   assert.ok(!/gold/.test(css + footer + tokens), "the gold plane is gone");
   const declared = new Set<string>();
-  for (const file of ["design/tokens.css", "design/footer.css", "design/cards.css", "styles.css"])
+  for (const file of [
+    "design/tokens.css",
+    "design/footer.css",
+    "design/cards.css",
+    "design/kit/index-row.css",
+    "styles.css",
+  ])
     for (const m of read(file).matchAll(/(--[\w-]+)\s*:/g)) declared.add(m[1] ?? "");
   for (const m of css.matchAll(/var\((--[\w-]+)/g))
     assert.ok(
       declared.has(m[1] ?? ""),
       `${m[1]} is declared by the page's tokens or the foot itself`,
     );
-  // The ink version is the slip's own: its ground, text, muted, value and line tokens, and its plate colour.
-  const ink = /\.ft\[data-version="ink"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  // The ink is the slip's own: its ground, text, muted, value and line tokens, and its plate colour.
+  const ink = /\.ft\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   for (const token of ["slip-bg", "slip-text", "slip-muted", "slip-value", "slip-line", "accent"])
-    assert.ok(ink.includes(`var(--${token})`), `the ink version uses --${token}`);
-  const paper = /\.ft\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  for (const token of ["bg", "ink", "ink-quiet", "detail", "line-quiet"])
-    assert.ok(paper.includes(`var(--${token})`), `the paper version uses --${token}`);
+    assert.ok(ink.includes(`var(--${token})`), `the foot uses --${token}`);
   // The index: one row for every sheet, from the one list the sheets are held equal to, with its own test id, and the pages in the same style.
   assert.ok(footer.includes("LEDGER") && /ledger-\$\{s\.id\}/.test(footer));
-  assert.ok(footer.includes('data-testid="ledger-index"') && /page-\$\{id\}/.test(footer));
+  assert.ok(footer.includes('data-testid="ledger-index"'));
+  for (const id of ["example", "catch-a-lie", "verify", "tokens", "passkey", "inspect", "resume"])
+    assert.ok(footer.includes(`testId="page-${id}"`), `the page row page-${id} keeps its test id`);
   const ledger = read("design/ledger.ts");
   const files: Record<string, string> = {
     "How it works": "how",
@@ -554,12 +576,18 @@ test("the foot is the index of the ledger, in two versions behind one temporary 
   ];
   for (const [href, label] of pages)
     assert.ok(
-      new RegExp(`href="${href}" id="[\\w-]+"[^>]*>\\s*${label}\\s*<`).test(footer),
+      new RegExp(`href="${href}" testId="[\\w-]+"[^>]*>\\s*${label}\\s*<`).test(footer),
       `${label} goes to ${href}`,
     );
-  // The name at the foot is whole (never cropped by the page's edge) and stays inside its container.
-  assert.ok(/\.ft-sign\s*\{[^}]*font-size:\s*min\(/.test(css));
+  // The name at the foot is whole (never cropped by the page's edge) and stays inside its container:
+  // its size follows the container's width, with a ceiling, and its press never grows it past a tenth.
+  assert.ok(/\.ft-sign\s*\{[^}]*font-size:\s*var\(--t-sign\)/.test(css));
+  assert.ok(/--t-sign:\s*clamp\([^;]*cqw/.test(tokens));
+  assert.ok(/scale:\s*calc\(1 \+ \(1 - var\(--fs\)\) \* 0\.1\)/.test(css));
   assert.ok(!/overflow:\s*hidden/.test(css), "nothing is cut off");
+  assert.ok(/overflow-x:\s*clip/.test(css), "and nothing scrolls the page sideways");
+  // While the foot is in view the header steps aside; the header itself says so (the header test).
+  assert.ok(footer.includes('data-testid="site-footer"'));
 });
 
 test("every main and secondary button is one stamp on its plate: lifted on a hover or a focus, leaning toward the pointer, pressed down onto the plate", () => {
@@ -581,33 +609,57 @@ test("every main and secondary button is one stamp on its plate: lifted on a hov
   assert.ok(engine.includes("moving.size > 0 ? requestAnimationFrame(tick) : 0"));
   for (const key of ['"Enter"', '" "', "focus-visible"])
     assert.ok(engine.includes(key), `the keyboard: ${key}`);
-  // Every button of the page uses it, and none of them keeps a hover, press or ground of its own.
+  // The kit's one button carries it: Button and ButtonLink always set `data-press`, and the file
+  // field's chooser is the same stamp.
+  const kit = read("design/kit/button.tsx");
+  assert.equal(kit.match(/"data-press"|data-press=\{press\}/g)?.length, 2);
+  assert.ok(/className="kb" data-press="line"/.test(read("design/kit/field.tsx")));
+  // Every button of the designed surfaces is the kit's, and none of them keeps a hover, press or
+  // ground of its own.
   const marked: Array<[string, RegExp]> = [
-    ["design/sections/closing-parts.tsx", /className="pill"\s+data-press="solid"/],
-    ["design/sections/currents.tsx", /className="pill"\s+data-press="solid"/],
-    ["design/sections/doors.tsx", /className="pill"\s+data-press="solid"/],
-    ["design/sections/verify.tsx", /className="pill" data-press="solid"/],
-    ["pages/landing.tsx", /className="hero-cta" data-press="solid"/],
-    ["pages/verify.tsx", /className="vf-go" data-press="solid"/],
-    ["pages/verify.tsx", /className="vf-choose" data-press="line"/],
-    ["pages/verify-packs.tsx", /className="pk-check"\s+data-press="solid"/],
-    ["design/header.tsx", /className="hd-cta"\s+data-press="solid"/],
-    ["design/header.tsx", /className="hd-menu"\s+data-press="line"/],
-    ["design/header.tsx", /className="hd-close"\s+data-press="line"/],
-    ["design/footer.tsx", /className="ft-cta"\s+data-press="solid"/],
+    ["design/sections/closing-parts.tsx", /<ButtonLink href="\/create"/],
+    ["design/sections/currents.tsx", /<ButtonLink href="\/create"/],
+    ["design/sections/currents.tsx", /<ButtonLink href="\/verify"/],
+    ["design/sections/doors.tsx", /<ButtonLink hosted href=\{watch\.href\}/],
+    ["design/sections/doors.tsx", /<ButtonLink href="\/verify"/],
+    ["design/sections/verify.tsx", /<ButtonLink href="\/verify"/],
+    ["design/sections/verify.tsx", /<ButtonLink\s+press="line"\s+size="s"\s+className="pk-check"/],
+    ["pages/landing.tsx", /<ButtonLink\s+hosted\s+size="l"/],
+    ["pages/verify.tsx", /<Button type="submit" size="l" className="vf-go">/],
+    ["pages/verify.tsx", /<FileField/],
+    ["pages/verify-packs.tsx", /<Button\s+press="line"\s+size="s"\s+className="pk-check"/],
+    ["design/header.tsx", /<ButtonLink\s+className="hd-cta"/],
+    ["design/header.tsx", /<Button\s+press="line"\s+size="s"\s+className="hd-menu"/],
+    ["design/header.tsx", /<Button press="line" size="s" className="hd-close"/],
+    ["design/header.tsx", /<Button\s+press="line"\s+size="s"\s+data-testid="header-address-open"/],
+    ["design/footer.tsx", /<ButtonLink[^>]*className="ft-cta"/],
   ];
   for (const [file, pattern] of marked) assert.ok(pattern.test(read(file)), `${file}: ${pattern}`);
+  // No surface keeps a raw `data-press` element of its own, nor the old per-section copies.
+  for (const file of [
+    "design/sections/closing-parts.tsx",
+    "design/sections/currents.tsx",
+    "design/sections/doors.tsx",
+    "design/sections/verify.tsx",
+    "design/header.tsx",
+    "design/footer.tsx",
+    "pages/landing.tsx",
+    "pages/verify.tsx",
+    "pages/verify-packs.tsx",
+  ]) {
+    const text = read(file);
+    assert.ok(!/data-press=/.test(text), `${file} has no button of its own`);
+    assert.ok(!/"pill"|pill-arrow|link-line/.test(text), `${file} uses no old copy`);
+  }
   const ground: Array<[string, string]> = [
-    ["design/sections/base.css", ".pill"],
+    ["design/kit/button.css", ".kb"],
     ["design/hero/hero.css", ".hero-cta"],
     ["design/verify-form.css", ".vf-go"],
-    ["design/verify-form.css", ".vf-choose"],
-    ["design/packs.css", ".pk-check"],
-    ["design/header.css", ".hd-cta"],
-    ["design/header.css", ".hd-menu"],
+    ["design/header.css", ".hd .hd-cta"],
+    ["design/header.css", ".hd .hd-menu"],
   ];
   for (const [file, selector] of ground) {
-    const block = new RegExp(`${selector.replace(".", "\\.")}\\s*\\{([^}]*)\\}`).exec(
+    const block = new RegExp(`${selector.replaceAll(".", "\\.")}\\s*\\{([^}]*)\\}`).exec(
       read(file),
     )?.[1];
     assert.ok(block, `${file} has ${selector}`);
@@ -616,6 +668,10 @@ test("every main and secondary button is one stamp on its plate: lifted on a hov
       `${selector} leaves the ground and the motion to the shared button`,
     );
   }
+  assert.ok(
+    !/\.pill\b|\.link-line\b/.test(read("design/sections/base.css")),
+    "the copies are gone",
+  );
   // The shared engine is installed once, for the whole page.
   assert.equal(read("app.tsx").match(/installPress\(\)/g)?.length, 1);
   for (const text of [css, engine]) assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
@@ -845,6 +901,170 @@ test("the film's scenes come in order: one chapter card at a time, one stamp at 
   assert.equal(captionOpacity(1), 0);
   assert.equal(skipOpacity(0), 1);
   assert.equal(skipOpacity(1), 0);
+});
+
+/** The designed surfaces' stylesheets: the landing's sections and film, the header, the foot, the guide bar, Verify and the kit. */
+const GUARDED = [
+  "design/header.css",
+  "design/footer.css",
+  "design/guide-bar.css",
+  "design/verify-form.css",
+  "design/packs.css",
+  "design/cards.css",
+  "design/press.css",
+  "design/sheet.css",
+  "design/marks.css",
+  "design/count.css",
+  "design/hero/hero.css",
+  "design/not-found.css",
+  ...readdirSync(here("src/design/kit"))
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => `design/kit/${f}`),
+  ...readdirSync(here("src/design/sections"))
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => `design/sections/${f}`),
+];
+
+/** A stylesheet without its comments, line by line, so a comment that names a value is not counted. */
+function cssLines(file: string): string[] {
+  const text = readFileSync(here(`src/${file}`), "utf8").replace(/\/\*[\s\S]*?\*\//g, (c) =>
+    c.replace(/[^\n]/g, " "),
+  );
+  return text.split("\n");
+}
+
+test("the designed surfaces take every size, time, easing and colour from the tokens, and none has a shadow, gradient, blur or glow", () => {
+  // The film's headline comes out of a blur: that entrance is the owner's, and it is the one exception.
+  const FILM_BLUR = /^\s*filter: blur\((14px|0)\);$/;
+  const found: string[] = [];
+  for (const file of GUARDED) {
+    cssLines(file).forEach((line, i) => {
+      const at = `${file}:${i + 1}: ${line.trim()}`;
+      if (/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|oklch\(/.test(line)) found.push(`colour ${at}`);
+      if (/font-size:\s*(?!\s)(?!var\(|inherit\b|calc\(var\()/.test(line)) found.push(`size ${at}`);
+      if (
+        /(?:transition|animation)[\w-]*:/.test(line) &&
+        /(?<![-\w.])(?!0m?s\b)\d*\.?\d+m?s\b/.test(line)
+      )
+        found.push(`time ${at}`);
+      if (/^\s+[\w-]+\s+\d*\.?\d+m?s\b/.test(line) && !/(?<![-\w.])0m?s\b/.test(line))
+        found.push(`time ${at}`);
+      if (
+        /(?<![-\w])(?:ease-in-out|ease-in|ease-out|ease|linear)(?![-\w])|cubic-bezier\(/.test(line)
+      )
+        found.push(`easing ${at}`);
+      if (/box-shadow|text-shadow|drop-shadow|gradient\(|backdrop-filter/.test(line))
+        found.push(`effect ${at}`);
+      if (/blur\(/.test(line) && !(file === "design/hero/hero.css" && FILM_BLUR.test(line)))
+        found.push(`blur ${at}`);
+    });
+  }
+  assert.deepEqual(found, []);
+});
+
+test("every custom property a designed surface reads is declared: by the tokens, by a stylesheet, by a script, or with a fallback", () => {
+  const declared = new Set<string>();
+  for (const file of [...GUARDED, "design/tokens.css", "styles.css", "design/card/card.css"])
+    for (const line of cssLines(file))
+      for (const m of line.matchAll(/(--[\w-]+)\s*:/g)) declared.add(m[1] ?? "");
+  // What the scripts set: a literal name, or a name made from a fixed stem (`--r${n}`, `--on-${name}`).
+  const stems: string[] = [];
+  for (const file of readdirSync(here("src"), { recursive: true, encoding: "utf8" })) {
+    if (!/\.tsx?$/.test(file) || file.endsWith(".test.ts")) continue;
+    const text = readFileSync(here(`src/${file}`), "utf8");
+    for (const m of text.matchAll(/["'`](--[\w-]+)["'`]/g)) declared.add(m[1] ?? "");
+    for (const m of text.matchAll(/`(--[\w-]*)\$\{/g)) stems.push(m[1] ?? "");
+  }
+  const missing: string[] = [];
+  for (const file of GUARDED)
+    for (const line of cssLines(file))
+      for (const m of line.matchAll(/var\((--[\w-]+)\s*(,)?/g)) {
+        const name = m[1] ?? "";
+        if (m[2] || declared.has(name) || stems.some((s) => s && name.startsWith(s))) continue;
+        missing.push(`${file}: ${name}`);
+      }
+  assert.deepEqual([...new Set(missing)], []);
+});
+
+test("on the designed surfaces every button is the kit's stamp and every card the kit's card", () => {
+  const surfaces = [
+    ...readdirSync(here("src/design/sections"))
+      .filter((f) => f.endsWith(".tsx"))
+      .map((f) => `design/sections/${f}`),
+    "design/header.tsx",
+    "design/footer.tsx",
+    "design/card/card.tsx",
+    "design/hero/hero.tsx",
+    "pages/landing.tsx",
+    "pages/verify.tsx",
+    "pages/verify-packs.tsx",
+    "pages/guide.tsx",
+    "pages/not-found.tsx",
+  ];
+  // The controls that are not buttons to look at: each is named, with what it is instead.
+  const plain: Record<string, string> = {
+    "ck-dot": "the checks' dots, a row of small marks that each show one card",
+    "fq-btn": "a question's whole row, which opens its answer",
+    "gb-leave": "the guide's quiet way out, a text action beside its one main button",
+    "hero-skip": "the film's skip control, shown only to the keyboard",
+    kl: "a text action in the link style (it fills the Verify box)",
+  };
+  for (const file of surfaces) {
+    const text = readFileSync(here(`src/${file}`), "utf8");
+    for (const m of text.matchAll(/<button\b([\s\S]*?)>/g)) {
+      const cls = /className="([^"]+)"/.exec(m[1] ?? "")?.[1] ?? "";
+      assert.ok(
+        cls.split(/\s+/).some((c) => c in plain),
+        `${file}: a <button class="${cls}"> that is not the kit's Button`,
+      );
+    }
+    assert.ok(
+      !/data-press=/.test(text),
+      `${file}: a stamp of its own; the kit's Button carries it`,
+    );
+    // A card is the kit's: a class that names a card carries `pcard`, or holds one (the names below).
+    const holders = new Set(["how-card", "ck-card", "hero-card"]);
+    for (const m of text.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)) {
+      const cls = (m[1] ?? m[2] ?? "").split(/\s+/);
+      if (cls.some((c) => /-card$/.test(c) && !holders.has(c)))
+        assert.ok(
+          cls.includes("pcard"),
+          `${file}: "${cls.join(" ")}" is a card without the kit's card`,
+        );
+    }
+  }
+});
+
+test("the head names the icon, the preview and a description, and every file it names is in the public folder at its stated size", () => {
+  const html = readFileSync(here("index.html"), "utf8");
+  const size = (name: string): [number, number] => {
+    const png = readFileSync(here(`public/${name}`));
+    assert.equal(png.subarray(1, 4).toString("latin1"), "PNG", `${name} is a PNG`);
+    return [png.readUInt32BE(16), png.readUInt32BE(20)];
+  };
+  assert.match(html, /<link rel="icon" href="\/favicon\.svg" type="image\/svg\+xml" \/>/);
+  assert.match(readFileSync(here("public/favicon.svg"), "utf8"), /^<svg [^>]*viewBox="0 0 64 64"/);
+  assert.match(
+    html,
+    /<link rel="icon" href="\/favicon-32\.png" type="image\/png" sizes="32x32" \/>/,
+  );
+  assert.deepEqual(size("favicon-32.png"), [32, 32]);
+  assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png" \/>/);
+  assert.deepEqual(size("apple-touch-icon.png"), [180, 180]);
+  assert.deepEqual(size("og.png"), [1200, 630]);
+  for (const tag of ["og:image", "twitter:image"]) {
+    assert.match(
+      html,
+      new RegExp(`"${tag}" content="https://motion-carried\\.vercel\\.app/og\\.png"`),
+    );
+  }
+  assert.match(html, /<meta property="og:image:width" content="1200" \/>/);
+  assert.match(html, /<meta property="og:image:height" content="630" \/>/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image" \/>/);
+  // The live check of the hosted site reads this exact title.
+  assert.match(html, /<title>Motion Carried<\/title>/);
+  const description = /<meta name="description" content="([^"]+)" \/>/.exec(html)?.[1] ?? "";
+  assert.ok(description.length >= 50 && description.length <= 160, description);
 });
 
 test("the glide ends exactly on the scroll position", () => {

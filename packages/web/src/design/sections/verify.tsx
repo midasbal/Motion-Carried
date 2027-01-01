@@ -4,10 +4,15 @@ import {
   REFERENCE_PACKS,
   referenceLink,
 } from "../../data/reference.js";
-import { Link } from "../../router.js";
-import { Key, Note } from "../marks.js";
-import { Sheet } from "../sheet.js";
-import { SectionHead } from "./head.js";
+import {
+  Arrow,
+  ButtonLink,
+  Underline as Key,
+  Note,
+  SectionHead,
+  Sheet,
+  Stamp,
+} from "../kit/index.js";
 import "../packs.css";
 import "./verify.css";
 
@@ -41,28 +46,30 @@ export function Verify() {
               data-testid={`sample-pack-${name}`}
               data-rise={2 + i}
             >
-              <span className="pk-stamp" aria-hidden="true">
+              <Stamp className="pk-stamp" hidden>
                 {kind}
-              </span>
+              </Stamp>
               <span className="pk-line">{REFERENCE_PACKS[name].line}</span>
               <span className="pk-says">{REFERENCE_PACKS[name].says}</span>
               <span className="pk-actions">
-                <Link
+                <ButtonLink
+                  press="line"
+                  size="s"
                   className="pk-check"
                   href={packVerifyPath(name)}
                   data-testid={`sample-check-${name}`}
                 >
                   Check it here
-                </Link>
+                </ButtonLink>
               </span>
             </li>
           );
         })}
       </ul>
       <div className="vf-more" data-rise="6">
-        <Link className="pill" data-press="solid" href="/verify" data-testid="check-your-own">
-          Check your own file <span className="pill-arrow">&rarr;</span>
-        </Link>
+        <ButtonLink href="/verify" data-testid="check-your-own">
+          Check your own file <Arrow />
+        </ButtonLink>
         <Note aim="ul" className="vf-note">
           each opens in Verify
         </Note>

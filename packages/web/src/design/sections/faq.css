@@ -18,48 +18,10 @@
 .fq-side {
   grid-column: 1 / 6;
   position: sticky;
-  top: calc(var(--header-h) + var(--gap-item));
+  top: calc(var(--top-h) + var(--gap-item));
   display: grid;
   justify-items: start;
   row-gap: var(--gap-item);
-}
-.fq-tiles {
-  display: flex;
-  align-items: stretch;
-  gap: 0.6rem;
-}
-.fq-tile {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-height: 2.6rem;
-  padding: 0 1rem;
-  border: 1.5px solid var(--ink);
-  border-radius: var(--radius);
-  font-family: var(--font-mono);
-  font-size: var(--t-small);
-  font-weight: 600;
-  letter-spacing: 0.1em;
-}
-.fq-tile-n {
-  border-color: var(--tone);
-  background: var(--tone);
-  color: var(--on-tone);
-}
-.fq-tile-n .count {
-  font-size: 1.15rem;
-  letter-spacing: 0;
-}
-/* The small question mark tips upright as the section arrives. */
-.fq-qm {
-  display: inline-block;
-  font-size: 0.8rem;
-  rotate: calc((1 - var(--rd, 1)) * -28deg);
-  transform-origin: 50% 80%;
-}
-.fq-tile-tag {
-  background: transparent;
-  color: var(--ink);
 }
 .fq-title {
   max-width: 11em;
@@ -110,7 +72,7 @@
   line-height: 1.3;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition: background-color var(--dur-quick) var(--ease-out);
 }
 .fq-btn:where(:hover):not(:disabled) {
   background: var(--surface);
@@ -136,7 +98,7 @@
   position: relative;
   width: 1.15rem;
   height: 1.15rem;
-  transition: rotate 0.3s ease;
+  transition: rotate var(--dur-base) var(--ease-out);
 }
 .fq-mark::before,
 .fq-mark::after {
@@ -149,7 +111,7 @@
 }
 .fq-mark::after {
   rotate: 90deg;
-  transition: scale 0.3s ease;
+  transition: scale var(--dur-base) var(--ease-out);
 }
 .fq-row[data-open="true"] .fq-mark {
   rotate: 180deg;
@@ -165,9 +127,9 @@
   opacity: 0;
   visibility: hidden;
   transition:
-    grid-template-rows 0.34s ease,
-    opacity 0.26s ease,
-    visibility 0s linear 0.34s;
+    grid-template-rows var(--dur-base) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out),
+    visibility 0s var(--ease-linear) var(--dur-base);
 }
 .fq-row[data-open="true"] .fq-a {
   grid-template-rows: 1fr;
@@ -194,8 +156,7 @@
 .fq-a-in > p + * {
   margin-top: 0.8rem;
 }
-.fq-a-in > a,
-.fq-a-in > .link-line {
+.fq-a-in > a {
   display: inline-block;
 }
 

@@ -11,6 +11,7 @@ import { GovernPage } from "./pages/govern.js";
 import { GuideBar, GuideProvider } from "./pages/guide.js";
 import { InspectPage } from "./pages/inspect.js";
 import { LandingPage } from "./pages/landing.js";
+import { NotFoundPage } from "./pages/not-found.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import { ProposePage } from "./pages/propose.js";
@@ -20,7 +21,7 @@ import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
 import { VerifyRoute } from "./pages/verify-route.js";
 import { findRoute, pageKey } from "./route-match.js";
-import { Link, usePath } from "./router.js";
+import { usePath } from "./router.js";
 
 /** A page that is given the app's configured environment. */
 interface AppRoute {
@@ -63,23 +64,12 @@ if (LAB_ENABLED) {
   );
 }
 
-function NotFound() {
-  return (
-    <main data-state="error">
-      <h1>Page not found</h1>
-      <p>
-        <Link href="/">Back to the first page</Link>
-      </p>
-    </main>
-  );
-}
-
 export function App() {
   const path = usePath();
   // The buttons' lift, lean and press, for every button marked `data-press` (design/press.ts).
   useEffect(() => installPress(), []);
   const found = findRoute(routes, path);
-  let page = <NotFound />;
+  let page = <NotFoundPage />;
   if (found?.route.standalone) {
     page = <found.route.Page />;
   } else if (found && "problem" in app) {

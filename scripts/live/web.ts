@@ -144,7 +144,7 @@ async function twinClaim(): Promise<string> {
     await page.waitForSelector(at("guide-twin-offer"), 30_000);
     const offer = (await page.text(at("guide-twin-offer"))).replace(/\s+/g, " ").trim();
     must(
-      /^No passkey on this device\? Walk the same route on the reference treasury\.$/.test(offer),
+      /^No passkey on this device\? Walk the same route on the example treasury\.$/.test(offer),
       `the offer says "${offer}"`,
     );
     must(
@@ -158,9 +158,9 @@ async function twinClaim(): Promise<string> {
     await page.waitForSelector(`${at("guide-bar")}[data-mode="twin"]`, 30_000);
     must(/^Step 1 of 7: See the claim$/.test(await stepLine()), `step: ${await stepLine()}`);
     const honest = await page.text(at("guide-honest"));
-    must(/reference treasury/i.test(honest), `the step says "${honest}"`);
+    must(/example treasury/i.test(honest), `the step says "${honest}"`);
     must(
-      /Nothing is sent and the faucet is not asked/.test(await page.text(at("guide-bar"))),
+      /nothing is sent and the faucet is not asked/i.test(await page.text(at("guide-bar"))),
       "the bar does not say it sends nothing and asks no faucet",
     );
 
@@ -193,8 +193,8 @@ async function twinClaim(): Promise<string> {
     await here("the Verify page", /^\/verify\?step=7/);
     await page.waitForSelector(at("verify-suggest"), 30_000);
     must(
-      /reference payout/i.test(await page.text(at("verify-suggest"))),
-      "the suggestion does not name the reference payout",
+      /example payout/i.test(await page.text(at("verify-suggest"))),
+      "the suggestion does not name the example payout",
     );
     await page.click(at("verify-suggest"));
     await page.click('button[type="submit"]');
@@ -309,7 +309,7 @@ async function twinClaim(): Promise<string> {
     must(/no passkeys/i.test(reason), `the reason says "${reason}"`);
     const bareOffer = (await bare.text(at("guide-twin-offer"))).replace(/\s+/g, " ").trim();
     must(
-      /^This browser offers no passkeys\. Walk the same route on the reference treasury\.$/.test(
+      /^This browser offers no passkeys\. Walk the same route on the example treasury\.$/.test(
         bareOffer,
       ),
       `the offer without passkeys says "${bareOffer}"`,
@@ -401,6 +401,21 @@ async function twinQueryClaim(): Promise<string> {
       (await page.evaluate<string>("window.__stayed ?? 'reloaded'")) === "yes",
       "the page was loaded again by the step 7 link",
     );
+    // The bar offers one next step at a time: after the books come Verify and the governance
+    // preview, and the standing order preview link is the governance preview's next step.
+    await page.click(at("guide-twin-next"));
+    await page.waitFor<boolean>(
+      `location.pathname === '/verify'`,
+      "the Verify page, the next step after the books",
+      15_000,
+    );
+    await page.click(at("guide-preview-govern"));
+    await page.waitFor<boolean>(
+      `location.pathname === '/govern/${REFERENCE_TREASURY}'`,
+      "the governance preview",
+      15_000,
+    );
+    await page.waitForSelector(at("guide-preview-order"), 15_000);
     await page.click(at("guide-preview-order"));
     await page.waitFor<boolean>(
       `location.search === '?step=orders'`,

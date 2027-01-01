@@ -1,0 +1,52 @@
+/*
+ * TextLink: a link inside text or under a button. An ink underline at rest; on a hover or a focus a
+ * second line in the section's colour draws from its left end to its right. `data-size="s"` is the
+ * small one under a button.
+ */
+
+.kl {
+  position: relative;
+  color: inherit;
+  font-weight: var(--w-strong);
+  text-decoration: underline;
+  text-decoration-thickness: var(--bw-hair);
+  text-underline-offset: 0.25em;
+}
+/* The same link look on a button that acts in the page (it fills a field, it opens nothing). */
+button.kl,
+button.kl:where(:hover):not(:disabled) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+.kl[data-size="s"] {
+  font-size: var(--t-small);
+}
+.kl::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -0.2em;
+  height: var(--bw-strong);
+  background: var(--tone, var(--accent));
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.kl:hover::after,
+.kl:focus-visible::after {
+  transform: scaleX(1);
+}
+.kl:focus-visible {
+  outline: var(--bw-strong) solid var(--tone, var(--accent));
+  outline-offset: var(--sp-1);
+  border-radius: var(--r-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kl::after {
+    transition: none;
+  }
+}

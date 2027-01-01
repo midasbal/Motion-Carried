@@ -33,7 +33,7 @@ export function VerifyRoute(props: PageProps) {
       suggest={
         guide.record?.active && guide.record.mode === "own" && guide.record.proposal !== undefined
           ? { label: "Use your payout's id", value: guide.record.proposal }
-          : { label: "Use the reference payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
+          : { label: "Use the example payout's id", value: REFERENCE_PAYOUT_PROPOSAL }
       }
       {...(checks.request ? { request: checks.request } : {})}
       afterResult={<PacksBlock checks={checks} />}

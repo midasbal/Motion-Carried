@@ -1,4 +1,5 @@
 import type { CardOutcome } from "../../data/first-minute.js";
+import { Button } from "../kit/button.js";
 import { faceOf } from "./model.js";
 import { Slip } from "./slip.js";
 import "./card.css";
@@ -29,9 +30,9 @@ export function CardView({
     );
   const retry = face.retry ? (
     <p className="rc-retry">
-      <button type="button" data-testid="landing-card-retry" onClick={onRetry}>
+      <Button press="line" size="s" data-testid="landing-card-retry" onClick={onRetry}>
         Try again
-      </button>
+      </Button>
       {face.why !== undefined && !face.text.includes(face.why) && (
         <span className="rc-why">{face.why}</span>
       )}

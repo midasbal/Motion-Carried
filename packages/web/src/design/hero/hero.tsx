@@ -160,7 +160,7 @@ export function Hero({ what, card, actions, more, liveHref }: HeroProps) {
                   {REFUSAL_REASON}
                 </p>
                 <p className="verdict-caption">
-                  An illustration made with the reference payout, not a live check.
+                  An illustration made with the example payout, not a live check.
                   {liveHref !== undefined && (
                     <>
                       {" "}
