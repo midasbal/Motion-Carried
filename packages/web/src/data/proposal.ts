@@ -13,6 +13,7 @@ import {
   type ProposalScreen,
   plain,
   poolKey,
+  purposeOf,
   readTokenUnits,
   recomputedSummary,
   renderView,
@@ -23,6 +24,7 @@ import {
   type TokenUnits,
   withStoredCheck,
 } from "@motion-carried/core";
+import { type Stage, stageOf } from "../design/kit/values.js";
 import type { AppEnv } from "./env.js";
 import { type IndependentResult, withCoverage } from "./independent.js";
 import { explorerTx } from "./links.js";
@@ -141,6 +143,44 @@ export interface ProposalPage {
   readonly moreSentences: number;
   /** The verified answer this page was made from: what "Watch this device refuse a lying pool" makes its altered copies of. Never sent anywhere. */
   readonly verified?: PoolProposal;
+  /** The drafter's name for it ("Q4 contractor payout"), when there is one. */
+  readonly label?: string;
+  /** What it is for: a payout, a change of the treasury's rules, or something else a classic treasury does. */
+  readonly purpose: "payout" | "governance" | "maintenance";
+  /** Unix seconds. */
+  readonly createdAt: number;
+  /** The G address that drafted it: a claim, not an authenticated fact. */
+  readonly creator: string;
+  readonly expiry: { readonly unit: "ledger" | "time"; readonly value: number };
+  /** What happened to it, in order, each line plain. */
+  readonly history: readonly HistoryRow[];
+  /** How many approvals it needs, when the treasury's rules could be read; else unknown. */
+  readonly needed?: number;
+  /** The code of its last step ("cancelled" tells a cancelled proposal from a refused one). */
+  readonly lastCode?: string;
+  /** Its history went through "ready": it had every approval before it stopped. */
+  readonly wasApproved: boolean;
+}
+
+export interface HistoryRow {
+  readonly at: number;
+  readonly event: string;
+  readonly to: string;
+  readonly note: string;
+}
+
+/** The stage a proposal is at, for the lifecycle band; `status` is the newest status read. */
+export function stageOfPage(page: ProposalPage, status: string): Stage {
+  return stageOf(status, page.lastCode);
+}
+
+/** The most approvals any chunk still to run needs, from the rules the screen read; undefined when they were not read. */
+function approvalsNeeded(screen: ProposalScreen): number | undefined {
+  const rules = screen.view.chunks
+    .filter((c) => c.state !== "executed")
+    .flatMap((c) => c.standing?.rules ?? []);
+  const required = rules.map((r) => r.required).filter((n): n is number => n !== null);
+  return required.length === 0 ? undefined : Math.max(...required);
 }
 
 export const STATE_TEXT = {
@@ -264,6 +304,20 @@ export async function pageOfProposal(
     recomputed: `Recomputed here from the raw data: ${recomputedSummary(p)}. All equal what the proposal states.`,
     ...sentencesOf(decodesOf(screen.view), await limitUnits(app, p, decodesOf(screen.view))),
     verified,
+    ...(p.label === undefined ? {} : { label: plain(p.label) }),
+    purpose: purposeOf(p),
+    createdAt: p.createdAt,
+    creator: plain(p.creator),
+    expiry: p.expiry,
+    history: p.history.map((h) => ({
+      at: h.at,
+      event: plain(h.event),
+      to: h.to,
+      note: plain(h.note),
+    })),
+    ...(approvalsNeeded(screen) === undefined ? {} : { needed: approvalsNeeded(screen) }),
+    ...(p.history.at(-1)?.code === undefined ? {} : { lastCode: p.history.at(-1)?.code }),
+    wasApproved: p.history.some((h) => h.to === "ready"),
   };
 }
 

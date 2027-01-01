@@ -1,0 +1,46 @@
+/*
+ * BackLink: a quiet text link with a drawn arrow that points back and leans back on a hover or a
+ * focus, the address's ends in the mono face. At least the tap height so a thumb finds it.
+ */
+
+.bl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--tap);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-ui);
+  text-decoration: none;
+}
+.bl:hover,
+.bl:focus-visible {
+  color: var(--accent);
+}
+.bl-arrow {
+  flex: none;
+  width: 0.8em;
+  height: 0.8em;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+.bl:hover .bl-arrow,
+.bl:focus-visible .bl-arrow {
+  transform: translateX(-3px);
+}
+.bl-id {
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  letter-spacing: var(--tr-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bl-arrow {
+    transition: none;
+  }
+}

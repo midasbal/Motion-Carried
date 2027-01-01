@@ -35,24 +35,24 @@ export const STEP_NAMES: Readonly<Record<Step, string>> = {
   7: "See the books prove it",
 };
 
-/** What each step says is real, one line, shown in the bar. */
+/** What each step is and what is real at it, one plain sentence, shown in the bar. */
 export const STEP_HONESTY: Readonly<Record<Step, string>> = {
-  1: "Nothing is signed or sent here. The pool and the chain are only read.",
-  2: "A real treasury on the test network. Read only.",
-  3: "Test network only. Your passkeys (three people and a backup) stay on this device; each button names its passkey prompts, and the creation button its one faucet request.",
-  4: "Test XLM is worth nothing. The faucet is asked twice, only when you press the button.",
-  5: "The pool holds the proposal and cannot sign it. One passkey prompt posts it.",
-  6: "Two passkeys approve. The key this page makes for fees only pays them: it holds nothing of the treasury's and signs nothing for it.",
-  7: "Opening balance plus every movement equals the balance the chain reports.",
+  1: 'Press "Now let the pool lie" and watch your device refuse a payout the pool changed; nothing is signed or sent.',
+  2: "The example treasury on the test network, with its real history; here you can only read it.",
+  3: "Test network only: your four passkeys (three people and a backup) stay on this device, and each button says what it will ask for before you press it.",
+  4: "Test coins are free and worth nothing; the button asks the faucet twice, and only when you press it.",
+  5: "The pool, our server, keeps the proposal but cannot sign it; posting it takes one passkey prompt.",
+  6: "Two passkeys approve; the page's own fee key pays the network fee, and holds and signs nothing for the treasury.",
+  7: "The opening balance plus every payment in and out equals the balance Stellar reports.",
 };
 
 /** What the route costs, said where it starts. */
 export const GUIDE_COST_LINE =
-  "7 steps, about 8 minutes, 4 test faucet requests, test network only.";
+  "7 steps, about 8 minutes, 4 requests for free test coins, test network only.";
 
-/** The walk on the reference treasury for a device that cannot make a passkey. */
+/** The read-only walk on the example treasury, for a device that cannot make a passkey: its first step. */
 export const TWIN_LINE =
-  "This device is walking the reference treasury's real history instead: steps 3 to 6 make a treasury with passkeys, so they are not run here. Nothing is sent and the faucet is not asked.";
+  "You are reading the example treasury's real history, so nothing is sent and the faucet is not asked.";
 
 /** The names of the previews offered after the books, in both walks. */
 export const PREVIEW_GOVERN = "Preview a governance change";
@@ -507,12 +507,13 @@ export function endSentence(end: GuideEnd, treasury: string, booksProved: boolea
 /** What the bar says a page is: a numbered step, a preview after the books, or nothing of the route. */
 export type PageStep =
   | { readonly kind: "step"; readonly step: Step }
-  | { readonly kind: "preview"; readonly what: string }
+  | { readonly kind: "preview"; readonly which: "govern" | "orders"; readonly what: string }
   | { readonly kind: "none" };
 
 /**
  * The step a page belongs to. The reference treasury's pages and the first page are steps 1 and 2
- * (and 7 when the route asks for it with `?step=7`); in the read-only walk that is all there is.
+ * (and 7 when the route asks for it with `?step=7`), and the Verify page is step 7; in the read-only
+ * walk that is all there is.
  * In the own route every other page of the route is the true step, which the caller derived.
  */
 export function pageStepOf(
@@ -523,17 +524,28 @@ export function pageStepOf(
 ): PageStep {
   const asked = new URLSearchParams(search).get("step");
   const named = asked !== null && /^[1-7]$/.test(asked) ? (Number(asked) as Step) : undefined;
-  if (asked === "orders") return { kind: "preview", what: "a standing order (nothing is posted)" };
+  if (asked === "orders")
+    return { kind: "preview", which: "orders", what: "a standing order (nothing is posted)" };
   const onReference =
     REFERENCE_TREASURY !== undefined &&
     (path === `/treasury/${REFERENCE_TREASURY}` ||
       path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`);
   if (path === "/") return { kind: "step", step: named ?? 1 };
+  // The Verify page is where step 7 ends: the payout's id checked in the form.
+  if (path === "/verify") return { kind: "step", step: named ?? 7 };
   if (onReference) return { kind: "step", step: named ?? 2 };
   if (REFERENCE_TREASURY !== undefined && path === `/govern/${REFERENCE_TREASURY}`) {
-    return { kind: "preview", what: "a governance change on the reference treasury" };
+    return {
+      kind: "preview",
+      which: "govern",
+      what: "a governance change on the example treasury",
+    };
   }
   if (mode === "twin") return { kind: "none" };
+  // After the books, the own treasury's governance page is the walk's first preview.
+  if (truth === 7 && named === undefined && path.startsWith("/govern/")) {
+    return { kind: "preview", which: "govern", what: "a governance change" };
+  }
   const own =
     path === "/create" ||
     path.startsWith("/create/") ||
@@ -631,7 +643,7 @@ export function twinRoutes(): readonly string[] {
     `/treasury/${REFERENCE_TREASURY}?step=7`,
     `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`,
     `/govern/${REFERENCE_TREASURY}`,
-    "/?step=7",
+    "/verify?step=7",
   ];
 }
 
@@ -676,6 +688,133 @@ export function nextStepWords(
   href: string,
 ): { readonly lead: string; readonly name: string; readonly href: string } {
   return { lead: "Next: ", name: STEP_NAMES[step], href };
+}
+
+/** What to do on the page that does the true step, one sentence. */
+export const HERE: Readonly<Partial<Record<Step, string>>> = {
+  3: "Make the four passkeys, check the plan, type its code and press Create.",
+  4: "Press the faucet button below.",
+  5: "Press the suggested payout, check it and post it.",
+  6: "Approve with the next passkey on this device, then send it with the page's fee key.",
+};
+
+/** The names the bar gives the moves after the books. */
+export const CHECK_ID = "Check the payout's id";
+export const FINISH_WALK = "Finish the walk";
+
+/**
+ * The one thing the bar offers next. `go` is a link to the next page (its `role` names which of the
+ * bar's links it is), `here` says what to do on this page, `finish` ends the walk, and `wait` asks to
+ * read the chain and the pool again when they could not be read.
+ */
+export type NextAction =
+  | {
+      readonly kind: "go";
+      readonly label: string;
+      readonly href: string;
+      readonly role: "next" | "twin-next" | "preview-govern" | "preview-order";
+    }
+  | { readonly kind: "here"; readonly text: string }
+  | { readonly kind: "finish"; readonly label: string }
+  | { readonly kind: "wait"; readonly label: string };
+
+export interface NextInput {
+  readonly mode: "own" | "twin";
+  readonly page: PageStep;
+  readonly path: string;
+  /** The own route's true step from the facts (undefined while unread). */
+  readonly truth: Step | undefined;
+  readonly record: GuideRecord | undefined;
+  readonly proposal: string | undefined;
+}
+
+const go = (
+  label: string,
+  href: string,
+  role: "next" | "twin-next" | "preview-govern" | "preview-order" = "next",
+): NextAction => ({ kind: "go", label, href, role });
+
+/**
+ * The bar's one next step, for every page of both walks. There is exactly one: the walk is
+ * 1, 2, 3, 4, 5, 6, 7, then Verify with the payout's id, the governance preview, the standing order
+ * preview and the end; the read-only walk is 1, 2 (the example treasury, then its payout), 7, Verify,
+ * the two previews and the end. On the own route a page that is not the true step's points at it.
+ */
+export function nextOf({ mode, page, path, truth, record, proposal }: NextInput): NextAction {
+  if (mode === "twin") {
+    const ref = REFERENCE_TREASURY;
+    if (ref === undefined) return { kind: "finish", label: FINISH_WALK };
+    if (page.kind === "none") return go("Back to the walk", "/", "twin-next");
+    if (page.kind === "preview") {
+      return page.which === "govern"
+        ? go(`Next: ${PREVIEW_ORDER}`, `/treasury/${ref}?step=orders`, "preview-order")
+        : { kind: "finish", label: FINISH_WALK };
+    }
+    if (page.step === 1) return go(`Next: ${STEP_NAMES[2]}`, `/treasury/${ref}`, "twin-next");
+    if (page.step === 7 && path === "/verify") {
+      return go(`Next: ${PREVIEW_GOVERN}`, `/govern/${ref}`, "preview-govern");
+    }
+    if (page.step === 7) return go(`Next: ${CHECK_ID}`, "/verify?step=7", "twin-next");
+    // Step 2, on the treasury or its payout (and any step the address names that the walk does not run).
+    return go(`Next: ${STEP_NAMES[7]}`, `/treasury/${ref}?step=7`, "twin-next");
+  }
+
+  if (truth === undefined) return { kind: "wait", label: "Read again" };
+  const t = record?.treasury;
+  // Before a treasury exists, the first two steps lead on in order.
+  if (t === undefined && page.kind === "step" && page.step <= 2) {
+    if (page.step === 1 && REFERENCE_TREASURY !== undefined) {
+      return go(`Next: ${STEP_NAMES[2]}`, stepHref(2, record));
+    }
+    return go(`Next: ${STEP_NAMES[3]}`, "/create");
+  }
+  // After the books: Verify, then the two previews, then the end.
+  if (truth === 7 && t !== undefined) {
+    if (page.kind === "preview") {
+      return page.which === "govern"
+        ? go(`Next: ${PREVIEW_ORDER}`, `/treasury/${t}?step=orders`, "preview-order")
+        : { kind: "finish", label: FINISH_WALK };
+    }
+    if (page.kind === "step" && page.step === 7 && path === "/verify") {
+      return go(`Next: ${PREVIEW_GOVERN}`, `/govern/${t}`, "preview-govern");
+    }
+    if (page.kind === "step" && page.step === 7 && onStepPage(7, record, path, proposal)) {
+      return go(`Next: ${CHECK_ID}`, "/verify?step=7");
+    }
+  }
+  const to = pointerOf(truth, page, record, path, proposal);
+  if (to.kind === "go") {
+    const words = nextStepWords(to.step, to.href);
+    return go(`${words.lead}${words.name}`, words.href);
+  }
+  if (to.kind === "here") return { kind: "here", text: HERE[to.step] ?? STEP_HONESTY[to.step] };
+  return { kind: "wait", label: "Read again" };
+}
+
+/** The bar's one sentence for a page: what the step is and what is real at it. */
+export function sayOf(mode: "own" | "twin", page: PageStep, path: string): string {
+  if (page.kind === "preview") {
+    const what = page.which === "govern" ? "a change to the rules" : "a standing order";
+    const does = page.which === "govern" ? "what it would do" : "what it would pay";
+    return mode === "twin"
+      ? `Draft ${what} and read ${does}; nothing is signed or posted.`
+      : `Draft ${what} and read ${does}; nothing is posted unless you press its button.`;
+  }
+  if (page.kind === "none") return "This page is not a step of the walk.";
+  if (page.step === 7 && path === "/verify") {
+    const which = mode === "twin" ? "Use the example payout's id" : "Use your payout's id";
+    return `Press "${which}", then Verify: this browser checks the payout again from its raw data.`;
+  }
+  if (mode === "twin") {
+    if (page.step === 1) return TWIN_LINE;
+    if (page.step === 2) {
+      return path.startsWith("/proposal/")
+        ? "This payout was proposed, approved by two passkeys and sent: what steps 3 to 6 make."
+        : "Open the payout from the list to see what steps 3 to 6 make; they need passkeys, so here you read them.";
+    }
+    if (page.step !== 7) return TWIN_LINE;
+  }
+  return STEP_HONESTY[page.step];
 }
 
 /**

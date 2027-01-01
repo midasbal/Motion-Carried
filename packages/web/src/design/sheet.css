@@ -1,0 +1,123 @@
+/*
+ * The landing as a ledger: every section below the film is a sheet of the page's own paper with a
+ * hard top edge, a darker plate showing just above that edge, and an index tab in the sheet's colour.
+ * The sheets follow one another in the normal flow, one below the other: nothing slides over anything.
+ * Every edge is hard: the plate is a plain strip of a darker paper.
+ *
+ * A sheet is at least one screen tall under the header and its content sits in the middle of that;
+ * above and below the content is the same room (`--section-pad`), so a tab, which stands on the edge
+ * in that room, never touches the content of the section above. A section whose content is taller
+ * than a screen is simply taller.
+ *
+ * Arrival: sheet.tsx writes `--tp` (the tab) on the sheet and `--rp`, `--rd` (0 to 1) on each block
+ * marked `data-rise`: the tab slides out from the plate, the head rises, the content follows in a
+ * stagger. All are functions of the scroll position and transform and opacity only. Each defaults to
+ * 1, so with no script and with reduced motion everything is in place.
+ */
+
+.ledger {
+  position: relative;
+  /* The room the first sheet's tab takes above its top edge. */
+  padding-top: var(--tab-h);
+  /* Clipping, not scrolling: a block that moves in from a side never makes the page wider. */
+  overflow-x: clip;
+}
+/* The groups the sections are written in take no box of their own: every sheet is a child of the ledger. */
+.lp {
+  display: contents;
+}
+/* Paragraphs start flat; a rule of a section's own class (lower specificity here on purpose) sets its margins. */
+:where(.lp) p {
+  margin: 0;
+}
+
+.sheet {
+  --tone: var(--tone-blue);
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* One screen under the header at least, with the content in the middle of it. */
+  min-height: calc(100vh - var(--top-h));
+  padding-block: var(--section-pad);
+  background: var(--bg);
+  border-top: 1px solid var(--ink);
+  scroll-margin-top: var(--sheet-top);
+}
+@supports (height: 100svh) {
+  .sheet {
+    min-height: calc(100svh - var(--top-h));
+  }
+}
+.sheet[data-tone="green"] {
+  --tone: var(--tone-green);
+}
+.sheet[data-tone="amber"] {
+  --tone: var(--tone-amber);
+}
+.sheet[data-tone="red"] {
+  --tone: var(--tone-red);
+}
+
+/* The plate: the same sheet of paper a step darker, showing just above the top edge. */
+.sheet::before {
+  content: "";
+  position: absolute;
+  inset: -7px 0 auto;
+  height: 6px;
+  background: var(--plate);
+}
+
+/* The index tab: one width, one place on every sheet, standing on the edge. It slides out from the plate. */
+.sheet-tab {
+  position: absolute;
+  bottom: 100%;
+  left: var(--edge);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 15rem;
+  height: var(--tab-h);
+  margin: 0;
+  padding: 0 0.95rem;
+  border-radius: 6px 6px 0 0;
+  background: var(--tone);
+  color: var(--on-tone);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+  white-space: nowrap;
+  opacity: var(--tp, 1);
+  translate: 0 calc((1 - var(--tp, 1)) * 70%);
+}
+.sheet-n {
+  font-weight: 700;
+}
+
+/* The container: centred, equal sides at every width, and the sheet's content kept to it. */
+.sheet-body {
+  box-sizing: border-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  margin-inline: auto;
+}
+
+/* A block that arrives: it rises a short way as it fades in. One distance for the whole page. */
+[data-rise] {
+  opacity: var(--rp, 1);
+  translate: 0 calc((1 - var(--rp, 1)) * var(--enter-distance));
+}
+/* A block that moves by its own transform keeps it; the arrival is only its opacity and place. */
+
+/* Cards and panels are cards.css's: a darker paper, an ink edge and a hard plate in the sheet's colour. */
+
+@media (prefers-reduced-motion: reduce) {
+  [data-rise],
+  .sheet-tab {
+    translate: none;
+    opacity: 1;
+  }
+}

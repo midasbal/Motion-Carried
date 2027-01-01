@@ -1,5 +1,5 @@
 import { recognise } from "@motion-carried/core";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { withDeadline } from "../data/deadline.js";
 import { failureText } from "../data/text.js";
 import {
@@ -9,12 +9,15 @@ import {
   type VerifyResult,
   verifySource,
 } from "../data/verify.js";
+import { Button, FileField, Notice, TextField } from "../design/kit/index.js";
 import { Link } from "../router.js";
 import { AttestSection } from "./attest.js";
 import { keyed, Screen } from "./parts.js";
 import { ProposalDetail } from "./proposal-detail.js";
 import type { PageProps } from "./props.js";
 import { Retry, StillWaiting } from "./waiting.js";
+import "../design/cards.css";
+import "../design/verify-form.css";
 
 type Phase = "idle" | "loading" | "ready" | "error";
 
@@ -43,16 +46,42 @@ function Result({ app, result }: { app: PageProps["app"]; result: VerifyResult }
       );
     case "decode":
       return <Screen text={result.lines.join("\n")} />;
-    case "audit":
+    case "audit": {
+      const verdict = verdictOf(result.verdict.ok, result.verdict.text);
       return (
         <>
+          <Notice tone={verdict.tone} title={verdict.title} testId="verify-verdict">
+            {result.verdict.text}
+          </Notice>
           <Screen text={result.text} />
           {result.attest && <AttestSection app={app} pack={result.attest} />}
         </>
       );
+    }
     case "message":
-      return <p>{result.text}</p>;
+      return result.tone === "info" ? (
+        <Notice tone="info">{result.text}</Notice>
+      ) : (
+        <Notice tone="warning" title="This could not be checked">
+          {result.text}
+        </Notice>
+      );
   }
+}
+
+/**
+ * The verdict of a pack, said before its whole result: it holds (nothing failed and every check was
+ * made, which core says only once something was compared with the chain), something failed, or it
+ * could be checked only in part. It repeats the verification's own sentence under a short title; it
+ * adds nothing to what was checked.
+ */
+function verdictOf(
+  ok: boolean,
+  text: string,
+): { tone: "success" | "warning" | "error"; title: string } {
+  if (!ok) return { tone: "error", title: "Something in this pack failed" };
+  if (/every check could be made/.test(text)) return { tone: "success", title: "These books hold" };
+  return { tone: "warning", title: "Checked only in part" };
 }
 
 /** A text for the page to check as if it had been typed or chosen: a new `id` makes the page check it again. */
@@ -70,20 +99,37 @@ export type VerifyOutcome =
   | { readonly kind: "error"; readonly text: string }
   | { readonly kind: "replaced" };
 
+/** The sentence beside a pack when its check has ended: the verdict first, then where the rest is. */
+export function endedText(outcome: VerifyOutcome): string {
+  switch (outcome.kind) {
+    case "audit":
+      return `${outcome.text} The whole result is below.`;
+    case "error":
+      return `The check could not be made: ${outcome.text}`;
+    case "replaced":
+      return "Another check was started, so this one was dropped.";
+    case "other":
+      return "Checked. The result is below.";
+  }
+}
+
 export function VerifyPage({
   app,
   above,
   request,
   heading = "Verify anything",
   beforeForm,
+  afterResult,
   suggest,
 }: PageProps & {
   readonly above?: ReactNode;
   readonly request?: VerifyRequest;
   /** The heading over the checking part of the page. */
-  readonly heading?: string;
+  readonly heading?: ReactNode;
   /** Shown between the heading and the form (the reference packs, on the first page). */
   readonly beforeForm?: ReactNode;
+  /** Shown under the result (the sample packs, on the Verify page). */
+  readonly afterResult?: ReactNode;
   /** A value the box offers to fill itself with when it is pressed. */
   readonly suggest?: { readonly label: string; readonly value: string };
 }) {
@@ -91,6 +137,11 @@ export function VerifyPage({
   const [recognised, setRecognised] = useState("");
   const [result, setResult] = useState<VerifyResult>();
   const [error, setError] = useState<string>();
+  /** The name of the file chosen, shown beside the button that chooses it. */
+  const [chosen, setChosen] = useState("");
+  const fieldId = useId();
+  /** What was given is not something Verify reads (recognisedSentence's "Not recognised"). */
+  const unread = recognised.startsWith("Not recognised");
   const latest = useRef(0);
   const lastText = useRef("");
 
@@ -148,33 +199,28 @@ export function VerifyPage({
   };
 
   return (
-    <main data-state={phase}>
+    <main data-state={phase} className="vp">
       {above}
       {above === undefined ? <h1>{heading}</h1> : <h2>{heading}</h2>}
       {beforeForm}
       <p>
-        Give a proposal id, a transaction hash, a treasury address, a transaction, a proposal file
-        or an audit pack. Everything is recomputed here from the raw data; nothing a pool or a file
-        says is taken on trust.
+        Paste an id or an address, or open a file: your own browser works it out again from
+        Stellar's record, and takes nothing the pool or the file says on trust.
       </p>
-      <form onSubmit={submit}>
-        <p>
-          <label>
-            Proposal id, hash, address or transaction{" "}
-            <input
-              data-testid="verify-input"
-              name="input"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          {suggest && (
-            <>
-              {" "}
+      <form onSubmit={submit} className="vf pcard">
+        <TextField
+          label="Proposal id, hash, address or transaction"
+          id={`${fieldId}-input`}
+          data-testid="verify-input"
+          name="input"
+          aria-invalid={unread ? "true" : undefined}
+          after={
+            suggest && (
               <button
                 type="button"
                 data-testid="verify-suggest"
+                className="kl"
+                data-size="s"
                 onClick={(e) => {
                   const field = e.currentTarget.form?.elements.namedItem(
                     "input",
@@ -186,49 +232,69 @@ export function VerifyPage({
               >
                 {suggest.label}
               </button>
-            </>
-          )}
-        </p>
-        <p>
-          <label>
-            Or a proposal file or audit pack{" "}
-            <input
-              name="file"
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => {
-                // The field is emptied, so what is on show and what Verify reads stay the same.
-                const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
-                if (field) field.value = "";
-                void choose(e.target.files?.[0]);
-              }}
-            />
-          </label>
-        </p>
-        <p>
-          <button type="submit">Verify</button>
-        </p>
+            )
+          }
+        />
+        <FileField
+          label="Or a proposal file or audit pack"
+          name="file"
+          accept=".json,application/json"
+          chosen={chosen}
+          onChange={(e) => {
+            // The field is emptied, so what is on show and what Verify reads stay the same.
+            const field = e.target.form?.elements.namedItem("input") as HTMLInputElement | null;
+            if (field) field.value = "";
+            setChosen(e.target.files?.[0]?.name ?? "");
+            void choose(e.target.files?.[0]);
+          }}
+        />
+        <Button type="submit" size="l" className="vf-go">
+          Verify
+        </Button>
       </form>
-      <p data-testid="recognised">{recognised}</p>
-      <section data-testid="result">
+      {unread ? (
+        <Notice tone="warning" title="Verify cannot read this" className="vf-state">
+          {/* The notice's title says it is not recognised; the sentence says why. */}
+          <p data-testid="recognised">{recognised.replace(/^Not recognised: /, "")}</p>
+        </Notice>
+      ) : (
+        <p data-testid="recognised" className="vf-recognised">
+          {recognised}
+        </p>
+      )}
+      <section data-testid="result" className="vf-result">
         {phase === "loading" && (
-          <>
-            <p>Loading...</p>
-            <StillWaiting
-              active
-              what="the answer to this lookup"
-              onRetry={() => void run(lastText.current)}
-            />
-          </>
+          <Notice
+            tone="info"
+            busy
+            title="Checking"
+            className="vf-state"
+            action={
+              <StillWaiting
+                active
+                what="the answer to this lookup"
+                onRetry={() => void run(lastText.current)}
+              />
+            }
+          >
+            Reading what it needs from Stellar's record and the pool, and recomputing it here.
+            Nothing is sent.
+          </Notice>
         )}
         {error && (
-          <>
-            <p role="alert">{error}</p>
-            <Retry onRetry={() => void run(lastText.current)} />
-          </>
+          <Notice
+            tone="error"
+            title="The check could not finish"
+            className="vf-state"
+            action={<Retry onRetry={() => void run(lastText.current)} />}
+          >
+            {error}
+          </Notice>
         )}
-        {result && <Result app={app} result={result} />}
+        {/* Input Verify cannot read is said once, in the notice above; the rest is its answer. */}
+        {result && !unread && <Result app={app} result={result} />}
       </section>
+      {afterResult}
     </main>
   );
 }

@@ -1,0 +1,134 @@
+/*
+ * The hand-drawn marks of the landing below the film (marks.tsx): an underline under a key word of
+ * each heading, and an arrow with a handwritten note in each sheet. An underline takes the sheet's
+ * colour (`--tone`, set by sheet.css); every note and its arrow is the colour of the hero's own note
+ * (`--detail`), the same in every sheet. `--ue` and `--ne` run 0 to 1 and default to "drawn", so with
+ * no script and with reduced motion every mark is simply in place.
+ */
+
+.mark {
+  overflow: visible;
+  fill: none;
+  stroke: var(--tone, var(--detail));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mark path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--ue, 1));
+  /* A round cap on a stroke that has not started would show as a dot. */
+  opacity: clamp(0, calc(var(--ue, 1) * 40), 1);
+}
+.mark .s2 {
+  stroke-dashoffset: calc(1 - clamp(0, calc(var(--ue, 1) * 1.8 - 0.8), 1));
+  opacity: clamp(0, calc((var(--ue, 1) - 0.45) * 40), 1);
+}
+.key {
+  position: relative;
+  display: inline-block;
+  white-space: nowrap;
+}
+.mark-underline {
+  position: absolute;
+  left: -1%;
+  bottom: -0.14em;
+  width: 102%;
+  height: 0.2em;
+}
+.mark-underline path {
+  stroke-width: 2.1;
+}
+.mark-underline .s2 {
+  stroke-width: 1.5;
+}
+.mark-loop {
+  bottom: -0.4em;
+  height: 0.6em;
+}
+.mark-loop path {
+  stroke-width: 1.7;
+}
+.mark-swoop path {
+  stroke-width: 2.3;
+}
+.mark-double {
+  bottom: -0.2em;
+  height: 0.26em;
+}
+.mark-double path {
+  stroke-width: 2.4;
+}
+.mark-double .s2 {
+  stroke-width: 1.9;
+}
+
+/* ---------- The arrow and the note ---------- */
+
+.note {
+  --ne: var(--rd, 1);
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.15rem;
+  margin: 0;
+  /* Every handwritten note and its arrow is the colour of the hero's own note (`--detail`), in every section. */
+  color: var(--detail);
+  font-family: var(--font-hand);
+  font-size: var(--t-hand);
+  line-height: 1;
+  white-space: nowrap;
+  transform: rotate(-3deg);
+  pointer-events: none;
+}
+.note-arrow {
+  flex: none;
+  width: 3.6rem;
+  height: auto;
+  overflow: visible;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.note-arrow path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--ne));
+  opacity: clamp(0, calc(var(--ne) * 40), 1);
+}
+.note-arrow .s2 {
+  stroke-width: 1.9;
+  stroke-dashoffset: calc(1 - clamp(0, calc(var(--ne) * 2 - 1), 1));
+  opacity: clamp(0, calc((var(--ne) - 0.5) * 40), 1);
+}
+.note-words {
+  padding-top: 1.1rem;
+}
+/* A heading's underline draws by its heading's arrival (`--rd`, set by sheet.tsx). */
+.sh-title {
+  --ue: var(--rd, 1);
+}
+/* The arrow's head is up and to the left of its tail; the other three aims turn it over. */
+.note-ur {
+  flex-direction: row-reverse;
+}
+.note-ur .note-arrow {
+  transform: scaleX(-1);
+}
+.note-dl .note-arrow {
+  transform: scaleY(-1);
+}
+.note-dl .note-words,
+.note-dr .note-words {
+  padding-top: 0;
+  padding-bottom: 1.1rem;
+}
+.note-dl,
+.note-dr {
+  align-items: flex-end;
+}
+.note-dr {
+  flex-direction: row-reverse;
+}
+.note-dr .note-arrow {
+  transform: scale(-1, -1);
+}

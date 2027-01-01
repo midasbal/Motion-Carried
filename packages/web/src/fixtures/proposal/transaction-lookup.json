@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "approvers": 2,
+        "chunks": 1,
+        "createdAt": 1798321853,
+        "creator": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+        "executed": 1,
+        "expiry": { "unit": "ledger", "value": 6476918 },
+        "id": "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2",
+        "kind": "smart",
+        "network": "testnet",
+        "number": 1,
+        "purpose": "payout",
+        "status": "executed",
+        "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+        "version": 4
+      }
+    ]
+  }
+}

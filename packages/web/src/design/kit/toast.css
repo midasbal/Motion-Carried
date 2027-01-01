@@ -1,0 +1,137 @@
+/*
+ * Toast: the column of results in the bottom corner, on the header's gutter and above the phone's
+ * safe area. A toast is the notice's look on the light paper with a full ink edge, so it reads as a
+ * slip laid on the page without a shadow. It arrives rising a short way as it fades in and
+ * leaves sinking as it fades out: only transform and opacity move. With reduced motion it only fades.
+ * The column itself lets clicks through; only the toasts take them.
+ */
+
+.ts {
+  position: fixed;
+  inset-inline-end: var(--gutter);
+  bottom: calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  z-index: var(--z-panel);
+  width: min(26rem, 100% - 2 * var(--gutter));
+  pointer-events: none;
+}
+.ts-list {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ts-item {
+  --ts-ink: var(--accent);
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+  box-sizing: border-box;
+  padding: var(--sp-4) var(--sp-5);
+  border: var(--bw-mark) solid var(--ink);
+  border-left: var(--sp-1) solid var(--ts-ink);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+  pointer-events: auto;
+  animation: ts-in var(--dur-slide) var(--ease-out) both;
+}
+.ts-item[data-tone="success"] {
+  --ts-ink: var(--success);
+}
+.ts-item[data-tone="warning"] {
+  --ts-ink: var(--warning);
+}
+.ts-item[data-tone="error"] {
+  --ts-ink: var(--critical);
+}
+.ts-item[data-leaving] {
+  animation: ts-out var(--dur-base) var(--ease-out) both;
+}
+.ts-mark {
+  width: 0.6rem;
+  height: 0.6rem;
+  background: var(--ts-ink);
+  translate: 0 -0.05em;
+}
+.ts-body {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.ts-title {
+  margin: 0;
+  color: var(--ts-ink);
+  font-weight: var(--w-bold);
+  line-height: var(--lh-ui);
+}
+.ts-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ts-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+.ts-act .kb {
+  min-height: var(--tap);
+}
+
+@keyframes ts-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--sp-5));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ts-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(var(--sp-3));
+  }
+}
+@keyframes ts-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes ts-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 40rem) {
+  .ts {
+    inset-inline: var(--sp-3);
+    width: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ts-item {
+    animation: ts-fade-in var(--dur-quick) var(--ease-linear) both;
+  }
+  .ts-item[data-leaving] {
+    animation: ts-fade-out var(--dur-quick) var(--ease-linear) both;
+  }
+}

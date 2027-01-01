@@ -1,0 +1,77 @@
+/*
+ * The button, one physics for every main and secondary button on the page (press.ts drives it): a
+ * stamp on its plate. At rest a hard plate lies a few pixels down and to the right of the face, like
+ * a card's plate. On a hover or a keyboard focus the face lifts off the plate and leans a few degrees
+ * toward the pointer; on a press it comes down onto the plate, and the label goes with the face.
+ *
+ * An element opts in with `data-press="solid"` (a filled face) or `data-press="line"` (paper with an
+ * ink edge). Its class gives the size and the type; the colours come from three custom properties
+ * the context may set: `--press-face`, `--press-edge` (the colour of the face's edge), `--press-plate`.
+ *
+ * The plate is the element's `::before` and the face its `::after`, both behind the label inside the
+ * element's own stacking context, exactly as a card's. Three numbers are written by press.ts on the
+ * element while it moves, and default to rest: `--pt` (the face's lift, in pixels along the diagonal:
+ * negative lifts, the plate offset when pressed brings it to the plate), `--prx` and `--pry` (the lean).
+ * Only transform and translate change; nothing shifts the layout, and nothing runs while idle.
+ */
+
+[data-press] {
+  --po: var(--plate-button);
+  position: relative;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  translate: var(--pt, 0px) var(--pt, 0px);
+  transform: perspective(520px) rotateX(var(--prx, 0deg)) rotateY(var(--pry, 0deg));
+  transform-origin: 50% 50%;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-press]::before,
+[data-press]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* The plate stays where the page holds it: the face's own lift is taken back out of its place. */
+[data-press]::before {
+  z-index: var(--z-under);
+  background: var(--press-plate, var(--ink));
+  translate: calc(var(--po) - var(--pt, 0px)) calc(var(--po) - var(--pt, 0px));
+}
+[data-press]::after {
+  z-index: var(--z-behind);
+  background: var(--press-face, var(--accent));
+  border: var(--bw-mark) solid var(--press-edge, transparent);
+}
+[data-press="solid"] {
+  color: var(--press-text, var(--on-accent));
+}
+[data-press="line"] {
+  --press-face: var(--surface);
+  --press-edge: var(--ink);
+  color: var(--ink);
+}
+/* The page's plain button rule gives a hovered button a ground of its own; the face here is the ground. */
+button[data-press]:where(:hover):not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+[data-press]:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+[data-press]:focus-visible {
+  outline: 3px solid var(--press-ring, var(--tone, var(--accent)));
+  outline-offset: 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-press] {
+    transform: none;
+  }
+}

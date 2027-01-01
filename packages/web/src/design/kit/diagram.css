@@ -1,0 +1,200 @@
+/*
+ * Diagram: the frame and the drawing vocabulary of the docs' figures. The frame is a paper box with
+ * a hairline edge; the drawing inside is written in a few classes so every figure reads as one
+ * family: `dg-box` (a surface with an ink edge), `dg-plate` (the hard plate behind it, in a tone),
+ * `dg-slip` (the ink slip), `dg-line` and `dg-dash` (ink lines), `dg-arrow` (a line's head),
+ * `dg-t` text, `dg-m` the mono label, `dg-hand` the handwriting note, `dg-stamp` a stamp. Tones
+ * come from `data-tone` (blue, green, amber, red). The steps come in with the landing's motion
+ * (opacity and a small rise), lines draw, and with reduced motion none of it moves.
+ */
+
+.dg {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--sp-4);
+  border: var(--bw-hair) solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.dg-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.dg-scroll:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.dg-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  --dg-tone: var(--tone-blue);
+}
+.dg-cap {
+  margin: var(--sp-3) 0 0;
+  padding-top: var(--sp-3);
+  border-top: var(--bw-hair) solid var(--line);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+
+/* The drawing's vocabulary. */
+.dg-svg [data-tone="blue"] {
+  --dg-tone: var(--tone-blue);
+}
+.dg-svg [data-tone="green"] {
+  --dg-tone: var(--tone-green);
+}
+.dg-svg [data-tone="amber"] {
+  --dg-tone: var(--tone-amber);
+}
+.dg-svg [data-tone="red"] {
+  --dg-tone: var(--tone-red);
+}
+.dg-box {
+  fill: var(--card);
+  stroke: var(--ink);
+  stroke-width: var(--bw-mark);
+}
+.dg-plate {
+  fill: var(--dg-tone);
+}
+.dg-slip {
+  fill: var(--slip-bg);
+  stroke: var(--slip-line);
+  stroke-width: var(--bw-hair);
+}
+.dg-tone {
+  fill: var(--dg-tone);
+}
+.dg-line,
+.dg-dash {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: var(--bw-mark);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dg-dash {
+  stroke: var(--ink-muted);
+  stroke-dasharray: 5 5;
+}
+.dg-head {
+  fill: var(--ink);
+}
+.dg-rule {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: var(--bw-hair);
+}
+.dg-t,
+.dg-m,
+.dg-hand,
+.dg-stamp,
+.dg-fig {
+  fill: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--t-ui-s);
+  font-weight: var(--w-strong);
+  letter-spacing: var(--tr-none);
+}
+.dg-t[data-size="s"] {
+  font-size: var(--t-fine);
+  font-weight: var(--w-medium);
+}
+.dg-t[data-muted],
+.dg-m[data-muted] {
+  fill: var(--ink-muted);
+}
+.dg-m {
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.dg-hand {
+  fill: var(--detail);
+  font-family: var(--font-hand);
+  font-size: var(--t-hand);
+  font-weight: var(--w-regular);
+}
+.dg-stamp {
+  fill: var(--dg-tone);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-bold);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.dg-stamp-edge {
+  fill: none;
+  stroke: var(--dg-tone);
+  stroke-width: var(--bw-strong);
+}
+.dg-fig {
+  font-family: var(--font-display);
+  font-size: var(--t-figure-m);
+  font-weight: var(--display-weight);
+  font-variant-numeric: tabular-nums;
+}
+.dg-slip-t {
+  fill: var(--slip-text);
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  font-weight: var(--w-regular);
+  letter-spacing: var(--tr-mono);
+}
+.dg-slip-t[data-muted] {
+  fill: var(--slip-muted);
+}
+.dg-slip-t[data-value] {
+  fill: var(--slip-value);
+}
+.dg-anchor-mid {
+  text-anchor: middle;
+}
+.dg-anchor-end {
+  text-anchor: end;
+}
+
+/* The arrival: only a diagram that started below the fold waits, and only until it is reached. */
+.dg[data-arm] .dg-step {
+  opacity: 0;
+  transform: translateY(var(--sp-3));
+}
+.dg[data-arm][data-in] .dg-step {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur-arrive) var(--ease-out) calc(var(--i, 0) * var(--delay-overlap) * 2),
+    transform var(--dur-arrive) var(--ease-out) calc(var(--i, 0) * var(--delay-overlap) * 2);
+}
+.dg[data-arm] .dg-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.dg[data-arm][data-in] .dg-draw {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dur-draw) var(--ease-draw)
+    calc(var(--i, 0) * var(--delay-overlap) * 2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg[data-arm] .dg-step,
+  .dg[data-arm][data-in] .dg-step {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .dg[data-arm] .dg-draw,
+  .dg[data-arm][data-in] .dg-draw {
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+    transition: none;
+  }
+}

@@ -27,12 +27,25 @@ import {
   ruleForAsset,
 } from "../data/propose.js";
 import {
+  exampleReasonFor,
   isExampleTreasury,
   REFERENCE_PAYEE,
   SUGGESTED_AMOUNT,
   SUGGESTED_LABEL,
 } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
+import {
+  Asks,
+  BackLink,
+  Disclosure,
+  Notice,
+  Page,
+  PageHead,
+  Placeholder,
+  Confirmation as Result,
+  ShortId,
+  Steps,
+} from "../design/kit/index.js";
 import { Link } from "../router.js";
 import {
   CommandNote,
@@ -55,10 +68,21 @@ export function ProposePage({ app, params }: PageProps) {
   const named = recognise(params.address ?? "");
   if (named.kind !== "treasury") {
     return (
-      <main data-state="error">
-        <h1>Propose a payout</h1>
-        <p role="alert">That is not a treasury address (a G or a C address).</p>
-      </main>
+      <Page
+        state="error"
+        head={
+          <PageHead
+            label="Propose a payout"
+            title="Propose a payout"
+            lead="Pick a treasury first: a payout is always proposed from one."
+          />
+        }
+      >
+        <Notice tone="error" title="That is not a treasury address">
+          A treasury address starts with C (a smart treasury) or G (a classic one) and is 56
+          characters long. Open your treasury's page and press Propose a payout there.
+        </Notice>
+      </Page>
     );
   }
   return <Propose app={app} address={named.address} />;
@@ -80,6 +104,10 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
   const [message, setMessage] = useState("");
   const [skipCheck, setSkipCheck] = useState(false);
   const [waitingFor, setWaitingFor] = useState("");
+  /** What is happening now, in the person's words: shown while the work runs. */
+  const [doing, setDoing] = useState("");
+  /** The work in flight sends something to the pool: it may not say that nothing was sent. */
+  const [posting, setPosting] = useState(false);
   const [failedDraft, setFailedDraft] = useState(false);
   /** The draft is being read from the chain and the pool: nothing is sent, so it may be asked again at once. */
   const [reading, setReading] = useState(false);
@@ -136,7 +164,9 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     const mine = ++call.current;
     setPhase("working");
     setReading(true);
-    setWaitingFor("the chain and the pool to check the list and draft the proposal");
+    setPosting(false);
+    setDoing("Checking against Stellar...");
+    setWaitingFor("the chain and the pool");
     setFailedDraft(false);
     setSkipCheck(false);
     setMessage("");
@@ -159,15 +189,28 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
     }
   }
 
-  async function sign(draft: ReadyDraft, how: () => Promise<Proving>): Promise<void> {
+  async function sign(
+    draft: ReadyDraft,
+    how: () => Promise<Proving>,
+    via: "passkey" | "wallet" | "signature",
+  ): Promise<void> {
     call.current++;
     setReading(false);
     setPhase("working");
-    setWaitingFor("the signer's proof and the pool to post the proposal");
+    setPosting(true);
+    setDoing(
+      via === "passkey"
+        ? "Waiting for your passkey..."
+        : via === "wallet"
+          ? "Waiting for your wallet..."
+          : "Checking your signature...",
+    );
+    setWaitingFor("the pool");
     setFailedDraft(false);
     setMessage("");
     try {
       const proof = await proveProposer(app, draft, await how());
+      setDoing("Posting to the pool...");
       const done = await postProposal(app, draft, proof);
       setPosted(done);
       noteGuide(browserListStore(), app.network.name, { proposal: done.id }, app.now());
@@ -188,38 +231,77 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
       : ready;
   const ok = ready !== undefined && confirmed(ready.plan, typed) && phase !== "working";
   const may = mayPost(ok, { blocked: gated?.independent.blocked });
+  const step = posted ? 3 : ready ? 2 : phase === "working" ? 1 : 0;
   return (
-    <main data-state={pageState}>
-      <h1>Propose a payout from {address}</h1>
+    <Page
+      state={pageState}
+      head={
+        <PageHead
+          back={<BackLink address={address} />}
+          label="Propose a payout"
+          title="Propose a payout"
+          lead={
+            <>
+              From treasury <ShortId value={address} label="treasury address" copy={false} />.
+              Nothing moves until the signers approve it.
+            </>
+          }
+          status={
+            posted
+              ? "Proposed"
+              : isExampleTreasury(address)
+                ? "Read only example"
+                : ready
+                  ? "Checked: ready to post"
+                  : "Not posted yet"
+          }
+          tone={posted ? "success" : isExampleTreasury(address) ? "info" : "neutral"}
+        />
+      }
+    >
+      <Steps
+        label="Propose a payout"
+        steps={[{ label: "Fill in" }, { label: "Check" }, { label: "Post" }]}
+        current={step}
+      />
       {isExampleTreasury(address) && <ExampleBanner address={address} />}
-      {load.phase === "loading" && <p>Loading...</p>}
+      {load.phase === "loading" && (
+        <Placeholder label="Reading the treasury's rules from Stellar and the pool" />
+      )}
       {load.phase === "loading" && (
         <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
       )}
       {load.phase === "error" && (
-        <>
-          <p role="alert">{load.error}</p>
-          <p>
-            <Retry onRetry={load.retry} />
-          </p>
-        </>
+        <Notice
+          tone="error"
+          title="The treasury could not be read"
+          action={<Retry onRetry={load.retry} />}
+        >
+          {load.error.replace(/ Try again\.$/, "")}
+        </Notice>
       )}
-      {load.phase === "ready" && load.value.kind === "unavailable" && <p>{load.value.why}</p>}
+      {load.phase === "ready" && load.value.kind === "unavailable" && (
+        <Notice tone="warning" title="A payout cannot be proposed here">
+          {load.value.why}
+        </Notice>
+      )}
       {target && (
         <section data-testid="propose" data-state={phase}>
           <p>
-            The list is checked against the chain and the pool by the same code the command line
-            uses, and the proposal is drafted by it. This page keeps no payee book, so the
-            first-payment and look-alike checks run on what the pool and the chain know. Nothing is
-            posted until a current signer proves they made it.
+            Each line you write is checked against Stellar and the pool, and the proposal is drafted
+            from it. This page keeps no payee book, so the first-payment and look-alike checks run
+            on what the pool and Stellar know. Nothing is posted until a current signer proves they
+            made it.
           </p>
-          <CommandNote>
-            a payout drafted from an earlier one (<code>carried rerun</code>), an unsigned classic
-            transaction made elsewhere (<code>carried adopt</code>), revoking a classic proposal (
-            <code>carried revoke</code>), the sequence slots of a classic treasury (
-            <code>carried slots</code>) and payee names kept on this machine (
-            <code>carried payee add</code>).
-          </CommandNote>
+          <Disclosure summary="Also on the command line">
+            <CommandNote>
+              a payout drafted from an earlier one (<code>carried rerun</code>), an unsigned classic
+              transaction made elsewhere (<code>carried adopt</code>), revoking a classic proposal (
+              <code>carried revoke</code>), the sequence slots of a classic treasury (
+              <code>carried slots</code>) and payee names kept on this machine (
+              <code>carried payee add</code>).
+            </CommandNote>
+          </Disclosure>
           <p>
             <label>
               Payees, one per line: address,amount[,asset[,memo]]
@@ -253,7 +335,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
             </button>{" "}
             <small>
               {short(REFERENCE_PAYEE)}: {SUGGESTED_AMOUNT} XLM, labelled "{SUGGESTED_LABEL}", the
-              payee of the reference payout (an existing test network account). Replace any part of
+              payee of the example payout (an existing test network account). Replace any part of
               it.
             </small>
           </p>
@@ -388,6 +470,15 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
               Check the list and draft the proposal
             </button>
           </p>
+          {isExampleTreasury(address) && (
+            <p data-testid="propose-check-reason">{exampleReasonFor(address)}</p>
+          )}
+          <Asks asks={["read"]} />
+          <p data-testid="propose-check-before">
+            Builds the payout from your list and checks it against Stellar's rules for this
+            treasury. Nothing is sent.
+          </p>
+          {phase === "working" && <Notice tone="info" busy title={doing} testId="propose-doing" />}
           {phase !== "working" && !isExampleTreasury(address) && (
             <StillNeeded
               text={neededLine([
@@ -401,6 +492,7 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
           <StillWaiting
             active={phase === "working"}
             what={waitingFor}
+            sends={posting}
             {...(reading ? { onRetry: () => void check(target) } : {})}
           />
           {phase === "error" && failedDraft && (
@@ -445,6 +537,14 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                 verb="post"
                 yesText="I have read what this proposal does and post it to the pool"
               />
+              <Asks asks={["passkey"]} />
+              <p data-testid="propose-post-before">
+                {ready.signer.kind === "passkey"
+                  ? "Asks your passkey to sign this proposal and posts it to the pool."
+                  : "Asks the proposer's key to sign this proposal, through a wallet or a pasted signature, and posts it to the pool."}{" "}
+                It pays nothing until the signers approve it and someone carries it out. You can
+                cancel it until then.
+              </p>
               <p>
                 {ready.signer.kind === "passkey" && (
                   <button
@@ -452,10 +552,14 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                     data-testid="propose-passkey"
                     disabled={!may}
                     onClick={() =>
-                      void sign(gated ?? ready, async () => ({
-                        kind: "passkey",
-                        kit: (await import("../signers/kits.js")).passkeyKit(app.network),
-                      }))
+                      void sign(
+                        gated ?? ready,
+                        async () => ({
+                          kind: "passkey",
+                          kit: (await import("../signers/kits.js")).passkeyKit(app.network),
+                        }),
+                        "passkey",
+                      )
                     }
                   >
                     Sign as proposer with the passkey and post
@@ -468,10 +572,14 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                       data-testid="propose-wallet"
                       disabled={!may}
                       onClick={() =>
-                        void sign(gated ?? ready, async () => ({
-                          kind: "wallet",
-                          kit: (await import("../signers/kits.js")).varialKit(app.network),
-                        }))
+                        void sign(
+                          gated ?? ready,
+                          async () => ({
+                            kind: "wallet",
+                            kit: (await import("../signers/kits.js")).varialKit(app.network),
+                          }),
+                          "wallet",
+                        )
                       }
                     >
                       Sign as proposer with a wallet and post
@@ -503,25 +611,41 @@ function Propose({ app, address }: { app: AppEnv; address: string }) {
                   signed={signature}
                   setSigned={setSignature}
                   onSubmit={() =>
-                    void sign(gated ?? ready, async () => ({ kind: "paste", signature }))
+                    void sign(
+                      gated ?? ready,
+                      async () => ({ kind: "paste", signature }),
+                      "signature",
+                    )
                   }
                   disabled={!may}
                 />
               )}
             </div>
           )}
-          <pre data-testid="propose-result" role={phase === "error" ? "alert" : undefined}>
-            {message}
-          </pre>
-          {posted && (
-            <p>
-              <Link href={`/proposal/${posted.id}`} data-testid="propose-link">
-                Open the proposal
-              </Link>
-            </p>
+          {phase === "error" && message !== "" && (
+            <Notice tone="error" title="The payout was not posted" testId="propose-result">
+              <pre>{message}</pre>
+            </Notice>
+          )}
+          {phase === "done" && message !== "" && (
+            <Result
+              tone="success"
+              title="Proposed"
+              next="open it and approve it, or ask another signer to."
+              testId="propose-result"
+              action={
+                posted && (
+                  <Link href={`/proposal/${posted.id}`} data-testid="propose-link">
+                    Open the proposal
+                  </Link>
+                )
+              }
+            >
+              {message}
+            </Result>
           )}
         </section>
       )}
-    </main>
+    </Page>
   );
 }

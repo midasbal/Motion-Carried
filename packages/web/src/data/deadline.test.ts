@@ -47,13 +47,17 @@ test("an answer that comes after the limit is ignored, and progress restarts the
   assert.equal(steady, "done");
 });
 
-test("the still-waiting line offers Try again only for a step that sends nothing", () => {
-  const read = stillWaitingText("the chain", 12, false, true);
-  assert.match(
-    read,
-    /Nothing was sent\..*Try again starts the same step again.*stopped and says so/,
+test("the still-waiting line names who is slow, says nothing was sent only for a read, and leaves Try again to its button", () => {
+  assert.equal(
+    stillWaitingText("the proposal from the pool", 12),
+    "The pool is slow to answer (12 s). Nothing was sent. It may still answer.",
+  );
+  assert.equal(
+    stillWaitingText("the chain and the pool", 12),
+    "The chain and the pool are slow to answer (12 s). Nothing was sent. It may still answer.",
   );
   const send = stillWaitingText("the pool", 12, true);
+  assert.equal(send, "The pool is slow to answer (12 s). It may still answer.");
   assert.doesNotMatch(send, /Try again|Nothing was sent/);
 });
 

@@ -1,0 +1,88 @@
+/*
+ * The Verify page's layout, in the page's own paper and type. Its parts are the kit's: the card
+ * (cards.css), the two fields (kit/field.css), the button (kit/button.css), the states (kit/notice.css:
+ * checking, no answer, input it cannot read, and a pack's verdict); the sample packs are packs.css's.
+ * `--tone` is the page's colour (red, the colour of a check that catches something).
+ *
+ * The form: a label above a full-width field, the example payout's id as a quiet text action under
+ * it, the file chosen with the kit's line button, then the one main button.
+ */
+
+.vp {
+  --tone: var(--tone-red);
+}
+
+/* The Verify page on its own: wider than the app's reading column, with room above and below. */
+main.vp {
+  /* The landing's container, so the page's left edge is the header's. */
+  box-sizing: border-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  max-width: none;
+  padding: clamp(var(--sp-8), 7svh, var(--sp-11)) 0 clamp(var(--sp-10), 10svh, 7rem);
+}
+main.vp > h1 {
+  margin: 0 0 var(--space-stack);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h2);
+  line-height: var(--lh-heading);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+main.vp > p {
+  max-width: var(--measure-lead);
+  color: var(--ink-muted);
+  font-size: var(--t-lead);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+
+.vf {
+  box-sizing: border-box;
+  display: grid;
+  gap: var(--gap-item);
+  max-width: 46rem;
+  margin-top: var(--gap-item);
+  padding: clamp(var(--sp-5), 3svh, var(--sp-7)) clamp(var(--sp-5), 2.2vw, var(--sp-7));
+}
+.vf-go {
+  justify-self: start;
+  margin: 0;
+}
+
+/* What the box was given, said quietly under the form; the states below it are the kit's notices. */
+main.vp > .vf-recognised {
+  max-width: 46rem;
+  margin-top: var(--gap-item);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  font-weight: var(--w-regular);
+}
+main.vp > .vf-recognised:empty {
+  display: none;
+}
+.vf-state {
+  max-width: 46rem;
+  margin-block: var(--gap-item);
+}
+.vf-state [data-testid="recognised"] {
+  margin: 0;
+}
+/* The answer keeps the form's width, so its lines read at the same measure as the form above them. */
+.vf-result {
+  max-width: 46rem;
+}
+.vf-result > .nt {
+  margin-block: var(--gap-item);
+}
+
+/* The disclosure of the example treasury's transactions stays a quiet one. */
+main.vp details > summary {
+  font-size: var(--t-small);
+}
+
+@media (max-width: 40rem) {
+  .vf-go {
+    justify-self: stretch;
+  }
+}

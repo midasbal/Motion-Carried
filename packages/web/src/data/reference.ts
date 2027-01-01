@@ -116,18 +116,22 @@ export const REFERENCE_PACKS = {
   honest: {
     file: "/reference/audit-pack-classic.json",
     line: "an honest pack: Verify says it holds",
+    says: "Every line of its books is checked again against Stellar.",
   },
   changed: {
     file: "/reference/audit-pack-classic-one-payee-changed.json",
     line: "the same pack with one payee changed: Verify says where",
+    says: "The line that does not match Stellar is named.",
   },
   "smart-honest": {
     file: "/reference/audit-pack.json",
-    line: "the smart treasury's honest pack",
+    line: "an honest pack from the passkey treasury",
+    says: "Its sums and its signatures check out.",
   },
   "smart-changed": {
     file: "/reference/audit-pack-one-payee-changed.json",
-    line: "the smart treasury's pack with one payee changed",
+    line: "the passkey treasury's pack with one payee changed",
+    says: "The changed payee is named, while Stellar can still be read.",
   },
 } as const;
 
@@ -141,11 +145,27 @@ export const smartPacksCheckable = (oldestLedger: number): boolean =>
 
 export type ReferencePack = keyof typeof REFERENCE_PACKS;
 
+const PACK_PARAM = "pack";
+
+/** The names of the four committed packs, as the Verify page's address names them (`/verify?pack=honest`). */
+export const REFERENCE_PACK_NAMES = Object.keys(REFERENCE_PACKS) as readonly ReferencePack[];
+
+/** The Verify page's address for one committed pack: opening it checks that pack at once. */
+export const packVerifyPath = (which: ReferencePack): string => `/verify?${PACK_PARAM}=${which}`;
+
+/** Which committed pack an address query (the part of a URL from the question mark) names, by name only; anything else is none. */
+export function packFromSearch(search: string): ReferencePack | undefined {
+  const name = new URLSearchParams(search).get(PACK_PARAM);
+  return REFERENCE_PACK_NAMES.find((n) => n === name);
+}
+
 export interface ReferenceLink {
   readonly href: string;
   /** True when the page is on the hosted site rather than in this copy of the app. */
   readonly hosted: boolean;
   readonly label: string;
+  /** A short line for under the button when the page it opens is on the hosted site, said once and kept out of the label. */
+  readonly explain?: string;
 }
 
 /**
@@ -160,12 +180,12 @@ export function referenceLink(
   if (treasury === undefined || treasury === "") return undefined;
   const path = `/treasury/${encodeURIComponent(treasury)}`;
   if (origin === REFERENCE_SITE) {
-    return { href: path, hosted: false, label: "Open the reference treasury" };
+    return { href: path, hosted: false, label: "Open the example treasury" };
   }
   return {
     href: `${REFERENCE_SITE}${path}`,
     hosted: true,
-    label: "Open the reference treasury on the hosted site (its history lives in the hosted pool)",
+    label: "Open the example treasury on the hosted site (its history is kept there)",
   };
 }
 
@@ -193,6 +213,7 @@ export function watchRefusalLink(origin: string): ReferenceLink | undefined {
     : {
         href: `${REFERENCE_SITE}${path}`,
         hosted: true,
-        label: `${label} (on the hosted site, whose pool holds this proposal)`,
+        label,
+        explain: "Opens the hosted site, which holds this payout.",
       };
 }

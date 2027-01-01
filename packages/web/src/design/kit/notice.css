@@ -1,0 +1,88 @@
+/*
+ * Notice: a state said in words, in one of four tones: info (the accent), success, warning, error.
+ * A small square in the tone's colour, a short title in the text face, and the sentence; an action
+ * may follow. The ground is the tone's own pale step of the paper and the edge is a hairline in the
+ * tone, with a solid bar down the left side, so the state reads before it is read. A notice that is
+ * still working (checking, reading) has a small square that breathes, and is still with reduced motion.
+ */
+
+.nt {
+  --nt-ink: var(--accent);
+  --nt-bg: var(--surface);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  row-gap: var(--sp-1);
+  align-items: baseline;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: var(--bw-hair) solid var(--nt-ink);
+  border-left-width: var(--sp-1);
+  border-radius: var(--r-sm);
+  background: var(--nt-bg);
+  color: var(--ink);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.nt[data-tone="success"] {
+  --nt-ink: var(--success);
+  --nt-bg: var(--success-bg);
+}
+.nt[data-tone="warning"] {
+  --nt-ink: var(--warning);
+  --nt-bg: var(--warning-bg);
+}
+.nt[data-tone="error"] {
+  --nt-ink: var(--critical);
+  --nt-bg: var(--critical-bg);
+}
+.nt-mark {
+  width: 0.6rem;
+  height: 0.6rem;
+  background: var(--nt-ink);
+  translate: 0 -0.05em;
+}
+.nt[data-busy] .nt-mark {
+  animation: nt-busy calc(var(--dur-rise) * 2) var(--ease-draw) infinite alternate;
+}
+@keyframes nt-busy {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+.nt-body {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.nt-title {
+  margin: 0;
+  color: var(--nt-ink);
+  font-weight: var(--w-bold);
+  line-height: var(--lh-ui);
+}
+.nt-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.nt-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.nt-act:empty {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt[data-busy] .nt-mark {
+    animation: none;
+  }
+}

@@ -1,0 +1,83 @@
+/*
+ * Tabs: a segmented row in one ink edge, the tabs parted by hairlines, each at least the tap height.
+ * The chosen tab is filled in ink with the paper's colour for its words; a hover tints the others
+ * with the light paper; a press sinks the tab a pixel, the stamp's press in small. On a phone the row
+ * scrolls sideways inside itself rather than pushing the page. The panel fades in when chosen; with
+ * reduced motion nothing moves.
+ */
+
+.tb {
+  display: grid;
+  gap: var(--sp-5);
+  min-width: 0;
+}
+.tb-row {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  justify-self: start;
+  border: var(--bw-mark) solid var(--ink);
+  border-radius: var(--r-sm);
+  scrollbar-width: none;
+}
+.tb-tab {
+  flex: none;
+  min-height: var(--tap);
+  margin: 0;
+  padding: 0 var(--sp-5);
+  border: 0;
+  border-left: var(--bw-hair) solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--t-ui-s);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-quick) var(--ease-out),
+    color var(--dur-quick) var(--ease-out),
+    transform var(--dur-tick) var(--ease-out);
+}
+.tb-tab:first-child {
+  border-left: 0;
+}
+.tb-tab:hover {
+  background: var(--surface);
+}
+.tb-tab:active {
+  transform: translateY(1px);
+}
+.tb-tab[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.tb-tab:focus-visible {
+  outline: 3px solid var(--tone, var(--accent));
+  outline-offset: -3px;
+}
+.tb-panel {
+  min-width: 0;
+  animation: tb-in var(--dur-base) var(--ease-out) both;
+}
+@keyframes tb-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-tab {
+    transition: none;
+  }
+  .tb-tab:active {
+    transform: none;
+  }
+  .tb-panel {
+    animation: none;
+  }
+}

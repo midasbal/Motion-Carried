@@ -1,0 +1,134 @@
+/*
+ * Ledger: a quiet table. The caption in the mono label above, the column names in the same label
+ * under a strong ink rule, rows parted by hairlines and lit on a hover with the light paper. Figures
+ * are tabular and amounts sit at the end. Under 40rem each row is a block and each value carries its
+ * column's name before it.
+ */
+
+.lg {
+  min-width: 0;
+}
+.lg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-ui);
+}
+.lg-caption {
+  padding-bottom: var(--sp-3);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-align: left;
+  text-transform: uppercase;
+}
+.lg-table th {
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: var(--bw-strong) solid var(--ink);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.lg-table td {
+  padding: var(--sp-3);
+  border-bottom: var(--bw-hair) solid var(--line);
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+.lg-table th:first-child,
+.lg-table td:first-child {
+  padding-left: 0;
+}
+.lg-table th:last-child,
+.lg-table td:last-child {
+  padding-right: 0;
+}
+.lg-table [data-end] {
+  text-align: right;
+}
+.lg-table tbody tr {
+  transition: background-color var(--dur-quick) var(--ease-out);
+}
+.lg-table tbody tr:hover {
+  background: var(--surface);
+}
+.lg-empty {
+  min-width: 0;
+}
+/* Ledgers one after another (one per asset) keep a clear gap. */
+.lg + .lg {
+  margin-top: var(--sp-7);
+}
+/* The line under the rows: the proof in words, with the hard rule of a closing balance above it. */
+.lg-foot {
+  margin: var(--sp-3) 0 0;
+  padding-top: var(--sp-3);
+  border-top: var(--bw-strong) solid var(--ink);
+  font-weight: var(--w-medium);
+}
+.lg-foot[data-tone="good"] {
+  color: var(--tone-green);
+}
+.lg-foot[data-tone="bad"] {
+  color: var(--tone-red);
+}
+
+@media (max-width: 40rem) {
+  .lg-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .lg-table,
+  .lg-table tbody,
+  .lg-table tr,
+  .lg-table td {
+    display: block;
+  }
+  .lg-caption {
+    display: block;
+  }
+  .lg-table tr {
+    padding: var(--sp-3) 0;
+    border-bottom: var(--bw-hair) solid var(--line);
+  }
+  .lg-table tbody tr:first-child {
+    border-top: var(--bw-strong) solid var(--ink);
+  }
+  .lg-table td,
+  .lg-table td:first-child,
+  .lg-table td:last-child {
+    display: grid;
+    grid-template-columns: minmax(6rem, 38%) minmax(0, 1fr);
+    gap: var(--sp-3);
+    padding: var(--sp-1) 0;
+    border: 0;
+    text-align: left;
+  }
+  .lg-table td[data-end] {
+    text-align: left;
+  }
+  .lg-table td::before {
+    content: attr(data-label);
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+    font-size: var(--t-micro);
+    letter-spacing: var(--tr-label);
+    text-transform: uppercase;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-table tbody tr {
+    transition: none;
+  }
+}

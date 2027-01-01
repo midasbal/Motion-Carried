@@ -85,6 +85,13 @@ export function navigate(to: string): void {
   window.scrollTo(0, 0);
 }
 
+/** Goes to another address in place of this one, so Back does not return to an address that only forwards. */
+export function redirect(to: string): void {
+  window.history.replaceState(null, "", to);
+  shown = here();
+  for (const fn of listeners) fn();
+}
+
 export function Link({ href, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement>) {
   const go = (e: MouseEvent<HTMLAnchorElement>): void => {
     onClick?.(e);

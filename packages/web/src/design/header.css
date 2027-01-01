@@ -1,0 +1,437 @@
+/*
+ * The header, in two states (header.tsx decides which; `data-state` on the header says it).
+ *
+ *   full     a bar the width of the page: the wordmark, three links, the address box, the main button.
+ *   compact  a single small card, floating at the top and centre: the wordmark and the main button.
+ *
+ * The header itself is one sticky box of the bar's height that holds the page's place and takes no
+ * pointer events; the two states are two layers in it. Moving between them is one eased slide: the
+ * bar goes up and fades while the card drops in from above, and back. Only transform and opacity
+ * change, so it runs on the compositor, and a half-finished slide that is reversed turns round from
+ * where it is. With reduced motion the states change at once. The card is the kit's card (cards.css):
+ * a darker step of the paper, an ink edge and a hard plate offset beneath it, in the colour of the
+ * section it is over (`data-tone`, set from the scroll position) or in ink above the sections. While
+ * the foot is in view (`data-away`) both layers step aside, up out of the window, with the same slide.
+ *
+ * Its buttons are the kit's (Button), its field the kit's (TextField's small input), its alert the
+ * kit's Notice.
+ */
+
+.hd {
+  --hd-t: var(--dur-slide);
+  --hd-ease: var(--ease-out);
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+  flex: none;
+  box-sizing: border-box;
+  height: var(--header-h);
+  pointer-events: none;
+}
+
+/* ---------- The full bar ---------- */
+
+.hd-bar {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  background: var(--bg);
+  border-bottom: var(--bw-hair) solid var(--line);
+  pointer-events: auto;
+  will-change: transform, opacity;
+}
+.hd-bar nav {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: clamp(var(--sp-4), 2.2vw, var(--sp-7));
+  /* The bar sits on the film's own gutter, so the wordmark is directly above the headline. */
+  padding: 0 var(--gutter);
+}
+.hd-gap {
+  flex: 1;
+}
+.hd-mark {
+  display: inline-flex;
+  border-radius: var(--r-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.hd-links {
+  display: flex;
+  align-items: center;
+  gap: clamp(var(--sp-4), 2vw, var(--sp-7));
+  margin-left: clamp(var(--sp-1), 1.5vw, var(--sp-6));
+}
+
+/* A link: quiet until it is pointed at, then a line is drawn under it from its left end. */
+.hd-link {
+  position: relative;
+  /* The hit area is taller than the text: the border takes back the height it adds. */
+  border-block: var(--sp-1) solid transparent;
+  margin-block: calc(var(--sp-1) * -1);
+  padding-block: var(--sp-2);
+  color: var(--ink-muted);
+  font-size: var(--t-ui-s);
+  font-weight: var(--w-strong);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--dur-quick) var(--ease-out);
+}
+.hd-link::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0.15rem;
+  height: var(--bw-mark);
+  background: var(--ink);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.hd-link:hover,
+.hd-link[aria-current="page"] {
+  color: var(--ink);
+}
+.hd-link:hover::after,
+.hd-link:focus-visible::after,
+.hd-link[aria-current="page"]::after {
+  transform: scaleX(1);
+}
+
+/* The address box. */
+.hd-find {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: min(100%, 24rem);
+}
+.hd-find label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-fine);
+  white-space: nowrap;
+}
+.hd-find .kf-input {
+  flex: 1;
+  min-width: 0;
+}
+.hd-find .kb {
+  height: calc(2.3rem + var(--sp-4));
+}
+/*
+ * The header's buttons are under 44 px tall, so a thumb needs more to press than they show. Each one's
+ * hit area grows by an invisible border above and below, and a negative margin takes the same space
+ * back, so nothing moves and nothing looks different: the face and the plate are drawn from the
+ * padding box, which the border does not change. (Where a height is set, it is the looks' height
+ * plus the two borders.)
+ */
+.hd .kb {
+  border-block: var(--sp-2) solid transparent;
+  margin-block: calc(var(--sp-2) * -1);
+}
+/* The same for the wordmark, which is 20 to 31 px tall. */
+.hd-mark {
+  border-block: var(--sp-3) solid transparent;
+  margin-block: calc(var(--sp-3) * -1);
+}
+/* The refusal of an address that is not one: the kit's notice, under the box. */
+.hd-problem {
+  position: absolute;
+  top: calc(100% + var(--sp-3));
+  right: 0;
+  z-index: var(--z-over);
+  width: max-content;
+  max-width: min(30rem, calc(100vw - 2rem));
+  white-space: normal;
+}
+/* The label shows when the bar has the room; a screen reader always has it. */
+.hd-find .label-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (min-width: 80rem) {
+  .hd-find .label-text {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+}
+
+/* The main button, in both states: the kit's small button, with a chevron that leans forward on a hover. */
+.hd .hd-cta {
+  gap: var(--sp-2);
+  padding-right: var(--sp-4);
+}
+.hd-chev {
+  width: 0.78rem;
+  height: 0.78rem;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+.hd-cta:hover .hd-chev {
+  transform: translateX(2px);
+}
+
+/* The menu button, shown in a narrow window. */
+.hd .hd-menu {
+  height: calc(2.35rem + var(--sp-4));
+  /* Without the word "Menu" it is 39 px wide: its hit area grows sideways too, and takes the space back. */
+  border-inline: var(--sp-1) solid transparent;
+  margin-inline: calc(var(--sp-1) * -1);
+}
+.hd-menu-bars {
+  position: relative;
+  width: 0.95rem;
+  height: 0.55rem;
+}
+.hd-menu-bars::before,
+.hd-menu-bars::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: var(--bw-mark);
+  background: currentcolor;
+}
+.hd-menu-bars::before {
+  top: 0;
+}
+.hd-menu-bars::after {
+  bottom: 0;
+}
+
+/* Keyboard focus: one clear ring, in every state. */
+.hd a:not([data-press]):focus-visible,
+.hd button:not([data-press]):focus-visible {
+  outline: var(--bw-strong) solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* ---------- The compact card ---------- */
+
+.hd-float {
+  position: absolute;
+  inset: var(--sp-3) 0 auto;
+  display: flex;
+  justify-content: center;
+  /* The card never reaches the window's sides, so a narrow window keeps its margin. */
+  padding-inline: var(--gutter);
+  pointer-events: none;
+}
+.hd-pill {
+  --card-plate: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: clamp(var(--sp-4), 3vw, var(--sp-8));
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5);
+  opacity: 0;
+  transform: translate3d(0, -1.6rem, 0) scale(0.95);
+  transform-origin: 50% 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.hd[data-tone="blue"] .hd-pill {
+  --card-plate: var(--tone-blue);
+}
+.hd[data-tone="green"] .hd-pill {
+  --card-plate: var(--tone-green);
+}
+.hd[data-tone="amber"] .hd-pill {
+  --card-plate: var(--tone-amber);
+}
+.hd[data-tone="red"] .hd-pill {
+  --card-plate: var(--tone-red);
+}
+.hd-pill .wordmark {
+  font-size: var(--t-mark);
+}
+
+/* ---------- The slide between the two ---------- */
+
+.hd[data-state="compact"] .hd-bar {
+  opacity: 0;
+  transform: translate3d(0, -100%, 0);
+  pointer-events: none;
+}
+.hd[data-state="compact"] .hd-pill {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.hd[data-ready] .hd-bar,
+.hd[data-ready] .hd-pill {
+  transition:
+    transform var(--hd-t) var(--hd-ease),
+    opacity calc(var(--hd-t) * 0.7) var(--hd-ease);
+}
+/* The card starts a beat after the bar has begun to leave, so the two overlap as one movement. */
+.hd[data-ready][data-state="compact"] .hd-pill {
+  transition-delay: var(--delay-overlap);
+}
+/* While the foot is in view, the header steps aside: the card slides up out of the window the way the
+   bar leaves, and comes back the same way when the page is scrolled up out of the foot. */
+.hd[data-away] .hd-bar {
+  opacity: 0;
+  transform: translate3d(0, -100%, 0);
+  pointer-events: none;
+}
+.hd[data-away][data-state="compact"] .hd-pill {
+  opacity: 0;
+  transform: translate3d(0, calc(-100% - var(--sp-5)), 0);
+  pointer-events: none;
+}
+
+/* ---------- The menu panel ---------- */
+
+.hd .hd-panel {
+  --card-plate: var(--ink);
+  /* More specific than the card's own `position: relative` (cards.css), whichever sheet comes last. */
+  position: absolute;
+  z-index: var(--z-panel);
+  top: calc(var(--header-h) + var(--sp-2));
+  right: var(--gutter);
+  box-sizing: border-box;
+  width: min(24rem, calc(100% - 2 * var(--gutter)));
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
+  display: grid;
+  gap: var(--sp-4);
+  pointer-events: auto;
+  animation: hd-panel-in var(--dur-base) var(--hd-ease);
+}
+.hd-panel[hidden] {
+  display: none;
+}
+.hd[data-state="compact"] .hd-panel {
+  top: 5.1rem;
+  right: auto;
+  left: 50%;
+  translate: -50% 0;
+}
+.hd-panel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hd-panel-label {
+  color: var(--ink-quiet);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.hd-panel-links {
+  display: grid;
+}
+.hd-panel .hd-link {
+  padding: var(--sp-3) 0;
+  border-top: var(--bw-hair) solid var(--line-quiet);
+  color: var(--ink);
+  font-size: var(--t-title);
+}
+.hd-panel .hd-link::after {
+  display: none;
+}
+.hd-panel .hd-find {
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+.hd-panel .hd-find .label-text {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+}
+.hd-panel .hd-find label {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2);
+}
+.hd-panel .hd-find .kf-input {
+  flex: none;
+}
+.hd-panel .hd-problem {
+  position: static;
+  flex-basis: 100%;
+  max-width: none;
+}
+@keyframes hd-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -0.6rem, 0);
+  }
+}
+
+/* ---------- Narrow windows ---------- */
+
+@media (max-width: 40rem) {
+  .hd-bar nav {
+    gap: var(--sp-3);
+  }
+  .hd-pill {
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  }
+  .hd-pill .wordmark {
+    font-size: var(--t-title);
+  }
+}
+/* The word "Menu" goes, and the icon stays, when there is no room for both. */
+@media (max-width: 30rem) {
+  .hd-bar nav {
+    gap: var(--sp-2);
+  }
+  .hd .hd-menu {
+    gap: 0;
+    padding-inline: var(--sp-3);
+  }
+  .hd-pill {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  }
+  .hd-pill .wordmark,
+  .hd .hd-bar .wordmark {
+    font-size: var(--t-ui);
+  }
+  .hd .hd-cta {
+    padding-inline: var(--sp-3);
+    font-size: var(--t-small);
+  }
+  .hd-menu-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hd[data-ready] .hd-bar,
+  .hd[data-ready] .hd-pill,
+  .hd-link,
+  .hd-link::after,
+  .hd-chev {
+    transition: none;
+  }
+  .hd-panel {
+    animation: none;
+  }
+}

@@ -20,11 +20,39 @@ export const CARD_POOL_SECONDS = 10;
  * was compared with the chain.
  */
 export type CardOutcome =
-  | { readonly kind: "done"; readonly text: string }
+  | { readonly kind: "done"; readonly text: string; readonly record: CardRecord }
   | { readonly kind: "pool-silent"; readonly text: string }
   | { readonly kind: "pool-lacks"; readonly text: string }
-  | { readonly kind: "chain-unread"; readonly text: string }
+  | { readonly kind: "chain-unread"; readonly text: string; readonly record: CardRecord }
   | { readonly kind: "problem"; readonly text: string };
+
+/**
+ * What a card that recomputed the payout can say row by row: the values are the ones the recompute
+ * produced, and `chain` says what the comparison with the chain found (nothing is said of it when
+ * the chain was not read).
+ */
+export interface CardRecord {
+  readonly proposalId: string;
+  /** The digests each signer approves, one per chunk. */
+  readonly digests: readonly string[];
+  readonly signatures: number;
+  /** How many comparisons the independent check made, all of which agreed. */
+  readonly checks: number;
+  readonly chain:
+    | { readonly kind: "on-chain"; readonly ledgers: readonly number[] }
+    | { readonly kind: "not-run" }
+    | { readonly kind: "unread"; readonly why: string };
+}
+
+function recordOf(p: Proposal, checks: number, chain: CardRecord["chain"]): CardRecord {
+  return {
+    proposalId: p.id,
+    digests: p.chunks.flatMap((c) => ("digest" in c.signable ? [c.signable.digest] : [])),
+    signatures: p.approvals.length,
+    checks,
+    chain,
+  };
+}
 
 /**
  * Whether the smart reference packs' chain checks can still be made: the oldest ledger the RPC
@@ -47,7 +75,7 @@ export async function smartPairCheckable(
 
 /** The card's waiting line: said at once, before anything is read. */
 export const CARD_WAITING =
-  "Reading the reference payout from the pool, then recomputing it on this device. Nothing on this page waits for it.";
+  "Reading the example payout from the pool, then recomputing it on this device. Nothing on this page waits for it.";
 
 /** What the card reads and runs, narrowed to the two things it needs (the page gives it the app's own). */
 export interface CardReads {
@@ -64,7 +92,7 @@ export const cardReadsOf = (app: AppEnv): CardReads => ({
 
 const poolSilent = (): CardOutcome => ({
   kind: "pool-silent",
-  text: `The pool did not answer within ${CARD_POOL_SECONDS} seconds, so nothing was recomputed and this card shows nothing it did not check. Try again, or read the reference payout yourself on its proposal page.`,
+  text: `The pool did not answer within ${CARD_POOL_SECONDS} seconds, so nothing was recomputed and this card shows nothing it did not check. Try again, or read the example payout yourself on its proposal page.`,
 });
 
 /**
@@ -87,7 +115,7 @@ export async function readReferenceCard(
     if (e instanceof PoolError && e.code === "not_found") {
       return {
         kind: "pool-lacks",
-        text: "This pool does not hold the reference payout: it lives in the hosted pool, so nothing was recomputed here. Open it on the hosted site to watch it recomputed.",
+        text: "This pool does not hold the example payout: it lives in the hosted pool, so nothing was recomputed here. Open it on the hosted site to watch it recomputed.",
       };
     }
     return {
@@ -116,18 +144,22 @@ export async function readReferenceCard(
   try {
     chain = await withDeadline("the chain", () => reads.fetch(id, true), limitMs);
   } catch (e) {
+    const why = `The chain was not asked successfully, so the pool's answer was not compared with it: ${failureText(e)}`;
     return {
       kind: "chain-unread",
-      text: `${here} The chain was not asked successfully, so the pool's answer was not compared with it: ${failureText(e)}`,
+      text: `${here} ${why}`,
+      record: recordOf(p, n, { kind: "unread", why }),
     };
   }
   const unverified = chain.unverified ?? [];
   if (unverified.length > 0) {
+    const why = `The pool's answer could not be compared with the chain: ${unverified
+      .map((u) => plain(u.reason))
+      .join(" ")}`;
     return {
       kind: "chain-unread",
-      text: `${here} The pool's answer could not be compared with the chain: ${unverified
-        .map((u) => plain(u.reason))
-        .join(" ")}`,
+      text: `${here} ${why}`,
+      record: recordOf(p, n, { kind: "unread", why }),
     };
   }
   const ran = chain.proposal.chunks.filter((c) => c.state === "executed" && c.ledger !== undefined);
@@ -138,5 +170,15 @@ export async function readReferenceCard(
   return {
     kind: "done",
     text: `${here} The pool's answer was also compared with the chain: ${where}.`,
+    record: recordOf(
+      p,
+      n,
+      ran.length === 0
+        ? { kind: "not-run" }
+        : {
+            kind: "on-chain",
+            ledgers: ran.flatMap((c) => (c.ledger === undefined ? [] : [c.ledger])),
+          },
+    ),
   };
 }

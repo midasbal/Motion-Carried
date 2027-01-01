@@ -19,7 +19,7 @@ import {
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import { StrKey } from "@stellar/stellar-sdk";
-import { ReadStopped } from "./treasury.js";
+import { authorityWords, ReadStopped } from "./treasury.js";
 
 /**
  * The inspect page reads the main network and nothing else: Horizon only, no pool, no Soroban RPC,
@@ -116,15 +116,34 @@ export async function loadInspectAccount(
   }
 }
 
-/** Who controls the account, in the words of `carried authority`. */
-export async function loadInspectAuthority(env: InspectEnv, address: string): Promise<string> {
+/** Who controls the account, in the words of `carried authority`, and each rule and signer said in a sentence. */
+export interface InspectAuthority {
+  readonly text: string;
+  /** Empty when the account does not exist: `text` then says why. */
+  readonly rules: readonly { readonly title: string; readonly says: string }[];
+  readonly signers: readonly string[];
+}
+
+export async function loadInspectAuthorityView(
+  env: InspectEnv,
+  address: string,
+): Promise<InspectAuthority> {
   try {
     const input = await readAuthorityInput(env.readers, env.network, address, true);
-    return renderAuthorityMap(buildAuthorityMap(input), env.network.name, { subject: "account" });
+    const map = buildAuthorityMap(input);
+    return {
+      text: renderAuthorityMap(map, env.network.name, { subject: "account" }),
+      ...authorityWords(map),
+    };
   } catch (e) {
-    if (isMissing(e)) return MISSING_SENTENCE;
+    if (isMissing(e)) return { text: MISSING_SENTENCE, rules: [], signers: [] };
     throw e;
   }
+}
+
+/** Who controls the account, in the words of `carried authority`. */
+export async function loadInspectAuthority(env: InspectEnv, address: string): Promise<string> {
+  return (await loadInspectAuthorityView(env, address)).text;
 }
 
 export interface InspectCheck {

@@ -1,0 +1,75 @@
+/*
+ * Timeline: a hairline down the left with a square on it for each entry (the index squares again),
+ * filled in ink, or in the entry's tone. The time in the mono label above what happened.
+ */
+
+.tl {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tl-item {
+  --tl-ink: var(--ink);
+  position: relative;
+  display: grid;
+  gap: var(--sp-1);
+  padding: 0 0 var(--sp-5) var(--sp-7);
+}
+.tl-item::before {
+  content: "";
+  position: absolute;
+  top: var(--sp-2);
+  bottom: 0;
+  left: calc(0.35rem - var(--bw-hair) / 2);
+  width: var(--bw-hair);
+  background: var(--line-strong);
+}
+.tl-item:last-child {
+  padding-bottom: 0;
+}
+.tl-item:last-child::before {
+  display: none;
+}
+.tl-item[data-tone="success"] {
+  --tl-ink: var(--success);
+}
+.tl-item[data-tone="warning"] {
+  --tl-ink: var(--warning);
+}
+.tl-item[data-tone="error"] {
+  --tl-ink: var(--critical);
+}
+.tl-dot {
+  position: absolute;
+  top: var(--sp-1);
+  left: 0;
+  width: 0.7rem;
+  height: 0.7rem;
+  background: var(--tl-ink);
+}
+.tl-at {
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.tl-title {
+  margin: 0;
+  color: var(--tl-ink);
+  font-size: var(--t-ui);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+}
+.tl-item:not([data-tone]) .tl-title {
+  color: var(--ink);
+}
+.tl-note {
+  max-width: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}

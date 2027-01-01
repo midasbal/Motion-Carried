@@ -1,0 +1,53 @@
+/*
+ * Stamp: a word stamped on a card, in mono capitals inside an edge (a pill, or a box for a slot's
+ * corner). It is pressed in as its card arrives: `--st` runs from 0 to 1 (the context sets it from its
+ * own arrival; it defaults to 1, so without motion it simply stands), starting a little large and
+ * straight and settling tilted. Its tone is the section's colour (`--tone`), success or critical.
+ */
+
+.kst {
+  --st: 1;
+  --st-ink: var(--tone, var(--accent));
+  --st-bg: var(--card);
+  --st-tilt: 0deg;
+  display: inline-block;
+  box-sizing: border-box;
+  padding: 0.1rem var(--sp-2);
+  border: var(--bw-mark) solid var(--st-ink);
+  border-radius: var(--r-round);
+  background: var(--st-bg);
+  color: var(--st-ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+  white-space: nowrap;
+  opacity: var(--st);
+  scale: calc(1 + (1 - var(--st)) * 0.75);
+  rotate: calc(var(--st-tilt) + (1 - var(--st)) * -9deg);
+  pointer-events: none;
+}
+.kst[data-shape="box"] {
+  --st-tilt: -7deg;
+  padding: 0.12rem var(--sp-2);
+  border-radius: var(--r-sm);
+  font-size: var(--t-nano);
+}
+.kst[data-tone="success"] {
+  --st-ink: var(--success);
+  --st-bg: var(--success-bg);
+}
+.kst[data-tone="critical"] {
+  --st-ink: var(--critical);
+  --st-bg: var(--critical-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kst {
+    opacity: 1;
+    scale: 1;
+    rotate: var(--st-tilt);
+  }
+}

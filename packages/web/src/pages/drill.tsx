@@ -5,6 +5,7 @@ import { type DrillAnswer, loadDrillChoices, runDrill, runDrillEach } from "../d
 import type { AppEnv } from "../data/env.js";
 import { failureText } from "../data/text.js";
 import type { TreasuryReads } from "../data/treasury-read.js";
+import { Asks, Placeholder } from "../design/kit/index.js";
 import { Screen, StillNeeded } from "./parts.js";
 import { useAsync } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -66,14 +67,23 @@ export function DrillSection({
   };
 
   return (
-    <section data-testid="drill" data-state={choices.phase === "ready" ? phase : choices.phase}>
-      <h2>If keys were lost</h2>
-      <p>
-        A dry run: it signs nothing, sends nothing and posts nothing, and needs no key. Mark the
-        keys that would be lost to see which capabilities remain, which are gone and why, and
-        whether the rest could still change the signers and rules.
-      </p>
-      {choices.phase === "loading" && <p>Loading...</p>}
+    <section
+      className="pg-sec"
+      data-testid="drill"
+      data-state={choices.phase === "ready" ? phase : choices.phase}
+    >
+      <div className="pg-sec-head">
+        <h2 className="pg-sec-title">If keys were lost</h2>
+        <p className="pg-sec-lead">
+          A dry run: it signs nothing, sends nothing and posts nothing, and needs no key. Mark the
+          keys that would be lost to see which capabilities remain, which are gone and why, and
+          whether the rest could still change the signers and rules.
+        </p>
+      </div>
+      <Asks asks={["read"]} />
+      {choices.phase === "loading" && (
+        <Placeholder label="Reading the treasury's signers from Stellar" />
+      )}
       {choices.phase === "loading" && (
         <StillWaiting active what="the treasury's signers from the chain" onRetry={choices.retry} />
       )}

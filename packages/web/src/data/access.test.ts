@@ -5,6 +5,7 @@ import { Keypair } from "@stellar/stellar-sdk";
 import {
   type AccessTarget,
   accessConfirmLabel,
+  accessOffLabel,
   accessRequest,
   accessSentence,
   loadAccess,
@@ -154,9 +155,11 @@ test("nothing is signed until the confirmation box is ticked, and the box names 
     );
   }
   const label = accessConfirmLabel(TREASURY, 7);
+  assert.ok(label.includes(TREASURY) && label.includes("valid 7 days"));
+  // Turning private reads off is confirmed on its own, never by the box that covers the other actions.
+  assert.ok(!label.includes("off") && !label.includes("revoke every token"));
+  const off = accessOffLabel(TREASURY);
   assert.ok(
-    label.includes(TREASURY) &&
-      label.includes("valid 7 days") &&
-      label.includes("revoke every token"),
+    off.includes(TREASURY) && off.includes("off") && off.includes("revoke every read token"),
   );
 });

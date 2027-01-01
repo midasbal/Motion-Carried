@@ -28,15 +28,16 @@ export const utcDay = (seconds: number): string =>
 /** The first eight characters of an id, how people name a proposal or a token. */
 export const short = (id: string): string => id.slice(0, 8);
 
-/** What a read or step that has waited a while says: for what, how long, and what it means for the person. */
-export function stillWaitingText(
-  what: string,
-  seconds: number,
-  sends = false,
-  canRetry = false,
-): string {
-  const ask = canRetry
-    ? " Try again starts the same step again; after a minute without an answer it is stopped and says so."
-    : " If it fails, a button offers to try again.";
-  return `Still waiting for ${what} (${seconds} seconds so far).${sends ? "" : " Nothing was sent."} It may answer yet.${sends ? "" : ask}`;
+/**
+ * What a read or step that has waited a while says: who is slow, for how long, and whether anything
+ * was sent. `what` is the thing waited for, usually "the proposal from the pool": only the source
+ * after "from" is named ("The pool is slow to answer (12 s). Nothing was sent. It may still answer.").
+ * The button beside it says what to do, so the line does not.
+ */
+export function stillWaitingText(what: string, seconds: number, sends = false): string {
+  const at = what.lastIndexOf(" from ");
+  const source = at < 0 ? what : what.slice(at + " from ".length);
+  const named = `${source.charAt(0).toUpperCase()}${source.slice(1)}`;
+  const verb = source.includes(" and ") ? "are" : "is";
+  return `${named} ${verb} slow to answer (${seconds} s).${sends ? "" : " Nothing was sent."} It may still answer.`;
 }

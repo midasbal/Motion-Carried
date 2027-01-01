@@ -1,0 +1,25 @@
+/*
+ * AddressField: the text field at full width (an address is long), the tap height, and under it the
+ * ends of a well formed address in the mono face with its two ends in bold, for comparing.
+ */
+
+.kd {
+  justify-items: stretch;
+}
+.kd-input {
+  min-height: var(--tap);
+  letter-spacing: var(--tr-mono);
+}
+.kd-ends {
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.kd-ends b {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-weight: var(--w-bold);
+  letter-spacing: var(--tr-mono);
+}

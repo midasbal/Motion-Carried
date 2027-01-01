@@ -1,0 +1,78 @@
+/*
+ * CodeBlock: the ink slip the foot and the hero card are made of, cut to a block of commands. A bar
+ * with the label in mono capitals and the Copy button, then the text in the mono face on the ink, a
+ * hairline edge in the slip's line colour and a scrolling line rather than a wrapping one.
+ */
+
+.cb {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0;
+  border: var(--bw-hair) solid var(--slip-line);
+  border-radius: var(--r-sm);
+  background: var(--slip-bg);
+  color: var(--slip-text);
+}
+.cb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-4);
+  border-bottom: var(--bw-hair) solid var(--slip-line);
+}
+.cb-label {
+  color: var(--slip-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.cb-act {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.cb-said {
+  color: var(--slip-value);
+  font-size: var(--t-small);
+}
+.cb .kb {
+  min-height: var(--tap);
+  --press-face: var(--slip-bg);
+  --press-edge: var(--slip-text);
+  --press-plate: var(--slip-line);
+  --press-text: var(--slip-text);
+  --press-ring: var(--slip-value);
+  color: var(--slip-text);
+}
+.cb-pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  word-break: normal;
+  padding: var(--sp-4);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  line-height: var(--lh-body);
+  letter-spacing: var(--tr-mono);
+  white-space: pre;
+  tab-size: 2;
+}
+.cb-pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+.cb-pre:focus-visible {
+  outline: 3px solid var(--slip-value);
+  outline-offset: -3px;
+}

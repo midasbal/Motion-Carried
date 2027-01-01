@@ -12,6 +12,7 @@ import {
 } from "../data/lying-pool.js";
 import { watchRequested } from "../data/reference.js";
 import { failureText } from "../data/text.js";
+import { Button, Disclosure, Notice } from "../design/kit/index.js";
 
 /** The sentence before the buttons: what a press does and what it does not. */
 export const LYING_POOL_BEFORE =
@@ -65,40 +66,47 @@ export function LyingPoolSection({ app, held }: { app: AppEnv; held: PoolProposa
 
   const busy = shown.phase === "running";
   return (
-    <details ref={box} data-testid="lying-pool" open={wanted || undefined}>
-      <summary>Watch this device refuse a lying pool</summary>
-      <p data-testid="lie-before">{LYING_POOL_BEFORE}</p>
-      <ul>
+    <Disclosure
+      detailsRef={box}
+      testId="lying-pool"
+      open={wanted || undefined}
+      summary="Watch this device refuse a lying pool"
+    >
+      <p className="pp-lie-line" data-testid="lie-before">
+        {LYING_POOL_BEFORE}
+      </p>
+      <ul className="pp-lies">
         {choices.map((c) => (
           <li key={c.lie}>
-            <button
-              type="button"
+            <Button
+              press="line"
+              size="s"
               data-testid={`lie-${c.lie}`}
               disabled={busy || !c.available}
               onClick={() => void press(c.lie)}
             >
               {c.label}
-            </button>
-            {!c.available && <> {c.why}</>}
+            </Button>
+            {!c.available && <p className="pp-why">{c.why}</p>}
           </li>
         ))}
       </ul>
       {shown.phase === "running" && (
-        <p data-testid="lie-running" role="status">
-          Checking the altered copy...
-        </p>
+        <Notice tone="info" busy title="Checking the altered copy" testId="lie-running" />
       )}
-      {shown.phase === "error" && <p role="alert">{shown.text}</p>}
+      {shown.phase === "error" && <Notice tone="error" title={shown.text} />}
       {shown.phase === "done" && <Found r={shown.result} />}
-      <p data-testid="lie-scope">{LYING_POOL_SCOPE}</p>
-    </details>
+      <p className="pp-note" data-testid="lie-scope">
+        {LYING_POOL_SCOPE}
+      </p>
+    </Disclosure>
   );
 }
 
 function Found({ r }: { r: Refusal }) {
   const refused = r.refusal !== undefined;
   return (
-    <div data-testid="lie-result" data-lie={r.lie} data-refused={refused}>
+    <div className="pp-result" data-testid="lie-result" data-lie={r.lie} data-refused={refused}>
       <p data-testid="lie-verdict" role="status">
         <strong>{verdictLine(r)}</strong>
       </p>

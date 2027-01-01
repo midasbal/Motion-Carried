@@ -1,0 +1,122 @@
+{
+  "status": 200,
+  "body": {
+    "number": 1,
+    "proof": {
+      "keyData": "043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+      "kind": "webauthn",
+      "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000070000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a226b3976565365454f783664422d4f587464674a4233544e47677069524a4733524e2d7848307a625a71316f222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d00000040c4beeca260e536f4ad2dea82d4fe171f9bc8ef95e5b0d11bd891076bb90e711f763f5da14b142e37531a9b17a775d638ccef31ee911bb03cc8486276932c4594",
+      "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+    },
+    "proposal": {
+      "approvals": [
+        {
+          "chunk": 0,
+          "createdAt": 1798321875,
+          "data": {
+            "approval": {
+              "keyData": "043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303",
+              "kind": "webauthn",
+              "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000080000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2250563566716f7144446d6954474175746f744452377a4a3738366565476b5a56534c69705a363441424b45222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d00000040e3761a931ea6a63c1220e59a7bb85785ef5b0619367034efcacafd1c091fb1b54f9dd918b0129c1bc873b6d7f4dd5674991b19b9c2fe5ece478ac933cd3bb5f4",
+              "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+            },
+            "scheme": "smart"
+          },
+          "seenLedger": 6459642,
+          "seenSignerIds": { "2": 1 },
+          "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043e7f78267fa45884b9e62765fb0c1bf63182486507253b2f60e5c121a58ecb046396d67dda7b8672a148a5706dc3d69ca08871d0e92f091e094561419a6e21b7b579f796225ccf5014a541ca118cd68bd4f73dda2aeeec4fa98a6c963e93a303"
+        },
+        {
+          "chunk": 0,
+          "createdAt": 1798321895,
+          "data": {
+            "approval": {
+              "keyData": "049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51",
+              "kind": "webauthn",
+              "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000030000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2250563566716f7144446d6954474175746f744452377a4a3738366565476b5a56534c69705a363441424b45222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d000000407211150d30ba76d0d460cc0db4c3bd4e8f05f75e1c4e3c1bd4ee36154f2e142514f99f750fc7e542000436eee83d2047c21715637b16e19f3f4604abda718c93",
+              "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+            },
+            "scheme": "smart"
+          },
+          "seenLedger": 6459646,
+          "seenSignerIds": { "2": 2 },
+          "signer": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:049b1a4c8ee757cdc7a4af7cff1175cd15e82bae6f624ecca44ef63297c00dcbc83dba44c2c569e42625ddcd728ce797c8bf23426441c9961bf745d6b1a14ec62bc835a616e2b9dbd5f4533ab70158da0fba257586309a1bb8de318c0f616bed51"
+        }
+      ],
+      "chunks": [
+        {
+          "index": 0,
+          "ledger": 6459654,
+          "signable": {
+            "account": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+            "accountEntry": "AAAAAgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhzyRYxRqdF6kAGLUdgAAAAEAAAAAAAAAAdeSi3LCcDzP6vfrn/TvTVBKVai5efybRQ6iyEK00c5hAAAACHRyYW5zZmVyAAAAAwAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAASAAAAAAAAAAD2O0DnWJYyDVtibgiREfHyjb/pa6nHyr0B7wLBHqK7YgAAAAoAAAAAAAAAAAAAAAAAvGFOAAAAAA==",
+            "call": {
+              "args": [
+                "AAAAEgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhw==",
+                "AAAAEgAAAAAAAAAA9jtA51iWMg1bYm4IkRHx8o2/6Wupx8q9Ae8CwR6iu2I=",
+                "AAAACgAAAAAAAAAAAAAAAAC8YU4="
+              ],
+              "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "function": "transfer"
+            },
+            "digest": "3d5e5faa8a830e6893180bada2d0d1ef327bf3a79e1a465548b8a967ae0004a1",
+            "expiryLedger": 6476918,
+            "network": "testnet",
+            "payload": "ca2f9933a3388bea7851c16e1577509d99a09484e8e4a7efd7dca0511b6045e6",
+            "preimage": "AAAAEQAAAAEAAAADAAAADwAAAAdhY2NvdW50AAAAABIAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAAPAAAAEGNvbnRleHRfcnVsZV9pZHMAAAAQAAAAAQAAAAEAAAADAAAAAgAAAA8AAAARc2lnbmF0dXJlX3BheWxvYWQAAAAAAAANAAAAIMovmTOjOIvqeFHBbhV3UJ2ZoJSE6OSn79fcoFEbYEXm",
+            "ruleIds": [2],
+            "version": 1,
+            "wasmHash": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+          },
+          "state": "executed",
+          "txHash": "157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8"
+        }
+      ],
+      "createdAt": 1798321853,
+      "creator": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a",
+      "expiry": { "unit": "ledger", "value": 6476918 },
+      "headroom": [
+        {
+          "ledger": 6459638,
+          "limit": "2501234567",
+          "remaining": "2501234567",
+          "ruleId": 2,
+          "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "total": "12345678"
+        }
+      ],
+      "history": [
+        {
+          "at": 1798321857,
+          "event": "open",
+          "from": "draft",
+          "note": "Opened for approvals",
+          "to": "collecting"
+        },
+        {
+          "at": 1798321895,
+          "event": "revalidate",
+          "from": "collecting",
+          "note": "Every chunk has the approvals it needs",
+          "to": "ready"
+        },
+        {
+          "at": 1798321932,
+          "event": "settle-chunk",
+          "from": "ready",
+          "note": "Chunk 1 of 1 executed in ledger 6459654",
+          "to": "executed"
+        }
+      ],
+      "id": "00188b1a0f6afad7783ba359d4b457d2dcfcab47526c68be3527e2a5ff5c0cd2",
+      "kind": "smart",
+      "label": "Q4 contractor payout",
+      "network": "testnet",
+      "status": "executed",
+      "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+      "version": 1
+    },
+    "serverTime": 1798802059,
+    "version": 4
+  }
+}

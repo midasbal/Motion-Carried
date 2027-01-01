@@ -25,7 +25,11 @@ function txLines(txs: readonly PricedTx[]): string[] {
 }
 
 /** Where a screen is read: a page says its own controls first, the command line its commands. */
-export type Surface = "command-line" | "web";
+export type Surface = "command-line" | "web" | "rent-page";
+
+/** What a page points at for an action: the treasury page's link, or the rent page's own section. */
+const pageControl = (surface: Surface, rentPageWord: string): string =>
+  surface === "rent-page" ? rentPageWord : "Extend or restore rent";
 
 /** The part of the screen that names what each action costs. Always before the entry table. */
 export function renderPrices(h: ContractHealth, surface: Surface = "command-line"): string[] {
@@ -43,8 +47,8 @@ export function renderPrices(h: ContractHealth, surface: Surface = "command-line
       out.push(
         `  Extend to ${h.horizonDays} days: ${entriesIn(p.entries.length)} in ${txCount(p.txs.length)}, ${priceText(p.total)} (each entry's own price is on its line below; the plan shares the fixed part)`,
         ...txLines(p.txs),
-        surface === "web"
-          ? `      On this page: Extend or restore rent, below (anyone can extend; the page's key only pays the rent). Or on the command line: carried extend ${h.subject} --days ${h.horizonDays} --key NAME`
+        surface !== "command-line"
+          ? `      On this page: ${pageControl(surface, "the Extend part")}, below (anyone can extend; the page's key only pays the rent). Or on the command line: carried extend ${h.subject} --days ${h.horizonDays} --key NAME`
           : `      carried extend ${h.subject} --days ${h.horizonDays} --key NAME   (anyone can extend; the payer only pays the rent)`,
       );
     }
@@ -60,8 +64,8 @@ export function renderPrices(h: ContractHealth, surface: Surface = "command-line
       out.push(
         `  Restore: ${entriesIn(p.entries.length)} in ${txCount(p.txs.length)}, ${priceText(p.total)}`,
         ...txLines(p.txs),
-        surface === "web"
-          ? `      On this page: Extend or restore rent, below. Or on the command line: carried restore ${h.subject} --key NAME`
+        surface !== "command-line"
+          ? `      On this page: ${pageControl(surface, "the Restore part")}, below. Or on the command line: carried restore ${h.subject} --key NAME`
           : `      carried restore ${h.subject} --key NAME`,
       );
     }
@@ -99,10 +103,10 @@ function entryLine(e: EntryHealth, h: ContractHealth): string {
 export function renderHealth(h: ContractHealth, surface: Surface = "command-line"): string {
   // A page says its own control before the command: the verdict names the command only for the line's own reader.
   const verdict =
-    surface === "web"
+    surface !== "command-line"
       ? h.verdict.line.replace(
           /\(carried restore (\S+) --key NAME\)/,
-          "(on this page: Extend or restore rent; or on the command line: carried restore $1 --key NAME)",
+          `(on this page: ${pageControl(surface, "the Restore part")}; or on the command line: carried restore $1 --key NAME)`,
         )
       : h.verdict.line;
   const l: string[] = [

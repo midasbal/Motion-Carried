@@ -1,0 +1,40 @@
+/*
+ * Callout: a margin note. A dashed hairline edge, the label in the handwriting face and the note
+ * colour (amber for a limit, red for a never), then the sentence in the text face. No fill, no plate:
+ * it sits on the paper the way a note written beside a paragraph does.
+ */
+
+.co {
+  --co-ink: var(--detail);
+  box-sizing: border-box;
+  max-width: var(--measure-lead);
+  margin: 0;
+  padding: var(--sp-3) var(--sp-5) var(--sp-4);
+  border: var(--bw-hair) dashed var(--co-ink);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.co[data-tone="limit"] {
+  --co-ink: var(--warning);
+}
+.co[data-tone="never"] {
+  --co-ink: var(--critical);
+}
+.co-label {
+  margin: 0 0 var(--sp-1);
+  color: var(--co-ink);
+  font-family: var(--font-hand);
+  font-size: var(--t-hand);
+  line-height: var(--lh-ui);
+}
+.co-text {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.co-text > * {
+  margin: 0;
+}

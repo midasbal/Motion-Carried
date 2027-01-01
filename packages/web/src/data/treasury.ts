@@ -30,6 +30,7 @@ import {
 } from "@motion-carried/core";
 import { loadBooks, openBooksEnv } from "@motion-carried/indexer";
 import { type rpc, StrKey } from "@stellar/stellar-sdk";
+import { type BooksLedgerAsset, booksLedger, decimalText } from "./books-ledger.js";
 import type { AppEnv } from "./env.js";
 import { sentenceOfProposal } from "./proposal.js";
 import { CLASSIC_REFERENCE_PROPOSALS_LINE, CLASSIC_REFERENCE_TREASURY } from "./reference.js";
@@ -226,33 +227,143 @@ export async function loadBootstrapHolder(
   }
 }
 
+/** What needs a person's hand on one proposal, as the attention read found it. */
+export interface WaitingOn {
+  /** Approvals counted, and approvals the most demanding unmet rule needs, when the read said. */
+  readonly have?: number;
+  readonly need?: number;
+  /** It has its approvals and waits for someone to carry it out. */
+  readonly carry: boolean;
+  /** The signer this browser holds a passkey for has not approved it yet. */
+  readonly yours: boolean;
+}
+
+/** The attention read twice over: its text as the command line prints it, and what it says about each proposal. */
+export interface AttentionView {
+  readonly text: string;
+  /** Items that wait now (not the single points of failure or what is coming). */
+  readonly waitingNow: number;
+  /** Every item of any urgency, and the checks that could not be made. */
+  readonly items: number;
+  readonly notChecked: number;
+  /** By the full proposal id. */
+  readonly byProposal: ReadonlyMap<string, WaitingOn>;
+  /** Each item as a sentence, with how soon it matters. */
+  readonly lines: readonly { readonly urgency: "now" | "soon" | "risk"; readonly text: string }[];
+  /** Each check that could not be made, with why. */
+  readonly notCheckedWhy: readonly string[];
+}
+
 /** The authority map in the words of `carried authority`. */
 export async function loadAttention(
   app: AppEnv,
   treasury: string,
   reads: TreasuryReads,
 ): Promise<string> {
-  return renderAttention(
-    await readAttention(app.readers, app.network, () => app.client(), treasury, {
-      shared: { authority: reads.authority, health: reads.health },
-    }),
+  return (await loadAttentionView(app, treasury, reads)).text;
+}
+
+export async function loadAttentionView(
+  app: AppEnv,
+  treasury: string,
+  reads: TreasuryReads,
+): Promise<AttentionView> {
+  const read = await readAttention(app.readers, app.network, () => app.client(), treasury, {
+    shared: { authority: reads.authority, health: reads.health },
+  });
+  const byProposal = new Map<string, WaitingOn>();
+  for (const item of read.items) {
+    if (item.proposalId === undefined) continue;
+    if (item.kind === "approve") {
+      const counts = /has (\d+) of (\d+) approvals/.exec(item.text);
+      byProposal.set(item.proposalId, {
+        ...(counts ? { have: Number(counts[1]), need: Number(counts[2]) } : {}),
+        carry: false,
+        yours: item.yours === true,
+      });
+    } else if (item.kind === "run") {
+      byProposal.set(item.proposalId, { carry: true, yours: false });
+    }
+  }
+  return {
+    text: renderAttention(read),
+    waitingNow: read.items.filter((i) => i.urgency === "now").length,
+    items: read.items.length,
+    notChecked: read.notChecked.length,
+    byProposal,
+    lines: read.items.map((i) => ({ urgency: i.urgency, text: i.text })),
+    notCheckedWhy: read.notChecked,
+  };
+}
+
+/** The authority map twice over: the screen's text as the command line prints it, and each rule said in a sentence. */
+export interface AuthorityView {
+  readonly text: string;
+  /** One line per rule: its name, what it asks for, what it covers and whether it can work. */
+  readonly rules: readonly { readonly title: string; readonly says: string }[];
+  /** The signers by name, with what kind each is. */
+  readonly signers: readonly string[];
+}
+
+export async function loadAuthorityView(app: AppEnv, reads: TreasuryReads): Promise<AuthorityView> {
+  const input = await reads.authority();
+  const names = app.signerNames();
+  const map = buildAuthorityMap(
+    input.kind === "classic" ? input : { ...input, label: (s) => signerLabel(s, names) },
   );
+  return { text: renderAuthorityMap(map, app.network.name), ...authorityWords(map) };
+}
+
+/** Each rule of an authority map said in a sentence, and its signers by name. */
+export function authorityWords(map: ReturnType<typeof buildAuthorityMap>): {
+  readonly rules: AuthorityView["rules"];
+  readonly signers: AuthorityView["signers"];
+} {
+  return {
+    rules: map.routes.map((r) => ({
+      title: plain(r.title),
+      says: plain(
+        [
+          r.requirement,
+          r.scope === undefined ? "" : `Covers: ${r.scope}.`,
+          r.limit === undefined ? "" : `Limit: ${r.limit.display} each ${r.limit.period}.`,
+          r.status === "usable"
+            ? ""
+            : `It cannot work as it stands${r.why === undefined ? "" : `: ${r.why}`}`,
+        ]
+          .filter((s) => s !== "")
+          .join(" "),
+      ),
+    })),
+    signers: map.signers.map((s) => plain(`${s.label}${s.canApprove ? "" : " (cannot approve)"}`)),
+  };
 }
 
 export async function loadAuthority(app: AppEnv, reads: TreasuryReads): Promise<string> {
-  const input = await reads.authority();
-  const names = app.signerNames();
-  return renderAuthorityMap(
-    buildAuthorityMap(
-      input.kind === "classic" ? input : { ...input, label: (s) => signerLabel(s, names) },
-    ),
-    app.network.name,
-  );
+  return (await loadAuthorityView(app, reads)).text;
+}
+
+/** The rent screen twice over: its text as the command line prints it, and its verdict line, which says it in one sentence. */
+export interface HealthView {
+  readonly text: string;
+  readonly verdict: string;
+  /** Rent only exists for a contract: a classic account has a reserve instead. */
+  readonly classic: boolean;
+}
+
+export async function loadHealthView(reads: TreasuryReads): Promise<HealthView> {
+  const h = await reads.health();
+  const text = renderTreasuryHealth(h, "web");
+  return {
+    text,
+    verdict: plain(text.split("\n")[0] ?? ""),
+    classic: h.kind === "classic",
+  };
 }
 
 /** The rent screen in the words of `carried health`. */
 export async function loadHealth(reads: TreasuryReads): Promise<string> {
-  return renderTreasuryHealth(await reads.health(), "web");
+  return (await loadHealthView(reads)).text;
 }
 
 /** How long the chain is read directly (mainnet, or a treasury the pool has not read) before the read stops and says how far it got. */
@@ -272,6 +383,10 @@ export interface BooksSection {
   readonly headline: string;
   /** The assets and what each proof says. */
   readonly proofs: readonly string[];
+  /** What the treasury holds of each asset as the statement closes, as decimal text with its unit. */
+  readonly balances: readonly { readonly unit: string; readonly value: string }[];
+  /** The latest movements of each asset as a ledger, with each asset's proof in words. */
+  readonly ledger: readonly BooksLedgerAsset[];
   /** The statement in the words of `carried books`. */
   readonly statement: string;
   readonly source: string;
@@ -314,6 +429,8 @@ const spendingOf = (statement: Statement): SpendingFiles[] =>
       json: `${JSON.stringify(report, null, 2)}\n`,
     };
   });
+
+export { decimalText };
 
 /** The first sentence of the books: whether they are proved, and what the proof could not check. */
 export function booksHeadline(statement: Pick<Statement, "proven" | "opening">): string {
@@ -368,6 +485,11 @@ export async function loadBooksSection(
     proven: statement.proven,
     headline: booksHeadline(statement),
     proofs: statement.assets.map((a) => plain(`${assetTitle(a)}: ${a.proof.status}`)),
+    balances: statement.assets.map((a) => ({
+      unit: plain(a.meta.code),
+      value: decimalText(a.closing, a.meta.decimals),
+    })),
+    ledger: booksLedger(statement.assets, statement.opening.kind !== "unknown"),
     statement: renderStatement(statement, 15),
     spending: spendingOf(statement),
     source: plain(loaded.source),

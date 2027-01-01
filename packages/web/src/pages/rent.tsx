@@ -13,6 +13,19 @@ import {
   sendRent,
 } from "../data/rent.js";
 import { failureText } from "../data/text.js";
+import {
+  Asks,
+  BackLink,
+  Disclosure,
+  Notice,
+  Page,
+  PageHead,
+  PageSection,
+  Placeholder,
+  Confirmation as Result,
+  ShortId,
+  useToast,
+} from "../design/kit/index.js";
 import { Link, useLeaveGuard } from "../router.js";
 import { Screen, StillNeeded } from "./parts.js";
 import type { PageProps } from "./props.js";
@@ -25,10 +38,24 @@ export function RentPage({ app, params }: PageProps) {
   const subject = rentSubject(params.address ?? "");
   if ("problem" in subject) {
     return (
-      <main data-state="error">
-        <h1>Rent</h1>
-        <p role="alert">{subject.problem}</p>
-      </main>
+      <Page
+        state="error"
+        head={
+          <PageHead
+            label="Rent"
+            title="Rent"
+            lead="How long each part of a contract lives on Stellar, and paying to keep it."
+          />
+        }
+      >
+        <Notice tone="error" title="There is no rent to show here">
+          {subject.problem}
+        </Notice>
+        <p>
+          <Link href="/inspect">Look up a real account</Link> or{" "}
+          <Link href="/">go back to the first page</Link>.
+        </p>
+      </Page>
     );
   }
   return <Rent app={app} address={subject.address} />;
@@ -36,6 +63,7 @@ export function RentPage({ app, params }: PageProps) {
 
 function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
   const load = useAsync(`rent:${address}`, () => loadRent(app, address), "the Soroban RPC");
+  const toast = useToast();
   const [days, setDays] = useState(String(DEFAULT_HORIZON_DAYS));
   const [phase, setPhase] = useState<Phase>("idle");
   useLeaveGuard(
@@ -94,6 +122,11 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
       setDone(result);
       setPlan(undefined);
       setPhase("done");
+      toast({
+        tone: "success",
+        title: "Rent paid",
+        text: "The transactions landed. The parts above show their new time left.",
+      });
       load.reload();
     } catch (e) {
       // Whatever stopped it, the plan is gone: pressing the same button again would send the same
@@ -111,19 +144,43 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
       : phase === "planning" || phase === "sending"
         ? "working"
         : "ready";
+  const archived = load.phase === "ready" ? load.value.archived : 0;
+  const busy = phase === "planning" || phase === "sending";
   return (
-    <main data-state={state} data-phase={phase} data-testid="rent">
-      <h1>Rent of {address}</h1>
+    <Page
+      state={state}
+      testId="rent"
+      head={
+        <PageHead
+          back={<BackLink address={address} />}
+          label="Rent"
+          title="Rent"
+          lead={
+            <>
+              Stellar keeps each part of contract{" "}
+              <ShortId value={address} label="contract address" copy={false} /> while its rent is
+              paid. Anyone can pay it.
+            </>
+          }
+          status={
+            load.phase !== "ready"
+              ? "Reading the rent"
+              : archived > 0
+                ? `${archived} ${archived === 1 ? "part is" : "parts are"} archived`
+                : "Nothing is archived"
+          }
+          tone={load.phase === "ready" && archived > 0 ? "warning" : "neutral"}
+        />
+      }
+    >
       <p>
-        An entry of a contract keeps working while its rent is paid; when the rent runs out the
-        entry is archived and nothing that needs it works until someone restores it. Anyone can
-        extend or restore an entry: the treasury's owners do not have to approve, and the one who
-        pays only pays the rent.
+        When the rent of a part runs out it is archived, and nothing that needs it works until
+        someone restores it. The treasury's owners do not have to approve: whoever pays only pays
+        the rent.
       </p>
-      <p>
-        <Link href={`/treasury/${address}`}>Open the treasury page</Link>
-      </p>
-      {load.phase === "loading" && <p>Loading...</p>}
+      {load.phase === "loading" && (
+        <Placeholder label="Reading the contract's parts from Stellar" />
+      )}
       {load.phase === "loading" && (
         <StillWaiting
           active
@@ -132,65 +189,99 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
         />
       )}
       {load.phase === "error" && (
-        <>
-          <p role="alert">{load.error}</p>
-          <p>
-            <Retry onRetry={load.retry} />
-          </p>
-        </>
+        <Notice
+          tone="error"
+          title="The rent could not be read"
+          action={<Retry onRetry={load.retry} />}
+        >
+          {load.error.replace(/ Try again\.$/, "")}
+        </Notice>
       )}
       {load.phase === "ready" && (
         <>
-          <Screen testid="rent-health" text={load.value.health} />
+          <PageSection title="How long each part lives" id="rent-parts">
+            <p data-testid="rent-verdict">{load.value.health.split("\n")[0]}</p>
+            <Disclosure summary="Every part, one by one and what each would cost">
+              <Screen testid="rent-health" text={load.value.health} />
+            </Disclosure>
+          </PageSection>
           {load.value.readOnly !== undefined ? (
-            <p data-testid="rent-readonly">{load.value.readOnly}</p>
+            <Notice tone="info" title="Read only here" testId="rent-readonly">
+              {load.value.readOnly}
+            </Notice>
           ) : (
             <>
-              <h2>Extend</h2>
-              <p>
-                <label>
-                  Keep every entry for at least this many days{" "}
-                  <input
-                    name="days"
-                    data-testid="rent-days"
-                    type="number"
-                    min="1"
-                    value={days}
-                    onChange={(e) => setDays(e.currentTarget.value)}
-                  />
-                </label>{" "}
-                <button
-                  type="button"
-                  data-testid="rent-plan-extend"
-                  disabled={phase === "planning" || phase === "sending"}
-                  onClick={() => void ask("extend")}
-                >
-                  Show the extend plan and its price
-                </button>
-              </p>
-              <h2>Restore</h2>
-              <p>
-                {load.value.archived > 0
-                  ? `${load.value.archived} ${load.value.archived === 1 ? "entry is" : "entries are"} archived.`
-                  : "No entry is archived."}{" "}
-                <button
-                  type="button"
-                  data-testid="rent-plan-restore"
-                  disabled={phase === "planning" || phase === "sending"}
-                  onClick={() => void ask("restore")}
-                >
-                  Show the restore plan and its price
-                </button>
-              </p>
+              <PageSection title="Extend" id="rent-extend">
+                <p>
+                  <label>
+                    Keep every entry for at least this many days{" "}
+                    <input
+                      name="days"
+                      data-testid="rent-days"
+                      type="number"
+                      min="1"
+                      value={days}
+                      onChange={(e) => setDays(e.currentTarget.value)}
+                    />
+                  </label>{" "}
+                  <button
+                    type="button"
+                    data-testid="rent-plan-extend"
+                    disabled={busy}
+                    onClick={() => void ask("extend")}
+                  >
+                    Show the extend plan and its price
+                  </button>
+                </p>
+                <Asks asks={["read"]} />
+                <p>Prices the extension on Stellar. Nothing is sent.</p>
+              </PageSection>
+              <PageSection title="Restore" id="rent-restore">
+                <p>
+                  {archived > 0
+                    ? `${archived} ${archived === 1 ? "entry is" : "entries are"} archived.`
+                    : "No entry is archived."}{" "}
+                  <button
+                    type="button"
+                    data-testid="rent-plan-restore"
+                    disabled={busy || archived === 0}
+                    onClick={() => void ask("restore")}
+                  >
+                    Show the restore plan and its price
+                  </button>
+                </p>
+                {archived === 0 ? (
+                  <p data-testid="rent-restore-reason">
+                    Nothing is archived, so there is nothing to restore.
+                  </p>
+                ) : (
+                  <>
+                    <Asks asks={["read"]} />
+                    <p>Prices the restore on Stellar. Nothing is sent.</p>
+                  </>
+                )}
+              </PageSection>
+              {phase === "planning" && (
+                <Notice tone="info" busy title="Pricing on Stellar..." testId="rent-doing" />
+              )}
+              {phase === "sending" && (
+                <Notice tone="info" busy title="Sending to Stellar..." testId="rent-doing">
+                  Each transaction is sent and waited for in turn. Keep this page open.
+                </Notice>
+              )}
               <StillWaiting
                 active={phase === "planning"}
-                what="the Soroban RPC to price the plan (nothing is sent while it is priced)"
+                what="the price from the Soroban RPC"
                 {...(reading ? { onRetry: () => void ask(lastAsk.current) } : {})}
               />
               {message !== "" && (
-                <p role={phase === "error" ? "alert" : "status"} data-testid="rent-message">
+                <Notice
+                  tone={phase === "error" ? "error" : "info"}
+                  title={phase === "error" ? "That did not finish" : "Nothing to do"}
+                  testId="rent-message"
+                >
                   {message}
-                </p>
+                </Notice>
               )}
               {phase === "error" && !done && (
                 <p>
@@ -204,6 +295,11 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
                     You are confirming: {rentConfirmation(plan)}. Type the plan code {plan.code} to
                     confirm; only then is a key made in this page and funded from the faucet to pay
                     for it. That key pays only: it is never a signer and is never saved.
+                  </p>
+                  <Asks asks={["faucet", "chain"]} />
+                  <p data-testid="rent-send-before">
+                    Asks the faucet for free test coins for a key made for this page, then sends the
+                    transactions to Stellar. It cannot be undone: rent paid is spent.
                   </p>
                   <p>
                     <label>
@@ -240,12 +336,19 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
               )}
               <StillWaiting
                 active={phase === "sending"}
-                what="the network to take the transactions"
+                what="the transactions from the network"
                 sends
               />
               {progress.length > 0 && <Screen testid="rent-progress" text={progress.join("\n")} />}
               {done && (
                 <div data-testid="rent-done" data-state="done">
+                  <Result
+                    tone="success"
+                    title="Done"
+                    next="the parts above show their new time left."
+                  >
+                    What was sent, and where to see it on Stellar's record, is below.
+                  </Result>
                   <Screen testid="rent-done-text" text={done.lines.join("\n")} />
                   {done.moreArchived > 0 && (
                     <p>
@@ -264,6 +367,6 @@ function Rent({ app, address }: { app: PageProps["app"]; address: string }) {
           )}
         </>
       )}
-    </main>
+    </Page>
   );
 }

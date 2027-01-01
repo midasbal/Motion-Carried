@@ -1,0 +1,714 @@
+/*
+ * "How it works": a pinned stage on the page's own paper. The track is tall; the stage inside it
+ * sticks under the header while the page moves through the track, with the head, the words and the
+ * card on one screen. On the left (five columns) the step's words change; on the right (seven) one
+ * proposal card of one fixed height gains a visible change at each step: a part that has not happened
+ * is a quiet placeholder in true words, and the step writes the real line over it (how.tsx,
+ * how-flow.ts). Under the card its caption is on the left and the handwritten note on the right,
+ * whose arrow points up into the card at the line the step wrote.
+ */
+
+.sheet-how {
+  justify-content: flex-start;
+}
+.how-track {
+  position: relative;
+  /* One stretch per step, and a held beginning and end. */
+  height: 520vh;
+}
+/* The head and the body are one pinned screen, centred in it. */
+.how-stage {
+  position: sticky;
+  top: var(--top-h);
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  height: calc(100vh - var(--top-h));
+  padding-block: 1.25rem;
+}
+@supports (height: 100svh) {
+  .how-stage {
+    height: calc(100svh - var(--top-h));
+  }
+}
+.how-body {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-rows: auto auto;
+  column-gap: var(--col-gap);
+  align-items: start;
+  min-height: 0;
+}
+/* The step column: its top is the card's top and it is as tall as the card; the progress is at its foot. */
+.how-left {
+  grid-column: 1 / span 5;
+  grid-row: 1;
+  align-self: stretch;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 1.5rem;
+}
+.how-steps {
+  display: grid;
+  align-content: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.how-step {
+  grid-area: 1 / 1;
+  display: grid;
+  align-content: start;
+  gap: var(--space-stack);
+  --w: 1;
+  opacity: var(--w);
+  transform: translate3d(0, calc((1 - var(--w)) * var(--enter-distance)), 0);
+  pointer-events: none;
+}
+.how-num {
+  margin: 0;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--line-strong);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h2);
+  line-height: 1;
+  letter-spacing: var(--tr-display);
+  color: var(--tone);
+}
+.how-title {
+  margin: 0.35rem 0 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: 1.08;
+  letter-spacing: var(--display-tracking);
+  color: var(--ink);
+  text-wrap: balance;
+}
+.how-text {
+  max-width: var(--measure);
+  font-size: var(--t-body);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.how-fact {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-mono);
+  color: var(--tone);
+}
+.how-progress {
+  display: grid;
+  gap: 0.55rem;
+}
+.how-counter {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.how-bars {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.4rem;
+}
+.how-bar {
+  --sp: 1;
+  display: block;
+  height: 3px;
+  background: var(--line);
+  position: relative;
+  overflow: hidden;
+}
+.how-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--tone);
+  transform: scaleX(var(--sp));
+  transform-origin: left;
+}
+
+/* ---------- The proposal card ---------- */
+
+/* The figure takes the card's row and the caption row; its rows are the body's, so the step column beside it ends level with the card. */
+.how-figure {
+  position: relative;
+  grid-column: 6 / -1;
+  grid-row: 1 / span 2;
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: subgrid;
+  column-gap: 1rem;
+  row-gap: 0.7rem;
+  min-width: 0;
+}
+.how-card {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.how-cap {
+  grid-row: 2;
+  align-self: end;
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+/* The note on the same line as the caption, at the right; its words change with the step. */
+.how-note {
+  grid-row: 2;
+  grid-column: 2;
+  align-self: end;
+  display: grid;
+  justify-items: end;
+  /* The room above the words is the arrow's: clear paper between the card's plate and the words. */
+  margin: 2.1rem 0 0;
+  color: var(--detail);
+  font-family: var(--font-hand);
+  font-size: var(--t-hand);
+  line-height: 1;
+  white-space: nowrap;
+  rotate: -2deg;
+}
+.how-note-words {
+  grid-area: 1 / 1;
+  opacity: var(--w, 0);
+  translate: 0 calc((1 - var(--w, 0)) * 0.4rem);
+}
+.how-arrow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--detail);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.how-arrow path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--aw, 0));
+  opacity: clamp(0, calc(var(--aw, 0) * 40), 1);
+}
+.how-arrow .how-arrow-head {
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+  opacity: clamp(0, calc((var(--aw, 0) - 0.85) * 12), 1);
+}
+.hw {
+  display: grid;
+  gap: clamp(0.7rem, 1.6vh, 1rem);
+  padding: clamp(1.1rem, 2.4vh, 1.6rem) clamp(1.1rem, 2vw, 1.75rem);
+}
+.hw p,
+.hw dl,
+.hw dd,
+.hw dt,
+.hw ul {
+  margin: 0;
+}
+
+/* A line the step writes: it slides in from the left as it fades in, and goes quieter once a later step has begun. */
+.hw-l {
+  --on: 1;
+  --age: 0;
+  /* The placeholder leaves first (by a third of the way), then the line comes in: the two are never both on show. */
+  opacity: calc(clamp(0, calc((var(--on) - 0.36) * 1.6), 1) * (1 - 0.45 * var(--age)));
+  translate: calc((1 - var(--on)) * -0.9rem) 0;
+}
+/* What stands in its place until then: true words in the muted tone, gone once the line is written. */
+.hw-ph {
+  --on: 1;
+  color: var(--ink-muted);
+  opacity: clamp(0, calc(1 - var(--on) * 3), 1);
+}
+.hw-swap {
+  display: grid;
+  align-items: baseline;
+}
+.hw-swap > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.hw-rebuilt,
+.hw-ph-rebuilt {
+  --on: var(--on-rebuilt, 1);
+  --age: var(--age-rebuilt, 0);
+}
+.hw-approvalA,
+.hw-ph-approvalA {
+  --on: var(--on-approvalA, 1);
+  --age: var(--age-approvalA, 0);
+}
+.hw-approvalB,
+.hw-ph-approvalB {
+  --on: var(--on-approvalB, 1);
+  --age: var(--age-approvalB, 0);
+}
+.hw-executed,
+.hw-ph-executed {
+  --on: var(--on-executed, 1);
+  --age: var(--age-executed, 0);
+}
+.hw-balance,
+.hw-ph-balance {
+  --on: var(--on-balance, 1);
+  --age: var(--age-balance, 0);
+}
+.hw-books,
+.hw-ph-books {
+  --on: var(--on-books, 1);
+  --age: var(--age-books, 0);
+}
+
+.hw-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.hw-kind span {
+  margin-left: 0.6rem;
+  opacity: 0.7;
+}
+/* The corner word flips: the old one tips away upward as the new one tips in. */
+.hw-state {
+  display: grid;
+  justify-items: end;
+  color: var(--tone);
+  font-weight: 600;
+  perspective: 420px;
+}
+.hw-state span {
+  grid-area: 1 / 1;
+  opacity: var(--w, 0);
+  transform-origin: 50% 60%;
+  transform: rotateX(calc((1 - var(--w, 0)) * 90deg));
+}
+.hw-sentence {
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-sentence);
+  line-height: 1.05;
+  letter-spacing: var(--display-tracking);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.hw-rule {
+  font-size: var(--t-small);
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+.hw-mono {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+}
+.hw-ok {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.hw-ids {
+  display: grid;
+  gap: 0.15rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.5rem;
+}
+.hw-id {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 0.75rem;
+  padding: 0.25rem 0;
+}
+.hw-id dt {
+  font-size: var(--t-small);
+  color: var(--ink-muted);
+}
+.hw-id dd {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The plain name the app's own pages use for the fingerprint, on a line of its own under the word. */
+.hw-gloss {
+  display: block;
+  font-size: var(--t-label);
+  line-height: 1.3;
+}
+.hw-id .hw-ph {
+  font-family: var(--font-body, inherit);
+  font-size: var(--t-small);
+}
+.hw-id dd.hw-ok,
+.hw-id .hw-ok {
+  font-family: inherit;
+  font-size: var(--t-small);
+}
+.hw-note {
+  font-size: var(--t-small);
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.hw-sec {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+.hw-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.2rem 1rem;
+}
+.hw-sub {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.hw-count {
+  display: grid;
+  justify-items: end;
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  font-weight: 600;
+  color: var(--tone);
+}
+.hw-count {
+  perspective: 420px;
+}
+.hw-count span {
+  grid-area: 1 / 1;
+  transform-origin: 50% 60%;
+}
+/* The count flips crisply, one word tipping away as the next tips in, never two at once. */
+.hw-c0 {
+  --f: clamp(0, calc(1 - var(--on-approvalA, 1) * 3), 1);
+  color: var(--ink-muted);
+  font-weight: 500;
+  opacity: var(--f);
+  transform: rotateX(calc((1 - var(--f)) * 90deg));
+}
+.hw-c1 {
+  --f: clamp(
+    0,
+    calc(
+      clamp(0, calc((var(--on-approvalA, 1) - 0.36) * 1.6), 1) *
+      clamp(0, calc(1 - var(--on-approvalB, 1) * 3), 1)
+    ),
+    1
+  );
+  opacity: var(--f);
+  transform: rotateX(calc((1 - var(--f)) * 90deg));
+}
+.hw-c2 {
+  --f: clamp(0, calc((var(--on-approvalB, 1) - 0.36) * 1.6), 1);
+  opacity: var(--f);
+  transform: rotateX(calc((1 - var(--f)) * 90deg));
+}
+.hw-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  /* Room above the slots for the stamps, which rise over their edge, so they never touch the line above. */
+  padding: 0.45rem 0 0;
+  list-style: none;
+}
+/* A place for each approval: a quiet slot with its label, which the approval fills and stamps. */
+.hw-slot {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-height: 3.4rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+.hw-slot > * {
+  grid-area: 1 / 1;
+}
+.hw-slot .hw-ph {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.hw-fill {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.hw-fill strong {
+  font-size: var(--t-small);
+  font-weight: 650;
+}
+.hw-fill .hw-mono {
+  font-size: var(--t-label);
+  color: var(--ink-muted);
+}
+/* The stamp lands on the slot's corner as the approval is written: it starts large and settles, tilted like a rubber stamp. */
+.kst.hw-stamp {
+  --st-bg: var(--card);
+  align-self: start;
+  justify-self: end;
+  margin: -1.15rem -0.45rem 0 0;
+}
+.hw-stamp-a {
+  --st: clamp(0, calc((var(--on-approvalA, 1) - 0.5) * 2), 1);
+}
+.hw-stamp-b {
+  --st: clamp(0, calc((var(--on-approvalB, 1) - 0.5) * 2), 1);
+}
+
+.hw-bal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.2rem 1rem;
+}
+.hw-bal-label {
+  font-size: var(--t-small);
+  color: var(--ink-muted);
+}
+.hw-bal-values {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+}
+.hw-before {
+  opacity: calc(1 - 0.5 * var(--on-balance, 1));
+}
+.hw-bal-values .hw-swap {
+  justify-items: end;
+}
+.hw-bal-values .hw-ph {
+  font-size: var(--t-small);
+}
+.hw-bal-after {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+}
+.hw-arrow {
+  color: var(--ink-muted);
+}
+.hw-after {
+  font-weight: 600;
+}
+.hw-delta {
+  color: var(--tone);
+  font-size: var(--t-label);
+}
+
+.hw-books-swap {
+  align-items: start;
+}
+.hw-books {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+.hw-books-swap .hw-ph {
+  font-size: var(--t-small);
+}
+.hw-cell {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.hw-cell span {
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-mono);
+  color: var(--ink-muted);
+}
+.hw-cell strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.hw-cell.hw-ok span {
+  color: var(--success);
+}
+
+/* ---------- A narrow window: no pinned stage; each step is a block with the card as it stands then ---------- */
+
+.how-list {
+  display: grid;
+  gap: var(--space-head);
+  margin-top: 0;
+  margin-bottom: 0;
+  padding: 0;
+  list-style: none;
+}
+.how-item {
+  display: grid;
+  gap: var(--space-stack);
+  max-width: 40rem;
+}
+.how-item + .how-item {
+  padding-top: var(--space-head);
+  border-top: 1px solid var(--line);
+}
+.how-item .hw {
+  margin-top: var(--space-stack);
+}
+/* A card that does not move shows only what has arrived by its step. */
+.hw[data-rest="0"] :is(.hw-s-approvals, .hw-s-chain, .hw-s-books),
+.hw[data-rest="1"] :is(.hw-s-approvals, .hw-s-chain, .hw-s-books),
+.hw[data-rest="2"] :is(.hw-s-chain, .hw-s-books),
+.hw[data-rest="3"] .hw-s-books {
+  display: none;
+}
+.hw[data-rest] .hw-l {
+  translate: none;
+}
+
+@media (max-width: 40rem) {
+  .hw {
+    gap: 0.5rem;
+    padding: 0.8rem 0.9rem;
+  }
+  .hw-head {
+    padding-bottom: 0.45rem;
+  }
+  .hw-sentence {
+    font-size: var(--t-sentence-narrow);
+  }
+  .hw-rule,
+  .hw-note {
+    font-size: var(--t-fine);
+    line-height: 1.3;
+  }
+  .hw-id {
+    grid-template-columns: 4.6rem minmax(0, 1fr) auto;
+    column-gap: 0.5rem;
+    padding: 0.1rem 0;
+  }
+  .hw-id dt,
+  .hw-id dd,
+  .hw-id dd.hw-ok {
+    font-size: var(--t-fine);
+  }
+  .hw-sec {
+    gap: 0.4rem;
+    padding-top: 0.5rem;
+  }
+  .hw-slots {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.4rem;
+  }
+  .hw-slot {
+    min-height: 2.6rem;
+    padding: 0.3rem 0.6rem;
+  }
+  .hw-books {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem 0.6rem;
+  }
+  .hw-mono,
+  .hw-cell strong {
+    font-size: var(--t-fine);
+  }
+  .hw-fill strong {
+    font-size: var(--t-fine);
+  }
+  .hw-fill .hw-mono {
+    font-size: var(--t-micro);
+  }
+  .how-item .how-num {
+    font-size: var(--t-sentence-short);
+  }
+}
+
+/* A laptop window: the head, the words and the whole card share one 768 px screen, so the card is set tighter. */
+@media (min-width: 57rem) and (max-height: 860px) {
+  .how-stage {
+    padding-block: 0.6rem;
+  }
+  .hw {
+    gap: 0.45rem;
+    padding: 0.75rem 2.2rem 0.75rem 1.1rem;
+  }
+  .hw-head {
+    padding-bottom: 0.45rem;
+  }
+  .hw-sentence {
+    font-size: var(--t-sentence-short);
+  }
+  .hw-ids {
+    padding-top: 0.3rem;
+  }
+  .hw-id {
+    padding: 0.1rem 0;
+  }
+  .hw-sec {
+    gap: 0.4rem;
+    padding-top: 0.5rem;
+  }
+  .hw-slot {
+    min-height: 2.6rem;
+    padding: 0.3rem 0.7rem;
+  }
+  .how-figure {
+    row-gap: 0.45rem;
+  }
+}
+
+/* No motion, or a window too short to pin: the steps are a plain list beside the finished card. */
+@media (prefers-reduced-motion: reduce), (max-height: 34rem) {
+  .how-track {
+    height: auto;
+  }
+  .how-stage {
+    position: static;
+    height: auto;
+    padding-block: 0;
+  }
+  .how-steps {
+    gap: 2.4rem;
+  }
+  .how-step {
+    grid-area: auto;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .how-progress,
+  .how-arrow {
+    display: none;
+  }
+  /* The finished card stays beside the list as it is read. */
+  .how-figure {
+    align-self: start;
+    position: sticky;
+    top: calc(var(--top-h) + 1.5rem);
+  }
+  .hw-state span {
+    transform: none;
+  }
+}

@@ -1,0 +1,110 @@
+/*
+ * The proposal page's own small layouts, on the kit's tokens: the links beside it, the fingerprint
+ * line in the check band, what the proposal does set in the display face, the row of buttons that
+ * alter a copy of the pool's answer, and the parts of a signing section.
+ */
+
+.pp-links {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pp-links li {
+  margin: 0;
+}
+.pp-band {
+  display: grid;
+  gap: var(--sp-3);
+}
+.pp-print {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 0;
+}
+.pp-sentences {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pp-sentences li {
+  max-width: var(--measure-lead);
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-h4);
+  font-weight: var(--display-weight);
+  line-height: var(--lh-title);
+  letter-spacing: var(--tr-display);
+  overflow-wrap: anywhere;
+}
+
+/* The lying-pool demo: its buttons wrap in a row of their own, each with the reason it is off. */
+.pp-lies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: var(--sp-4) 0;
+  padding: 0;
+  list-style: none;
+}
+.pp-lies li {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+  max-width: var(--measure);
+  margin: 0;
+}
+.pp-lies .pp-why {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+}
+.pp-lie-line {
+  max-width: var(--measure-lead);
+  margin: 0 0 var(--sp-3);
+}
+.pp-result {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+}
+
+/* A signing section: what it asks for is in the ConfirmStep; these are its loose lines. */
+.pp-act {
+  display: grid;
+  gap: var(--sp-5);
+}
+.pp-working {
+  margin: 0;
+  color: var(--ink-muted);
+}
+.pp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-4);
+}
+.pp-field {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.pp-field > span {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.pp-note {
+  max-width: var(--measure-lead);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}

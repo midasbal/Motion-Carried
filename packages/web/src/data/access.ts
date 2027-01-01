@@ -116,7 +116,7 @@ export async function loadAccess(app: AppEnv, address: string): Promise<AccessLo
         treasury: named.address,
         signers,
         tokensNote:
-          "The pool lists a treasury's read tokens only to a holder of one. Save a token for this treasury below to see the list.",
+          "The pool lists a treasury's read tokens only to a holder of one. Save a token for this treasury in the form above to see the list.",
       },
     };
   }
@@ -160,7 +160,16 @@ export type AccessAction =
  * naming the treasury.
  */
 export function accessConfirmLabel(treasury: string, days: number): string {
-  return `Turn private reads on for ${treasury}; turn private reads off for ${treasury} and revoke every token; issue a read token for ${treasury}, valid ${days} days; revoke a token of ${treasury}. The button you press is the action that is done.`;
+  return `Turn private reads on for ${treasury}; issue a read token for ${treasury}, valid ${days} days; or revoke a token of ${treasury}. The button you press is the action that is done.`;
+}
+
+/**
+ * What turning private reads off asks for, on its own: it is the one action that cannot be taken
+ * back by pressing another button, so it has its own confirmation and is never covered by the
+ * shared one.
+ */
+export function accessOffLabel(treasury: string): string {
+  return `Turn private reads off for ${treasury} and revoke every read token. Anyone can then read its payouts and books.`;
 }
 
 /** The text a signer signs for the action, made now. Refused, in a sentence, unless the confirmation box was ticked. */

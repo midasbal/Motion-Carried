@@ -17,6 +17,7 @@ import {
 import type { SharedRead } from "../data/proposal.js";
 import { walletTxSigner } from "../data/signers.js";
 import { failureText } from "../data/text.js";
+import { Button, ConfirmStep, Notice } from "../design/kit/index.js";
 import { useLeaveGuard } from "../router.js";
 import { StillNeeded } from "./parts.js";
 import { PasteArea } from "./paste.js";
@@ -24,28 +25,39 @@ import { StillWaiting } from "./waiting.js";
 
 type Phase = "idle" | "working" | "done" | "error";
 
+const TYPE_THE_ID = "Type the id shown above to continue.";
+
+/** True when the only thing missing is the typed id: that is what the line under a disabled button says. */
+const idReason = (phase: Phase, plan: Parameters<typeof checkTypedId>[0], typed: string): boolean =>
+  phase !== "working" && !checkTypedId(plan, typed);
+
 function Outcome({ outcome }: { outcome: ExecuteOutcome }) {
   return (
     <>
-      <p data-testid="execute-result">
-        {outcome.summary}
-        {outcome.chunks.map((c) => (
-          <span key={c.number}>
-            {" "}
-            Chunk {c.number}: {c.state}
-            {c.txHash && c.explorer && (
-              <>
-                , transaction{" "}
-                <a href={c.explorer} rel="noreferrer noopener" target="_blank">
-                  {c.txHash}
-                </a>
-                {c.ledger !== undefined ? ` (ledger ${c.ledger})` : ""}
-              </>
-            )}
-            .
-          </span>
-        ))}
-      </p>
+      <Notice
+        tone={outcome.stopped ? "warning" : "success"}
+        title={outcome.summary}
+        testId="execute-result"
+      >
+        <p>
+          {outcome.chunks.map((c) => (
+            <span key={c.number}>
+              {" "}
+              Step {c.number}: {c.state}
+              {c.txHash && c.explorer && (
+                <>
+                  , transaction{" "}
+                  <a href={c.explorer} rel="noreferrer noopener" target="_blank">
+                    {c.txHash}
+                  </a>
+                  {c.ledger !== undefined ? ` (ledger ${c.ledger})` : ""}
+                </>
+              )}
+              .
+            </span>
+          ))}
+        </p>
+      </Notice>
       {outcome.notes.length > 0 && (
         <pre data-testid="execute-notes">{outcome.notes.join("\n\n")}</pre>
       )}
@@ -59,7 +71,13 @@ export function ExecuteSection({
   id,
   shared,
   onChanged,
+  quiet = false,
+  noun = "payout",
 }: {
+  /** The proposal has ended: nothing is said here unless something was sent from this section. */
+  quiet?: boolean;
+  /** "payout" or "change", for the words of the action. */
+  noun?: string;
   app: AppEnv;
   id: string;
   /** What the page read of the proposal: this section shows from it and reads nothing more. */
@@ -156,17 +174,54 @@ export function ExecuteSection({
   const send = (pasted: ExecutePaste): Promise<void> =>
     attempt(() => finishExecutorPaste(app, id, pasted.prepared, signed));
 
+  // Once the proposal has ended and nothing was sent from here, there is nothing to carry out.
+  if (quiet && load.kind === "unavailable" && outcome === undefined && problem === "") return null;
   return (
-    <section data-testid="execute" data-state={state}>
-      <h3>Execute</h3>
-      {load.kind === "unavailable" && <p>{load.why}</p>}
+    <section data-testid="execute" data-state={state} className="pp-act">
+      {load.kind === "unavailable" && (
+        <Notice tone="info" title="Nothing to carry out here">
+          {load.why}
+        </Notice>
+      )}
       {load.kind === "ready" && (
-        <div>
-          <p>
-            Anyone may run a ready proposal: the approvals authorize it and the account that signs
-            here only pays the fees (a classic treasury's transactions are sent inside a fee-bump of
-            that account).
-          </p>
+        <ConfirmStep
+          testId="execute-step"
+          title={`Carry out this ${noun}`}
+          asks={keyRefusal === undefined ? ["chain", "faucet"] : ["chain"]}
+          undo={`Sends the approved ${noun} to Stellar. It runs once and cannot be undone. Anyone may do this: the approvals authorize it and the account that signs only pays the fees (a classic treasury's transactions are sent inside a fee-bump of that account).`}
+          action={
+            <div className="pp-row">
+              <Button
+                data-testid="execute-wallet"
+                disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
+                onClick={() => void wallet()}
+              >
+                Connect a wallet and send
+              </Button>
+              <Button
+                press="line"
+                data-testid="execute-paste"
+                disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
+                onClick={() => void prepare()}
+              >
+                Prepare the transaction to sign in any wallet
+              </Button>
+              {keyRefusal === undefined && (
+                <Button
+                  press="line"
+                  data-testid="execute-page-key"
+                  disabled={phase === "working" || !checkTypedId(load.plan, typed)}
+                  {...(idReason(phase, load.plan, typed) ? { reason: TYPE_THE_ID } : {})}
+                  onClick={() => void pageKey()}
+                >
+                  Pay the fees with a key made in this page (1 faucet request)
+                </Button>
+              )}
+            </div>
+          }
+        >
           <p>
             <label>
               Account that pays the fees (G address){" "}
@@ -182,8 +237,8 @@ export function ExecuteSection({
           </p>
           <p>
             <label>
-              Type the proposal's short id {load.plan.token}, the one in the heading of this page,
-              to execute{" "}
+              Type the proposal's short id {load.plan.token}, the start of the fingerprint on this
+              page, to execute{" "}
               <input
                 name="confirm-id"
                 type="text"
@@ -194,37 +249,6 @@ export function ExecuteSection({
               />
             </label>{" "}
             ({load.plan.reasons.join("; ")})
-          </p>
-          <p>
-            <button
-              type="button"
-              data-testid="execute-wallet"
-              disabled={phase === "working" || !checkTypedId(load.plan, typed)}
-              onClick={() => void wallet()}
-            >
-              Connect a wallet and send
-            </button>{" "}
-            <button
-              type="button"
-              data-testid="execute-paste"
-              disabled={phase === "working" || !checkTypedId(load.plan, typed)}
-              onClick={() => void prepare()}
-            >
-              Prepare the transaction to sign in any wallet
-            </button>
-            {keyRefusal === undefined && (
-              <>
-                {" "}
-                <button
-                  type="button"
-                  data-testid="execute-page-key"
-                  disabled={phase === "working" || !checkTypedId(load.plan, typed)}
-                  onClick={() => void pageKey()}
-                >
-                  Pay the fees with a key made in this page (1 faucet request)
-                </button>
-              </>
-            )}
           </p>
           {phase !== "working" && (
             <StillNeeded
@@ -244,8 +268,23 @@ export function ExecuteSection({
           {keyRefusal === undefined && (
             <p data-testid="execute-page-key-note">{PAGE_KEY_SENTENCE}</p>
           )}
-          {phase === "working" && progress !== "" && (
-            <p data-testid="execute-progress">{progress}</p>
+          {phase === "working" && (
+            <Notice
+              tone="info"
+              busy
+              title={preparing ? "Preparing the transaction" : "Sending to Stellar"}
+              testId="execute-working"
+            >
+              {progress !== "" ? (
+                <p data-testid="execute-progress">{progress}</p>
+              ) : (
+                <p>
+                  {preparing
+                    ? "Reading Stellar to build the transaction you will sign."
+                    : "Waiting for Stellar's record. Keep this tab open."}
+                </p>
+              )}
+            </Notice>
           )}
           <StillWaiting
             active={phase === "working" && !outcome?.done}
@@ -275,13 +314,9 @@ export function ExecuteSection({
               />
             </div>
           )}
-        </div>
+        </ConfirmStep>
       )}
-      {problem && (
-        <p role="alert" data-testid="execute-result">
-          {problem}
-        </p>
-      )}
+      {problem && <Notice tone="error" title={problem} testId="execute-result" />}
       {outcome && <Outcome outcome={outcome} />}
     </section>
   );

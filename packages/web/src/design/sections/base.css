@@ -1,0 +1,76 @@
+/*
+ * What every section of the first page below the film shares, written once from the tokens in
+ * design/tokens.css: one ground (the sheet's own paper), one centred container with twelve columns
+ * (sheet.css lays the container), and SectionHead, the kit's one heading. The buttons, links, cards
+ * and stamps are the kit's (design/kit). The custom properties the motion reads (`--hi`, `--di`,
+ * `--ue`) default to "finished", so with no script and with reduced motion everything is in place.
+ *
+ * The pair rules: a text and a visual share the twelve columns as 6 and 6 or as 5 and 7, the same
+ * split for the same kind of section, their outer edges on the container's edges and their middles
+ * level with each other; cards in one section are one width; on a narrow window everything stacks.
+ */
+
+/* Twelve columns and one gap. */
+.g12 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+}
+
+/* ---------- Section heading: one heading size, a lead; the number and name are on the sheet's tab ---------- */
+
+/* The head is the same in every section: the heading on the left, the lead on the right. The lead
+   starts in the column (`--lead`, of the twelve) where the right-hand content below it starts, and its
+   first line is level with the heading's first line (the two share a first baseline). One gap
+   (`--gap-head`) from the head to the content, the same everywhere. */
+.sh {
+  --lead: 7;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  row-gap: var(--space-stack);
+  align-items: baseline;
+  margin-bottom: var(--gap-head);
+}
+.sh-title {
+  grid-column: 1 / var(--lead);
+  margin: 0;
+  padding-bottom: 0.12em;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h2);
+  line-height: var(--lh-heading);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.sh-text {
+  grid-column: var(--lead) / -1;
+  max-width: var(--measure-lead);
+  color: var(--ink-muted);
+  font-size: var(--t-lead);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+
+/* Every title and text of the sections wraps well: a title is balanced across its lines, a text never
+   ends on a lone word, and an opening quote hangs outside the text's edge where the browser can. */
+:is(.ck-title, .hw-sentence, .cl-title) {
+  text-wrap: balance;
+}
+:is(.cu-text, .dr-text, .ft-text, .ck-line, .how-text, .bk-cap, .cl-text, .so-text) {
+  text-wrap: pretty;
+}
+:is(.sh-title, .sh-text, .cl-title, .fq-a-in > p) {
+  hanging-punctuation: first;
+}
+
+@media (max-width: 52rem) {
+  .sh {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sh-title,
+  .sh-text {
+    grid-column: 1;
+  }
+}

@@ -1,0 +1,38 @@
+/*
+ * Amount: the figure in the text face's tabular numbers, the unit after it in the mono label, a step
+ * smaller and in the quiet ink. Three sizes: small for a row, medium in a sentence, large for the one
+ * figure a page leads with (the display face).
+ */
+
+.am {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35em;
+  white-space: nowrap;
+}
+.am-n {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-strong);
+}
+.am[data-sign="in"] .am-n {
+  color: var(--success);
+}
+.am-u {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-unit);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-mono);
+}
+.am[data-size="s"] {
+  font-size: var(--t-small);
+}
+.am[data-size="l"] .am-n {
+  font-family: var(--font-display);
+  font-size: var(--t-figure-m);
+  font-weight: var(--display-weight);
+  line-height: var(--lh-heading);
+}
+.am[data-size="l"] .am-u {
+  font-size: var(--t-label);
+}

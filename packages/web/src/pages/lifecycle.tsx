@@ -23,6 +23,7 @@ import {
 import type { SharedRead } from "../data/proposal.js";
 import { ProposalMovedOn } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { Button, ConfirmStep, Notice, Placeholder } from "../design/kit/index.js";
 import { ExampleOff, keyed, StillNeeded, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
@@ -44,7 +45,13 @@ export function LifecycleSection({
   onChanged,
   example = false,
   exampleTreasury,
+  quiet = false,
+  noun = "payout",
 }: {
+  /** The proposal has ended: nothing is said here when there is nothing to cancel or withdraw. */
+  quiet?: boolean;
+  /** "payout" or "change", for the words of the actions. */
+  noun?: string;
   app: AppEnv;
   id: string;
   /** The example treasury's address, so its reason says "keys" or "passkeys" as its signers were. */
@@ -169,11 +176,14 @@ export function LifecycleSection({
       </section>
     );
   }
+  // Once the proposal has ended there is nothing to cancel or withdraw: the page says so once.
+  if (quiet && verdict !== undefined && result === "") return null;
   return (
-    <section data-testid="lifecycle" data-state={state}>
-      <h3>Cancel the proposal or withdraw an approval</h3>
+    <section data-testid="lifecycle" data-state={state} className="pp-act">
+      <h3 className="pp-sub">Change your mind</h3>
       {open && signers.phase === "loading" && (
         <>
+          <Placeholder label="Reading the treasury's signers from the chain" lines={2} />
           <p data-testid="lifecycle-reading">
             Reading the treasury's signers from the chain, to list who can act.
           </p>
@@ -182,7 +192,7 @@ export function LifecycleSection({
       )}
       {signers.phase === "error" && (
         <>
-          <p role="alert">{signers.error}</p>
+          <p role="alert">{signers.error.replace(/ Try again\.$/, "")}</p>
           <p>
             <Retry onRetry={signers.retry} />
           </p>
@@ -201,9 +211,14 @@ export function LifecycleSection({
           The payee check did not answer, so the buttons below stay off.
         </p>
       )}
-      {load?.kind === "unavailable" && <p>{load.why}</p>}
+      {load?.kind === "unavailable" && (
+        <Notice tone="info" title="Nothing to change here">
+          {load.why}
+        </Notice>
+      )}
       {load?.kind === "ready" && (
         <Body
+          noun={noun}
           view={load.view}
           who={whoOf(load.view)}
           checking={checking || payees.phase === "error"}
@@ -226,14 +241,21 @@ export function LifecycleSection({
           startPaste={startPaste}
         />
       )}
-      <p data-testid="lifecycle-result" role={phase === "error" ? "alert" : undefined}>
-        {result}
-      </p>
+      {result === "" ? (
+        <p data-testid="lifecycle-result" hidden />
+      ) : (
+        <Notice
+          tone={phase === "error" ? "error" : "success"}
+          title={result}
+          testId="lifecycle-result"
+        />
+      )}
     </section>
   );
 }
 
 function Body(props: {
+  noun: string;
   view: LifecycleView;
   /** The payee guard has not answered (or failed): the plan may change, so the buttons stay off. */
   checking: boolean;
@@ -269,10 +291,10 @@ function Body(props: {
   const ready = actor !== undefined && confirmedNow && phase !== "working" && !props.checking;
   const canWithdraw = ready && actor.approval !== undefined;
   const pick = (kind: LifecycleKind, ok: boolean) => (
-    <p>
+    <div className="pp-row">
       {offers === undefined || (!offers.passkey && !offers.elsewhere) ? null : offers.passkey ? (
-        <button
-          type="button"
+        <Button
+          press="line"
           data-testid={`lifecycle-${kind}-passkey`}
           disabled={!ok}
           onClick={() =>
@@ -283,11 +305,11 @@ function Body(props: {
           }
         >
           {kind === "cancel" ? "Cancel it with the passkey" : "Withdraw with the passkey"}
-        </button>
+        </Button>
       ) : (
         <>
-          <button
-            type="button"
+          <Button
+            press="line"
             data-testid={`lifecycle-${kind}-wallet`}
             disabled={!ok}
             onClick={() =>
@@ -298,19 +320,19 @@ function Body(props: {
             }
           >
             {kind === "cancel" ? "Cancel it with a wallet" : "Withdraw with a wallet"}
-          </button>{" "}
-          <button
-            type="button"
+          </Button>
+          <Button
+            press="line"
             data-testid={`lifecycle-${kind}-paste`}
             disabled={!ok}
             onClick={() => props.startPaste(view, kind)}
           >
             Sign elsewhere and paste the signature
-          </button>
+          </Button>
         </>
       )}
       {offers?.elsewhere && !offers.passkey && <WalletCaveat />}
-    </p>
+    </div>
   );
   return (
     <div>
@@ -366,8 +388,8 @@ function Body(props: {
       {typedId ? (
         <p>
           <label>
-            Type the proposal's short id {view.plan.token}, the one in the heading of this page, to
-            cancel or withdraw{" "}
+            Type the proposal's short id {view.plan.token}, the start of the fingerprint on this
+            page, to cancel or withdraw{" "}
             <input
               name="lifecycle-id"
               type="text"
@@ -401,18 +423,31 @@ function Body(props: {
           })}
         />
       )}
-      <h4>Cancel the proposal</h4>
-      {pick("cancel", ready)}
-      <h4>Withdraw this signer's approval</h4>
-      <p>{WITHDRAW_SENTENCE}</p>
-      {actor?.approval === undefined && (
+      {phase === "working" && (
+        <Notice tone="info" busy title="Waiting for your passkey" testId="lifecycle-working">
+          Then your change is posted to the pool. Keep this tab open.
+        </Notice>
+      )}
+      {actor?.approval !== undefined ? (
+        <ConfirmStep
+          title="Withdraw your approval"
+          asks={["passkey"]}
+          undo={`${WITHDRAW_SENTENCE} The ${props.noun} then needs one more approval again.`}
+          action={pick("withdraw", canWithdraw)}
+        />
+      ) : (
         <p data-testid="lifecycle-no-approval">
           {actor === undefined
             ? "Choose a signer first."
             : "This signer has no approval on the proposal, so there is nothing to withdraw."}
         </p>
       )}
-      {actor?.approval !== undefined && pick("withdraw", canWithdraw)}
+      <ConfirmStep
+        title="Cancel the proposal"
+        asks={["passkey"]}
+        undo={`Stops this proposal for good; nothing is ${props.noun === "change" ? "changed" : "paid"}. It cannot be reopened: propose again if needed. ${CANCEL_SENTENCE}`}
+        action={pick("cancel", ready)}
+      />
       {props.pasting && (
         <PasteArea
           exportLabel={`Sign exactly this message as a SEP-53 message with ${actor?.label ?? "the signer's key"}`}

@@ -42,7 +42,7 @@ test("a main network build without a pool or RPC lists only Horizon", () => {
 test("the policy for the default build is exactly the deployed one", () => {
   assert.equal(
     contentSecurityPolicy(webOrigins({})),
-    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https://motion-carried-production.up.railway.app https://soroban-testnet.stellar.org https://soroban-rpc.testnet.stellar.gateway.fm https://horizon-testnet.stellar.org https://friendbot.stellar.org https://horizon.stellar.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self' https://motion-carried-production.up.railway.app https://soroban-testnet.stellar.org https://soroban-rpc.testnet.stellar.gateway.fm https://horizon-testnet.stellar.org https://friendbot.stellar.org https://horizon.stellar.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
   );
 });
 

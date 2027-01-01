@@ -1,0 +1,33 @@
+/*
+ * EmptyState: a dashed outline in the strong line where the rows would be, the title in the display
+ * face, the sentence under it kept to the measure, and the next step after.
+ */
+
+.es {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  padding: var(--sp-7) var(--sp-6);
+  border: var(--bw-mark) dashed var(--line-strong);
+  border-radius: var(--r-md);
+}
+.es-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-h4);
+  font-weight: var(--display-weight);
+  line-height: var(--lh-title);
+  letter-spacing: var(--tr-display);
+}
+.es-text {
+  max-width: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.es-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}

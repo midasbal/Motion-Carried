@@ -1,0 +1,180 @@
+{
+  "about": "Real answers the app's pages read, captured read only on 2027-01-01 between testnet ledgers 6555635 and 6555662 from the hosted pool's public routes (never with a read token), Soroban RPC and Horizon on the test network, and Horizon on the main network for the mainnet look-up. Each file is named for the state it shows. A derived file starts from a real captured shape and changes only what its note says.",
+  "captured": "2027-01-01",
+  "files": {
+    "common/pool-health.json": {
+      "source": "GET hosted pool /v1/health",
+      "ledger": 6555651,
+      "derived": false,
+      "note": "The client field (the address the pool saw this capture come from) was left out."
+    },
+    "common/pool-slow.json": {
+      "source": "GET hosted pool /v1/health",
+      "ledger": 6555653,
+      "derived": true,
+      "note": "The real health answer with delayMs 12000: how long a test holds it back, past the 10 second still-waiting line."
+    },
+    "common/pool-unreachable.json": {
+      "source": "none: the error a browser fetch throws when no answer comes",
+      "ledger": null,
+      "derived": true,
+      "note": "status 0 and the fetch error text, for the pool or an RPC that cannot be reached."
+    },
+    "common/rpc-latest-ledger.json": {
+      "source": "Soroban RPC testnet getLatestLedger",
+      "ledger": 6555653,
+      "derived": true,
+      "note": "headerXdr and metadataXdr (about 450 kB) were removed; every other field is as answered."
+    },
+    "treasury/proposals-example.json": {
+      "source": "GET hosted pool /v1/proposals?treasury=CC4L...PT4H",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The example treasury's four proposals: two payouts and two governance changes, all executed."
+    },
+    "treasury/proposals-empty.json": {
+      "source": "GET hosted pool /v1/proposals?treasury=GA5L...3XRF",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The classic reference account, never registered with the pool: an empty list."
+    },
+    "treasury/books-example.json": {
+      "source": "GET hosted pool /v1/treasuries/CC4L...PT4H/books",
+      "ledger": 6555656,
+      "derived": false,
+      "note": "Books opened at creation, no gaps, one second-RPC cross check."
+    },
+    "treasury/books-not-registered.json": {
+      "source": "GET hosted pool /v1/treasuries/{an account the pool does not keep}/books",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "404 not_found: the pool keeps no books for this treasury."
+    },
+    "treasury/movements-example.json": {
+      "source": "GET hosted pool /v1/treasuries/CC4L...PT4H/movements",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "All six movements of the example: funding, two payouts in XLM, a WALK mint and payout, one more payment."
+    },
+    "treasury/events-example.json": {
+      "source": "GET hosted pool /v1/treasuries/CC4L...PT4H/events?limit=6",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The last six events: a governance change from created to executed."
+    },
+    "treasury/rpc-events-past-window.json": {
+      "source": "Soroban RPC testnet getEvents with startLedger 6000000",
+      "ledger": 6555652,
+      "derived": false,
+      "note": "The RPC refuses a start ledger older than its history window (-32600)."
+    },
+    "treasury/horizon-payments-classic.json": {
+      "source": "GET Horizon testnet /accounts/GA5L...3XRF/payments?order=desc&limit=3",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The classic reference account's last three payments."
+    },
+    "proposal/payout-executed.json": {
+      "source": "GET hosted pool /v1/proposals/00188b1a...",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The example payout: two approvals, one chunk, executed."
+    },
+    "proposal/payout-expired.json": {
+      "source": "GET hosted pool /v1/proposals/faa410df...",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "A payout whose one approval was withdrawn and which then expired."
+    },
+    "proposal/payout-collecting.json": {
+      "source": "GET hosted pool /v1/proposals/faa410df...",
+      "ledger": 6555699,
+      "derived": true,
+      "note": "No proposal was waiting for approvals in the pool: the expired payout with status collecting, its expired history step removed and its expiry moved a day (17280 ledgers) past the capture."
+    },
+    "proposal/payout-refused.json": {
+      "source": "GET hosted pool /v1/proposals/faa410df...",
+      "ledger": "6555635 to 6555662",
+      "derived": true,
+      "note": "No payout refused by the chain was in the pool: the expired payout with status invalidated and the lifecycle's own step for a permanent block (code cannot-run, note 'A chunk can no longer run as approved')."
+    },
+    "proposal/payout-long-label.json": {
+      "source": "GET hosted pool /v1/proposals/faa410df...",
+      "ledger": "6555635 to 6555662",
+      "derived": true,
+      "note": "The expired payout with a 103 character label (the pool accepts up to 200)."
+    },
+    "proposal/not-found.json": {
+      "source": "GET hosted pool /v1/proposals/{64 zeros}",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "404 not_found."
+    },
+    "proposal/transaction-lookup.json": {
+      "source": "GET hosted pool /v1/transactions/157172010d52...",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "The proposal behind the example payout's transaction."
+    },
+    "proposal/transaction-lookup-malformed.json": {
+      "source": "GET hosted pool /v1/transactions/6fba01a6",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "400 bad_request for a short hash."
+    },
+    "propose/horizon-payee-missing.json": {
+      "source": "GET Horizon testnet /accounts/{an unfunded G address}",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "404: a payee account that does not exist yet."
+    },
+    "tokens/read-tokens-without-proof.json": {
+      "source": "GET hosted pool /v1/treasuries/CC4L...PT4H/read-tokens without a token",
+      "ledger": "6555635 to 6555662",
+      "derived": false,
+      "note": "An empty list: the pool lists tokens only to a holder of one."
+    },
+    "rent/rpc-instance-example.json": {
+      "source": "Soroban RPC testnet getLedgerEntries, the example treasury's instance",
+      "ledger": 6555662,
+      "derived": false,
+      "note": "Live until ledger 9552881."
+    },
+    "rent/rpc-instance-live.json": {
+      "source": "Soroban RPC testnet getLedgerEntries, the instance of CD6U...KFNX",
+      "ledger": 6555662,
+      "derived": false,
+      "note": "Another live treasury, live until ledger 8567793."
+    },
+    "rent/entry-archived.json": {
+      "source": "Soroban RPC testnet getLedgerEntries, the instance of CD6U...KFNX",
+      "ledger": 6555662,
+      "derived": true,
+      "note": "liveUntilLedgerSeq set one below the latest ledger, so the entry reads as archived."
+    },
+    "inspect/horizon-mainnet-account.json": {
+      "source": "GET Horizon mainnet /accounts/{the issuer of the USDC asset with the most accounts}",
+      "ledger": 66296296,
+      "derived": false,
+      "note": "A real multisig account on the main network: four signers of weight 1, thresholds 2."
+    },
+    "inspect/horizon-mainnet-missing.json": {
+      "source": "GET Horizon mainnet /accounts/{a G address that was never created}",
+      "ledger": null,
+      "derived": false,
+      "note": "404: no such account."
+    },
+    "passkey/line-saved.json": {
+      "source": "browser storage motion-carried.passkeys, built from the public key data in proposal/payout-executed.json",
+      "ledger": null,
+      "derived": true,
+      "note": "One remembered passkey line with its fingerprint and check worked out as core does."
+    },
+    "create-resume/record-unfinished.json": {
+      "source": "browser storage motion-carried.creations, built from public data in the captures above",
+      "ledger": null,
+      "derived": true,
+      "note": "A creation that reached its account but not its last step, pointing at a real deployed treasury."
+    }
+  }
+}

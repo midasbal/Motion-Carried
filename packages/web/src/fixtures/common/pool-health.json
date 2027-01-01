@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "body": {
+    "alerts": [],
+    "books": { "ceiling": 500, "live": 23 },
+    "build": "3581542c0070d040f19728d1db6c95da9c88efc4",
+    "databaseBytes": 9680575,
+    "ledger": 6555651,
+    "network": "testnet",
+    "ok": true,
+    "open": 0,
+    "proposalCeiling": 50000,
+    "proposals": 50,
+    "retention": { "idleBookSeconds": 34560000, "proposalSeconds": 34560000 },
+    "serverTime": 1798801927,
+    "store": "postgres"
+  }
+}

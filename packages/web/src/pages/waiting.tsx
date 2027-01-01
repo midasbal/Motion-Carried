@@ -45,8 +45,7 @@ export function StillWaiting({
   if (!active || seconds === 0) return null;
   return (
     <p role="status" data-testid="still-waiting">
-      {stillWaitingText(what, seconds, sends, onRetry !== undefined)}{" "}
-      {onRetry && <Retry onRetry={onRetry} />}
+      {stillWaitingText(what, seconds, sends)} {onRetry && <Retry onRetry={onRetry} />}
     </p>
   );
 }

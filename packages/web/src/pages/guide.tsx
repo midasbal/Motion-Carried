@@ -4,7 +4,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { browserListStore } from "../data/creation-record.js";
@@ -21,27 +23,28 @@ import {
   guideReadsOf,
   leaveGuide,
   loadGuideEnd,
-  nextStepWords,
+  nextOf,
   type PageStep,
   PREVIEW_GOVERN,
   PREVIEW_ORDER,
   pageStepOf,
-  pointerOf,
   readGuide,
   readGuideFacts,
   resumeGuide,
   STEP_COUNT,
-  STEP_HONESTY,
   STEP_NAMES,
   type Step,
+  sayOf,
   startGuide,
   stepHref,
-  TWIN_LINE,
 } from "../data/guide.js";
-import { REFERENCE_PAYOUT_PROPOSAL, REFERENCE_TREASURY } from "../data/reference.js";
 import { short } from "../data/text.js";
+import { Arrow, Button, ButtonLink } from "../design/kit/button.js";
+import { Disclosure } from "../design/kit/disclosure.js";
+import { Notice } from "../design/kit/notice.js";
 import { Link, usePath, useSearch } from "../router.js";
 import { useAsync } from "./use-async.js";
+import "../design/guide-bar.css";
 
 /** What every page can ask the guide: its record, the step the facts give, and how to start, resume or leave it. */
 export interface GuideState {
@@ -155,209 +158,185 @@ export function GuideProvider({ app, children }: { app: AppEnv | undefined; chil
   return <GuideContext.Provider value={state}>{children}</GuideContext.Provider>;
 }
 
-const stepLabel = (n: Step): string => `Step ${n} of ${STEP_COUNT}: ${STEP_NAMES[n]}`;
+/** The test id of each of the bar's links, by what it leads to. */
+const NEXT_ID = {
+  next: "guide-next",
+  "twin-next": "guide-twin-next",
+  "preview-govern": "guide-preview-govern",
+  "preview-order": "guide-preview-order",
+} as const;
 
-/** What to do on the page that does the true step, one sentence. */
-const HERE: Readonly<Partial<Record<Step, string>>> = {
-  3: "Make the four passkeys, check the plan, type its code and press Create.",
-  4: "Press the faucet button below.",
-  5: "Press the suggested payout, then check the list and post it.",
-  6: "Approve with the next passkey this browser holds, then execute with the page's fee key.",
-  7: "The books below prove the payout. Then verify the payout's id.",
-};
+/** The seven steps as a row of small index squares: done in ink, the current one in the accent, steps the read-only walk does not run dotted. */
+function Progress({ at, mode }: { readonly at: Step | undefined; readonly mode: "own" | "twin" }) {
+  const steps: Step[] = [1, 2, 3, 4, 5, 6, 7];
+  return (
+    <ol className="gb-prog" aria-hidden="true">
+      {steps.map((n) => {
+        const skipped = mode === "twin" && n >= 3 && n <= 6;
+        const state =
+          at === undefined
+            ? "todo"
+            : n === at
+              ? "now"
+              : skipped
+                ? "skip"
+                : n < at
+                  ? "done"
+                  : "todo";
+        return <li key={n} data-state={state} />;
+      })}
+    </ol>
+  );
+}
 
 /**
- * The step bar: "Step N of 7", what is real at this step, and the pointer to the true next step.
- * Shown only while a guide is on. It holds no button that posts anything: the suggested values are
- * buttons on the pages themselves, and each page's own buttons name their cost.
+ * The guide bar, docked under the header while a guide is on: the step and its name with a small
+ * mark of the seven steps, one plain sentence, one next action and a quiet way to leave. The next
+ * action is worked out in one place (`nextOf`), so there is always exactly one. It holds no button
+ * that posts anything: the suggested values are buttons on the pages themselves, and each page's own
+ * buttons name their cost.
+ *
+ * The bar is fixed under the header and keeps its place in the page with a slot of its own height,
+ * so the page below never moves when it slims: scrolled down (the header's card showing) it keeps
+ * only its first line, and while the foot is in view it steps aside with the header.
  */
 export function GuideBar() {
   const guide = useGuide();
   const path = usePath();
   // The query comes through the router too: a move that changes only `?step=` must redraw the bar.
   const search = useSearch();
+  const bar = useRef<HTMLElement>(null);
+  const say = useRef<HTMLDivElement>(null);
   const record = guide.record;
+  const on = record?.active === true;
+
+  // The bar's heights, for the page: `--guide-h` (the whole bar: its slot, and the film's first
+  // screen) and `--guide-dock` (its first line: what it covers once the page is scrolled).
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const el = bar.current;
+    const row = say.current;
+    if (!on || !el || !row) return;
+    // The second line may be folded away: its content's own height is what it takes when open.
+    const measure = (): void => {
+      const full = el.offsetHeight - row.offsetHeight + row.scrollHeight;
+      root.style.setProperty("--guide-h", `${full}px`);
+      root.style.setProperty("--guide-dock", `${full - row.scrollHeight}px`);
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      root.style.removeProperty("--guide-h");
+      root.style.removeProperty("--guide-dock");
+    };
+  }, [on]);
+
   if (!record?.active) return null;
   // With no treasury made yet nothing needs reading: the step is the third.
   const truth = guide.derived?.step ?? (record.treasury === undefined ? 3 : undefined);
   const page: PageStep = pageStepOf(record.mode, path, search, truth);
-
-  const leave = (
-    <button type="button" data-testid="guide-leave" onClick={guide.leave}>
-      Leave the guide
-    </button>
-  );
-
-  if (record.mode === "twin") {
-    return (
-      <section data-testid="guide-bar" data-mode="twin" aria-label="Guided walk, read only">
-        <p data-testid="guide-step">
-          <strong>
-            {page.kind === "step"
-              ? stepLabel(page.step)
-              : page.kind === "preview"
-                ? `Preview: ${page.what}`
-                : "Guided walk on the reference treasury"}
-          </strong>
-        </p>
-        <p data-testid="guide-honest">{TWIN_LINE}</p>
-        <p data-testid="guide-next">{twinNext(page, path)}</p>
-        <p>{leave}</p>
-      </section>
-    );
-  }
-
   const proposal = guide.derived?.step ? guide.derived.proposal : undefined;
-  const to = pointerOf(truth, page, record, path, proposal);
-  const next = to.kind === "go" ? nextStepWords(to.step, to.href) : undefined;
-  const pointer =
-    next !== undefined ? (
-      <>
-        {next.lead}
-        <Link href={next.href} data-testid="guide-goto">
-          {next.name}
-        </Link>
-      </>
-    ) : to.kind === "here" ? (
-      (HERE[to.step] ?? "")
-    ) : null;
-  const before = ownBefore(page);
+  const next = nextOf({ mode: record.mode, page, path, truth, record, proposal });
+  const twin = record.mode === "twin";
+
+  const label =
+    page.kind === "step"
+      ? { lead: `Step ${page.step} of ${STEP_COUNT}`, name: STEP_NAMES[page.step] }
+      : page.kind === "preview"
+        ? { lead: "Preview", name: page.what }
+        : { lead: twin ? "Read-only walk" : "Guided walk", name: "Where you are" };
+  const at = page.kind === "step" ? page.step : page.kind === "preview" ? 7 : truth;
+  const reading = !twin && record.treasury !== undefined && guide.reading && !guide.derived;
+
+  const action =
+    next.kind === "go" ? (
+      <ButtonLink href={next.href} size="s" data-testid={NEXT_ID[next.role]}>
+        {next.label}
+        <Arrow />
+      </ButtonLink>
+    ) : next.kind === "finish" ? (
+      <Button size="s" data-testid="guide-finish" onClick={guide.leave}>
+        {next.label}
+      </Button>
+    ) : next.kind === "wait" ? (
+      reading ? null : (
+        <Button size="s" data-testid="guide-again" onClick={guide.refresh}>
+          {next.label}
+        </Button>
+      )
+    ) : (
+      <p className="gb-here" data-testid="guide-next">
+        <span className="gb-here-lead">On this page</span>
+        <span className="sr-only">: </span>
+        {next.text}
+      </p>
+    );
 
   return (
-    <section data-testid="guide-bar" data-mode="own" aria-label="Guided route">
-      <p data-testid="guide-step">
-        <strong>
-          {page.kind === "step" ? stepLabel(page.step) : "Guided route: where you are"}
-        </strong>
-      </p>
-      {page.kind === "step" ? <p data-testid="guide-honest">{STEP_HONESTY[page.step]}</p> : null}
-      {record.treasury !== undefined && guide.derived && (
-        <p data-testid="guide-because">{guide.derived.because}</p>
-      )}
-      {guide.derived?.stale && <p role="alert">{guide.derived.stale}</p>}
-      {record.treasury !== undefined && guide.reading && !guide.derived && (
-        <p data-testid="guide-reading">Reading the chain and the pool to find your step.</p>
-      )}
-      {record.treasury !== undefined && !guide.reading && guide.derived?.step === undefined && (
-        <p>
-          <button type="button" data-testid="guide-again" onClick={guide.refresh}>
-            Read again
-          </button>
-        </p>
-      )}
-      {pointer && <p data-testid="guide-next">{pointer}</p>}
-      {before && <p data-testid="guide-before">{before}</p>}
-      <p>{leave}</p>
-    </section>
+    <>
+      <div className="gb-slot" aria-hidden="true" />
+      <section
+        className="gb"
+        ref={bar}
+        data-testid="guide-bar"
+        data-mode={record.mode}
+        aria-label={twin ? "Guided walk, read only" : "Guided walk"}
+      >
+        <div className="gb-in">
+          <div className="gb-top">
+            <p className="gb-step" data-testid="guide-step">
+              <span className="gb-n">{label.lead}</span>
+              <span className="sr-only">: </span>
+              <span className="gb-name">{label.name}</span>
+            </p>
+            <Progress at={at} mode={record.mode} />
+            {action !== null && <div className="gb-act">{action}</div>}
+            <button
+              type="button"
+              className="gb-leave"
+              data-testid="guide-leave"
+              onClick={guide.leave}
+            >
+              Leave the guide
+            </button>
+          </div>
+          <div className="gb-say">
+            <div className="gb-say-in" ref={say}>
+              <p className="gb-sentence" data-testid="guide-honest">
+                {sayOf(record.mode, page, path)}
+              </p>
+              {!twin && record.treasury !== undefined && guide.derived?.step !== undefined && (
+                <Disclosure summary="How we know" className="gb-why">
+                  <p data-testid="guide-because">{guide.derived.because}</p>
+                </Disclosure>
+              )}
+            </div>
+          </div>
+          {!twin && guide.derived?.stale && (
+            <Notice tone="warning" className="gb-notice">
+              {guide.derived.stale}
+            </Notice>
+          )}
+          {reading && (
+            <Notice busy className="gb-notice" testId="guide-reading">
+              Reading the chain and the pool to find your step.
+            </Notice>
+          )}
+          {!twin &&
+            record.treasury !== undefined &&
+            !guide.reading &&
+            guide.derived?.step === undefined &&
+            guide.derived && (
+              <Notice tone="warning" className="gb-notice">
+                {guide.derived.because}
+              </Notice>
+            )}
+        </div>
+      </section>
+    </>
   );
-}
-
-/** Before the treasury exists, the first two steps are links back. */
-function ownBefore(page: PageStep): ReactNode {
-  if (page.kind !== "step") return null;
-  if (page.step === 1) {
-    return (
-      <>
-        Next: <Link href={stepHref(2, undefined)}>step 2, {STEP_NAMES[2]}</Link>, or{" "}
-        <Link href="/create">step 3, {STEP_NAMES[3]}</Link>.
-      </>
-    );
-  }
-  if (page.step === 2) {
-    return (
-      <>
-        Open the reference payout from its line in the list, then{" "}
-        <Link href="/create">go on to step 3, {STEP_NAMES[3]}</Link>. Before it:{" "}
-        <Link href="/">step 1, {STEP_NAMES[1]}</Link>.
-      </>
-    );
-  }
-  if (page.step === 3) {
-    return (
-      <>
-        Earlier steps: <Link href="/">step 1, {STEP_NAMES[1]}</Link> and{" "}
-        <Link href={stepHref(2, undefined)}>step 2, {STEP_NAMES[2]}</Link>.
-      </>
-    );
-  }
-  return null;
-}
-
-/** The read-only walk's pointer: steps 1, 2 and 7 on the reference treasury, then the previews. */
-function twinNext(page: PageStep, path: string): ReactNode {
-  const ref = REFERENCE_TREASURY;
-  if (ref === undefined) return "There is no reference treasury configured to walk.";
-  if (page.kind === "preview") {
-    return (
-      <>
-        Draft a change and read what it would do. Nothing is signed or posted.{" "}
-        <Link href={`/treasury/${ref}?step=7`}>Back to the books</Link>.
-      </>
-    );
-  }
-  if (page.kind === "none") {
-    return <Link href="/">Back to the first page</Link>;
-  }
-  switch (page.step) {
-    case 1:
-      return (
-        <>
-          Press "Now let the pool lie", then{" "}
-          <Link href={`/treasury/${ref}`} data-testid="guide-twin-next">
-            step 2, {STEP_NAMES[2]}
-          </Link>
-          .
-        </>
-      );
-    case 2:
-      return path.startsWith("/proposal/") ? (
-        <>
-          This is what steps 3 to 6 make: a payout proposed, approved by two signers and executed.{" "}
-          <Link href={`/treasury/${ref}?step=7`} data-testid="guide-twin-next">
-            Step 7, {STEP_NAMES[7]}
-          </Link>
-          .
-        </>
-      ) : (
-        <>
-          Open the reference payout from its line in the proposals list (
-          {short(REFERENCE_PAYOUT_PROPOSAL)}
-          ...), or go straight to{" "}
-          <Link href={`/treasury/${ref}?step=7`} data-testid="guide-twin-next">
-            step 7, {STEP_NAMES[7]}
-          </Link>
-          .
-        </>
-      );
-    default:
-      return path === "/" ? (
-        <>
-          Press "Use the reference payout's id" in the verify box, then Verify. Then preview:{" "}
-          <Link href={`/govern/${ref}`} data-testid="guide-preview-govern">
-            {PREVIEW_GOVERN}
-          </Link>{" "}
-          <Link href={`/treasury/${ref}?step=orders`} data-testid="guide-preview-order">
-            {PREVIEW_ORDER}
-          </Link>
-          .
-        </>
-      ) : (
-        <>
-          The books on this page prove the history.{" "}
-          <Link href="/?step=7" data-testid="guide-twin-next">
-            Verify the payout's id
-          </Link>
-          . Then preview:{" "}
-          <Link href={`/govern/${ref}`} data-testid="guide-preview-govern">
-            {PREVIEW_GOVERN}
-          </Link>{" "}
-          <Link href={`/treasury/${ref}?step=orders`} data-testid="guide-preview-order">
-            {PREVIEW_ORDER}
-          </Link>
-          .
-        </>
-      );
-  }
 }
 
 /** The line on the first page that offers to carry on a route that was begun: only when the chain shows where it stands. */
@@ -400,7 +379,7 @@ export function GuideContinue() {
 /** What the first page says where "Make your own" starts the route. */
 export function GuideCostNote() {
   return (
-    <small data-testid="guide-cost">A guided route over the real pages: {GUIDE_COST_LINE}</small>
+    <small data-testid="guide-cost">A guided walk through the real pages: {GUIDE_COST_LINE}</small>
   );
 }
 
@@ -448,7 +427,7 @@ export function GuideEnd({
             ))}
           </ul>
           <p>
-            <Link href={`/?step=7`} data-testid="guide-verify">
+            <Link href="/verify?step=7" data-testid="guide-verify">
               Verify the payout's id
             </Link>{" "}
             <Link href={`/govern/${treasury}`} data-testid="guide-preview-govern">

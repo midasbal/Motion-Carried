@@ -97,6 +97,15 @@ const client = (): PoolClient =>
 /** Only the guided route's claim (it makes and funds its own treasury with the page's buttons), or everything but it. */
 const guideOnly = process.env.LIVE_ONLY_GUIDE === "1";
 const skipGuide = process.env.LIVE_SKIP_GUIDE === "1";
+/** The two claims about a creation cut off part way, which cost one faucet request each: left out on request, like the others. */
+const skipResume = process.env.LIVE_SKIP_RESUME === "1";
+const stepUnlessResume = async (text: string, run: Parameters<typeof step>[1]): Promise<void> => {
+  if (!skipResume) return step(text, run);
+  skip(
+    text,
+    "left out of this run on request (LIVE_SKIP_RESUME=1) to stay within the faucet requests of the round: each of the two costs one faucet request",
+  );
+};
 const funder = guideOnly ? Keypair.random() : await funded("standard");
 const payee = Keypair.random();
 let app: AppServer | undefined;
@@ -307,7 +316,7 @@ try {
         );
         const shownLines = await t.evaluate<string[]>("[...(window.__lines ?? [])]");
         const numbered = shownLines
-          .map((l) => /^passkey (\d+) of (\d+), step (\d+) of (\d+): \S/.exec(l))
+          .map((l) => /^passkey (\d+) of (\d+), step (\d+) of (\d+): \S/i.exec(l))
           .filter((m): m is RegExpExecArray => m !== null);
         const seen = new Set(numbered.map((m) => Number(m[1])));
         if (numbered.some((m) => Number(m[2]) !== total) || seen.size !== total)
@@ -522,7 +531,7 @@ try {
       },
     );
 
-    await step(
+    await stepUnlessResume(
       "a page reloaded in the middle of the setup leaves an account on the chain with its setup rule 0, which the check reports as a Default rule, shows the creation's public record on the page, and sends nothing after the reload; the books are registered at the creation",
       async () => {
         const b = need(browser, "the browser");
@@ -639,7 +648,7 @@ try {
         throw new Error(`state ${state}: ${await t.text(tid("create-message"))}`);
       const account = (await t.text(tid("create-account"))).trim();
       const said = await t.text(tid("create-handover"));
-      if (!/NOT SAFE TO FUND/.test(said)) throw new Error(`the page says: ${said.slice(0, 200)}`);
+      if (!/not safe to fund/i.test(said)) throw new Error(`the page says: ${said.slice(0, 200)}`);
       if (await t.evaluate<boolean>(`!!document.querySelector(${json(tid("create-fund"))})`))
         throw new Error("the page offers to fund a treasury that is not safe to fund");
       const rules = await at("reading the rules", () => rulesOf(account));
@@ -673,7 +682,7 @@ try {
         return "the creation page, the proposing page and the proposal page opened with no problem";
       },
     );
-    await step(
+    await stepUnlessResume(
       "a creation left part way (the page reloaded in the middle of its setup) is found again from the app: the page for finishing a creation lists it, reads the chain and says what is done and what is left without naming a paying key, asks for a typed code, makes a new paying key only after that, finishes the treasury with passkey approvals, and the finished treasury has no Default rule, no rule twice and `carried check` reports no error",
       async () => {
         if (interrupted === "")
@@ -1047,7 +1056,7 @@ try {
     await g.waitForSelector(tid("make-your-own"), 60_000);
     const cost = (await g.text(tid("guide-cost"))).replace(/\s+/g, " ");
     must(
-      /7 steps, about 8 minutes, 4 test faucet requests, test network only/.test(cost),
+      /7 steps, about 8 minutes, 4 requests for free test coins, test network only/.test(cost),
       `the first page says "${cost}"`,
     );
     must(

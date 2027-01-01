@@ -1,0 +1,81 @@
+/*
+ * The page for an address that leads nowhere, at the landing's standard: on the landing's container
+ * (its left edge the header's), a red stamp, the heading in the display face, one plain sentence with
+ * the address as it was typed, the one main way back, and an index of the pages most likely wanted.
+ * The kit's stamp, button and index rows; tokens only.
+ */
+
+main.nf {
+  --tone: var(--tone-red);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  column-gap: var(--col-gap);
+  row-gap: var(--sp-9);
+  align-items: end;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  max-width: none;
+  min-height: calc(100svh - var(--top-h) - 12rem);
+  padding: clamp(var(--sp-9), 10svh, 7rem) 0 clamp(var(--sp-10), 12svh, 8rem);
+}
+.nf-in {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-5);
+  min-width: 0;
+}
+.kst.nf-stamp {
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--t-label);
+}
+.nf-title {
+  max-width: 12em;
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h1);
+  line-height: var(--lh-heading);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.nf-lead {
+  max-width: var(--measure-lead);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-lead);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+.nf-path {
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-unit-l);
+  overflow-wrap: anywhere;
+}
+.nf-back {
+  margin: var(--sp-3) 0 0;
+}
+.nf-doors {
+  min-width: 0;
+  padding-top: var(--sp-5);
+  border-top: var(--bw-mark) solid var(--ink);
+}
+.nf-label {
+  margin: 0 0 var(--sp-2);
+  color: var(--ink-quiet);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+
+@media (max-width: 52rem) {
+  main.nf {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    min-height: 0;
+  }
+}

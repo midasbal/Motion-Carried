@@ -16,6 +16,9 @@ import {
   exampleReasonFor,
   isExampleTreasury,
   isReferenceTreasury,
+  packFromSearch,
+  packVerifyPath,
+  REFERENCE_PACK_NAMES,
   REFERENCE_PACKS,
   REFERENCE_PAYEE,
   REFERENCE_PAYOUT_PROPOSAL,
@@ -39,12 +42,12 @@ test("on the hosted site the reference treasury opens inside the app, from any o
   assert.deepEqual(here, {
     href: `/treasury/${TREASURY}`,
     hosted: false,
-    label: "Open the reference treasury",
+    label: "Open the example treasury",
   });
   const local = referenceLink("http://127.0.0.1:5173", TREASURY);
   assert.equal(local?.href, `${REFERENCE_SITE}/treasury/${TREASURY}`);
   assert.equal(local?.hosted, true);
-  assert.match(local?.label ?? "", /hosted site.*hosted pool/);
+  assert.match(local?.label ?? "", /hosted site.*kept there/);
 });
 
 test("with no reference treasury there is no link, and the committed one is a valid address", () => {
@@ -124,6 +127,33 @@ test("the classic pair is of the classic reference treasury, and the changed pac
   for (const h of payments) assert.ok(hashes.has(h), `payment ${h.slice(0, 8)} is in the pack`);
 });
 
+test("each of the four sample links on the Verify page names one committed pack, by name only, and opens the file the first page checks", () => {
+  assert.deepEqual([...REFERENCE_PACK_NAMES].sort(), [
+    "changed",
+    "honest",
+    "smart-changed",
+    "smart-honest",
+  ]);
+  for (const which of REFERENCE_PACK_NAMES) {
+    const path = packVerifyPath(which);
+    assert.match(path, /^\/verify\?pack=[a-z-]+$/);
+    assert.equal(packFromSearch(path.slice(path.indexOf("?"))), which);
+    // The file it loads is the very file the first page's button loads, and it is a pack Verify can read.
+    const kind = packFile(REFERENCE_PACKS[which].file).statement.kind;
+    assert.equal(kind, which.startsWith("smart") ? "smart" : "classic");
+  }
+  // A name that is not one of the four, a path, or a URL loads nothing.
+  const refused = [
+    "",
+    "?pack=",
+    "?pack=other",
+    "?pack=../honest",
+    "?pack=https://x/a.json",
+    "?file=honest",
+  ];
+  for (const bad of refused) assert.equal(packFromSearch(bad), undefined, bad);
+});
+
 test("the smart pair is still shipped, and the sentence under it says why its chain checks age", () => {
   assert.equal(packFile(REFERENCE_PACKS["smart-honest"].file).statement.kind, "smart");
   assert.equal(packFile(REFERENCE_PACKS["smart-changed"].file).statement.kind, "smart");
@@ -166,7 +196,10 @@ test("the link to watch the device refuse a lying pool opens the reference payou
     local?.href,
     `${REFERENCE_SITE}/proposal/${REFERENCE_PAYOUT_PROPOSAL}?watch=lying-pool`,
   );
-  assert.match(local?.label ?? "", /^Now let the pool lie/);
+  assert.equal(local?.label, "Now let the pool lie");
+  assert.equal(here?.label, "Now let the pool lie");
+  assert.match(local?.explain ?? "", /hosted site/);
+  assert.equal(here?.explain, undefined);
   assert.match(REFERENCE_PAYOUT_PROPOSAL, /^00188b1a[0-9a-f]{56}$/);
   // The page opens its section for exactly the query the link carries, and for no other.
   assert.equal(watchRequested(`?${WATCH_QUERY}`), true);

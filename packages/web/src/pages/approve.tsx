@@ -21,6 +21,7 @@ import type { SharedRead } from "../data/proposal.js";
 import { exampleReasonFor } from "../data/reference.js";
 import { ProposalMovedOn } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { Button, ConfirmStep, Notice, Placeholder } from "../design/kit/index.js";
 import { Confirmation, keyed, SecondCheckGate, StillNeeded } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
@@ -38,7 +39,13 @@ export function ApproveSection({
   example = false,
   exampleTreasury,
   everyChunkRun = false,
+  quiet = false,
+  noun = "payout",
 }: {
+  /** The proposal has ended: nothing is said here when there is nothing to approve. */
+  quiet?: boolean;
+  /** "payout" or "change", for the words of the action. */
+  noun?: string;
   app: AppEnv;
   id: string;
   /** The example treasury's address, so its reason says "keys" or "passkeys" as its signers were. */
@@ -120,12 +127,19 @@ export function ApproveSection({
     }
   }
 
+  // Once the proposal has ended there is nothing to approve: the page says so once, not here.
+  if (quiet && load.kind === "unavailable" && posted === undefined) return null;
+  const result = posted ? approvalResultNow(posted, everyChunkRun) : problem;
   return (
-    <section data-testid="approve" data-state={state}>
-      <h3>Approve</h3>
-      {load.kind === "unavailable" && <p>{load.why}</p>}
+    <section data-testid="approve" data-state={state} className="pp-act">
+      {load.kind === "unavailable" && (
+        <Notice tone="info" title="Nothing to approve here">
+          {load.why}
+        </Notice>
+      )}
       {checking && payees.phase === "loading" && (
         <>
+          <Placeholder label="Reading what this treasury has paid before" lines={2} />
           <p data-testid="approve-reading">
             Reading what this treasury has paid before, to tell which payees are new to it. The
             approve buttons wait for that; what you are approving is shown below.
@@ -135,7 +149,7 @@ export function ApproveSection({
       )}
       {payees.phase === "error" && (
         <>
-          <p role="alert">{payees.error}</p>
+          <p role="alert">{payees.error.replace(/ Try again\.$/, "")}</p>
           <p>
             <Retry onRetry={payees.retry} />
           </p>
@@ -143,6 +157,7 @@ export function ApproveSection({
       )}
       {load.kind === "ready" && (
         <ApproveBody
+          noun={noun}
           example={example}
           exampleTreasury={exampleTreasury}
           checking={checking}
@@ -203,14 +218,27 @@ export function ApproveSection({
           }
         />
       )}
-      <p data-testid="approve-result">
-        {posted ? approvalResultNow(posted, everyChunkRun) : problem}
-      </p>
+      {result === "" ? (
+        <p data-testid="approve-result" hidden />
+      ) : (
+        <>
+          <Notice tone={posted ? "success" : "error"} title={result} testId="approve-result" />
+          {posted && (
+            <p className="pp-note">
+              Next:{" "}
+              {posted.status === "ready"
+                ? "it has every approval it needs, so anyone may carry it out."
+                : "the other signers approve it; you can withdraw yours until it is carried out."}
+            </p>
+          )}
+        </>
+      )}
     </section>
   );
 }
 
 function ApproveBody(props: {
+  noun: string;
   example: boolean;
   exampleTreasury: string | undefined;
   /** The payee guard has not answered (or failed): the plan may still change, so no way of approving is on. */
@@ -245,9 +273,57 @@ function ApproveBody(props: {
     phase !== "working" &&
     blocked === undefined;
   const smart = view.proposal.kind === "smart";
+  // Why the buttons are off, in one line under each (nothing while a send is under way).
+  const reason =
+    ok || phase === "working"
+      ? undefined
+      : props.example
+        ? "This is an example: nothing can be approved here."
+        : props.checking
+          ? "Waiting for the payee check to finish."
+          : blocked !== undefined
+            ? "The second check stopped this payout."
+            : "Type the fingerprint shown above to continue.";
   return (
-    <div>
-      <p>What you are about to approve, every chunk of it:</p>
+    <ConfirmStep
+      testId="approve-step"
+      title={`Approve this ${props.noun}`}
+      asks={["passkey"]}
+      undo={`Asks your passkey to approve this exact ${props.noun}. Your device has rebuilt it from its raw bytes and the fingerprint matches. You can withdraw your approval until it is carried out.`}
+      action={
+        <div className="pp-row">
+          {view.passkeys.length > 0 && (
+            <Button
+              data-testid="approve-passkey"
+              disabled={!ok}
+              {...(reason ? { reason } : {})}
+              onClick={() => props.onPasskey(view)}
+            >
+              Approve with a passkey
+            </Button>
+          )}
+          <Button
+            press="line"
+            data-testid="approve-wallet"
+            disabled={!ok}
+            {...(reason ? { reason } : {})}
+            onClick={() => props.onWallet(view)}
+          >
+            Approve with a wallet
+          </Button>
+          <Button
+            press="line"
+            data-testid="approve-paste"
+            disabled={!ok}
+            {...(reason ? { reason } : {})}
+            onClick={props.onPaste}
+          >
+            Approve with a signed result pasted back
+          </Button>
+        </div>
+      }
+    >
+      <p>What you are about to approve, every step of it:</p>
       <ul data-testid="confirm-facts">
         {keyed(view.facts).map((f) => (
           <li key={f.key}>{f.line}</li>
@@ -264,7 +340,10 @@ function ApproveBody(props: {
         typed={typed}
         setTyped={props.setTyped}
         verb="approve"
-        code={{ name: "proposal's short id", shownAt: "the one in the heading of this page" }}
+        code={{
+          name: "proposal's short id",
+          shownAt: "the start of the fingerprint on this page",
+        }}
       />
       {props.example && (
         <p data-testid="approve-example">{exampleReasonFor(props.exampleTreasury)}</p>
@@ -308,30 +387,13 @@ function ApproveBody(props: {
           </small>
         </p>
       )}
-      <p>
-        {view.passkeys.length > 0 && (
-          <button
-            type="button"
-            data-testid="approve-passkey"
-            disabled={!ok}
-            onClick={() => props.onPasskey(view)}
-          >
-            Approve with a passkey
-          </button>
-        )}{" "}
-        <button
-          type="button"
-          data-testid="approve-wallet"
-          disabled={!ok}
-          onClick={() => props.onWallet(view)}
-        >
-          Approve with a wallet
-        </button>{" "}
-        <button type="button" data-testid="approve-paste" disabled={!ok} onClick={props.onPaste}>
-          Approve with a signed result pasted back
-        </button>
-      </p>
-      <p>
+      {phase === "working" && (
+        <Notice tone="info" busy title="Waiting for your passkey" testId="approve-working">
+          Then your approval is posted to the pool. Keep this tab open; nothing is paid by
+          approving.
+        </Notice>
+      )}
+      <p className="pp-note">
         The wallet button talks to the Varial extension through its published SDK. It has not been
         tried with a real extension: every test signs with a local key standing in for the wallet,
         through the same entry point, so a real wallet's own screen and behaviour are unverified.
@@ -374,6 +436,6 @@ function ApproveBody(props: {
           />
         </div>
       )}
-    </div>
+    </ConfirmStep>
   );
 }

@@ -1,6 +1,10 @@
-import { type ComponentType, type FormEvent, lazy, Suspense, useState } from "react";
+import { type ComponentType, lazy, Suspense, useEffect } from "react";
 import { app } from "./data/app.js";
-import { treasuryEntry } from "./data/enter.js";
+import { Footer } from "./design/footer.js";
+import { Header } from "./design/header.js";
+import { Notice, Page, PageHead, Placeholder, ToastProvider } from "./design/kit/index.js";
+import { installPress } from "./design/press.js";
+import "./design/press.css";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
@@ -8,6 +12,7 @@ import { GovernPage } from "./pages/govern.js";
 import { GuideBar, GuideProvider } from "./pages/guide.js";
 import { InspectPage } from "./pages/inspect.js";
 import { LandingPage } from "./pages/landing.js";
+import { NotFoundPage } from "./pages/not-found.js";
 import { PasskeyPage } from "./pages/passkey.js";
 import { ProposalPageView } from "./pages/proposal.js";
 import { ProposePage } from "./pages/propose.js";
@@ -15,8 +20,9 @@ import type { PageProps } from "./pages/props.js";
 import { RentPage } from "./pages/rent.js";
 import { TokensPage } from "./pages/tokens.js";
 import { TreasuryPage } from "./pages/treasury.js";
+import { VerifyRoute } from "./pages/verify-route.js";
 import { findRoute, pageKey } from "./route-match.js";
-import { Link, navigate, usePath } from "./router.js";
+import { usePath } from "./router.js";
 
 /** A page that is given the app's configured environment. */
 interface AppRoute {
@@ -37,6 +43,8 @@ interface StandaloneRoute {
 
 type Route = AppRoute | StandaloneRoute;
 
+const DocsRoute = lazy(() => import("./pages/docs.js"));
+
 const routes: Route[] = [
   { path: "/", Page: LandingPage },
   { path: "/treasury/:address", Page: TreasuryPage },
@@ -47,9 +55,15 @@ const routes: Route[] = [
   { path: "/propose/:address", Page: ProposePage },
   { path: "/govern/:address", Page: GovernPage },
   { path: "/rent/:address", Page: RentPage },
+  { path: "/verify", Page: VerifyRoute },
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },
+  // The docs: /docs goes to the first topic, /docs/<topic> is one topic (the page reads its own address).
+  { path: "/docs", Page: DocsRoute, standalone: true },
+  { path: "/docs/:slug", Page: DocsRoute, standalone: true },
+  // The kit's parts in every state: unlisted, linked from nowhere, and kept out of search engines.
+  { path: "/kit", Page: lazy(() => import("./pages/kit-page.js")), standalone: true },
 ];
 if (LAB_ENABLED) {
   routes.push(
@@ -58,110 +72,32 @@ if (LAB_ENABLED) {
   );
 }
 
-function NotFound() {
-  return (
-    <main data-state="error">
-      <h1>Page not found</h1>
-      <p>
-        <Link href="/">Back to the first page</Link>
-      </p>
-    </main>
-  );
-}
-
-/** An address box: a valid smart or classic address opens its treasury page, anything else is refused in a sentence. */
-function TreasuryBox() {
-  const [problem, setProblem] = useState("");
-  const submit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const field = event.currentTarget.elements.namedItem("treasury-address") as HTMLInputElement;
-    const entry = treasuryEntry(field.value);
-    if ("problem" in entry) {
-      setProblem(entry.problem);
-      return;
-    }
-    setProblem("");
-    field.value = "";
-    navigate(entry.path);
-  };
-  return (
-    <form onSubmit={submit} data-testid="header-address-form">
-      <label>
-        Open a treasury{" "}
-        <input
-          name="treasury-address"
-          type="text"
-          data-testid="header-address"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="C... or G..."
-        />
-      </label>{" "}
-      <button
-        type="button"
-        data-testid="header-address-open"
-        onClick={(e) => e.currentTarget.form?.requestSubmit()}
-      >
-        Open
-      </button>
-      {problem && (
-        <p role="alert" data-testid="header-address-problem">
-          {problem}
-        </p>
-      )}
-    </form>
-  );
-}
-
-/** Three items: where you are, a treasury you open by its address, and making one. */
-function Header() {
-  return (
-    <header>
-      <nav>
-        <strong>Motion Carried</strong> <Link href="/">Home</Link> {"env" in app && <TreasuryBox />}{" "}
-        <Link href="/create">Create</Link>
-      </nav>
-    </header>
-  );
-}
-
-/** The pages that are not the way in, on a short list at the foot of every page. */
-function Footer() {
-  return (
-    <footer>
-      <nav aria-label="More pages" data-testid="more-pages">
-        <Link href="/tokens">Read tokens</Link> <Link href="/passkey">Register a passkey</Link>{" "}
-        <Link href="/inspect">Inspect a mainnet account</Link>{" "}
-        <Link href="/create/resume">Finish a creation</Link>
-        {LAB_ENABLED && (
-          <>
-            {" "}
-            <Link href="/lab/passkeys">Lab: passkeys</Link>{" "}
-            <Link href="/lab/wallet">Lab: wallet</Link>
-          </>
-        )}
-      </nav>
-      {"problem" in app ? null : (
-        <p>
-          Network: {app.env.network.name}. Pool: {app.env.poolUrl ?? "none configured"}.
-        </p>
-      )}
-    </footer>
-  );
-}
-
 export function App() {
   const path = usePath();
+  // The buttons' lift, lean and press, for every button marked `data-press` (design/press.ts).
+  useEffect(() => installPress(), []);
   const found = findRoute(routes, path);
-  let page = <NotFound />;
+  let page = <NotFoundPage />;
   if (found?.route.standalone) {
     page = <found.route.Page />;
   } else if (found && "problem" in app) {
     page = (
-      <main data-state="error">
-        <h1>Not configured</h1>
-        <p role="alert">{app.problem}</p>
-      </main>
+      <Page
+        state="error"
+        head={
+          <PageHead
+            label="Setup"
+            title="Not configured"
+            lead="This copy of the app was built without the addresses it reads from."
+            status="Cannot read yet"
+            tone="error"
+          />
+        }
+      >
+        <Notice tone="error" title="This app has no pool or network set" testId="not-configured">
+          {app.problem}
+        </Notice>
+      </Page>
     );
   } else if (found && "env" in app) {
     const { route } = found;
@@ -169,11 +105,23 @@ export function App() {
       page = <route.Page key={pageKey(route, found.params)} app={app.env} params={found.params} />;
   }
   return (
-    <GuideProvider app={"env" in app ? app.env : undefined}>
-      <Header />
-      <GuideBar />
-      <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
-      <Footer />
-    </GuideProvider>
+    <ToastProvider>
+      <GuideProvider app={"env" in app ? app.env : undefined}>
+        <Header />
+        <GuideBar />
+        <div className="page-grow">
+          <Suspense
+            fallback={
+              <main className="pg" data-state="loading">
+                <Placeholder label="Opening the page" />
+              </main>
+            }
+          >
+            {page}
+          </Suspense>
+        </div>
+        <Footer />
+      </GuideProvider>
+    </ToastProvider>
   );
 }

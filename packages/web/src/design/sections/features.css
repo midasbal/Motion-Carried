@@ -1,0 +1,146 @@
+/*
+ * "What you get": three columns that share their rows, so the three titles, the three texts, the three
+ * links and the three cards line up across the columns whatever the length of a text. Each card is a
+ * light interface card of the reference treasury's recorded facts; the three are one height and their
+ * tops are level. The status pills stamp onto the cards as they arrive: each starts a little large and
+ * a little tilted and settles (a function of the card's arrival, `--rp`, so it runs backwards too).
+ */
+
+.ft-rows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* title, text, link, card */
+  grid-template-rows: auto auto auto 1fr;
+  column-gap: var(--col-gap);
+}
+.ft-row {
+  grid-row: span 4;
+  display: grid;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  min-width: 0;
+}
+.ft-title {
+  margin: 0 0 0.75rem;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: 1.08;
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.ft-text {
+  margin: 0 0 1rem;
+  font-size: var(--t-body);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.ft-link {
+  margin: 0 0 var(--gap-item);
+}
+.ft-cardwrap {
+  display: grid;
+}
+.ft-card {
+  margin: 0;
+  display: grid;
+  align-content: space-between;
+  gap: 1.1rem;
+  padding: 1.35rem clamp(1rem, 1.6vw, 1.5rem);
+}
+.ft-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.ft-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ft-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.ft-item:last-child {
+  border-bottom: 0;
+}
+.ft-item-main,
+.ft-item-side {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.ft-item-side {
+  justify-items: end;
+  text-align: right;
+}
+.ft-item-main strong {
+  font-weight: 650;
+  font-size: var(--t-small);
+}
+.ft-mono {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+}
+.ft-muted {
+  font-size: var(--t-small);
+  color: var(--ink-muted);
+}
+.ft-mono.ft-muted {
+  font-size: var(--t-label);
+}
+/* A status (the kit's Stamp): it stamps in as its card arrives. */
+.ft-tag {
+  --st: clamp(0, calc((var(--rp, 1) - 0.4) * 2.4), 1);
+}
+.ft-change {
+  font-weight: 650;
+  font-size: var(--t-body);
+}
+.ft-quote {
+  padding-left: 0.8rem;
+  border-left: 2px solid var(--critical);
+  font-size: var(--t-small);
+  line-height: 1.45;
+}
+.ft-card-foot {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  font-size: var(--t-small);
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 64rem) {
+  .ft-rows {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: var(--space-head);
+  }
+  .ft-row {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ft-tag {
+    opacity: 1;
+    scale: none;
+    rotate: none;
+  }
+}

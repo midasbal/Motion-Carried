@@ -1,0 +1,224 @@
+/*
+ * The checks, side by side: the words and the dots take the left five columns, the stack the right
+ * seven, their middles level. The stack is five cards on a ring that turns about its upright axis,
+ * in perspective; the front card is crisp and the others recede and show their backs. Only transform
+ * and opacity change. Flat (no motion): five cards laid out one after the other under the words.
+ */
+
+.ck-layout {
+  /* The stack's size follows the window's height as well as its width, so head and stack fit one screen. */
+  --ck-h: clamp(17rem, 31svh, 21rem);
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  align-items: center;
+}
+/* Under the head (its gap is the section's own, `--gap-head`, set by the head): the words and dots on the left, level with the middle of the stack on the right. */
+.ck-text {
+  grid-column: 1 / span 5;
+  grid-row: 1;
+  display: grid;
+  gap: var(--gap-item);
+}
+/* The note sits in the clear space between the words and the stack, its arrow pointing up and across at the front card. */
+.ck-note {
+  justify-self: end;
+  margin-right: calc(-1 * clamp(2rem, 6vw, 7rem));
+}
+.ck-scene {
+  --ck-r: clamp(12.5rem, 21vw, 19rem);
+  grid-column: 6 / -1;
+  grid-row: 1;
+  position: relative;
+  height: calc(var(--ck-h) + 2.5rem);
+  perspective: 1700px;
+  perspective-origin: 50% 40%;
+  display: grid;
+  place-items: center;
+}
+.ck-ring {
+  position: relative;
+  width: clamp(17rem, 22vw, 22rem);
+  height: var(--ck-h);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transform-style: preserve-3d;
+  /* The ring sits back so the front card is at its natural size. */
+  transform: translateZ(calc(var(--ck-r) * -1)) rotateX(-6deg);
+}
+.ck-card {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+}
+/* A face is a card (cards.css: the plate and the face are its two pseudo-elements); it is placed by the ring. */
+.ck-card > .ck-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  opacity: var(--o, 1);
+}
+.ck-front {
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
+  padding: 1.5rem 1.5rem 1.35rem;
+}
+.ck-card > .ck-back {
+  opacity: 1;
+  transform: rotateY(180deg);
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+}
+.ck-back span {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--ink);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-size: var(--t-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+/* The words of a card follow its turn (`--w`, set by the ring): full on the front card, gone on the ones turned away. */
+.ck-front > :not(.ck-n) {
+  opacity: var(--w, 1);
+}
+.ck-n {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.ck-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: 1.08;
+  letter-spacing: var(--display-tracking);
+}
+.ck-value {
+  margin-top: 0.3rem;
+  padding: 0.7rem 0;
+  border-block: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  font-weight: 500;
+  color: var(--tone);
+  overflow-wrap: anywhere;
+}
+.ck-line {
+  font-size: var(--t-small);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.ck-foot {
+  display: grid;
+  justify-items: start;
+  gap: 1.1rem;
+}
+.ck-caption {
+  font-size: var(--t-small);
+  color: var(--ink-muted);
+}
+.ck-caption strong {
+  color: var(--ink);
+}
+.ck-dots {
+  display: flex;
+  gap: 0.6rem;
+}
+.ck-dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    width var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out);
+}
+.ck-dot[aria-current="true"] {
+  width: 2rem;
+  background: var(--ink);
+}
+/* The dots are small to look at and big enough to press. */
+.ck-dot {
+  position: relative;
+}
+.ck-dot::after {
+  content: "";
+  position: absolute;
+  inset: -0.8rem -0.35rem;
+}
+
+/* Flat: no motion. The cards come one after the other, across all twelve columns, and the dots are not needed. */
+.ck-is-flat .ck-text {
+  display: none;
+}
+.ck-flat {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: auto;
+  perspective: none;
+  display: block;
+}
+.ck-flat .ck-ring {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--col-gap);
+  width: auto;
+  height: auto;
+  transform: none;
+}
+.ck-flat .ck-card {
+  position: relative;
+}
+.ck-flat .ck-front {
+  position: relative;
+  min-height: 15rem;
+}
+.ck-flat .ck-back {
+  display: none;
+}
+
+/* A narrow window: the words, then the stack, then the dots under the stack. */
+@media (max-width: 52rem) {
+  .ck-layout {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-item);
+  }
+  .ck-text {
+    display: contents;
+  }
+  .ck-note {
+    display: none;
+  }
+  .ck-scene {
+    --ck-r: 13rem;
+    grid-column: 1;
+    grid-row: 1;
+    height: 25rem;
+  }
+  .ck-foot {
+    grid-column: 1;
+    grid-row: 2;
+    justify-items: center;
+    text-align: center;
+  }
+  .ck-ring {
+    width: min(70vw, 17rem);
+    height: 22rem;
+  }
+  .ck-flat {
+    grid-row: 1;
+    margin-top: 0;
+  }
+}

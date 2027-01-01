@@ -1,0 +1,110 @@
+/*
+ * The sample audit packs, as cards: a label, what Verify will say, and the two actions at the foot of
+ * every card, level across a row. Used by the first page's Verify section (where "Check it here" is
+ * a link that opens the Verify page on that pack) and by the Verify page (where it runs the check in
+ * place). An honest pack is marked in green and a changed one in red: the card's plate, its stamp and
+ * its links take that colour (`--tone`). The card, the stamp, the button and the link are the kit's.
+ */
+
+.pk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* A card's plate steps out to the right and below: the gaps leave room for it. */
+  gap: clamp(var(--sp-6), 3.4vw, var(--sp-8));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pk-card {
+  --tone: var(--tone-green);
+  display: grid;
+  /* The label, what Verify says, the two actions at the foot: level across the row. */
+  grid-template-rows: auto 1fr auto;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: clamp(var(--sp-5), 3svh, var(--sp-7)) clamp(var(--sp-5), 2.2vw, var(--sp-7));
+  min-width: 0;
+}
+.pk-card[data-kind="changed"] {
+  --tone: var(--tone-red);
+}
+
+.pk-line {
+  /* Room on the right for the stamp. */
+  padding-right: 6rem;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: var(--lh-title);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.pk-says {
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+  text-wrap: pretty;
+}
+.pk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-5);
+  margin-top: var(--sp-2);
+}
+.pk-download {
+  color: var(--ink-muted);
+  font-weight: var(--w-medium);
+}
+.pk-status {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  line-height: var(--lh-label);
+}
+
+/* The mark of a sample (the kit's Stamp): "honest" in green, "changed" in red, stamped on when the
+   card arrives. */
+.pk-stamp {
+  --st: clamp(0, calc((var(--rp, 1) - 0.4) * 2.4), 1);
+  position: absolute;
+  top: var(--sp-4);
+  right: var(--sp-4);
+}
+
+/* ---------- The sample packs on the Verify page ---------- */
+
+.vs {
+  margin-top: calc(var(--gap-head) + var(--sp-2));
+}
+.vs-title {
+  margin: 0 0 var(--gap-item);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--t-h3);
+  line-height: var(--lh-title);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+.vs > p {
+  max-width: var(--measure-lead);
+  margin: 0 0 var(--gap-item);
+  color: var(--ink-muted);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+.vs .pk-grid {
+  margin-bottom: var(--gap-item);
+}
+.vs details {
+  margin-top: var(--gap-item);
+}
+.vs details > summary {
+  font-size: var(--t-small);
+}
+
+@media (max-width: 40rem) {
+  .pk-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

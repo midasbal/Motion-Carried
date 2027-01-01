@@ -15,8 +15,12 @@ import {
   type ListedProposal,
   leaveGuide,
   makePasskeysLabel,
+  type NextAction,
+  nextOf,
   nextStepWords,
   noteGuide,
+  PREVIEW_GOVERN,
+  PREVIEW_ORDER,
   pageStepOf,
   passkeyNamesLine,
   pointerOf,
@@ -332,7 +336,162 @@ test("a page that is not the step's page says Next, with the step's name as the 
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
   const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
   assert.doesNotMatch(bar, /is done on another page|Go there|Your next step is/);
-  assert.match(bar, /nextStepWords\(to\.step, to\.href\)/);
+  // The bar takes its one next action from one place, and offers no second one of its own.
+  assert.match(bar, /const next = nextOf\(\{/);
+  assert.equal(bar.match(/nextOf\(/g)?.length, 1);
+  assert.doesNotMatch(bar, /ownBefore|twinNext|guide-before|guide-goto/);
+});
+
+test("every step of both walks offers exactly one next step, and it is the right one", () => {
+  const mine = `C${"B".repeat(55)}`;
+  const one = (
+    mode: "own" | "twin",
+    path: string,
+    search: string,
+    truth: 1 | 2 | 3 | 4 | 5 | 6 | 7 | undefined,
+    record: GuideRecord | undefined,
+    proposal?: string,
+  ): NextAction =>
+    nextOf({
+      mode,
+      page: pageStepOf(mode, path, search, truth),
+      path,
+      truth,
+      record,
+      proposal,
+    });
+  const goes = (a: NextAction): string =>
+    a.kind === "go" ? `${a.role} ${a.label} -> ${a.href}` : `${a.kind}`;
+
+  // The own walk, in the order a visitor makes it. Before a treasury exists the first two steps lead on in order.
+  const fresh = own({ treasury: undefined });
+  const made = own({ treasury: mine });
+  const ownWalk: Array<[string, NextAction, string]> = [
+    ["step 1", one("own", "/", "", 3, fresh), `next Next: ${STEP_NAMES[2]} -> /treasury/${T}`],
+    [
+      "step 2",
+      one("own", `/treasury/${T}`, "", 3, fresh),
+      `next Next: ${STEP_NAMES[3]} -> /create`,
+    ],
+    [
+      "step 2, the payout",
+      one("own", `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`, "", 3, fresh),
+      `next Next: ${STEP_NAMES[3]} -> /create`,
+    ],
+    ["step 3", one("own", "/create", "", 3, fresh), "here"],
+    [
+      "step 4 from the creation page",
+      one("own", "/create", "", 4, made),
+      `next Next: ${STEP_NAMES[4]} -> /treasury/${mine}`,
+    ],
+    ["step 4", one("own", `/treasury/${mine}`, "", 4, made), "here"],
+    [
+      "step 5 from the treasury",
+      one("own", `/treasury/${mine}`, "", 5, made),
+      `next Next: ${STEP_NAMES[5]} -> /propose/${mine}`,
+    ],
+    ["step 5", one("own", `/propose/${mine}`, "", 5, made), "here"],
+    [
+      "step 6 from the proposing page",
+      one("own", `/propose/${mine}`, "", 6, made, P1),
+      `next Next: ${STEP_NAMES[6]} -> /proposal/${P1}`,
+    ],
+    ["step 6", one("own", `/proposal/${P1}`, "", 6, made, P1), "here"],
+    [
+      "step 7 from the payout",
+      one("own", `/proposal/${P1}`, "", 7, made, P1),
+      `next Next: ${STEP_NAMES[7]} -> /treasury/${mine}?step=7`,
+    ],
+    [
+      "step 7, the books",
+      one("own", `/treasury/${mine}`, "?step=7", 7, made, P1),
+      "next Next: Check the payout's id -> /verify?step=7",
+    ],
+    [
+      "step 7, Verify",
+      one("own", "/verify", "?step=7", 7, made, P1),
+      `preview-govern Next: ${PREVIEW_GOVERN} -> /govern/${mine}`,
+    ],
+    [
+      "the governance preview",
+      one("own", `/govern/${mine}`, "", 7, made, P1),
+      `preview-order Next: ${PREVIEW_ORDER} -> /treasury/${mine}?step=orders`,
+    ],
+    [
+      "the standing order preview",
+      one("own", `/treasury/${mine}`, "?step=orders", 7, made, P1),
+      "finish",
+    ],
+    // A page away from the walk, and the first page come back to, point at the true step.
+    [
+      "another page",
+      one("own", "/tokens", "", 5, made),
+      `next Next: ${STEP_NAMES[5]} -> /propose/${mine}`,
+    ],
+    [
+      "the first page later",
+      one("own", "/", "", 6, made, P1),
+      `next Next: ${STEP_NAMES[6]} -> /proposal/${P1}`,
+    ],
+    // A read that failed offers to read again, never a guessed step.
+    ["unread", one("own", `/treasury/${mine}`, "", undefined, made), "wait"],
+  ];
+  for (const [where, action, want] of ownWalk)
+    assert.equal(goes(action), want, `own walk, ${where}`);
+  // On the page that does a step, the bar says what to do there in words.
+  const onCreate = one("own", "/create", "", 3, fresh);
+  assert.ok(onCreate.kind === "here" && /press Create/.test(onCreate.text));
+
+  // The read-only walk: 1, 2 (the treasury, then its payout), 7 (the books, then Verify), the two previews, the end.
+  const twin = own({ mode: "twin", treasury: undefined });
+  const twinWalk: Array<[string, NextAction, string]> = [
+    [
+      "step 1",
+      one("twin", "/", "", undefined, twin),
+      `twin-next Next: ${STEP_NAMES[2]} -> /treasury/${T}`,
+    ],
+    [
+      "step 2",
+      one("twin", `/treasury/${T}`, "", undefined, twin),
+      `twin-next Next: ${STEP_NAMES[7]} -> /treasury/${T}?step=7`,
+    ],
+    [
+      "step 2, the payout",
+      one("twin", `/proposal/${REFERENCE_PAYOUT_PROPOSAL}`, "", undefined, twin),
+      `twin-next Next: ${STEP_NAMES[7]} -> /treasury/${T}?step=7`,
+    ],
+    [
+      "step 7",
+      one("twin", `/treasury/${T}`, "?step=7", undefined, twin),
+      "twin-next Next: Check the payout's id -> /verify?step=7",
+    ],
+    [
+      "step 7, Verify",
+      one("twin", "/verify", "?step=7", undefined, twin),
+      `preview-govern Next: ${PREVIEW_GOVERN} -> /govern/${T}`,
+    ],
+    [
+      "the governance preview",
+      one("twin", `/govern/${T}`, "", undefined, twin),
+      `preview-order Next: ${PREVIEW_ORDER} -> /treasury/${T}?step=orders`,
+    ],
+    [
+      "the standing order preview",
+      one("twin", `/treasury/${T}`, "?step=orders", undefined, twin),
+      "finish",
+    ],
+    [
+      "a page outside the walk",
+      one("twin", "/create", "", undefined, twin),
+      "twin-next Back to the walk -> /",
+    ],
+  ];
+  for (const [where, action, want] of twinWalk)
+    assert.equal(goes(action), want, `read-only walk, ${where}`);
+  // Every page the read-only walk links is one that only reads.
+  const reads = new Set(twinRoutes().map((r) => r.split("?")[0]));
+  for (const [, action] of twinWalk)
+    if (action.kind === "go") assert.ok(reads.has(action.href.split("?")[0]), action.href);
 });
 
 test("a read made before a change is never shown as the present", () => {
@@ -357,7 +516,7 @@ test("the creation page is one page: the one-press button and the suggested limi
   // A press that stops part way says so: the message is set after the signers are, because setting
   // the signers clears the page's message.
   const press = page.slice(page.indexOf("async function makeNamedPasskeys"));
-  const stopAt = press.indexOf('if (problem !== "") setMessage(problem)');
+  const stopAt = press.indexOf('if (problem !== "") say(problem, "passkeys")');
   const signersAt = press.indexOf('edit(\n        "signers"');
   assert.ok(
     signersAt > 0 && stopAt > signersAt,
@@ -416,6 +575,7 @@ test("the read-only walk goes only to pages that read: the first page, the refer
     const path = r.split("?")[0] as string;
     const ok =
       path === "/" ||
+      path === "/verify" ||
       path === `/treasury/${T}` ||
       path === `/proposal/${REFERENCE_PAYOUT_PROPOSAL}` ||
       path === `/govern/${T}`;
@@ -519,6 +679,7 @@ test("a move that changes only the query changes the step the bar names, and the
   assert.deepEqual(pageStepOf("twin", books, "?step=7", undefined), { kind: "step", step: 7 });
   assert.equal(pageStepOf("twin", books, "?step=orders", undefined).kind, "preview");
   assert.deepEqual(pageStepOf("twin", "/", "?step=7", undefined), { kind: "step", step: 7 });
+  assert.deepEqual(pageStepOf("twin", "/verify", "", undefined), { kind: "step", step: 7 });
   // The bar must not read the address itself once per render: it has to be redrawn by the router.
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
   const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
@@ -531,6 +692,7 @@ test("a move that changes only the query changes the step the bar names, and the
 test("the read-only walk's first step names the button by its name, not by where it is", () => {
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
   const bar = readFileSync(`${here.replace("/data/", "/pages/")}guide.tsx`, "utf8");
-  assert.match(bar, /Press "Now let the pool lie", then/);
-  assert.doesNotMatch(bar, /Now let the pool lie" above/);
+  const words = readFileSync(`${here}guide.ts`, "utf8");
+  assert.match(words, /Press "Now let the pool lie" and watch/);
+  assert.doesNotMatch(bar + words, /Now let the pool lie" above/);
 });

@@ -1,0 +1,38 @@
+/*
+ * Select: the text field's box with room on the right for a drawn chevron in the ink. The text face,
+ * not the mono one, since options are words; at least the tap height.
+ */
+
+.ks {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+}
+.ks-input {
+  appearance: none;
+  min-height: var(--tap);
+  padding-right: calc(var(--sp-4) * 2 + 0.75rem);
+  font-family: var(--font-text);
+  font-size: var(--t-ui);
+  cursor: pointer;
+}
+.ks-input:disabled {
+  border-color: var(--line-strong);
+  background: var(--bg-2);
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+.ks-chev {
+  position: absolute;
+  top: 50%;
+  right: var(--sp-4);
+  width: 0.75rem;
+  height: 0.75rem;
+  translate: 0 -50%;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}

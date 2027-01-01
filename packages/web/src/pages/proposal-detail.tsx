@@ -1,11 +1,7 @@
 import type { AppEnv } from "../data/env.js";
-import { type LaterStatus, type ProposalPage, statusShown } from "../data/proposal.js";
+import type { LaterStatus, ProposalPage } from "../data/proposal.js";
 import { isExampleTreasury } from "../data/reference.js";
 import { Link } from "../router.js";
-import { ApproveSection } from "./approve.js";
-import { ExecuteSection } from "./execute.js";
-import { LifecycleSection } from "./lifecycle.js";
-import { LyingPoolSection } from "./lying-pool.js";
 import { CommandNote, ExampleBanner, keyed, Screen } from "./parts.js";
 
 /**
@@ -21,24 +17,11 @@ export interface Signing {
 }
 
 /**
- * A verified proposal: what it does in one plain sentence first, with the independent check beside
- * it, then the facts behind them under "Details", then the signing sections, and the command line's
- * own commands last.
+ * A verified proposal as Verify shows it, read only: what it does in one plain sentence first, with
+ * the independent check beside it, then the facts behind them under "Details", and the command
+ * line's own commands last. The proposal's own page (proposal-view.tsx) has the signing.
  */
-export function ProposalDetail({
-  page,
-  withLink,
-  signing,
-}: {
-  page: ProposalPage;
-  withLink?: boolean;
-  signing?: Signing;
-}) {
-  const revision = [
-    page.status,
-    page.approvals.length,
-    page.chunks.map((c) => c.state).join(","),
-  ].join(":");
+export function ProposalDetail({ page, withLink }: { page: ProposalPage; withLink?: boolean }) {
   const example = isExampleTreasury(page.treasury);
   return (
     <article>
@@ -51,7 +34,7 @@ export function ProposalDetail({
         {page.moreSentences > 0 && <li>and {page.moreSentences} more, in the details below</li>}
       </ul>
       <p data-testid="independent">{page.independent}</p>
-      <p data-testid="status">Status: {statusShown(page, signing?.later)}</p>
+      <p data-testid="status">Status: {page.status}</p>
       {page.held.length > 0 && (
         <ul data-testid="held" data-state="held">
           {keyed(page.held).map(({ key, line }) => (
@@ -115,37 +98,6 @@ export function ProposalDetail({
           ))}
         </ul>
       </details>
-      {signing && page.verified && <LyingPoolSection app={signing.app} held={page.verified} />}
-      {signing && (
-        <>
-          <h2>Sign and send</h2>
-          <ApproveSection
-            app={signing.app}
-            id={page.id}
-            revision={revision}
-            shared={page.shared}
-            onChanged={signing.onChanged}
-            example={example}
-            exampleTreasury={page.treasury}
-            everyChunkRun={page.everyChunkRun}
-          />
-          <ExecuteSection
-            app={signing.app}
-            id={page.id}
-            shared={page.shared}
-            onChanged={signing.onChanged}
-          />
-          <LifecycleSection
-            app={signing.app}
-            id={page.id}
-            revision={revision}
-            shared={page.shared}
-            onChanged={signing.onChanged}
-            example={example}
-            exampleTreasury={page.treasury}
-          />
-        </>
-      )}
       <CommandNote>
         approving with a key kept on your machine (<code>carried approve --key</code>), signing
         offline (<code>carried sign</code>), a wallet link for a classic proposal (

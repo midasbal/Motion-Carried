@@ -49,9 +49,18 @@ export type VerifyResult =
       readonly verdict: { readonly ok: boolean; readonly text: string };
       readonly attest?: AuditPack;
     }
-  | { readonly kind: "message"; readonly text: string };
+  | {
+      readonly kind: "message";
+      readonly text: string;
+      /** `warning` when the input could not be checked, `info` when the sentence is the answer. */
+      readonly tone: "info" | "warning";
+    };
 
-const message = (text: string): VerifyResult => ({ kind: "message", text: plain(text) });
+const message = (text: string, tone: "info" | "warning" = "warning"): VerifyResult => ({
+  kind: "message",
+  text: plain(text),
+  tone,
+});
 
 /** The sentence that says what the box was given, before anything is done with it. */
 export function recognisedSentence(r: Recognised): string {
@@ -200,7 +209,7 @@ export async function loadVerify(app: AppEnv, r: Recognised): Promise<VerifyResu
       return message(r.reason);
     case "treasury": {
       const token = r.classic ? undefined : await tokenContractSentence(app, r.address);
-      if (token !== undefined) return message(token);
+      if (token !== undefined) return message(token, "info");
       return { kind: "treasury", address: r.address, href: `/treasury/${r.address}` };
     }
     case "proposal-or-transaction-id":

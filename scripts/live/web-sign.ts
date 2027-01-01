@@ -440,16 +440,19 @@ async function browserCheckAgreed(t: Tab): Promise<string> {
 
 /**
  * Milliseconds from `since` until the proposal page shows what the proposal now is (`reflects`, a
- * condition on the page) and no signing section is still reading or says "Loading...": the time to
+ * condition on the page) and no signing section is still reading (a placeholder is on the page): the time to
  * controls that are ready or give their reason. Printed, so a change to how the sections read can be compared.
  */
 async function controlsSettled(t: Tab, since: number, reflects: string): Promise<number> {
   await t.waitFor(
     `(() => {
       const main = document.querySelector('main');
-      if (!main || main.dataset.state !== 'ready' || /Loading\\.\\.\\./.test(main.textContent ?? '')) return false;
+      if (!main || main.dataset.state !== 'ready' || main.querySelector('[aria-busy="true"]')) return false;
+      const ended = !!document.querySelector('[data-testid="ended"]');
       for (const id of ['approve', 'execute', 'lifecycle']) {
         const s = document.querySelector('[data-testid="' + id + '"]');
+        // A proposal that has ended says so once and keeps no signing section that has nothing to offer.
+        if (!s && ended) continue;
         if (!s || s.dataset.state === 'working') return false;
       }
       return ${reflects};
@@ -840,7 +843,7 @@ try {
       );
       const pack = scratch.path("audit.json");
       await run(["audit", "pack", treasury, ...where, "--out", pack]);
-      const t = await open("/");
+      const t = await open("/verify");
       await t.waitForSelector('input[type="file"]');
       const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
       const input = await t.send<{ nodeId: number }>("DOM.querySelector", {
@@ -1563,7 +1566,7 @@ try {
   const verifyOnPage = async (
     file: string,
   ): Promise<{ text: string; attest: boolean; attestOff: boolean }> => {
-    const t = await open("/");
+    const t = await open("/verify");
     await t.waitForSelector('input[type="file"]');
     const page = await t.send<{ root: { nodeId: number } }>("DOM.getDocument");
     const input = await t.send<{ nodeId: number }>("DOM.querySelector", {

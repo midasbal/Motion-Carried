@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { Typed } from "../data/approve.js";
 import { type IndependentResult, WITHOUT_CHECK_SENTENCE } from "../data/independent.js";
 import { exampleLineFor, exampleReasonFor } from "../data/reference.js";
+import { Placeholder } from "../design/kit/index.js";
 import { Link } from "../router.js";
 import type { Loaded } from "./use-async.js";
 import { Retry, StillWaiting } from "./waiting.js";
@@ -13,25 +14,31 @@ export function Section<T>({
   testid,
   load,
   from = "the network and the pool",
+  lead,
   children,
 }: {
-  title: string;
+  title: ReactNode;
   testid: string;
   load: Loaded<T>;
-  /** What the section reads from, named when it waits: "the pool", "the Soroban RPC". */
+  /** What the section reads from, named when it waits: "the pool", "Stellar's network". */
   from?: string;
+  /** One plain line under the title, for a part whose name alone does not say what it is. */
+  lead?: ReactNode;
   children: (value: T) => ReactNode;
 }) {
   return (
-    <section data-testid={testid} data-state={load.phase}>
-      <h2>{title}</h2>
-      {load.phase === "loading" && <p>Loading...{load.progress ? ` ${load.progress}` : ""}</p>}
+    <section className="pg-sec" data-testid={testid} data-state={load.phase}>
+      <div className="pg-sec-head">
+        <h2 className="pg-sec-title">{title}</h2>
+        {lead !== undefined && <p className="pg-sec-lead">{lead}</p>}
+      </div>
       {load.phase === "loading" && (
-        <StillWaiting active what={`${title.toLowerCase()} from ${from}`} onRetry={load.retry} />
+        <Placeholder label={`Reading from ${from}${load.progress ? `: ${load.progress}` : ""}`} />
       )}
+      {load.phase === "loading" && <StillWaiting active what={from} onRetry={load.retry} />}
       {load.phase === "error" && (
         <>
-          <p role="alert">{load.error}</p>
+          <p role="alert">{load.error.replace(/ Try again\.$/, "")}</p>
           <p>
             <Retry onRetry={load.retry} />
           </p>
@@ -190,7 +197,10 @@ export function StillNeeded({ text }: { text: string | undefined }) {
 export function CommandNote({ children }: { children: ReactNode }) {
   return (
     <p data-testid="command-note">
-      <small>Command line only, by design: {children} The README lists all of them.</small>
+      <small>
+        Command line only, by design: {children} The README lists all of them, and the{" "}
+        <Link href="/docs/command-line">command line docs</Link> give each command in full.
+      </small>
     </p>
   );
 }

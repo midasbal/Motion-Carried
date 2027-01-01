@@ -40,8 +40,13 @@ test("a browser that holds passkeys but none of the signers' says that, and a ho
   const creating = passkeyHostSentence(holding(["cc"]), "site.test", "timed out");
   assert.match(
     creating,
+    /^You closed the passkey prompt, or it timed out \(timed out\)\. Nothing was signed\./,
+  );
+  assert.match(creating, /Press the button again, or finish the treasury later/);
+  assert.doesNotMatch(
+    creating,
     /host name/,
-    "with no signers known (a treasury being made) it is the host name",
+    "with no signers known (a treasury being made) a prompt with no answer was closed, and the host is not blamed",
   );
 });
 
