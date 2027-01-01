@@ -34,7 +34,7 @@ test("the treasury page says a wrong network once, and for an unregistered treas
   assert.doesNotMatch(fix, /Retry/);
 });
 
-test("the treasury page lists each payout once: one payouts section, open ones first, and the private-reads hint links the Read tokens page", () => {
+test("the treasury page lists each payout once: one payouts section, open ones first, and the private-reads hint links the Private treasuries page", () => {
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
   const text = readFileSync(`${here.replace("/data/", "/pages/")}treasury.tsx`, "utf8");
   for (const old of ['title="Proposals"', 'title="Open proposals"']) {
@@ -42,6 +42,6 @@ test("the treasury page lists each payout once: one payouts section, open ones f
   }
   assert.match(text, /data-testid="proposals"/);
   assert.match(text, /data-testid="open-proposals"/);
-  assert.match(text, /"Read tokens page"/);
+  assert.match(text, /"Private treasuries page"/);
   assert.match(text, /href="\/tokens"/);
 });

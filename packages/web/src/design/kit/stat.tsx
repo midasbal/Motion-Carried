@@ -25,7 +25,7 @@ export function Stat({
   return (
     <Card as="li" className="st" data-tone={tone}>
       <p className="st-figure">
-        {value}
+        <span className="st-value">{value}</span>
         {unit !== undefined && <span className="st-unit">{unit}</span>}
       </p>
       <p className="st-label">{label}</p>

@@ -431,7 +431,7 @@ export function missingProposalText(app: AppEnv): string {
   const holds = app.tokens.tokensFor(scope, app.now()).length > 0;
   return holds
     ? "No proposal has this id, or the read tokens saved in this browser do not open it."
-    : "No proposal has this id; if the treasury has private reads, save its read token on the Read tokens page.";
+    : "No proposal has this id; if the treasury has private reads, save its read token on the Private treasuries page.";
 }
 
 /** A proposal by id from the pool, verified here; `found: false` when the pool has none (or will not show it). */

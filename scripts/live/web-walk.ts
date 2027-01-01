@@ -197,7 +197,7 @@ async function executeWithPageKey(t: Tab, id: string): Promise<string[]> {
   );
   if (faucetRequests(t) !== before) throw new Error("the page asked the faucet before the button");
   const asked =
-    /Type the proposal's short id (\S+), the one in the heading of this page, to execute/.exec(
+    /Type the proposal's short id (\S+), (?:the one in the heading of this page|the start of the fingerprint on this page), to execute/.exec(
       await t.text(section),
     )?.[1];
   if (!asked) throw new Error("the execute section prints no short id");

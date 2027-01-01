@@ -119,9 +119,9 @@ function download(name: string, type: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** A sentence from the data that names the Read tokens page: the name becomes the link to it, the words stay. */
+/** A sentence from the data that names the Private treasuries page: the name becomes the link to it, the words stay. */
 function withTokensLink(text: string): ReactNode {
-  const name = "Read tokens page";
+  const name = "Private treasuries page";
   const at = text.indexOf(name);
   if (at < 0) return text;
   return (

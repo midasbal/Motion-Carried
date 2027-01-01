@@ -173,8 +173,9 @@ test("a disagreement is worded with its rows and blocks, and the scope names wha
     text,
     /1 of 2 comparisons DISAGREE\. Do not approve this proposal\. chunk 1 digest every signer approves: recorded a, recomputed b\./,
   );
-  assert.match(INDEPENDENT_SCOPE, /carried verify --full/);
   assert.match(INDEPENDENT_SCOPE, /npm run digest:wasm -- --check/);
+  // `carried verify --full` only prints complete addresses and hashes: it is no protection against a changed site.
+  assert.doesNotMatch(INDEPENDENT_SCOPE, /verify --full/);
 });
 
 /** A smart proposal over the entry of a published vector, with the hashes of that entry, as the product assembles one. */

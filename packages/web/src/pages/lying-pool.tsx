@@ -24,7 +24,7 @@ export const LYING_POOL_AFTER =
 
 /** What the section proves and what it does not. */
 export const LYING_POOL_SCOPE =
-  "This shows the check on this device refusing an altered pool answer. It does not prove that this site itself was not changed: carried verify --full from a clone and the independent checker's recorded hash cover that.";
+  "This shows the check on this device refusing an altered pool answer. It does not prove that this site itself was not changed. Rebuilding the independent checker's file from a clone with npm run digest:wasm -- --check, and comparing its hash with the recorded one, covers that.";
 
 const asked = (): boolean =>
   typeof window !== "undefined" && watchRequested(window.location.search);

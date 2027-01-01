@@ -52,7 +52,7 @@ export function holdsTokenFor(app: AppEnv, treasury: string): boolean {
 }
 
 const PRIVATE_HINT =
-  "If this treasury has private reads, the pool shows nothing without its read token: save the token on the Read tokens page.";
+  "If this treasury has private reads, the pool shows nothing without its read token: save the token on the Private treasuries page.";
 
 export interface OpenProposalRow {
   readonly id: string;

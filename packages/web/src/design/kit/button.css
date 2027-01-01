@@ -23,6 +23,14 @@ a.kb,
 a.kb:hover {
   text-decoration: none;
 }
+/* On a narrow screen a long label wraps inside the button instead of pushing the page sideways. */
+@media (max-width: 40rem) {
+  .kb {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+}
 a.kb[data-press="solid"] {
   color: var(--press-text, var(--on-accent));
 }

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   type ExtendPlan,
   extendPlanText,
+  MAINNET,
   plain,
   RentRefused,
   type RestorePlan,
@@ -167,6 +168,22 @@ test("the rent page reads a contract through the same health text as the command
       assert.ok(!view.health.includes("\u202e"), "and a direction mark is made visible");
       assert.equal(view.address, CONTRACT);
       assert.match(view.command, /^carried extend C.* --key NAME$/);
+    },
+  );
+});
+
+test("on the main network the rent page says rent is read only there and suggests no command that refuses it", async () => {
+  await withCore(
+    {
+      readTreasuryHealth: async () => ({ kind: "contract" }) as never,
+      renderTreasuryHealth: () => "Rent health",
+      readRentSubject: async () => ({ entries: [entry("a")], settings }) as never,
+    },
+    async () => {
+      const view = await loadRent({ ...app(), network: MAINNET } as AppEnv, CONTRACT);
+      assert.match(view.readOnly ?? "", /^Rent is read only on the main network/);
+      // `carried extend` and `carried restore` refuse the main network, so the page must not send anyone to them.
+      assert.doesNotMatch(view.readOnly ?? "", /--network mainnet|carried (extend|restore)/);
     },
   );
 });

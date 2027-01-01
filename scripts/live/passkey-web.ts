@@ -273,7 +273,7 @@ export async function approveOnPage(
   );
   const text = await t.text(section);
   const code =
-    /Type the proposal's short id (\S+), the one in the heading of this page, to approve/.exec(
+    /Type the proposal's short id (\S+), (?:the one in the heading of this page|the start of the fingerprint on this page), to approve/.exec(
       text,
     )?.[1];
   const tails = [...text.matchAll(/never paid (G[A-Z2-7]{55})/g)].map((m) => m[1] ?? "");
@@ -330,7 +330,7 @@ export async function executeOnPage(
     );
     await t.fill(`${section} input[name="executor"]`, executor.publicKey());
     const code =
-      /Type the proposal's short id (\S+), the one in the heading of this page, to execute/.exec(
+      /Type the proposal's short id (\S+), (?:the one in the heading of this page|the start of the fingerprint on this page), to execute/.exec(
         await t.text(section),
       )?.[1];
     if (!code) throw new Error("the execute section does not print the short id it asks for");

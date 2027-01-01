@@ -1226,3 +1226,55 @@ test("amounts and addresses are checked and shown exactly", () => {
   assert.match(addressProblem(payee, "C") ?? "", /starts with C/);
   assert.equal(shortOf(payee), "GD3DW...WECK4");
 });
+
+test("a stat tile keeps its figure inside its own tile: a size container, a figure that follows it, wrapping text and a row that reflows", () => {
+  const css = readFileSync(here("src/design/kit/stat.css"), "utf8");
+  const rule = (selector: string): string => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.ok(start >= 0, `${selector} has its own rule`);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  // The tile is the container the figure is sized against, and its one column may shrink to the tile.
+  assert.match(rule(".st"), /container-type:\s*inline-size/);
+  assert.match(rule(".st"), /grid-template-columns:\s*minmax\(0, 1fr\)/);
+  // The figure is sized by the tile's width, between two tokens, never wider than the page's own figure step.
+  assert.match(rule(".st-figure"), /font-size:\s*var\(--t-figure-stat\)/);
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  assert.match(
+    tokens,
+    /--t-figure-stat:\s*clamp\(var\(--t-figure-stat-min\), [\d.]+cqw, var\(--t-figure-s\)\);/,
+  );
+  // The unit drops under the number when the two do not fit on one line, and the number itself stays whole.
+  assert.match(rule(".st-figure"), /display:\s*flex/);
+  assert.match(rule(".st-figure"), /flex-wrap:\s*wrap/);
+  assert.match(rule(".st-value"), /white-space:\s*nowrap/);
+  // The label wraps inside the tile; the source wraps at its slashes, in the mono step.
+  assert.match(rule(".st-label"), /overflow-wrap:\s*(break-word|anywhere)/);
+  assert.match(rule(".st-source"), /overflow-wrap:\s*anywhere/);
+  assert.match(rule(".st-source"), /font-family:\s*var\(--font-mono\)/);
+  assert.match(rule(".st-source"), /font-size:\s*var\(--t-micro\)/);
+  // The row reflows to fewer columns (down to one) on a tile minimum and the tiles of a row share a height.
+  assert.match(
+    rule(".st-row"),
+    /grid-template-columns:\s*repeat\(auto-fit, minmax\(min\(100%, var\(--stat-min\)\), 1fr\)\)/,
+  );
+  assert.match(rule(".st-row"), /align-items:\s*stretch/);
+  // In a docs section the prose list rules do not take the row.
+  assert.match(css, /\.ds-body \.st-row\s*\{/);
+  // No size of its own: every size, gap and colour is a token or a container-relative unit.
+  assert.ok(
+    !/\d(px|rem)\b/.test(css.replace(/\/\*[\s\S]*?\*\//g, "")),
+    "no raw length in the tile",
+  );
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(css), "no colour of its own");
+  for (const name of ["--t-figure-stat-min", "--t-unit-stat", "--stat-min"])
+    assert.ok(new RegExp(`${name}:`).test(tokens), `${name} is a token`);
+  // The docs table wraps its cells (a long first cell or an address never widens the table past its box).
+  const docs = readFileSync(here("src/design/kit/docs-topic.css"), "utf8");
+  const table = docs.slice(docs.indexOf(".ds-table {"), docs.indexOf("/* Related topics"));
+  assert.ok(
+    table.length > 0 && !/white-space:\s*nowrap/.test(table),
+    "no cell is kept on one line",
+  );
+  assert.match(docs, /\.ds-table td code\s*\{\s*overflow-wrap:\s*anywhere/);
+});

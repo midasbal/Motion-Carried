@@ -43,7 +43,7 @@ export interface RentView {
 const plain = (s: string): string => plainLine(s, { keep: "\n" });
 
 const COMMAND_NOTE =
-  "This page reads only on the main network. To extend or restore there, use the command line with your own key: carried extend ADDRESS --network mainnet --rpc URL --key NAME, and carried restore ADDRESS --network mainnet --rpc URL --key NAME.";
+  "Rent is read only on the main network: this page shows the time left and nothing more, and neither this page nor the command line extends or restores anything there. Extending and restoring work on the test network only.";
 
 /** A smart treasury or any contract address, else a refusal in one sentence. */
 export function rentSubject(text: string): { address: string } | { problem: string } {

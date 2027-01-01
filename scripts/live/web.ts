@@ -42,7 +42,7 @@ import { buildWebApp } from "./web-app.js";
  * the hosted site is), served the way the host serves it with the Content-Security-Policy the
  * hosted site sends, and each page is read in the browser and compared with what the command line
  * prints for the same proposal. Then the treasury's signers turn private reads on and the same
- * page is read without and with a read token saved on the Read tokens page.
+ * page is read without and with a read token saved on the Private treasuries page.
  *
  * Needs a Chrome or Chromium: CHROME_PATH, or the puppeteer cache (see browser.ts). Without one the
  * set is a single SKIP with the reason. Nothing is signed in the browser.
@@ -739,7 +739,7 @@ try {
   );
 
   await step(
-    "a private treasury shows no proposals and says to save a token; with its read token saved on the Read tokens page it lists them, and with the token removed it is empty again",
+    "a private treasury shows no proposals and says to save a token; with its read token saved on the Private treasuries page it lists them, and with the token removed it is empty again",
     async () => {
       const t = need(tab, "the browser tab");
       const id = need(proposalId, "the proposal");
@@ -771,7 +771,7 @@ try {
       }
       if (count !== 0) throw new Error(`${count} proposals are listed without a token`);
       const hint = await t.text(section("open-proposals"));
-      if (!/save the token on the Read tokens page/.test(hint))
+      if (!/save the token on the Private treasuries page/.test(hint))
         throw new Error(`the page does not say to save a token: ${hint}`);
 
       await open("/tokens");

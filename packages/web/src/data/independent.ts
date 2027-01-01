@@ -347,7 +347,7 @@ export function independentText(
 
 /** What the check guards against and what it does not, shown next to its result. */
 export const INDEPENDENT_SCOPE =
-  "This guards against a fault in one of the two implementations: a bug in the TypeScript decode, digest or hash code, or in a library, since both would have to be wrong in the same way. It does not guard against this site serving a changed page and a changed checker together, because both come from the same site. A signer who must be safe from that runs carried verify --full from a clone, or rebuilds the file with npm run digest:wasm -- --check and compares the hash shown.";
+  "This guards against a fault in one of the two implementations: a bug in the TypeScript decode, digest or hash code, or in a library, since both would have to be wrong in the same way. It does not guard against this site serving a changed page and a changed checker together, because both come from the same site. A signer who must be safe from that rebuilds the checker's file from a clone with npm run digest:wasm -- --check and compares the hash shown.";
 
 /**
  * Whether the buttons that sign, paste or post may be pressed: what the person typed holds, and the

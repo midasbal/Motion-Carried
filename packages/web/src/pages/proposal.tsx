@@ -24,7 +24,7 @@ function outOfView(testid: string): boolean {
 
 /** The pool's sentence with the name of the tokens page turned into the link to it; the words stay. */
 function linked(message: string): ReactNode {
-  const name = "Read tokens page";
+  const name = "Private treasuries page";
   const at = message.indexOf(name);
   if (at < 0) return message;
   return (

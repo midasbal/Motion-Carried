@@ -19,7 +19,7 @@ test("a proposal the pool does not have is a sentence, with the pointer to the t
   assert.deepEqual(out, {
     found: false,
     message:
-      "No proposal has this id; if the treasury has private reads, save its read token on the Read tokens page.",
+      "No proposal has this id; if the treasury has private reads, save its read token on the Private treasuries page.",
   });
 });
 

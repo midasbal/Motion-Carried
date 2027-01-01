@@ -567,7 +567,7 @@ export const sections: readonly DocSection[] = [
             ],
             [
               "carried treasury read-token issue TREASURY --key NAME [--feed] [--days N] | read-token list TREASURY | read-token revoke TREASURY TOKEN-ID --key NAME | read-token save TREASURY [--token-stdin]",
-              "Issue (30 days by default, at most 90), list, revoke and save read tokens. The Read tokens page holds the tokens a browser uses.",
+              "Issue (30 days by default, at most 90), list, revoke and save read tokens. The Private treasuries page holds the tokens a browser uses.",
             ],
           ]}
         />

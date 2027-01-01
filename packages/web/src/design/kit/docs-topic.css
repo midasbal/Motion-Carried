@@ -168,23 +168,30 @@
   border-bottom: var(--bw-hair) solid var(--line);
   color: var(--ink);
   vertical-align: top;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 .ds-table td {
   padding: var(--sp-3) var(--sp-4) var(--sp-3) 0;
   border-bottom: var(--bw-hair) solid var(--line);
   vertical-align: top;
 }
-.ds-table td:first-child {
-  white-space: nowrap;
+/*
+ * Every cell wraps and keeps a width it stays readable at (an address or a hash in slivers is not
+ * readable, so the table's box scrolls inside itself before that). The first cell of a row may be a
+ * short name or a whole sentence: it wraps like any cell with a smaller floor. The table takes the
+ * width of its box and wraps inside it.
+ */
+.ds-table td {
+  min-width: calc(var(--sp-11) * 1.6);
 }
-/* A cell of sentences keeps a readable width; the box scrolls rather than the text breaking into slivers. */
-.ds-table td:not(:has(> code:only-child)) {
-  min-width: calc(var(--sp-11) * 2);
+.ds-table td:first-child,
+.ds-table tbody th {
+  min-width: calc(var(--sp-11) * 1.2);
 }
-/* Code in a cell breaks only at its spaces, so a path stays whole and a long command still wraps. */
+/* Code in a cell breaks at its spaces first, so a command still wraps there and a path stays whole; a single
+   token longer than its column (an address, a hash) breaks anywhere rather than widening the table. */
 .ds-table td code {
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
 }
 .ds-table:focus-visible {
   outline: 3px solid var(--accent);

@@ -1,24 +1,40 @@
 /*
  * Stat: a figure on a card. The number is the landing's figure face (display, tabular), the unit a
- * smaller step beside it, the label in the text face and the source in the mono label. The plate
- * under the card takes the stat's tone.
+ * smaller step beside it or, when the two do not fit on one line, under it, the label in the text
+ * face and the source in the mono label. The plate under the card takes the stat's tone.
+ *
+ * The tile is a size container: the figure's size follows the tile's own width (never past the
+ * figure step the page has), so a figure never runs over the next tile. Nothing in a tile is wider
+ * than the tile: the one column is `minmax(0, 1fr)`, the label wraps, the source wraps at its
+ * slashes. A row of tiles reflows to fewer columns (down to one) instead of squeezing them, and
+ * the tiles of one row share a height.
  */
 
 .st-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--stat-min)), 1fr));
+  align-items: stretch;
   gap: var(--sp-6);
   margin: 0;
   padding: 0 var(--plate-card-hover) var(--plate-card-hover) 0;
   list-style: none;
 }
+/* In a docs section the prose list rules (`.ds-body ul`: a left inset, a small gap, the reading measure) must not take the row: it has the column's whole width and its own gap. */
+.ds-body .st-row {
+  gap: var(--sp-6);
+  max-width: 100%;
+  padding: 0 var(--plate-card-hover) var(--plate-card-hover) 0;
+}
 .st {
   --tone: var(--tone-blue);
+  container-type: inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--sp-2);
   box-sizing: border-box;
   min-width: 0;
+  max-width: 100%;
   padding: var(--sp-5);
 }
 .st[data-tone="green"] {
@@ -31,25 +47,38 @@
   --tone: var(--tone-red);
 }
 .st-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.2em;
+  min-width: 0;
   margin: 0;
   font-family: var(--font-display);
-  font-size: var(--t-figure-s);
+  font-size: var(--t-figure-stat);
   font-weight: var(--display-weight);
   font-variant-numeric: tabular-nums;
   line-height: var(--lh-display);
   letter-spacing: var(--tr-display);
 }
+.st-value {
+  min-width: 0;
+  white-space: nowrap;
+}
 .st-unit {
-  margin-left: 0.2em;
-  font-size: var(--t-unit-l);
+  min-width: 0;
+  font-size: var(--t-unit-stat);
+  overflow-wrap: anywhere;
 }
 .st-label {
+  min-width: 0;
   margin: 0;
   font-size: var(--t-small);
   font-weight: var(--w-strong);
   line-height: var(--lh-ui);
+  overflow-wrap: break-word;
 }
 .st-source {
+  min-width: 0;
   margin: 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);

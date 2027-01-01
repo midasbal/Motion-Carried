@@ -82,14 +82,14 @@ test("a treasury with no proposals says so, with the pointer to the tokens page"
   const app = testApp(fakePool({ "/v1/proposals?": { items: [] } }));
   const out = await loadProposalList(app, ACCOUNT);
   assert.deepEqual(out.rows, []);
-  assert.match(out.empty ?? "", /^No proposals\. .*Read tokens page/);
+  assert.match(out.empty ?? "", /^No proposals\. .*Private treasuries page/);
 });
 
 test("no open proposals points to the tokens page, since an unknown and a private treasury answer alike", async () => {
   const app = testApp(fakePool({ "/v1/proposals?": { items: [] } }));
   const out = await loadOpenProposals(app, ACCOUNT);
   assert.deepEqual(out.rows, []);
-  assert.match(out.empty ?? "", /Read tokens page/);
+  assert.match(out.empty ?? "", /Private treasuries page/);
 });
 
 test("events are shown through plain text and an empty list says the same", async () => {
@@ -115,7 +115,7 @@ test("events are shown through plain text and an empty list says the same", asyn
     testApp(fakePool({ [`/v1/treasuries/${ACCOUNT}/events`]: { items: [] } })),
     ACCOUNT,
   );
-  assert.match(none.empty ?? "", /Read tokens page/);
+  assert.match(none.empty ?? "", /Private treasuries page/);
 });
 
 test("the books headline says what could not be checked when the opening is the pool's word, and only then", () => {

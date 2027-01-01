@@ -185,6 +185,12 @@
   --t-figure-s: clamp(2.6rem, 4.4vw, 3.9rem);
   --t-figure-narrow: clamp(2.4rem, 12vw, 3.6rem);
   --t-figure-m: clamp(1.8rem, 2.6vw, 2.4rem);
+  /* A stat tile's figure: it follows its own tile (the tile is a size container), between these two, and its unit is a step under it. */
+  --t-figure-stat-min: 1.75rem;
+  --t-figure-stat: clamp(var(--t-figure-stat-min), 22cqw, var(--t-figure-s));
+  --t-unit-stat: 0.5em;
+  /* The narrowest a stat tile is before the row gives it a line of its own. */
+  --stat-min: 12rem;
   --t-unit: 0.7em;
   --t-unit-l: 0.85em;
   /* A payout's one plain sentence on the How card: large on a laptop, smaller in a short window and on a phone. */
