@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="packages/web/public/brand/wordmark.svg" alt="Motion Carried" width="360">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packages/web/public/brand/wordmark-light.svg">
+    <img src="packages/web/public/brand/wordmark.svg" alt="Motion Carried" width="360">
+  </picture>
 </p>
 
 <p align="center">
