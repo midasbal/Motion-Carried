@@ -1,0 +1,80 @@
+{
+  "status": 200,
+  "body": {
+    "number": 2,
+    "proof": {
+      "keyData": "0480265ef40546a0b1cb157e1982bb6d0369251885bedcd7e33799dd0738de1da977d60a293f365f5390142d8b1c396e6b78ea90bc7d534a9cf5175b352d43831967df3b5be5813ea0b0ebf312df2adc86dc15667291f1855dad16db83e6aaddcc",
+      "kind": "webauthn",
+      "signature": "0000001100000001000000030000000f0000001261757468656e74696361746f725f6461746100000000000d000000250826e340727a7359131d4f3ee0eee896906977af2854a4e93854a29d0f08af7705000000080000000000000f0000000b636c69656e745f64617461000000000d000000927b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a227a43746547394d4f656365325778455736732d633441437859706e4661305655502d564e6f325964615538222c226f726967696e223a2268747470733a2f2f6d6f74696f6e2d636172726965642e76657263656c2e617070222c2263726f73734f726967696e223a66616c73657d00000000000f000000097369676e61747572650000000000000d00000040f49574184082d488b4bcade7343db0b7b4ac655328cee56854a641e798cff2b81b1f691d2ec1d384a5bc28e8a589255d1bf968cdf0f7f5c90f58dd1d0352068a",
+      "verifier": "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F"
+    },
+    "proposal": {
+      "approvals": [],
+      "chunks": [
+        {
+          "index": 0,
+          "signable": {
+            "account": "CDUE6DSFZLA777W56L64CJL6XXCS6WJWRFU42IQCTROE5HZGTGMAYL2D",
+            "accountEntry": "AAAAAgAAAAHoTw5FysH//t3y/cElfr3FL1k2iWnNIgKcXE6fJpmYDCaBUKcmANZIAGNdlQAAAAEAAAAAAAAAAdeSi3LCcDzP6vfrn/TvTVBKVai5efybRQ6iyEK00c5hAAAACHRyYW5zZmVyAAAAAwAAABIAAAAB6E8ORcrB//7d8v3BJX69xS9ZNolpzSICnFxOnyaZmAwAAAASAAAAAAAAAADXtO1Sj5V97mRYeE+R70PX71KJiYv+6YMKfU39Da0P0gAAAAoAAAAAAAAAAAAAAAAAmJaAAAAAAA==",
+            "call": {
+              "args": [
+                "AAAAEgAAAAHoTw5FysH//t3y/cElfr3FL1k2iWnNIgKcXE6fJpmYDA==",
+                "AAAAEgAAAAAAAAAA17TtUo+Vfe5kWHhPke9D1+9SiYmL/umDCn1N/Q2tD9I=",
+                "AAAACgAAAAAAAAAAAAAAAACYloA="
+              ],
+              "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+              "function": "transfer"
+            },
+            "digest": "4a002795343f08a6bd004c721cdf6cacc47f7aeba4f5cd5676a43e7e581008df",
+            "expiryLedger": 6512021,
+            "network": "testnet",
+            "payload": "93cae26e4757c1da5fc75928557f94ef6bf567004e5251310a8c42ed6f767565",
+            "preimage": "AAAAEQAAAAEAAAADAAAADwAAAAdhY2NvdW50AAAAABIAAAAB6E8ORcrB//7d8v3BJX69xS9ZNolpzSICnFxOnyaZmAwAAAAPAAAAEGNvbnRleHRfcnVsZV9pZHMAAAAQAAAAAQAAAAEAAAADAAAAAgAAAA8AAAARc2lnbmF0dXJlX3BheWxvYWQAAAAAAAANAAAAIJPK4m5HV8HaX8dZKFV/lO9r9WcATlJRMQqMQu1vdnVl",
+            "ruleIds": [2],
+            "version": 1,
+            "wasmHash": "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+          },
+          "state": "pending"
+        }
+      ],
+      "createdAt": 1798497370,
+      "creator": "external:CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F:0480265ef40546a0b1cb157e1982bb6d0369251885bedcd7e33799dd0738de1da977d60a293f365f5390142d8b1c396e6b78ea90bc7d534a9cf5175b352d43831967df3b5be5813ea0b0ebf312df2adc86dc15667291f1855dad16db83e6aaddcc",
+      "expiry": { "unit": "ledger", "value": 6572979 },
+      "headroom": [
+        {
+          "ledger": 6494742,
+          "limit": "1500000000",
+          "remaining": "1480000000",
+          "ruleId": 2,
+          "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "total": "10000000"
+        }
+      ],
+      "history": [
+        {
+          "at": 1798497373,
+          "event": "open",
+          "from": "draft",
+          "note": "Opened for approvals",
+          "to": "collecting"
+        },
+        {
+          "at": 1798497411,
+          "event": "withdraw",
+          "from": "collecting",
+          "note": "An approval was withdrawn",
+          "to": "collecting"
+        }
+      ],
+      "id": "faa410df69142b63635a10335052cc1ec1ef2d85e3c732b13b2ee737994b9bdf",
+      "kind": "smart",
+      "label": "mobile cancel test",
+      "network": "testnet",
+      "status": "collecting",
+      "treasury": "CDUE6DSFZLA777W56L64CJL6XXCS6WJWRFU42IQCTROE5HZGTGMAYL2D",
+      "version": 1
+    },
+    "serverTime": 1798802164,
+    "version": 4
+  }
+}

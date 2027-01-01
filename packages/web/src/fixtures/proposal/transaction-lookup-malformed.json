@@ -1,0 +1,9 @@
+{
+  "status": 400,
+  "body": {
+    "error": {
+      "code": "bad_request",
+      "message": "A transaction hash is 64 lowercase hexadecimal characters."
+    }
+  }
+}

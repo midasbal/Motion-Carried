@@ -2,9 +2,7 @@ import { useEffect, useRef } from "react";
 import { app } from "../data/app.js";
 import { referenceLink, watchRefusalLink } from "../data/reference.js";
 import { LAB_ENABLED } from "../lab/enabled.js";
-import { useGuide } from "../pages/guide.js";
 import { Link } from "../router.js";
-import { Arrow, ButtonLink } from "./kit/button.js";
 import { Index, IndexRow } from "./kit/index-row.js";
 import { LEDGER } from "./ledger.js";
 import { Key } from "./marks.js";
@@ -16,15 +14,16 @@ import "./footer.css";
 /**
  * The foot of every page, the index of the ledger, on the ink: the hero's dark slip grown to the full
  * width, with its notched top edge. On the left, the line the page ends on with its key phrase
- * underlined by hand, two plain sentences and the main button. Then the ledger's index: every sheet of
- * the first page as a row (its colour, its name, a dotted leader and its tab number), the app's own
- * pages in the same style, and the network record. Under a hairline, the colophon in one line of small
+ * underlined by hand, two plain sentences and the network record under them. Then the ledger's index:
+ * every sheet of the first page as a row (its colour, its name, a dotted leader and its tab number),
+ * and the app's own pages in the same style. The foot offers no button of its own: the header, the
+ * hero and the close each carry the way in. Under a hairline, the colophon in one line of small
  * mono, and at the very end the name as the stamp it is on the header, pressed in as the end of the
  * page arrives. The whole foot fits one laptop window (1366 by 768) and one desktop window.
  */
 
-/** The one line the page's copyright gives: exactly as the LICENSE file does. */
-const COPYRIGHT = "Copyright (c) 2026 Taylan Bal and S. Berke Turgut";
+/** The one line the page's copyright gives, in the product's name (LICENSE names its holders). */
+const COPYRIGHT = "Copyright (c) 2026 Motion Carried";
 
 /** The network the app is set to, in words, and the pool it reads. */
 function networkLines(): { readonly network: string; readonly pool: string } | undefined {
@@ -41,8 +40,46 @@ function networkLines(): { readonly network: string; readonly pool: string } | u
   return { network: name === "testnet" ? "Stellar test network" : `Stellar ${name}`, pool };
 }
 
+/** The network record: a small slip inside the foot that says where the app signs, reads and asks. */
+function Record({ net }: { readonly net: ReturnType<typeof networkLines> }) {
+  return (
+    <div className="ft-record" data-testid="network">
+      <p className="ft-label">Network record</p>
+      <div className="ft-tear" aria-hidden="true" />
+      {net ? (
+        <dl>
+          <div>
+            <dt>Signs on</dt>
+            <dd>{net.network}</dd>
+          </div>
+          <div>
+            <dt>Reads</dt>
+            <dd>
+              <Link href="/inspect">Mainnet, read only</Link>
+            </dd>
+          </div>
+          <div>
+            <dt>Pool</dt>
+            <dd>
+              {net.pool.split(/(?<=\.)/).map((part, i) => (
+                // The address breaks after its dots, never in the middle of a word.
+                // biome-ignore lint/suspicious/noArrayIndexKey: the parts of a fixed string never reorder
+                <span key={i}>
+                  {part}
+                  <wbr />
+                </span>
+              ))}
+            </dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="ft-none">Not configured</p>
+      )}
+    </div>
+  );
+}
+
 export function Footer() {
-  const guide = useGuide();
   const line = useRef<HTMLHeadingElement>(null);
   const sign = useRef<HTMLDivElement>(null);
   const origin = window.location.origin;
@@ -96,15 +133,7 @@ export function Footer() {
               rebuilds a payout from its raw data before they approve it, and the books are checked
               against Stellar.
             </p>
-            <ButtonLink
-              className="ft-cta"
-              href="/create"
-              data-testid="footer-make"
-              onClick={() => guide.start("own")}
-            >
-              Make your own treasury
-              <Arrow />
-            </ButtonLink>
+            <Record net={net} />
           </div>
 
           <nav className="ft-col" aria-labelledby="ft-sheets" data-testid="ledger-index">
@@ -120,7 +149,7 @@ export function Footer() {
             </Index>
           </nav>
 
-          <div className="ft-col ft-side">
+          <div className="ft-col">
             <nav aria-labelledby="ft-pages" data-testid="more-pages">
               <p className="ft-label" id="ft-pages">
                 The pages
@@ -163,40 +192,6 @@ export function Footer() {
                 )}
               </Index>
             </nav>
-
-            <div className="ft-record" data-testid="network">
-              <p className="ft-label">Network record</p>
-              <div className="ft-tear" aria-hidden="true" />
-              {net ? (
-                <dl>
-                  <div>
-                    <dt>Signs on</dt>
-                    <dd>{net.network}</dd>
-                  </div>
-                  <div>
-                    <dt>Reads</dt>
-                    <dd>
-                      <Link href="/inspect">Mainnet, read only</Link>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Pool</dt>
-                    <dd>
-                      {net.pool.split(/(?<=\.)/).map((part, i) => (
-                        // The address breaks after its dots, never in the middle of a word.
-                        // biome-ignore lint/suspicious/noArrayIndexKey: the parts of a fixed string never reorder
-                        <span key={i}>
-                          {part}
-                          <wbr />
-                        </span>
-                      ))}
-                    </dd>
-                  </div>
-                </dl>
-              ) : (
-                <p className="ft-none">Not configured</p>
-              )}
-            </div>
           </div>
         </div>
 

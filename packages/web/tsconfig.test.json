@@ -10,6 +10,7 @@
     "src/data",
     "src/design/design.test.ts",
     "src/design/card/model.ts",
+    "src/design/kit/values.ts",
     "src/design/sections/facts.ts",
     "src/design/sections/facts.test.ts",
     "src/design/sections/frame.ts",

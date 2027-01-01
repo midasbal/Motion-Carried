@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "body": {
+    "atCreation": true,
+    "authority": [],
+    "creationTx": "ab8fb92f100ae7e2fe4e0845cd11a36ffdb4db88b25fcecfb38aadd65b099774",
+    "crossChecks": [
+      {
+        "checkedAt": 1798801385,
+        "fromLedger": 6538262,
+        "id": "second-rpc",
+        "ok": true,
+        "text": "A second RPC (soroban-rpc.testnet.stellar.gateway.fm) answered for ledgers 6538262 to 6555542, and no movement of this treasury fell inside them, so no movement was compared. The only thing compared is the same closing balance of 2 assets at ledger 6555543. Not compared: ledgers 6459626 to 6538261 (this check reads only the last 17280 ledgers, about a day). 6 movements of the books lie outside the compared ledgers and were not compared.",
+        "toLedger": 6555542
+      }
+    ],
+    "fromLedger": 6459626,
+    "gaps": [],
+    "kind": "smart",
+    "lastSyncAt": 1798801949,
+    "movements": 6,
+    "network": "testnet",
+    "registeredAt": 1798321792,
+    "serverTime": 1798801980,
+    "throughLedger": 6555656,
+    "treasury": "CC4LXGE6GHCE5SAHNKCLVZU6DVVNMLPTD6JJ37Q6U5CUXD5YQHOYPT4H",
+    "unknownEffects": [],
+    "version": 11544
+  }
+}

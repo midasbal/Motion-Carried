@@ -1,0 +1,98 @@
+/*
+ * The kit page's own layout: specimens in a grid of two where there is room, each a figure with its
+ * name in the mono label above a panel on the light paper. The side column is the page's contents.
+ * Everything else on the page is the kit's.
+ */
+
+.kp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--sp-6);
+}
+.kp-spec {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+}
+.kp-name {
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.kp-show {
+  display: grid;
+  gap: var(--sp-4);
+  align-content: start;
+  min-width: 0;
+  padding: var(--sp-6);
+  border: var(--bw-hair) solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.kp-stack {
+  display: grid;
+  gap: var(--sp-4);
+  justify-items: start;
+  min-width: 0;
+}
+.kp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-4);
+}
+.kp-said {
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.kp-mini {
+  --t-h1: var(--t-h3);
+  --t-lead: var(--t-small);
+}
+.kp-inside {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  padding: var(--sp-5);
+}
+.kp-toc {
+  display: grid;
+  gap: var(--sp-3);
+}
+.kp-toc ol {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--bw-hair) solid var(--line);
+}
+.kp-toc a {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  border-bottom: var(--bw-hair) solid var(--line);
+  color: var(--ink);
+  font-size: var(--t-small);
+  text-decoration: none;
+  transition: color var(--dur-quick) var(--ease-out);
+}
+.kp-toc a:hover,
+.kp-toc a:focus-visible {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kp-toc a {
+    transition: none;
+  }
+}

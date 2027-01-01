@@ -1,0 +1,101 @@
+/*
+ * ApprovalSlots: slots side by side, each a small panel. A filled slot is on the light paper with an
+ * ink edge and a tick in the success colour; an open slot is a dashed outline in the strong line with
+ * its words in the quiet ink. A filled slot arrives with a short fade and rise; with reduced motion it
+ * is simply there. Under 40rem the slots stack.
+ */
+
+.ap {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.ap-count {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+.ap-count b {
+  font-variant-numeric: tabular-nums;
+}
+.ap[data-enough] .ap-count b {
+  color: var(--success);
+}
+.ap-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ap-slot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-2);
+  align-content: center;
+  min-height: var(--sp-10);
+  box-sizing: border-box;
+  padding: var(--sp-3) var(--sp-4);
+  border: var(--bw-mark) solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.ap-slot[data-state="filled"] {
+  animation: ap-in var(--dur-slide) var(--ease-out) both;
+}
+.ap-slot[data-state="open"] {
+  grid-template-columns: minmax(0, 1fr);
+  border: var(--bw-mark) dashed var(--line-strong);
+  background: transparent;
+}
+.ap-tick {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ap-who {
+  min-width: 0;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  letter-spacing: var(--tr-mono);
+  overflow-wrap: anywhere;
+}
+.ap-slot[data-state="open"] .ap-who {
+  color: var(--ink-muted);
+  font-family: var(--font-text);
+  font-size: var(--t-small);
+  letter-spacing: var(--tr-none);
+}
+.ap-at {
+  grid-column: 2;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+}
+@keyframes ap-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--sp-2));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .ap-slots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ap-slot[data-state="filled"] {
+    animation: none;
+  }
+}

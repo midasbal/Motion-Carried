@@ -238,6 +238,8 @@
   --sp-9: 3rem;
   --sp-10: 4rem;
   --sp-11: 5rem;
+  /* The least height and width of anything a finger presses on a phone (44 px). */
+  --tap: 2.75rem;
 
   /* Edges */
   --r-sm: 3px;

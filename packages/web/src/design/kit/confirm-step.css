@@ -1,0 +1,108 @@
+/*
+ * ConfirmStep: a panel on the light paper with an ink edge and the accent bar down its left, like a
+ * notice that asks instead of tells. The kinds of what it asks for are small marked words in a row:
+ * reads only in the quiet ink, a passkey in the accent, Stellar in ink, the faucet in the success
+ * colour, each with its own small square. The code box is the mono field at the tap height.
+ */
+
+.cs {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  padding: var(--sp-6);
+  border: var(--bw-mark) solid var(--ink);
+  border-left: var(--sp-1) solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.cs-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-h4);
+  font-weight: var(--display-weight);
+  line-height: var(--lh-title);
+  letter-spacing: var(--tr-display);
+  overflow-wrap: anywhere;
+}
+.cs-asks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cs-ask {
+  --cs-ink: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--cs-ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-mono);
+}
+.cs-ask::before {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  background: var(--cs-ink);
+}
+.cs-ask[data-ask="read"] {
+  --cs-ink: var(--ink-muted);
+}
+.cs-ask[data-ask="passkey"] {
+  --cs-ink: var(--accent);
+}
+.cs-ask[data-ask="faucet"] {
+  --cs-ink: var(--success);
+}
+.cs-undo {
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.cs-code {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.cs-code-label {
+  color: var(--ink);
+  font-size: var(--t-small);
+}
+.cs-code-label code {
+  font-family: var(--font-mono);
+  font-weight: var(--w-bold);
+  letter-spacing: var(--tr-mono);
+}
+.cs-code-input {
+  width: min(100%, 14rem);
+  min-height: var(--tap);
+  box-sizing: border-box;
+  padding: 0 var(--sp-4);
+  border: var(--bw-mark) solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-ui);
+  letter-spacing: var(--tr-mono);
+}
+.cs-code-input:focus-visible {
+  outline: 3px solid var(--tone, var(--accent));
+  outline-offset: 2px;
+}
+.cs-code-input[aria-invalid="true"] {
+  border-color: var(--critical);
+}
+.cs-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-5);
+  margin-top: var(--sp-2);
+}

@@ -1,0 +1,20 @@
+{
+  "key": "motion-carried.creations",
+  "value": [
+    {
+      "network": "testnet",
+      "token": "61934a26",
+      "name": "Studio payroll",
+      "mode": "full",
+      "signers": [
+        "passkey:043cbe4e2b6fcb9776fb7cd41838d3ea26b11ab78fd27404987d70029a599b2d1b81f18027b395a163cae02d792a24fa473781df2252e79da3cc33cf7b325a6d8e43ad69e3c59894b03b7822e5e1b1cafc01f1c0efe13f99fd4d453f4651f3164a-1ced2785"
+      ],
+      "form": { "limit": "100", "noLimit": false, "period": "day", "governance": "", "payout": "" },
+      "account": "CDUE6DSFZLA777W56L64CJL6XXCS6WJWRFU42IQCTROE5HZGTGMAYL2D",
+      "step": "added the rule \"payouts\"",
+      "stage": "created",
+      "startedAt": 1798801396,
+      "updatedAt": 1798801456
+    }
+  ]
+}

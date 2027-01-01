@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "entries": [
+        {
+          "key": "AAAABgAAAAG4u5ieMcROyAdqhLrmnh1q1i3zH5Kd/h6nRUuPuIHdhwAAABQAAAAB",
+          "xdr": "AAAABgAAAAAAAAABuLuYnjHETsgHaoS65p4datYt8x+Snf4ep0VLj7iB3YcAAAAUAAAAAQAAABMAAAAAxRTTXqZ+rqm/wfszJ4VMDAYRG8Hd69T+IXxQTBAEueEAAAABAAAABAAAABAAAAABAAAAAQAAAA8AAAAFQ291bnQAAAAAAAADAAAABAAAABAAAAABAAAAAQAAAA8AAAAGTmV4dElkAAAAAAADAAAABQAAABAAAAABAAAAAQAAAA8AAAAMTmV4dFBvbGljeUlkAAAAAwAAAAMAAAAQAAAAAQAAAAEAAAAPAAAADE5leHRTaWduZXJJZAAAAAMAAAAD",
+          "lastModifiedLedgerSeq": 6459692,
+          "liveUntilLedgerSeq": 9552881,
+          "extXdr": "AAAAAA=="
+        }
+      ],
+      "latestLedger": 6555662
+    }
+  }
+}

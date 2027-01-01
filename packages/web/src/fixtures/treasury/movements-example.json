@@ -1,0 +1,78 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "asset": "native",
+        "closedAt": 1798321835,
+        "counterparty": "GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR",
+        "delta": "100000000000",
+        "id": "0027743921069264896-0000000000",
+        "kind": "transfer",
+        "ledger": 6459635,
+        "source": "events",
+        "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "txHash": "cf9d4633d6dd8431beae5360eae06b992afaa65f45a3e193e2cf1e182e58b8be"
+      },
+      {
+        "asset": "native",
+        "closedAt": 1798321930,
+        "counterparty": "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4",
+        "delta": "-12345678",
+        "id": "0027744002673557504-0000000002",
+        "kind": "transfer",
+        "ledger": 6459654,
+        "source": "events",
+        "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "txHash": "157172010d5216e3d72c54f1e3ef9bea691045bad75b62ad2f371be28a80eef8"
+      },
+      {
+        "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+        "closedAt": 1798321940,
+        "delta": "1000000000",
+        "id": "0027744011263483904-0000000000",
+        "kind": "mint",
+        "ledger": 6459656,
+        "source": "events",
+        "token": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+        "txHash": "2234e5029f21e9a09eab6c43831d2b9b0aa4bcfb8eb7550818c6f5d508c5a2ab"
+      },
+      {
+        "asset": "WALK:GDAGBV6CTH2YIH2EZGI645KIUDT6SLA6Y423LT5MNZ364G7UJZEEHHR2",
+        "closedAt": 1798322030,
+        "counterparty": "GCGWGEOPFZAGK2XWQJYW32V46OPDWE2MEXH5GLYJP6PMDXCPEOH7RA74",
+        "delta": "-15000000",
+        "id": "0027744088572911616-0000000002",
+        "kind": "transfer",
+        "ledger": 6459674,
+        "source": "events",
+        "token": "CDBF2A3PF5LUKLHZUHVQXLKHL62TOXBRC7ALVJDZNIEM6HFIT7RWGEQS",
+        "txHash": "78c0b529c53e355e889a6880b32136fbe3853b65af7efa21947c1714cb8c083c"
+      },
+      {
+        "asset": "native",
+        "closedAt": 1798322250,
+        "counterparty": "GCTG53X4F3SRPKWZAVOPJ4VBQ5AYZ3IDDCKRHCRJI6D4OI7WLOQLFBDO",
+        "delta": "-10000000",
+        "id": "0027744277551423488-0000000001",
+        "kind": "transfer",
+        "ledger": 6459718,
+        "source": "events",
+        "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "txHash": "607d733c64dc5aac8b3907faec472f5014c5e68cdeb8345c40e042572ce4b84c"
+      },
+      {
+        "asset": "native",
+        "closedAt": 1798322350,
+        "counterparty": "GCTG53X4F3SRPKWZAVOPJ4VBQ5AYZ3IDDCKRHCRJI6D4OI7WLOQLFBDO",
+        "delta": "-10000000",
+        "id": "0027744363450757120-0000000001",
+        "kind": "transfer",
+        "ledger": 6459738,
+        "source": "events",
+        "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "txHash": "bf22b6201a4ee1ca5b34e18fa8e1da920f2b7a62ea762bc85615d112cd9c931b"
+      }
+    ]
+  }
+}

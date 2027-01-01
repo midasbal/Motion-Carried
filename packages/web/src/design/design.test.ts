@@ -38,6 +38,14 @@ import {
   skipOpacity,
   strikeAmount,
 } from "./hero/timeline.js";
+import {
+  addressProblem,
+  amountProblem,
+  fromStroops,
+  grouped,
+  shortOf,
+  stageOf,
+} from "./kit/values.js";
 
 const here = (path: string): URL => new URL(`../../../../web/${path}`, import.meta.url);
 
@@ -484,16 +492,16 @@ test("the header has two states that move by transform and opacity alone, and th
   assert.ok(header.includes("aria-expanded={open}") && header.includes("aria-controls"));
   assert.ok(header.includes('e.key === "Escape"') && header.includes(".focus()"));
   assert.ok(header.includes("hd-close"));
-  // The main button is the landing's way in.
+  // The main button is the landing's way in: the header carries it, the foot no longer offers one.
   assert.ok(header.includes('href="/create"') && header.includes('guide.start("own")'));
-  assert.ok(footer.includes('href="/create"') && footer.includes('guide.start("own")'));
+  assert.ok(!footer.includes('href="/create"') && !footer.includes("footer-make"));
+  assert.ok(!/<ButtonLink|<Button\b/.test(footer), "the foot has no button of its own");
   // No shadow, glow, blur or gradient anywhere in the header or the foot.
   for (const css of [headerCss, footerCss])
     assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
-  // The foot: the copyright exactly as the licence has it, and the name in the wordmark's style, pressed in by scroll.
-  const licence = readFileSync(here("../../LICENSE"), "utf8");
-  const holders = /Copyright \(c\) 2026 (.+)/.exec(licence)?.[1];
-  assert.ok(holders && footer.includes(`Copyright (c) 2026 ${holders}`));
+  // The foot: the copyright in the product's name, exactly this line, and the name in the wordmark's style, pressed in by scroll.
+  assert.ok(footer.includes('const COPYRIGHT = "Copyright (c) 2026 Motion Carried";'));
+  assert.equal(footer.match(/Copyright \(c\)/g)?.length, 1, "one copyright line");
   assert.ok(footer.includes("<Wordmark"));
   assert.ok(/--fs:\s*1;/.test(footerCss) && footerCss.includes("prefers-reduced-motion"));
   assert.ok(footer.includes('data-testid="more-pages"'));
@@ -512,8 +520,8 @@ test("the foot is the index of the ledger, on the ink only, made only of the pag
     if (!/\.(tsx?|css)$/.test(file) || file.endsWith(".test.ts")) continue;
     assert.ok(!read(file).includes('get("footer")'), `${file} does not read a switch`);
   }
-  // Its parts are the kit's: the main button and the index rows.
-  assert.ok(footer.includes("<ButtonLink") && footer.includes("<IndexRow"));
+  // Its parts are the kit's: the index rows (it offers no button; the header, hero and close do).
+  assert.ok(footer.includes("<IndexRow"));
   // Every colour is a token the page already has (or one of the four slip tones); none comes from anywhere else.
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(css), "no colour of its own");
   assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
@@ -632,7 +640,7 @@ test("every main and secondary button is one stamp on its plate: lifted on a hov
     ["design/header.tsx", /<Button\s+press="line"\s+size="s"\s+className="hd-menu"/],
     ["design/header.tsx", /<Button press="line" size="s" className="hd-close"/],
     ["design/header.tsx", /<Button\s+press="line"\s+size="s"\s+data-testid="header-address-open"/],
-    ["design/footer.tsx", /<ButtonLink[^>]*className="ft-cta"/],
+    // The foot offers no button of its own (the header and foot test holds that).
   ];
   for (const [file, pattern] of marked) assert.ok(pattern.test(read(file)), `${file}: ${pattern}`);
   // No surface keeps a raw `data-press` element of its own, nor the old per-section copies.
@@ -917,6 +925,7 @@ const GUARDED = [
   "design/count.css",
   "design/hero/hero.css",
   "design/not-found.css",
+  "design/kit-page.css",
   ...readdirSync(here("src/design/kit"))
     .filter((f) => f.endsWith(".css"))
     .map((f) => `design/kit/${f}`),
@@ -1000,6 +1009,7 @@ test("on the designed surfaces every button is the kit's stamp and every card th
     "pages/verify-packs.tsx",
     "pages/guide.tsx",
     "pages/not-found.tsx",
+    "pages/kit-page.tsx",
   ];
   // The controls that are not buttons to look at: each is named, with what it is instead.
   const plain: Record<string, string> = {
@@ -1071,4 +1081,148 @@ test("the glide ends exactly on the scroll position", () => {
   let shown = 0;
   for (let i = 0; i < 200; i++) shown = follow(shown, 0.6, 16);
   assert.equal(shown, 0.6);
+});
+
+const KIT = here("src/design/kit/");
+const kitFiles = (ext: string): string[] =>
+  readdirSync(KIT)
+    .filter((f) => f.endsWith(ext))
+    .sort();
+
+test("every kit part has its own stylesheet and is taken from the kit's index", () => {
+  const index = readFileSync(here("src/design/kit/index.ts"), "utf8");
+  for (const tsx of kitFiles(".tsx")) {
+    const stem = tsx.replace(/\.tsx$/, "");
+    const text = readFileSync(new URL(tsx, KIT), "utf8");
+    assert.ok(index.includes(`from "./${stem}.js"`), `${tsx} is not in the kit's index`);
+    // card.tsx is the one part whose stylesheet is the landing's cards.css.
+    if (stem !== "card") {
+      assert.ok(kitFiles(".css").includes(`${stem}.css`), `${tsx} has no ${stem}.css`);
+      assert.ok(text.includes(`import "./${stem}.css";`), `${tsx} does not load ${stem}.css`);
+    }
+  }
+});
+
+test("every kit stylesheet that moves anything has a reduced-motion version", () => {
+  for (const css of [...kitFiles(".css").map((f) => `design/kit/${f}`), "design/kit-page.css"]) {
+    const text = cssLines(css).join("\n");
+    if (!/\b(?:transition|animation)\s*:/.test(text)) continue;
+    assert.ok(
+      /@media \(prefers-reduced-motion: reduce\)/.test(text),
+      `${css} moves with no reduced-motion version`,
+    );
+  }
+});
+
+test("notifications and arrivals move only transform and opacity", () => {
+  for (const css of [
+    "toast",
+    "confirmation",
+    "approval-slots",
+    "lifecycle",
+    "short-id",
+    "tabs",
+    "placeholder",
+  ]) {
+    const text = cssLines(`design/kit/${css}.css`).join("\n");
+    for (const m of text.matchAll(/@keyframes [\w-]+ \{([\s\S]*?)\n\}/g))
+      for (const prop of (m[1] ?? "").matchAll(/([\w-]+)\s*:/g))
+        assert.ok(
+          ["opacity", "transform"].includes(prop[1] ?? ""),
+          `${css}.css animates ${prop[1]}`,
+        );
+  }
+});
+
+test("the new kit controls are at least the tap height a finger needs", () => {
+  const tokens = readFileSync(here("src/design/tokens.css"), "utf8");
+  assert.match(tokens, /--tap: 2\.75rem;/);
+  const needs: Record<string, string> = {
+    "choice.css": ".kc {",
+    "select.css": ".ks-input {",
+    "amount-field.css": ".ka-input {",
+    "address-field.css": ".kd-input {",
+    "short-id.css": ".si .kb {",
+    "toast.css": ".ts-act .kb {",
+    "back-link.css": ".bl {",
+    "confirm-step.css": ".cs-code-input {",
+    "tabs.css": ".tb-tab {",
+  };
+  for (const [css, rule] of Object.entries(needs)) {
+    const text = cssLines(`design/kit/${css}`).join("\n");
+    const at = text.indexOf(rule);
+    assert.ok(at >= 0, `${css}: ${rule}`);
+    const body = text.slice(at, text.indexOf("}", at));
+    assert.match(body, /min-height: var\(--tap\);/, `${css}: ${rule} has no tap height`);
+  }
+});
+
+test("the page frame sits on the header's edges, with twelve columns", () => {
+  const page = cssLines("design/kit/page.css").join("\n");
+  assert.match(page, /padding: var\(--sp-9\) var\(--gutter\) var\(--sp-11\);/);
+  assert.match(page, /grid-template-columns: repeat\(12, minmax\(0, 1fr\)\);/);
+  assert.match(page, /column-gap: var\(--col-gap\);/);
+  const header = readFileSync(here("src/design/header.css"), "utf8");
+  assert.ok(header.includes("var(--gutter)"), "the header keeps the gutter the frame follows");
+});
+
+test("the kit page is unlisted, kept out of search engines and shows every part of the kit", () => {
+  const appText = readFileSync(here("src/app.tsx"), "utf8");
+  assert.match(
+    appText,
+    /\{ path: "\/kit", Page: lazy\(\(\) => import\("\.\/pages\/kit-page\.js"\)\), standalone: true \}/,
+  );
+  const page = readFileSync(here("src/pages/kit-page.tsx"), "utf8");
+  assert.ok(page.includes('meta.name = "robots"') && page.includes('"noindex, nofollow"'));
+  // Linked from nowhere: no page, part or stylesheet names the route.
+  for (const file of readdirSync(here("src"), { recursive: true, encoding: "utf8" })) {
+    if (!/\.(tsx?|css|html)$/.test(file) || file.endsWith(".test.ts") || file === "app.tsx")
+      continue;
+    const text = readFileSync(here(`src/${file}`), "utf8");
+    assert.ok(!/["'`(]\/kit["'`)#?]/.test(text), `${file} links to the kit page`);
+  }
+  const index = readFileSync(here("src/design/kit/index.ts"), "utf8");
+  const parts = [...index.matchAll(/export \{([^}]*)\} from "\.\/[\w-]+\.js";/g)]
+    .flatMap((m) => (m[1] ?? "").split(","))
+    .map((s) => s.trim())
+    .filter((s) => /^[A-Z]/.test(s) && !/^(?:TOAST_STAYS_MS|ASK_WORDS)$/.test(s));
+  for (const name of parts)
+    if (
+      !["ToastProvider"].includes(name) &&
+      !/^(?:Ask|Approval|LedgerColumn|PageTone|RadioOption|Stage|Step|TabItem|TimelineItem|ToastInput)$/.test(
+        name,
+      )
+    )
+      assert.ok(page.includes(`<${name}`), `the kit page does not show ${name}`);
+  assert.ok(page.includes("<ToastProvider>") && page.includes("useToast()"));
+  // Real values only: the page takes its examples from the fixtures.
+  assert.ok((page.match(/from "\.\.\/fixtures\//g) ?? []).length >= 5);
+});
+
+test("a proposal's stage reads every status the pool gives in the How it works card's words", () => {
+  assert.equal(stageOf("collecting"), "proposed");
+  assert.equal(stageOf("draft"), "proposed");
+  assert.equal(stageOf("ready"), "approved");
+  assert.equal(stageOf("executing"), "approved");
+  assert.equal(stageOf("executed"), "done");
+  assert.equal(stageOf("partially-executed"), "done");
+  assert.equal(stageOf("expired"), "expired");
+  assert.equal(stageOf("invalidated", "cancelled"), "cancelled");
+  assert.equal(stageOf("invalidated", "cannot-run"), "refused");
+});
+
+test("amounts and addresses are checked and shown exactly", () => {
+  assert.equal(fromStroops("-12345678"), "-1.2345678");
+  assert.equal(fromStroops("100000000000"), "10000");
+  assert.equal(fromStroops(15000000n), "1.5");
+  assert.equal(grouped("10000.5"), "10,000.5");
+  assert.equal(amountProblem("1.2345678"), undefined);
+  assert.match(amountProblem("12.345678901") ?? "", /at most 7 decimals/);
+  assert.match(amountProblem("0") ?? "", /more than zero/);
+  const payee = "GD3DWQHHLCLDEDK3MJXAREIR6HZI3P7JNOU4PSV5AHXQFQI6UK5WECK4";
+  assert.equal(addressProblem(payee), undefined);
+  assert.match(addressProblem(payee.slice(0, 40)) ?? "", /not a whole address/);
+  assert.match(addressProblem(payee.toLowerCase()) ?? "", /capital letters/);
+  assert.match(addressProblem(payee, "C") ?? "", /starts with C/);
+  assert.equal(shortOf(payee), "GD3DW...WECK4");
 });

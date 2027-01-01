@@ -1,0 +1,4 @@
+{
+  "status": 404,
+  "body": { "error": { "code": "not_found", "message": "No proposal has this id." } }
+}

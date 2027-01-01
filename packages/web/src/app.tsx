@@ -56,6 +56,8 @@ const routes: Route[] = [
   { path: "/tokens", Page: TokensPage },
   { path: "/passkey", Page: PasskeyPage },
   { path: "/inspect", Page: InspectPage, standalone: true },
+  // The kit's parts in every state: unlisted, linked from nowhere, and kept out of search engines.
+  { path: "/kit", Page: lazy(() => import("./pages/kit-page.js")), standalone: true },
 ];
 if (LAB_ENABLED) {
   routes.push(

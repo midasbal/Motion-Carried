@@ -1,0 +1,36 @@
+/*
+ * AmountField: the text field's box with the unit joined on its right, on the darker paper, behind
+ * the same ink edge. Figures are tabular so amounts line up, and the box keeps the tap height.
+ */
+
+.ka {
+  display: flex;
+  align-items: stretch;
+  width: min(100%, 22rem);
+}
+.ka-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--tap);
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.ka-unit {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-4);
+  border: var(--bw-mark) solid var(--ink);
+  border-left: 0;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--bg-2);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--t-fine);
+  font-weight: var(--w-medium);
+  letter-spacing: var(--tr-mono);
+}
+.ka-input[aria-invalid="true"] + .ka-unit {
+  border-color: var(--critical);
+}

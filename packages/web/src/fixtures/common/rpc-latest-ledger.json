@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "body": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "id": "29304e7375947674e66427dccd18f8716ce676dfdc4346bf2823dc68ee8eaefe",
+      "protocolVersion": 30,
+      "sequence": 6555653,
+      "closeTime": "1798801928"
+    }
+  }
+}

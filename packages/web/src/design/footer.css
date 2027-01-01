@@ -2,11 +2,11 @@
  * The foot of every page, the index of the ledger (footer.tsx), on the ink: the hero's dark slip grown
  * to the full width, with its notched top edge and the hard plate line where it meets the page. It is
  * built from what the page above it is built from and nothing else: the slip's tokens, the section
- * colours as they read on the ink, the kit's button and index rows, the mono label, the condensed
+ * colours as they read on the ink, the kit's index rows, the mono label, the condensed
  * display face, the hand-drawn underline and the stamp wordmark.
  *
  * It fits: at 1366 by 768 and at 1920 by 1080, scrolled to the end, the whole foot (its top edge, the
- * line, the index, the pages, the record, the colophon and the sign-off) is in one window. On a phone
+ * line with the record under it, the index, the pages, the colophon and the sign-off) is in one window. On a phone
  * it is taller and stacks.
  *
  * Two motions, both functions of the scroll position (`--fd`, `--fs`, set by footer.tsx; each defaults
@@ -73,7 +73,7 @@
 
 .ft-main {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 3.5fr) minmax(0, 4.5fr);
+  grid-template-columns: minmax(0, 4.5fr) minmax(0, 3.75fr) minmax(0, 3.75fr);
   column-gap: clamp(var(--sp-7), 4vw, var(--sp-10));
   row-gap: var(--sp-8);
   align-items: start;
@@ -106,18 +106,6 @@
   line-height: var(--lh-body);
   text-wrap: pretty;
 }
-/* The main button on the ink: the paper's face on the slip's blue plate. */
-.ft .ft-cta {
-  --press-face: var(--slip-text);
-  --press-text: var(--ink);
-  --press-plate: var(--slip-tone-blue);
-  --press-ring: var(--slip-value);
-  margin-top: var(--sp-2);
-}
-.ft-side {
-  display: grid;
-  gap: var(--sp-5);
-}
 .ft-label {
   margin: 0 0 var(--sp-2);
   color: var(--f-muted);
@@ -133,7 +121,7 @@
   outline-offset: var(--sp-1);
 }
 
-/* ---------- The network record: a small slip ---------- */
+/* ---------- The network record: a small slip, under the line and its sentences ---------- */
 
 .ft-record {
   --pad: var(--sp-4);
@@ -141,6 +129,8 @@
   position: relative;
   isolation: isolate;
   box-sizing: border-box;
+  width: min(100%, 24rem);
+  margin-top: var(--sp-3);
   padding: var(--sp-3) var(--pad) var(--sp-1);
   border-radius: var(--r-lg);
 }
@@ -307,9 +297,6 @@
   .ft-legal {
     flex-direction: column;
     gap: var(--sp-1);
-  }
-  .ft .ft-cta {
-    justify-self: stretch;
   }
   .ft-sign {
     font-size: var(--t-sign-narrow);

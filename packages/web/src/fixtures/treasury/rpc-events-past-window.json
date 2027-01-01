@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "body": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "error": {
+      "code": -32600,
+      "message": "startLedger must be within the ledger range: 6434693 - 6555652"
+    }
+  }
+}
