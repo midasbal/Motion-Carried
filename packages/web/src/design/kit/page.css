@@ -31,6 +31,7 @@ main.pg {
 /* The main column: its sections a large step apart. */
 .pg-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-10);
 }
 .pg-grid[data-side] .pg-main {
@@ -186,4 +187,235 @@ main.pg {
   .pg-main {
     gap: var(--sp-9);
   }
+}
+
+/*
+ * The frame's own look for the plain elements a page still writes itself (`pg-app`, every page but
+ * the kit page). Each rule reaches only an element with no class of its own, at the lowest weight
+ * that beats the element rules in styles.css, so a kit part (which always has its class) is never
+ * touched, and the landing, Verify and the missing page (which are not in this frame) never see it.
+ * Controls take the kit's field and button look and the 44 px tap height; text takes the page's
+ * rhythm; a screen of the command line keeps its columns and scrolls inside its own box.
+ */
+/* A kit button with a long, plain label (it says what it asks for) wraps instead of pushing the page wider. */
+.pg-main .kb {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+/* Parts of one page that a single fieldset holds (so one switch locks them all), stacked as sections are. */
+.pg-stack {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+:where(.pg-app) :is(input, select, textarea):not([class]) {
+  min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-4);
+  border: var(--bw-mark) solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: var(--t-small);
+  line-height: var(--lh-ui);
+}
+:where(.pg-app) textarea:not([class]) {
+  width: 100%;
+  min-height: calc(var(--tap) * 2);
+}
+:where(.pg-app) :is(input, select, textarea):not([class]):hover {
+  border-color: var(--accent);
+}
+:where(.pg-app) :is(input, select, textarea):not([class]):focus-visible {
+  padding: var(--sp-2) var(--sp-4);
+  border-color: var(--ink);
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+:where(.pg-app) :is(input[type="checkbox"], input[type="radio"]):not([class]) {
+  width: var(--sp-5);
+  height: var(--sp-5);
+  min-height: 0;
+  margin: 0 var(--sp-2) 0 0;
+  padding: 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+/* A choice beside its words, at the tap height, with room before the next choice. */
+:where(.pg-app) label:has(> input[type="checkbox"], > input[type="radio"]) {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  margin-inline-end: var(--sp-5);
+}
+:where(.pg-app) input:not([class], [type="checkbox"], [type="radio"], [type="file"]) {
+  width: min(100%, var(--measure));
+}
+:where(.pg-app) input[type="number"]:not([class]) {
+  width: min(100%, 10rem);
+}
+/* A label over its field, as the kit's fields are, so a form reads as one column of fields. */
+:where(.pg-app)
+  label
+  > :is(input, select, textarea):not([class], [type="checkbox"], [type="radio"]) {
+  display: block;
+  margin-top: var(--sp-2);
+}
+:where(.pg-app) button:not([class]) {
+  min-height: var(--tap);
+  margin: var(--sp-1) var(--sp-2) var(--sp-1) 0;
+  padding: var(--sp-2) var(--sp-5);
+  border: var(--bw-mark) solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-family: var(--font-text);
+  font-size: var(--t-ui);
+  font-weight: var(--w-strong);
+  line-height: var(--lh-ui);
+}
+:where(.pg-app) button:not([class]):where(:hover):not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-2);
+}
+:where(.pg-app) button:not([class]):disabled {
+  border-color: var(--line-strong);
+}
+:where(.pg-app) p:not([class]),
+:where(.pg-app) li:not([class]) {
+  max-width: var(--measure-lead);
+  line-height: var(--lh-body);
+}
+:where(.pg-app) p:not([class]) {
+  margin: 0 0 var(--sp-3);
+}
+:where(.pg-app) ul:not([class]),
+:where(.pg-app) ol:not([class]) {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-6);
+}
+:where(.pg-app) li:not([class]) {
+  margin: var(--sp-2) 0;
+}
+:where(.pg-app) h2:not([class]) {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--t-h3);
+  line-height: var(--lh-title);
+}
+:where(.pg-app) h3:not([class]) {
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-size: var(--t-title);
+  line-height: var(--lh-title);
+}
+:where(.pg-app) pre:not([class]) {
+  max-width: 100%;
+  margin: var(--sp-3) 0;
+  padding: var(--sp-4);
+  overflow-x: auto;
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+:where(.pg-app) fieldset:not([class]) {
+  margin: 0 0 var(--sp-5);
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
+}
+:where(.pg-app) details:not([class]) {
+  margin: var(--sp-3) 0;
+}
+:where(.pg-app) summary:not([class]) {
+  min-height: var(--tap);
+  padding: var(--sp-3) 0;
+  box-sizing: border-box;
+}
+:where(.pg-app) small:not([class]) {
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+
+/*
+ * The summary band (`pg-band`): what a record holds, whether that is proved, and the one thing to do
+ * next, side by side on a wide window and stacked on a phone. And a list of records (`pg-rows`):
+ * each row a main line and a line of where it stands, a hairline between rows.
+ */
+.pg-band {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--sp-6) var(--col-gap);
+  align-items: start;
+  padding: var(--sp-6);
+  border: var(--bw-hair) solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.pg-band-part {
+  display: grid;
+  gap: var(--sp-3);
+  align-content: start;
+  min-width: 0;
+}
+/* A short list of links under a side column: close together, each still a full tap target. */
+.pg-also {
+  display: grid;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+.pg-also p {
+  margin: 0;
+}
+.pg-band-k {
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-label);
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+}
+.pg-band-big {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+}
+.pg-band-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+  line-height: var(--lh-body);
+}
+.pg-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pg-row {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: var(--sp-4) 0;
+  border-top: var(--bw-hair) solid var(--line);
+}
+.pg-row:last-child {
+  border-bottom: var(--bw-hair) solid var(--line);
+}
+.pg-row-line {
+  margin: 0;
+  max-width: none;
+  line-height: var(--lh-body);
+}
+.pg-row-at {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-5);
+  color: var(--ink-muted);
+  font-size: var(--t-small);
+}
+.pg-row-at > * {
+  margin: 0;
 }

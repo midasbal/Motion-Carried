@@ -288,7 +288,7 @@ export function stepWords(purpose: string): string {
 
 /** The line shown while a prompt is open. */
 export const promptLine = (p: PromptInfo): string =>
-  `passkey ${p.prompt} of ${p.of}, step ${p.step} of ${p.ofSteps}: ${p.what}`;
+  `Passkey ${p.prompt} of ${p.of}, step ${p.step} of ${p.ofSteps}: ${p.what}`;
 
 /**
  * The approvals of a full setup, one passkey prompt for each governance signer this browser
@@ -462,6 +462,8 @@ export async function readNativeHeld(app: AppEnv, account: string): Promise<bigi
 export interface FundResult {
   readonly text: string;
   readonly transactions: readonly { readonly what: string; readonly hash: string }[];
+  /** The balance entry was not extended: the page links the treasury's Rent page, where it can be. */
+  readonly rentPage?: boolean;
 }
 
 /** The pieces of the funding flow, so a test can hand each one a canned answer. Nothing else changes them. */
@@ -513,7 +515,7 @@ export async function fundTreasury(
       throw e;
     }
   }
-  const result = (text: string): FundResult => ({ text, transactions });
+  const result = (text: string, rentPage = false): FundResult => ({ text, transactions, rentPage });
   try {
     let plan = await fundSteps.plan(app, account, FUND_KEEP_DAYS);
     for (let i = 1; i < FIND_ENTRY_TRIES && plan.nothing !== undefined; i++) {
@@ -522,7 +524,8 @@ export async function fundTreasury(
     }
     if (plan.nothing !== undefined) {
       return result(
-        `${funded} Its balance entry was not shown by the node yet: open the Rent section of this page and use Extend or restore rent to keep it alive for ${FUND_KEEP_DAYS} days.`,
+        `${funded} Its balance entry was not shown by the node yet: open this treasury's Rent page and use Extend or restore rent to keep it alive for ${FUND_KEEP_DAYS} days.`,
+        true,
       );
     }
     const done = await fundSteps.send(app, plan, plan.code, note);
@@ -538,7 +541,8 @@ export async function fundTreasury(
     );
   } catch (e) {
     return result(
-      `${funded} Its balance entry could not be extended from here (${failureText(e)}): use Extend or restore rent in the Rent section of this page to keep it alive for ${FUND_KEEP_DAYS} days.`,
+      `${funded} Its balance entry could not be extended from here (${failureText(e)}): use Extend or restore rent on this treasury's Rent page to keep it alive for ${FUND_KEEP_DAYS} days.`,
+      true,
     );
   }
 }

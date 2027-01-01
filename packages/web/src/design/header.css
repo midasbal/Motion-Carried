@@ -68,6 +68,9 @@
 /* A link: quiet until it is pointed at, then a line is drawn under it from its left end. */
 .hd-link {
   position: relative;
+  /* The hit area is taller than the text: the border takes back the height it adds. */
+  border-block: var(--sp-1) solid transparent;
+  margin-block: calc(var(--sp-1) * -1);
   padding-block: var(--sp-2);
   color: var(--ink-muted);
   font-size: var(--t-ui-s);
@@ -119,7 +122,23 @@
   min-width: 0;
 }
 .hd-find .kb {
-  height: 2.3rem;
+  height: calc(2.3rem + var(--sp-4));
+}
+/*
+ * The header's buttons are under 44 px tall, so a thumb needs more to press than they show. Each one's
+ * hit area grows by an invisible border above and below, and a negative margin takes the same space
+ * back, so nothing moves and nothing looks different: the face and the plate are drawn from the
+ * padding box, which the border does not change. (Where a height is set, it is the looks' height
+ * plus the two borders.)
+ */
+.hd .kb {
+  border-block: var(--sp-2) solid transparent;
+  margin-block: calc(var(--sp-2) * -1);
+}
+/* The same for the wordmark, which is 20 to 31 px tall. */
+.hd-mark {
+  border-block: var(--sp-3) solid transparent;
+  margin-block: calc(var(--sp-3) * -1);
 }
 /* The refusal of an address that is not one: the kit's notice, under the box. */
 .hd-problem {
@@ -170,7 +189,10 @@
 
 /* The menu button, shown in a narrow window. */
 .hd .hd-menu {
-  height: 2.35rem;
+  height: calc(2.35rem + var(--sp-4));
+  /* Without the word "Menu" it is 39 px wide: its hit area grows sideways too, and takes the space back. */
+  border-inline: var(--sp-1) solid transparent;
+  margin-inline: calc(var(--sp-1) * -1);
 }
 .hd-menu-bars {
   position: relative;

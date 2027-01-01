@@ -4,6 +4,7 @@ import {
   type AccessAction,
   type AccessTarget,
   accessConfirmLabel,
+  accessOffLabel,
   accessRequest,
   accessSentence,
   DEFAULT_DAYS,
@@ -16,6 +17,7 @@ import { neededLine } from "../data/approve.js";
 import type { AppEnv } from "../data/env.js";
 import { signingRefusal } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { Asks, Notice, Placeholder } from "../design/kit/index.js";
 import { StillNeeded, WalletCaveat } from "./parts.js";
 import { PasteArea } from "./paste.js";
 import { useAsync } from "./use-async.js";
@@ -59,6 +61,7 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
   const [days, setDays] = useState(String(DEFAULT_DAYS));
   const [tabOnly, setTabOnly] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [confirmedOff, setConfirmedOff] = useState(false);
   const [address, setAddress] = useState("");
   const [signature, setSignature] = useState("");
   const [waiting, setWaiting] = useState<Waiting | undefined>();
@@ -83,13 +86,16 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
   // biome-ignore lint/correctness/useExhaustiveDependencies: the treasury and the days are what resets it
   useEffect(() => {
     setConfirmed(false);
+    setConfirmedOff(false);
     setWaiting(undefined);
   }, [treasury, days]);
 
   async function act(action: AccessAction): Promise<void> {
     if (!target) return;
-    const tick = confirmed;
+    // Turning private reads off has its own tick; the shared one never covers it.
+    const tick = action.kind === "off" ? confirmedOff : confirmed;
     setConfirmed(false);
+    setConfirmedOff(false);
     setPhase("working");
     setResult("");
     setIssued("");
@@ -129,16 +135,27 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
 
   const busy = phase === "working" || load.phase === "loading";
   const blocked = busy || !target || !confirmed;
+  const blockedOff = busy || !target || !confirmedOff;
   return (
-    <section data-testid="access" data-state={state}>
-      <h2>Private reads and read tokens</h2>
-      {refusal && <p>{refusal}</p>}
+    <section className="pg-sec" data-testid="access" data-state={state} id="manage">
+      <div className="pg-sec-head">
+        <h2 className="pg-sec-title">Manage private reads</h2>
+        <p className="pg-sec-lead">
+          For a current signer of a treasury: turn private reads on or off, issue a read token or
+          revoke one.
+        </p>
+      </div>
+      {refusal && (
+        <Notice tone="info" title="Not available here">
+          {refusal}
+        </Notice>
+      )}
       {!refusal && (
         <div>
           <p>
-            A current signer of a treasury turns private reads on or off and issues or revokes read
-            tokens, each with a signature: a passkey, a wallet, or a signature made elsewhere and
-            pasted back. A token is shown once, when it is issued, and kept in this browser.
+            Each change is signed by a current signer of the treasury: with a passkey, a wallet, or
+            a signature made elsewhere and pasted back. A token is shown once, when it is issued,
+            and kept in this browser.
           </p>
           <p>
             <label>
@@ -157,10 +174,32 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
             </label>
           </p>
           {typedTreasury.trim() !== "" && !treasury && (
-            <p>Give the treasury address (a G or a C address).</p>
+            <p role="alert">Give the treasury address (a G or a C address).</p>
           )}
-          {load.phase === "error" && <p role="alert">{load.error}</p>}
-          {load.phase === "ready" && load.value?.kind === "unavailable" && <p>{load.value.why}</p>}
+          {load.phase === "loading" && treasury !== "" && (
+            <Placeholder
+              label="Reading the treasury's signers from Stellar and the pool"
+              lines={2}
+            />
+          )}
+          {load.phase === "error" && (
+            <Notice
+              tone="error"
+              title="The treasury could not be read"
+              action={
+                <button type="button" onClick={() => setRound((r) => r + 1)}>
+                  Try again
+                </button>
+              }
+            >
+              {load.error.replace(/ Try again\.$/, "")}
+            </Notice>
+          )}
+          {load.phase === "ready" && load.value?.kind === "unavailable" && (
+            <Notice tone="warning" title="Private reads cannot be changed here">
+              {load.value.why}
+            </Notice>
+          )}
           <fieldset>
             <legend>Signature by</legend>
             {(["passkey", "wallet", "paste"] as const).map((kind) => (
@@ -246,6 +285,16 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
               ])}
             />
           )}
+          <Asks asks={[proof === "paste" ? "read" : "passkey"]} />
+          <p data-testid="access-before">
+            {proof === "passkey"
+              ? "Asks your passkey to sign the change, then the pool applies it."
+              : proof === "wallet"
+                ? "Asks your wallet to sign the change, then the pool applies it."
+                : "Shows the message to sign elsewhere; nothing is sent until you paste the signature back."}{" "}
+            Turning private reads on or issuing a token can be undone by turning them off or
+            revoking the token.
+          </p>
           <p>
             <button
               type="button"
@@ -257,14 +306,6 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
             </button>{" "}
             <button
               type="button"
-              data-testid="private-off"
-              disabled={blocked}
-              onClick={() => void act({ kind: "off" })}
-            >
-              Turn private reads off
-            </button>{" "}
-            <button
-              type="button"
               data-testid="token-issue"
               disabled={blocked}
               onClick={() => void act({ kind: "issue", days: Number(days) })}
@@ -272,6 +313,37 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
               Issue a read token
             </button>
           </p>
+          <div data-testid="access-off">
+            <h3>Turn private reads off</h3>
+            <p>
+              This makes the treasury public again and revokes every read token. Anyone can then
+              read its payouts and books. It cannot be undone by a button: private reads would have
+              to be turned on again and new tokens issued.
+            </p>
+            {target && (
+              <p>
+                <label>
+                  <input
+                    name="access-confirm-off"
+                    type="checkbox"
+                    checked={confirmedOff}
+                    onChange={(e) => setConfirmedOff(e.target.checked)}
+                  />{" "}
+                  {accessOffLabel(target.treasury)}
+                </label>
+              </p>
+            )}
+            <p>
+              <button
+                type="button"
+                data-testid="private-off"
+                disabled={blockedOff}
+                onClick={() => void act({ kind: "off" })}
+              >
+                Turn private reads off
+              </button>
+            </p>
+          </div>
           {waiting && (
             <div>
               <p>{accessSentence(waiting.request, waiting.treasury)}</p>
@@ -306,11 +378,27 @@ export function AccessSection({ app, onChanged }: { app: AppEnv; onChanged: () =
           </ul>
         </div>
       )}
-      <p data-testid="access-result">{result}</p>
+      {phase === "working" && (
+        <Notice
+          tone="info"
+          busy
+          title={proof === "passkey" ? "Waiting for your passkey..." : "Sending to the pool..."}
+        />
+      )}
+      <div data-testid="access-result" role={phase === "error" ? "alert" : "status"}>
+        {result !== "" && (
+          <Notice
+            tone={phase === "error" ? "error" : phase === "done" ? "success" : "info"}
+            title={phase === "error" ? "That did not go through" : "Done"}
+          >
+            {result}
+          </Notice>
+        )}
+      </div>
       {issued && (
-        <p>
-          The token, shown once: <code data-testid="issued-token">{issued}</code>
-        </p>
+        <Notice tone="warning" title="Copy the token now: it is shown only once">
+          <code data-testid="issued-token">{issued}</code>
+        </Notice>
       )}
     </section>
   );

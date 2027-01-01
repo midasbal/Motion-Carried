@@ -25,12 +25,12 @@ interface FormProps {
 
 /** The kinds of change this page drafts, as the select lists them, each the same change the command line's `govern` commands make. */
 export const GOVERN_KINDS = [
-  { id: "threshold", text: "How many approvals a rule needs (govern threshold)" },
-  { id: "signers-add", text: "Add a signer (govern add-signer)" },
-  { id: "signers-remove", text: "Remove a signer (govern remove-signer)" },
-  { id: "limit", text: "A payout rule's spending limit (govern limit)" },
-  { id: "expiry", text: "When a rule ends, or never (govern expiry)" },
-  { id: "rule-remove", text: "Remove a rule (govern remove-rule)" },
+  { id: "threshold", text: "How many approvals a rule needs" },
+  { id: "signers-add", text: "Add a signer" },
+  { id: "signers-remove", text: "Remove a signer" },
+  { id: "limit", text: "A payout rule's spending limit" },
+  { id: "expiry", text: "When a rule ends, or never" },
+  { id: "rule-remove", text: "Remove a rule" },
 ] as const;
 
 export type GovernKind = (typeof GOVERN_KINDS)[number]["id"];
@@ -162,6 +162,7 @@ function Panel(props: {
       change={props.change}
       problem={props.problem}
       loaded={props.loaded}
+      steps
     />
   );
 }

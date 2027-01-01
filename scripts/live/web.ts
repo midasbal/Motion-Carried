@@ -1689,7 +1689,9 @@ try {
           `no line links to the reference payout; links: ${rows.map((r) => r.href).join(", ")}`,
         );
         must(
-          /^#\d+ Send [\d.]+ XLM to G\S+.* \(executed\) [0-9a-f]{8}$/.test(mine?.text ?? ""),
+          /^#\d+ Send [\d.]+ XLM to G\S+.* [0-9a-f]{8} ?Proposed ?Approved ?Paid$/.test(
+            mine?.text ?? "",
+          ),
           `the payout's line reads "${mine?.text}"`,
         );
         // Right after the books line, before the actions and the other sections.

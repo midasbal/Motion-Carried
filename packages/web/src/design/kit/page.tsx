@@ -16,6 +16,7 @@ export function Page({
   side,
   state,
   testId,
+  bare = false,
   children,
 }: {
   readonly head: ReactNode;
@@ -23,10 +24,16 @@ export function Page({
   /** The page's own state for tests and styles: loading, ready, failed and so on. */
   readonly state?: string;
   readonly testId?: string;
+  /**
+   * True for a page made only of kit parts (the kit page). Any other page gets the frame's own look
+   * for the plain controls and text inside it (`pg-app` in page.css): fields, buttons, lists and
+   * screens take the kit's type and the 44 px tap height without each page restyling them.
+   */
+  readonly bare?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <main className="pg" data-state={state} data-testid={testId}>
+    <main className={bare ? "pg" : "pg pg-app"} data-state={state} data-testid={testId}>
       <div className="pg-grid" data-side={side === undefined ? undefined : ""}>
         {head}
         <div className="pg-main">{children}</div>
@@ -43,7 +50,10 @@ export function PageHead({
   status,
   tone = "neutral",
   actions,
+  back,
 }: {
+  /** The way back to the treasury this page belongs to (a BackLink), above the label. */
+  readonly back?: ReactNode;
   /** What kind of page this is, in a word or two: "Treasury", "Payout". */
   readonly label?: ReactNode;
   readonly title: ReactNode;
@@ -57,6 +67,7 @@ export function PageHead({
   return (
     <header className="pg-head">
       <div className="pg-titles">
+        {back}
         {label !== undefined && <p className="pg-label">{label}</p>}
         <h1 className="pg-title">{title}</h1>
         <p className="pg-lead">{lead}</p>

@@ -9,6 +9,7 @@ import {
 } from "../data/passkey.js";
 import { signingRefusal } from "../data/signing.js";
 import { failureText } from "../data/text.js";
+import { Asks, Disclosure, Notice, Page, PageHead } from "../design/kit/index.js";
 import { Link } from "../router.js";
 import type { PageProps } from "./props.js";
 
@@ -23,13 +24,15 @@ function browserStore(): Storage | undefined {
 const noStore = { getItem: () => null, setItem: () => undefined };
 
 function Line({ made }: { made: RegisteredLine }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"" | "copied" | "failed">("");
   const commands = passkeyCommands(made.line);
   return (
-    <section data-testid="passkey-line">
-      <h2>
-        {made.name}: {passkeyLabel(made.fingerprint)}
-      </h2>
+    <section className="pg-sec" data-testid="passkey-line">
+      <div className="pg-sec-head">
+        <h2 className="pg-sec-title">
+          {made.name}: {passkeyLabel(made.fingerprint)}
+        </h2>
+      </div>
       <p>
         Your signer line. It holds only public data. Paste all of it as a signer line into{" "}
         <Link href="/create">Create a treasury</Link> (a line each for the other signers), or into a
@@ -47,20 +50,28 @@ function Line({ made }: { made: RegisteredLine }) {
         <button
           type="button"
           onClick={() => {
-            void navigator.clipboard?.writeText(made.line).then(
-              () => setCopied(true),
-              () => setCopied(false),
+            const done = navigator.clipboard?.writeText(made.line);
+            if (done === undefined) {
+              setCopied("failed");
+              return;
+            }
+            void done.then(
+              () => setCopied("copied"),
+              () => setCopied("failed"),
             );
           }}
         >
           Copy the line
         </button>{" "}
-        {copied && "Copied."}
+        {copied === "copied" && "Copied."}
+        {copied === "failed" && "Could not copy: select the line and copy it by hand."}
       </p>
-      <p>Or on the command line, to create a treasury with it and two keys:</p>
-      <pre>{commands.create}</pre>
-      <p>Or on the command line, to add it to a treasury you already have:</p>
-      <pre>{commands.add}</pre>
+      <Disclosure summary="Also on the command line">
+        <p>To create a treasury with this passkey and two keys:</p>
+        <pre>{commands.create}</pre>
+        <p>To add it to a treasury you already have:</p>
+        <pre>{commands.add}</pre>
+      </Disclosure>
     </section>
   );
 }
@@ -93,8 +104,24 @@ export function PasskeyPage({ app }: PageProps) {
   }
 
   return (
-    <main data-state={refused ? "unavailable" : state}>
-      <h1>Register a passkey</h1>
+    <Page
+      state={refused ? "unavailable" : state}
+      head={
+        <PageHead
+          label="Passkey"
+          title="Add a passkey"
+          lead="For a teammate who will sign: make a passkey here and send its line to whoever sets up the treasury."
+          status={
+            made.length > 0
+              ? `${made.length} made on this site`
+              : refused
+                ? "Cannot make one here"
+                : "Ready"
+          }
+          tone={refused ? "warning" : made.length > 0 ? "success" : "neutral"}
+        />
+      }
+    >
       <p>
         A passkey lets this device approve a treasury's payouts with its screen lock. It is bound to
         the host name it was made on, here {host}: one made here approves only here. The deployed
@@ -102,16 +129,15 @@ export function PasskeyPage({ app }: PageProps) {
         on the other.
       </p>
       {refused ? (
-        <p role="alert">{refused}</p>
+        <Notice tone="warning" title="A passkey cannot be made here">
+          {refused}
+        </Notice>
       ) : (
         <form onSubmit={(e) => void register(e)}>
           <p>
             <label>
               A label for this passkey <input name="name" type="text" autoComplete="off" />
             </label>{" "}
-            <button type="submit" data-testid="passkey-register" disabled={state === "working"}>
-              Register a passkey on this site
-            </button>
           </p>
           <p>
             <small data-testid="passkey-name-note">
@@ -120,12 +146,34 @@ export function PasskeyPage({ app }: PageProps) {
               chain or to the pool, and no signer line or treasury holds it.
             </small>
           </p>
+          <Asks asks={["passkey"]} />
+          <p>
+            Your browser makes a passkey on this device for {host}. It stays on this device and is
+            never sent anywhere. You can delete it in your device's settings.
+          </p>
+          <p>
+            <button type="submit" data-testid="passkey-register" disabled={state === "working"}>
+              Register a passkey on this site
+            </button>
+          </p>
         </form>
       )}
-      <p data-testid="passkey-result">{result}</p>
+      {state === "working" && <Notice tone="info" busy title="Waiting for your device..." />}
+      <div data-testid="passkey-result" role={state === "error" ? "alert" : "status"}>
+        {result !== "" && (
+          <Notice
+            tone={state === "error" ? "error" : "success"}
+            title={state === "error" ? "No passkey was made" : "Passkey made"}
+          >
+            {result}
+            {state === "done" &&
+              " Next: copy its line below and send it to whoever sets up the treasury."}
+          </Notice>
+        )}
+      </div>
       {made.map((m) => (
         <Line key={m.line} made={m} />
       ))}
-    </main>
+    </Page>
   );
 }

@@ -147,6 +147,7 @@ export default function KitPage() {
   return (
     <ToastProvider>
       <Page
+        bare
         testId="kit"
         state="ready"
         head={

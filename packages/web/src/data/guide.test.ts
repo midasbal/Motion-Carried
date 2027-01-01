@@ -516,7 +516,7 @@ test("the creation page is one page: the one-press button and the suggested limi
   // A press that stops part way says so: the message is set after the signers are, because setting
   // the signers clears the page's message.
   const press = page.slice(page.indexOf("async function makeNamedPasskeys"));
-  const stopAt = press.indexOf('if (problem !== "") setMessage(problem)');
+  const stopAt = press.indexOf('if (problem !== "") say(problem, "passkeys")');
   const signersAt = press.indexOf('edit(\n        "signers"');
   assert.ok(
     signersAt > 0 && stopAt > signersAt,

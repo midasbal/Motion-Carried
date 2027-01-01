@@ -67,13 +67,15 @@ export function ShortId({
           Copy
         </Button>
       )}
-      <span className="si-said" aria-live="polite">
-        {said === "copied"
-          ? "Copied"
-          : said === "failed"
-            ? "Could not copy: select it instead"
-            : ""}
-      </span>
+      {copy && (
+        <span className="si-said" aria-live="polite">
+          {said === "copied"
+            ? "Copied"
+            : said === "failed"
+              ? "Could not copy: select it instead"
+              : ""}
+        </span>
+      )}
     </span>
   );
 }

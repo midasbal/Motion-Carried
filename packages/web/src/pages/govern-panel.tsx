@@ -21,6 +21,7 @@ import {
 } from "../data/propose.js";
 import { EXAMPLE_PREVIEW_REASON, isReferenceTreasury } from "../data/reference.js";
 import { failureLines } from "../data/text.js";
+import { Asks, Notice, Placeholder, Confirmation as Result, Steps } from "../design/kit/index.js";
 import { Link } from "../router.js";
 import {
   Confirmation,
@@ -49,9 +50,12 @@ export function GovernPanel({
   problem,
   intro,
   loaded,
+  steps = false,
 }: {
   app: AppEnv;
   address: string;
+  /** Show where the person is (choose, check, post): the rules page does, the standing order form sits in a page with steps of its own. */
+  steps?: boolean;
   /** The change the form states now, or undefined while the form is not complete. */
   change: GovernChange | undefined;
   /** What is wrong with the form, to be said in place of a draft. */
@@ -75,6 +79,10 @@ export function GovernPanel({
   const [message, setMessage] = useState("");
   const [skipCheck, setSkipCheck] = useState(false);
   const [waitingFor, setWaitingFor] = useState("");
+  /** What is happening now, in the person's words. */
+  const [doing, setDoing] = useState("");
+  /** The work in flight sends something to the pool: it may not say that nothing was sent. */
+  const [posting, setPosting] = useState(false);
   const [failedDraft, setFailedDraft] = useState(false);
   /** The draft is being read from the chain and the pool: nothing is sent, so it may be asked again at once. */
   const [reading, setReading] = useState(false);
@@ -119,7 +127,9 @@ export function GovernPanel({
     const mine = ++call.current;
     setPhase("working");
     setReading(true);
-    setWaitingFor("the chain and the pool to check the change and draft the proposal");
+    setPosting(false);
+    setDoing("Checking against Stellar...");
+    setWaitingFor("the chain and the pool");
     setFailedDraft(false);
     setSkipCheck(false);
     setMessage("");
@@ -142,16 +152,28 @@ export function GovernPanel({
     }
   }
 
-  async function sign(how: () => Promise<Proving>): Promise<void> {
+  async function sign(
+    how: () => Promise<Proving>,
+    via: "passkey" | "wallet" | "signature",
+  ): Promise<void> {
     if (!ready || !confirmed(ready.plan, typed)) return;
     call.current++;
     setReading(false);
     setPhase("working");
-    setWaitingFor("the signer's proof and the pool to post the proposal");
+    setPosting(true);
+    setDoing(
+      via === "passkey"
+        ? "Waiting for your passkey..."
+        : via === "wallet"
+          ? "Waiting for your wallet..."
+          : "Checking your signature...",
+    );
+    setWaitingFor("the pool");
     setFailedDraft(false);
     setMessage("");
     try {
       const proof = await proveProposer(app, ready, await how());
+      setDoing("Posting to the pool...");
       const done = await postProposal(app, ready, proof);
       setPosted(done);
       setMessage(done.text);
@@ -164,22 +186,35 @@ export function GovernPanel({
     }
   }
 
+  const step = posted ? 3 : ready ? 2 : phase === "working" ? 1 : 0;
   return (
     <div data-testid="govern-panel" data-state={phase}>
-      {load.phase === "loading" && <p>Loading...</p>}
+      {steps && (
+        <Steps
+          label="Change the rules"
+          steps={[{ label: "Choose" }, { label: "Check" }, { label: "Post" }]}
+          current={step}
+        />
+      )}
+      {load.phase === "loading" && (
+        <Placeholder label="Reading the treasury's rules from Stellar and the pool" />
+      )}
       {load.phase === "loading" && (
         <StillWaiting active what="the treasury from the chain and the pool" onRetry={load.retry} />
       )}
       {load.phase === "error" && (
-        <>
-          <p role="alert">{load.error}</p>
-          <p>
-            <Retry onRetry={load.retry} />
-          </p>
-        </>
+        <Notice
+          tone="error"
+          title="The treasury could not be read"
+          action={<Retry onRetry={load.retry} />}
+        >
+          {load.error.replace(/ Try again\.$/, "")}
+        </Notice>
       )}
       {load.phase === "ready" && load.value.kind === "unavailable" && (
-        <p data-testid="govern-unavailable">{load.value.why}</p>
+        <Notice tone="warning" title="A change cannot be proposed here" testId="govern-unavailable">
+          {load.value.why}
+        </Notice>
       )}
       {target && (
         <>
@@ -214,9 +249,15 @@ export function GovernPanel({
               Check the change and draft the proposal
             </button>
           </p>
+          <Asks asks={["read"]} />
+          <p data-testid="govern-check-before">
+            Drafts the change and checks it against Stellar. Nothing is sent.
+          </p>
+          {phase === "working" && <Notice tone="info" busy title={doing} testId="govern-doing" />}
           <StillWaiting
             active={phase === "working"}
             what={waitingFor}
+            sends={posting}
             {...(reading && change ? { onRetry: () => void check(target, change) } : {})}
           />
           {phase === "error" && failedDraft && change && (
@@ -262,6 +303,13 @@ export function GovernPanel({
                   shownAt: "the one printed above, not a proposal's short id",
                 }}
               />
+              <Asks asks={["passkey"]} />
+              <p data-testid="govern-post-before">
+                {ready.signer.kind === "passkey"
+                  ? "Asks your passkey to sign the change and posts it to the pool."
+                  : "Asks the proposer's key to sign the change, through a wallet or a pasted signature, and posts it to the pool."}{" "}
+                Nothing changes until the governance signers approve it and it is carried out.
+              </p>
               <p>
                 {ready.signer.kind === "passkey" && (
                   <button
@@ -269,10 +317,13 @@ export function GovernPanel({
                     data-testid="govern-passkey"
                     disabled={!mayPost(ok, ready.independent)}
                     onClick={() =>
-                      void sign(async () => ({
-                        kind: "passkey",
-                        kit: (await import("../signers/kits.js")).passkeyKit(app.network),
-                      }))
+                      void sign(
+                        async () => ({
+                          kind: "passkey",
+                          kit: (await import("../signers/kits.js")).passkeyKit(app.network),
+                        }),
+                        "passkey",
+                      )
                     }
                   >
                     Sign as proposer with the passkey and post
@@ -285,10 +336,13 @@ export function GovernPanel({
                       data-testid="govern-wallet"
                       disabled={!mayPost(ok, ready.independent)}
                       onClick={() =>
-                        void sign(async () => ({
-                          kind: "wallet",
-                          kit: (await import("../signers/kits.js")).varialKit(app.network),
-                        }))
+                        void sign(
+                          async () => ({
+                            kind: "wallet",
+                            kit: (await import("../signers/kits.js")).varialKit(app.network),
+                          }),
+                          "wallet",
+                        )
                       }
                     >
                       Sign as proposer with a wallet and post
@@ -321,22 +375,36 @@ export function GovernPanel({
                   signedLabel="Signature (128 hexadecimal characters, or base64)"
                   signed={signature}
                   setSigned={setSignature}
-                  onSubmit={() => void sign(async () => ({ kind: "paste", signature }))}
+                  onSubmit={() =>
+                    void sign(async () => ({ kind: "paste", signature }), "signature")
+                  }
                   disabled={!mayPost(ok, ready.independent)}
                 />
               )}
             </div>
           )}
-          <pre data-testid="govern-result" role={phase === "error" ? "alert" : undefined}>
-            {message}
-          </pre>
-          {posted && (
-            <p>
-              <Link href={`/proposal/${posted.id}`} data-testid="govern-link">
-                Open the proposal
-              </Link>{" "}
-              The change does nothing until the signers approve it there and it is executed.
-            </p>
+          {phase === "error" && message !== "" && (
+            <Notice tone="error" title="The change was not posted" testId="govern-result">
+              <pre>{message}</pre>
+            </Notice>
+          )}
+          {phase === "done" && message !== "" && (
+            <Result
+              tone="success"
+              title="Change proposed"
+              next="open it so the governance signers can approve it."
+              testId="govern-result"
+              action={
+                posted && (
+                  <Link href={`/proposal/${posted.id}`} data-testid="govern-link">
+                    Open the proposal
+                  </Link>
+                )
+              }
+            >
+              {message} The change does nothing until the signers approve it there and it is carried
+              out.
+            </Result>
           )}
         </>
       )}

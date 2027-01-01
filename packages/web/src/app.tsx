@@ -2,6 +2,7 @@ import { type ComponentType, lazy, Suspense, useEffect } from "react";
 import { app } from "./data/app.js";
 import { Footer } from "./design/footer.js";
 import { Header } from "./design/header.js";
+import { Notice, Page, PageHead, Placeholder, ToastProvider } from "./design/kit/index.js";
 import { installPress } from "./design/press.js";
 import "./design/press.css";
 import { LAB_ENABLED } from "./lab/enabled.js";
@@ -76,10 +77,22 @@ export function App() {
     page = <found.route.Page />;
   } else if (found && "problem" in app) {
     page = (
-      <main data-state="error">
-        <h1>Not configured</h1>
-        <p role="alert">{app.problem}</p>
-      </main>
+      <Page
+        state="error"
+        head={
+          <PageHead
+            label="Setup"
+            title="Not configured"
+            lead="This copy of the app was built without the addresses it reads from."
+            status="Cannot read yet"
+            tone="error"
+          />
+        }
+      >
+        <Notice tone="error" title="This app has no pool or network set" testId="not-configured">
+          {app.problem}
+        </Notice>
+      </Page>
     );
   } else if (found && "env" in app) {
     const { route } = found;
@@ -87,13 +100,23 @@ export function App() {
       page = <route.Page key={pageKey(route, found.params)} app={app.env} params={found.params} />;
   }
   return (
-    <GuideProvider app={"env" in app ? app.env : undefined}>
-      <Header />
-      <GuideBar />
-      <div className="page-grow">
-        <Suspense fallback={<main data-state="loading">Loading...</main>}>{page}</Suspense>
-      </div>
-      <Footer />
-    </GuideProvider>
+    <ToastProvider>
+      <GuideProvider app={"env" in app ? app.env : undefined}>
+        <Header />
+        <GuideBar />
+        <div className="page-grow">
+          <Suspense
+            fallback={
+              <main className="pg" data-state="loading">
+                <Placeholder label="Opening the page" />
+              </main>
+            }
+          >
+            {page}
+          </Suspense>
+        </div>
+        <Footer />
+      </GuideProvider>
+    </ToastProvider>
   );
 }

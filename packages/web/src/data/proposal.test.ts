@@ -188,8 +188,8 @@ test("the status line shows the newest read: the pool's answer to an approval un
   assert.equal(statusShown(reread, { status: "collecting", on: page }), "ready");
   // The proposal page takes the pool's answer and shows it through this rule.
   const here = new URL(".", import.meta.url).pathname.replace("/test/dist/", "/src/");
-  const detail = readFileSync(`${here.replace("/data/", "/pages/")}proposal-detail.tsx`, "utf8");
-  assert.match(detail, /Status: \{statusShown\(page, signing\?\.later\)\}/);
+  const detail = readFileSync(`${here.replace("/data/", "/pages/")}proposal-view.tsx`, "utf8");
+  assert.match(detail, /Status: \{statusShown\(page, signing\.later\)\}/);
   const view = readFileSync(`${here.replace("/data/", "/pages/")}proposal.tsx`, "utf8");
   assert.match(view, /setLater\(\{ status, on: shown \}\)/);
   const approve = readFileSync(`${here.replace("/data/", "/pages/")}approve.tsx`, "utf8");

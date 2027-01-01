@@ -5,14 +5,25 @@ import {
   inspectEnv,
   inspectTarget,
   loadInspectAccount,
-  loadInspectAuthority,
+  loadInspectAuthorityView,
   loadInspectBooks,
   loadInspectCheck,
   SMART_SENTENCE,
 } from "../data/inspect.js";
+import {
+  Asks,
+  Disclosure,
+  KeyValue,
+  Notice,
+  Page,
+  PageHead,
+  Placeholder,
+  ShortId,
+} from "../design/kit/index.js";
 import { Link } from "../router.js";
 import { keyed, Screen, Section } from "./parts.js";
 import { useAsync } from "./use-async.js";
+import { Retry } from "./waiting.js";
 
 const subscribe = (fn: () => void): (() => void) => {
   window.addEventListener("hashchange", fn);
@@ -46,9 +57,19 @@ export function InspectPage() {
         ? "loading"
         : "ready";
   return (
-    <main data-state={state}>
-      <h1>Inspect a mainnet account</h1>
-      <section data-testid="inspect-notice" className="inspect-notice">
+    <Page
+      state={state}
+      head={
+        <PageHead
+          label="Main network"
+          title="Look up a real account"
+          lead="Main network, read only: nothing is signed or sent."
+          status="Main network, read only"
+          tone="info"
+        />
+      }
+    >
+      <Notice tone="info" title="What this page does" testId="inspect-notice">
         <p>
           This page is read only. It signs nothing, keeps nothing in this browser and does not use a
           pool or any key. The only server it asks is Horizon, the public server of the main Stellar
@@ -63,21 +84,23 @@ export function InspectPage() {
           of a link after the # is never sent to this site's host. It goes only to Horizon, together
           with the addresses of that account's signers.
         </p>
-      </section>
+      </Notice>
       <AddressForm typed={typed} />
       {target?.kind === "invalid" && (
-        <p role="alert" data-testid="inspect-invalid">
+        <Notice tone="error" title="That is not an account address" testId="inspect-invalid">
           {target.sentence}
-        </p>
+        </Notice>
       )}
       {target?.kind === "smart" && (
-        <section data-testid="inspect-smart" data-state="ready">
-          <h2>Smart account</h2>
+        <section className="pg-sec" data-testid="inspect-smart" data-state="ready">
+          <div className="pg-sec-head">
+            <h2 className="pg-sec-title">Smart account</h2>
+          </div>
           <p>{SMART_SENTENCE}</p>
         </section>
       )}
       {target?.kind === "classic" && <Classic address={target.address} onWorking={setWorking} />}
-    </main>
+    </Page>
   );
 }
 
@@ -91,19 +114,24 @@ function AddressForm({ typed }: { typed: string }) {
   }
   return (
     <form data-testid="inspect-form" onSubmit={go}>
-      <label>
-        Account address (G or C){" "}
-        <input
-          name="address"
-          type="text"
-          size={60}
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          onChange={(e) => setValue(e.currentTarget.value)}
-        />
-      </label>{" "}
-      <button type="submit">Inspect</button>
+      <p>
+        <label>
+          Account address (G or C){" "}
+          <input
+            name="address"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            value={value}
+            onChange={(e) => setValue(e.currentTarget.value)}
+          />
+        </label>
+      </p>
+      <Asks asks={["read"]} />
+      <p>Reads the account from Horizon on the main network. Nothing is signed or sent.</p>
+      <p>
+        <button type="submit">Inspect</button>
+      </p>
     </form>
   );
 }
@@ -124,7 +152,13 @@ function Classic({
   }, [account.phase, found, onWorking]);
   return (
     <>
-      <Section title={`Account ${address}`} testid="inspect-account" load={account}>
+      <Section
+        title="The account"
+        lead={<ShortId value={address} label="account address" />}
+        from="Horizon"
+        testid="inspect-account"
+        load={account}
+      >
         {(a) => <p>{a.text}</p>}
       </Section>
       {found && <Existing env={env} address={address} onWorking={onWorking} />}
@@ -142,7 +176,7 @@ function Existing({
   onWorking: (working: boolean) => void;
 }) {
   const authority = useAsync(`inspect-authority:${address}`, () =>
-    loadInspectAuthority(env, address),
+    loadInspectAuthorityView(env, address),
   );
   const check = useAsync(`inspect-check:${address}`, () => loadInspectCheck(env, address));
   const books = useAsync(`inspect-books:${address}`, (control) =>
@@ -152,10 +186,30 @@ function Existing({
   useEffect(() => onWorking(!settled), [settled, onWorking]);
   return (
     <>
-      <Section title="Who controls it" testid="authority" load={authority}>
-        {(text) => <Screen text={text} />}
+      <Section title="Who controls it" from="Horizon" testid="authority" load={authority}>
+        {(a) => (
+          <>
+            {a.rules.length + a.signers.length > 0 && (
+              <KeyValue
+                testId="authority-rules"
+                items={[
+                  ...a.rules.map((r) => ({ key: r.title, value: r.says })),
+                  ...(a.signers.length === 0
+                    ? []
+                    : [{ key: "Signing keys", value: a.signers.join(", ") }]),
+                ]}
+              />
+            )}
+            {a.rules.length + a.signers.length === 0 && <p>{a.text}</p>}
+            {a.rules.length + a.signers.length > 0 && (
+              <Disclosure summary="The full text">
+                <Screen text={a.text} />
+              </Disclosure>
+            )}
+          </>
+        )}
       </Section>
-      <Section title="What the check finds" testid="check" load={check}>
+      <Section title="What the check finds" from="Horizon" testid="check" load={check}>
         {(c) => (
           <>
             <p data-testid="check-counts">
@@ -166,17 +220,31 @@ function Existing({
           </>
         )}
       </Section>
-      <section data-testid="books" data-state={books.phase}>
-        <h2>The books, proved from Horizon</h2>
+      <section className="pg-sec" data-testid="books" data-state={books.phase}>
+        <div className="pg-sec-head">
+          <h2 className="pg-sec-title">The books, proved from Horizon</h2>
+        </div>
         {books.phase === "loading" && (
-          <p>
-            Loading... {books.progress ?? ""}{" "}
-            <button type="button" onClick={books.stop}>
-              Stop
-            </button>
-          </p>
+          <>
+            <Placeholder
+              label={`Reading the account's payments from Horizon${books.progress ? `: ${books.progress}` : ""}`}
+            />
+            <p>
+              <button type="button" onClick={books.stop}>
+                Stop
+              </button>
+            </p>
+          </>
         )}
-        {books.phase === "error" && <p role="alert">{books.error}</p>}
+        {books.phase === "error" && (
+          <Notice
+            tone="error"
+            title="The books were not read"
+            action={<Retry onRetry={books.retry} />}
+          >
+            {books.error.replace(/ Try again\.$/, "")}
+          </Notice>
+        )}
         {books.phase === "ready" && (
           <>
             <p data-testid="proof" data-proven={books.value.proven ? "yes" : "no"}>

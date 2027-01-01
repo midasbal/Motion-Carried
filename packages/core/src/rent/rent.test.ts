@@ -763,3 +763,16 @@ test("on a page the rent prices name the page's own control before the command, 
   assert.match(cli, /^ {6}carried extend .*--key NAME {3}\(anyone can extend/m);
   assert.doesNotMatch(cli, /Extend or restore rent/);
 });
+
+test("on the rent page itself the prices name the parts that exist there, never a control it does not have", () => {
+  const h = {
+    subject: ACCOUNT,
+    horizonDays: 90,
+    extend: { plan: { entries: [1], txs: [{ keys: [1], total: 5n }], total: 5n } },
+    restore: { plan: { entries: [1], txs: [{ keys: [1], total: 5n }], total: 5n } },
+  } as unknown as Parameters<typeof renderPrices>[0];
+  const own = renderPrices(h, "rent-page").join("\n");
+  assert.match(own, /On this page: the Extend part, below/);
+  assert.match(own, /On this page: the Restore part, below/);
+  assert.doesNotMatch(own, /Extend or restore rent/);
+});

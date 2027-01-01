@@ -20,12 +20,20 @@
 }
 .ix li {
   margin: 0;
+  /* Keeps a row's negative margin (below) from collapsing into its neighbour's. */
+  display: flow-root;
 }
 .ix-row {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
   padding: var(--ix-pad, var(--sp-2)) 0;
+  /*
+   * A row is under 44 px tall, so its hit area grows by an invisible border above and below and a
+   * negative margin takes the same space back: the row keeps its place and its look.
+   */
+  border-block: var(--sp-2) solid transparent;
+  margin-block: calc(var(--sp-2) * -1);
   color: var(--ix-text);
   font-size: var(--t-ui-s);
   font-weight: var(--w-strong);

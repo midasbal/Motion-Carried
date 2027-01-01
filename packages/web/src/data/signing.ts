@@ -51,8 +51,10 @@ export const passphraseLine = (passphrase: string): string => `Network passphras
 /**
  * Said when the browser gave no passkey answer. When the passkeys the treasury accepts are known
  * and this browser holds passkeys of its own but none of them is one of those, that is the cause
- * and the sentence says so: the browser has nothing to answer with for this treasury. Otherwise
- * the usual cause is the host name, said in a shorter paragraph.
+ * and the sentence says so: the browser has nothing to answer with for this treasury. For a
+ * treasury being made (no passkeys known yet) a prompt with no answer was closed: it says nothing
+ * was signed and that the creation can be pressed again or finished later. Otherwise the usual
+ * cause is the host name, said in a shorter paragraph.
  */
 export function passkeyHostSentence(
   app: AppEnv,
@@ -66,6 +68,13 @@ export function passkeyHostSentence(
   if (accepted !== undefined && accepted.length > 0 && held.size > 0 && mine === 0) {
     return plain(
       `No passkey answered (${why}). This browser holds ${held.size} passkey${held.size === 1 ? "" : "s"} made on ${rpId}, and none of ${held.size === 1 ? "it" : "them"} is one this asks for (a signer of this treasury), so it has nothing to answer with. Use the signer's own passkey, on the device that holds it.`,
+    );
+  }
+  if (accepted === undefined) {
+    // A treasury being made: the passkeys were made here a moment ago, so a prompt with no answer
+    // was closed or timed out. It is never the host name, and nothing was signed.
+    return plain(
+      `You closed the passkey prompt, or it timed out (${why}). Nothing was signed. Press the button again, or finish the treasury later from Finish a treasury you started.`,
     );
   }
   return plain(
