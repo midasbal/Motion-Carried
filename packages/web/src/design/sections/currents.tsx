@@ -282,7 +282,14 @@ function Card({
 export function Currents() {
   const guide = useGuide();
   return (
-    <Sheet n="06" name="Who it is for" tone="blue" className="sheet-cu" labelledBy="cu-title">
+    <Sheet
+      n="06"
+      name="Who it is for"
+      tone="blue"
+      className="sheet-cu"
+      labelledBy="cu-title"
+      id="who-it-is-for"
+    >
       <div className="cu-in">
         <SectionHead
           lead={7}
@@ -300,7 +307,12 @@ export function Currents() {
             title="Several approve, one payout."
             text="Each signer approves on their own device, after it checks what the payout will do. It runs only when enough signers have approved."
             button={
-              <Link className="pill" href="/create" onClick={() => guide.start("own")}>
+              <Link
+                className="pill"
+                data-press="solid"
+                href="/create"
+                onClick={() => guide.start("own")}
+              >
                 Make your own <span className="pill-arrow">&rarr;</span>
               </Link>
             }
@@ -311,7 +323,12 @@ export function Currents() {
             title="Every payment goes in the books."
             text="Each payment out of the treasury lands in its books, and the books are checked against Stellar. Anyone can check the audit pack, the file that holds them."
             button={
-              <Link className="pill" href="/verify" data-testid="audit-check-pack">
+              <Link
+                className="pill"
+                data-press="solid"
+                href="/verify"
+                data-testid="audit-check-pack"
+              >
                 Check an audit pack <span className="pill-arrow">&rarr;</span>
               </Link>
             }

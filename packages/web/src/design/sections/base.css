@@ -62,36 +62,22 @@
   }
 }
 
-/* ---------- The button: the film's own, a solid accent ---------- */
+/* ---------- The button: the film's own, a solid accent (its plate, lift and press are press.css's) ---------- */
 
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
   padding: 0.75rem 1.3rem;
-  border: 0;
   border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
   font-family: inherit;
   font-weight: 650;
   font-size: var(--t-body);
   line-height: 1.25;
   text-decoration: none;
-  cursor: pointer;
-  transition: transform 0.16s ease;
 }
 .pill:hover {
   text-decoration: none;
-  transform: translateY(-2px);
-}
-.pill:active {
-  transform: translateY(1px) scale(0.985);
-  transition-duration: 0.04s;
-}
-.pill:focus-visible {
-  outline: 3px solid var(--tone, var(--accent));
-  outline-offset: 3px;
 }
 .pill-arrow {
   display: inline-block;

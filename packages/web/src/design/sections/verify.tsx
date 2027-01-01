@@ -20,7 +20,7 @@ import "./verify.css";
 export function Verify() {
   if (referenceLink(window.location.origin) === undefined) return null;
   return (
-    <Sheet n="08" name="Verify" tone="red" className="sheet-vf" labelledBy="vf-title">
+    <Sheet n="08" name="Verify" tone="red" className="sheet-vf" labelledBy="vf-title" id="verify">
       <SectionHead
         lead={7}
         title={
@@ -60,7 +60,7 @@ export function Verify() {
         })}
       </ul>
       <div className="vf-more" data-rise="6">
-        <Link className="pill" href="/verify" data-testid="check-your-own">
+        <Link className="pill" data-press="solid" href="/verify" data-testid="check-your-own">
           Check your own file <span className="pill-arrow">&rarr;</span>
         </Link>
         <Note aim="ul" className="vf-note">

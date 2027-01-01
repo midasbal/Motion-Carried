@@ -1,38 +1,117 @@
 /*
- * The foot of every page: one full-width plane of warm gold (`--gold`, tokens.css), ink on it. A top
- * row (a line, two sentences and the main button on the left; four short columns of links on the
- * right), a hairline, the small print in spaced capitals, and the name, huge, at the bottom edge,
- * cut off by it. The name rises in as the end of the page comes into view (`--fr`, set from the
- * scroll position by footer.tsx; it defaults to risen, so with reduced motion or without script it
- * stands still in place). Only transform and opacity change.
+ * The foot of every page, the index of the ledger (footer.tsx). It is built from what the page above
+ * it is built from and from nothing else: the paper and its steps, the ink, the hero's dark slip and its
+ * tokens, the section colours, hard plates and ink edges, the card, the index tab, the notch, the mono
+ * label, the condensed display face, the hand-drawn underline, the stamp wordmark.
+ *
+ * Two versions are live while one is chosen (`data-version` on the foot): "ink", the hero's slip grown
+ * to the full width, with its notched top edge and its own text, muted, value and line colours; and
+ * "paper", the ledger's last sheet on the page's own paper, with a hard top edge, a plate strip and an
+ * index tab. Everything that differs is the few `--f-*` colours below; the layout is one.
+ *
+ * Two motions, both functions of the scroll position (`--fd`, `--fs`, set by footer.tsx; each defaults
+ * to "finished" so with reduced motion or without script everything stands in place): the underline of
+ * the line is drawn, and the name is pressed in like a stamp. Only transform, opacity and a stroke move.
  */
 
 .ft {
+  --f-bg: var(--bg);
+  --f-text: var(--ink);
+  --f-muted: var(--ink-quiet);
+  --f-value: var(--detail);
+  --f-line: var(--line-quiet);
+  --f-plate: var(--tone-blue);
+  --f-blue: var(--tone-blue);
+  --f-green: var(--tone-green);
+  --f-amber: var(--tone-amber);
+  --f-red: var(--tone-red);
   position: relative;
   flex: none;
   box-sizing: border-box;
-  overflow: hidden;
-  background: var(--gold);
-  color: var(--ink);
-  border-top: 1px solid var(--ink);
+  background: var(--f-bg);
+  color: var(--f-text);
   font-size: 1rem;
 }
-.ft-in {
-  box-sizing: border-box;
-  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
-  margin-inline: auto;
-  padding-top: clamp(3rem, 7vw, 5.5rem);
-  container-type: inline-size;
+.ft[data-version="ink"] {
+  --f-bg: var(--slip-bg);
+  --f-text: var(--slip-text);
+  --f-muted: var(--slip-muted);
+  --f-value: var(--slip-value);
+  --f-line: var(--slip-line);
+  --f-plate: var(--accent);
+  --f-blue: var(--slip-tone-blue);
+  --f-green: var(--slip-tone-green);
+  --f-amber: var(--slip-tone-amber);
+  --f-red: var(--slip-tone-red);
+  /* The hard plate line where the slip meets the page: the slip's own plate colour. */
+  border-top: 7px solid var(--accent);
+}
+.ft[data-version="paper"] {
+  /* Room for the index tab, which stands on the edge as a sheet's does. */
+  margin-top: var(--tab-h);
+  border-top: 1px solid var(--ink);
+}
+/* The plate: the same sheet of paper a step darker, showing just above the top edge. */
+.ft[data-version="paper"]::before {
+  content: "";
+  position: absolute;
+  inset: -7px 0 auto;
+  height: 6px;
+  background: var(--plate);
 }
 .ft a {
   color: inherit;
 }
 
-/* ---------- The top row ---------- */
+/* The slip's notches, along its top edge: half circles cut into it, the plate showing through. */
+.ft-perf {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 8px;
+  pointer-events: none;
+}
+.ft-perf circle {
+  fill: var(--accent);
+}
 
-.ft-top {
+/* The index tab: one width and one place, as on every sheet. */
+.ft-tab {
+  position: absolute;
+  bottom: 100%;
+  left: var(--edge);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 15rem;
+  height: var(--tab-h);
+  margin: 0;
+  padding: 0 0.95rem;
+  border-radius: 6px 6px 0 0;
+  background: var(--ink);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.ft-in {
+  box-sizing: border-box;
+  width: min(100% - 2 * var(--page-gutter), var(--lp-width));
+  margin-inline: auto;
+  padding-top: clamp(3.5rem, 8vw, 6rem);
+  padding-bottom: clamp(2.5rem, 5vw, 4rem);
+  container-type: inline-size;
+}
+
+/* ---------- The main row ---------- */
+
+.ft-main {
   display: grid;
-  grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   column-gap: clamp(2.5rem, 6vw, 6rem);
   row-gap: 3rem;
   align-items: start;
@@ -40,23 +119,32 @@
 .ft-lead {
   display: grid;
   justify-items: start;
-  gap: 1.1rem;
+  gap: 1.25rem;
 }
+/* The line, at the size of a section's heading; the underline under its key phrase is drawn by `--fd`. */
 .ft-line {
+  --tone: var(--f-value);
+  --fd: 1;
+  --ue: var(--fd);
   margin: 0;
+  padding-bottom: 0.12em;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  font-size: clamp(2.6rem, 4.4vw, 3.9rem);
-  line-height: 0.95;
+  font-size: var(--t-h2);
   letter-spacing: var(--display-tracking);
+  line-height: 1.04;
+  text-wrap: balance;
+  color: var(--f-text);
 }
-.ft-text {
+.ft-says {
   max-width: 27rem;
   margin: 0;
-  color: var(--ink);
-  font-size: 1rem;
+  color: var(--f-text);
+  font-size: var(--t-body);
   line-height: 1.55;
 }
+
+/* The main button (press.css gives it its plate, lift, lean and press). */
 .ft-cta {
   display: inline-flex;
   align-items: center;
@@ -64,205 +152,363 @@
   margin-top: 0.6rem;
   padding: 0.85rem 1.3rem;
   border-radius: var(--radius);
-  background: var(--ink);
-  color: var(--gold);
   font-weight: 650;
+  line-height: 1.25;
   text-decoration: none;
-  transition: transform 0.16s ease;
 }
 .ft a.ft-cta {
-  color: var(--gold);
+  color: var(--press-text, var(--on-accent));
 }
-.ft-cta:hover {
-  transform: translateY(-2px);
+.ft[data-version="ink"] .ft-cta {
+  --press-face: var(--slip-text);
+  --press-text: var(--ink);
+  --press-plate: var(--slip-tone-blue);
+  --press-ring: var(--slip-value);
 }
-.ft-cta:active {
-  transform: translateY(1px) scale(0.985);
-  transition-duration: 0.04s;
+
+/* ---------- The index ---------- */
+
+.ft-right {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: clamp(2rem, 4vw, 3.5rem);
+  row-gap: 2.5rem;
+  align-items: start;
 }
-.ft a.ft-cta:focus-visible {
-  outline-offset: 4px;
+.ft-side {
+  display: grid;
+  gap: 2rem;
 }
-.ft-arrow,
-.ft-out {
+.ft-label {
+  margin: 0 0 0.5rem;
+  color: var(--f-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.ix {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ix li {
+  margin: 0;
+}
+.ix-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.5rem 0;
+  color: var(--f-text);
+  font-size: 1rem;
+  font-weight: 550;
+  line-height: 1.25;
+  text-decoration: none;
+}
+.ft a.ix-row:hover {
+  text-decoration: none;
+}
+.ix-sq {
+  --sq: var(--f-line);
   flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  box-sizing: border-box;
+  background: var(--sq);
+  transition: transform 0.2s ease;
+}
+/* A page has no colour of its own: its square is a hollow one. */
+.ix-sq:not([data-tone]) {
+  background: transparent;
+  border: 1.5px solid var(--f-muted);
+}
+.ix-sq[data-tone="blue"] {
+  --sq: var(--f-blue);
+}
+.ix-sq[data-tone="green"] {
+  --sq: var(--f-green);
+}
+.ix-sq[data-tone="amber"] {
+  --sq: var(--f-amber);
+}
+.ix-sq[data-tone="red"] {
+  --sq: var(--f-red);
+}
+.ix-name {
+  min-width: 0;
+  transition: transform 0.2s ease;
+}
+/* The leader: a dotted line from the name to the number. */
+.ix-dots {
+  flex: 1;
+  align-self: end;
+  min-width: 1rem;
+  margin-bottom: 0.5em;
+  border-bottom: 2px dotted var(--f-line);
+}
+.ix-n {
+  flex: none;
+  color: var(--f-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.ix-go,
+.ix-out {
+  flex: none;
+  width: 0.8rem;
+  height: 0.8rem;
   fill: none;
   stroke: currentcolor;
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
+  color: var(--f-muted);
   transition: transform 0.2s ease;
 }
-.ft-arrow {
-  width: 0.85rem;
-  height: 0.85rem;
+/* The main button's own arrow leans forward on a hover, as the pills' do. */
+.ft-cta .ix-go {
+  color: currentcolor;
 }
-.ft-cta:hover .ft-arrow {
+.ft-cta:hover .ix-go {
   transform: translateX(3px);
 }
+.ix-row:hover .ix-name,
+.ix-row:focus-visible .ix-name {
+  transform: translateX(0.3rem);
+}
+.ix-row:hover .ix-sq,
+.ix-row:focus-visible .ix-sq {
+  transform: scale(1.3);
+}
+.ix-row:hover .ix-dots,
+.ix-row:focus-visible .ix-dots {
+  border-bottom-color: var(--f-muted);
+}
+.ix-row:hover .ix-go,
+.ix-row:focus-visible .ix-go {
+  transform: translateX(3px);
+}
+.ix-row:hover .ix-out,
+.ix-row:focus-visible .ix-out {
+  transform: translate(2px, -2px);
+}
+.ft a:focus-visible {
+  outline: 2px solid var(--f-value);
+  outline-offset: 4px;
+}
+.ft a.ft-cta:focus-visible {
+  outline: 3px solid var(--press-ring, var(--accent));
+  outline-offset: 5px;
+}
 
-/* ---------- The columns ---------- */
+/* ---------- The network record: a small slip ---------- */
 
-.ft-cols {
-  display: grid;
-  grid-template-columns: 1fr 0.8fr 1.05fr 1.2fr;
-  gap: 2.5rem clamp(1.25rem, 2.4vw, 2.5rem);
-}
-.ft-label {
-  margin: 0 0 1.1rem;
-  color: var(--gold-quiet);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-.ft-cols ul {
-  display: grid;
-  gap: 0.75rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ft-cols li {
-  font-size: 0.98rem;
-  font-weight: 550;
-  line-height: 1.3;
-}
-/* A link in a column: plain, with a line drawn under it from its left end on a hover. */
-.ft-cols li > a {
+.ft-record {
+  --pad: 1.05rem;
+  --notch: 1rem;
+  --card-radius: 8px;
+  --tone: var(--f-plate);
   position: relative;
-  display: inline-block;
-  text-decoration: none;
+  isolation: isolate;
+  box-sizing: border-box;
+  padding: 0.9rem var(--pad) 0.5rem;
+  border-radius: 8px;
 }
-.ft-cols li > a::after {
+/* On the ink, the record is a slip of its own: the same ground, a hairline edge and a plate in the slip's plate colour. */
+.ft[data-version="ink"] .ft-record::before,
+.ft[data-version="ink"] .ft-record::after {
   content: "";
   position: absolute;
-  inset: auto 0 -0.12em;
-  height: 1.5px;
-  background: currentcolor;
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.28s ease;
-}
-.ft-cols li > a:hover::after,
-.ft-cols li > a:focus-visible::after {
-  transform: scaleX(1);
-}
-/* Keyboard focus: one ink ring. */
-.ft a:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 3px;
-}
-.ft-out {
-  width: 0.62em;
-  height: 0.62em;
-  margin-left: 0.3em;
-  vertical-align: 0.05em;
-}
-.ft-cols a:hover .ft-out {
-  transform: translate(1px, -1px);
-}
-
-/* The network: a filled dot for the network this site signs on, a ring for the one it only reads. */
-.ft-net {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-.ft-dot {
-  flex: none;
+  inset: 0;
   box-sizing: border-box;
-  width: 0.55rem;
-  height: 0.55rem;
+  border-radius: 8px;
+  pointer-events: none;
+}
+.ft[data-version="ink"] .ft-record::before {
+  z-index: -2;
+  background: var(--f-plate);
+  translate: 6px 6px;
+}
+.ft[data-version="ink"] .ft-record::after {
+  z-index: -1;
+  border: 1px solid var(--f-line);
+  background: var(--f-bg);
+}
+.ft[data-version="paper"] .ft-record {
+  --off: 6px;
+}
+.ft-record .ft-label {
+  margin: 0;
+  padding-bottom: 0.7rem;
+}
+/* The hairline the notches sit on, as on the hero's slip. */
+.ft-tear {
+  position: relative;
+  height: 0;
+  margin: 0 calc(var(--pad) * -1);
+  border-top: 1px solid var(--f-line);
+}
+.ft-tear::before,
+.ft-tear::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--notch) / -2);
+  width: var(--notch);
+  height: var(--notch);
+  box-sizing: border-box;
+  border: 1px solid var(--f-line);
   border-radius: 50%;
-  background: var(--ink);
 }
-.ft-dot[data-read] {
-  background: transparent;
-  border: 1.5px solid var(--ink);
+.ft-tear::before {
+  left: calc(var(--notch) / -2 - 1px);
+  background: var(--f-bg);
+  clip-path: inset(-2px -2px -2px 50%);
 }
-.ft-cols .ft-pool {
-  color: var(--gold-quiet);
+.ft-tear::after {
+  right: calc(var(--notch) / -2 - 1px);
+  background: var(--f-plate);
+  clip-path: inset(-2px 50% -2px -2px);
+}
+.ft-record dl {
+  margin: 0;
+}
+.ft-record dl > div {
+  display: grid;
+  grid-template-columns: 5.2rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+  align-items: baseline;
+  padding: 0.5rem 0;
+}
+.ft-record dl > div + div {
+  border-top: 1px dotted var(--f-line);
+}
+.ft-record dt {
+  color: var(--f-muted);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.ft-record dd {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 550;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
+.ft-record dd:last-child {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.ft-none {
+  margin: 0;
+  padding: 0.6rem 0;
+  color: var(--f-muted);
+  font-size: 0.9rem;
+}
 
-/* ---------- The small print ---------- */
+/* ---------- The colophon, then the sign-off ---------- */
 
 .ft-rule {
-  height: 0;
-  margin: clamp(2.5rem, 6vw, 4.5rem) 0 1.25rem;
+  margin: clamp(2.5rem, 5vw, 3.75rem) 0 1.1rem;
   border: 0;
-  border-top: 1px solid var(--gold-line);
+  border-top: 1px solid var(--f-line);
 }
 .ft-legal {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.9rem;
+  gap: 0.5rem 2.25rem;
   margin: 0;
-  color: var(--gold-quiet);
+  color: var(--f-muted);
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  font-weight: 500;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.08em;
   line-height: 1.5;
   text-transform: uppercase;
 }
 
-/* ---------- The name ---------- */
-
-/* The box is the width of the container and a little over half the name's height: the rest is cut by the page's edge. */
-.ft-mark {
-  box-sizing: border-box;
-  height: 0.74em;
-  margin-top: clamp(1.5rem, 4vw, 3.25rem);
-  overflow: hidden;
-  font-size: 13.9cqw;
+/* The name is the wordmark's own stamp, whole and contained; it is pressed in as the end of the page arrives:
+   it starts a little large and straight, and settles tilted, as a stamp is pressed. */
+.ft-sign {
+  --fs: 1;
+  margin-top: clamp(2rem, 4vw, 3rem);
+  /* The name is about seven and a quarter times its font size wide: 13 container widths keep it inside at every width. */
+  font-size: min(13cqw, 9.5rem);
   line-height: 1;
-  user-select: none;
+  transform-origin: 0 100%;
+  scale: calc(1 + (1 - var(--fs)) * 0.14);
+  opacity: clamp(0, calc(var(--fs) * 3), 1);
 }
-.ft-mark .wordmark {
+/* The box round "Carried" is tilted by the wordmark itself; it starts straight and settles into that tilt. */
+.ft-sign .wm-b {
+  transform-origin: 50% 50%;
+  rotate: calc((1 - var(--fs)) * 2.5deg);
+}
+.ft-sign .wordmark {
   display: block;
-  font-size: 1em;
-  line-height: 0.95;
-  text-align: center;
-  color: var(--ink);
-  opacity: calc(0.2 + 0.8 * var(--fr, 1));
-  transform: translate3d(0, calc((1 - var(--fr, 1)) * 80%), 0);
-  will-change: transform, opacity;
+  font-size: inherit;
+  color: var(--f-text);
 }
-.ft-mark .wordmark .wm-b {
-  border-color: var(--ink);
-  border-width: 0.03em;
-  border-radius: 0.04em;
-  color: var(--ink);
+.ft .ft-sign .wordmark .wm-b {
+  border-width: 0.05em;
+  border-color: var(--f-text);
+  border-radius: 0.05em;
+  color: var(--f-text);
 }
+
+/* ---------- Narrow windows ---------- */
 
 @media (max-width: 62rem) {
-  .ft-top {
+  .ft-main {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ft-text {
+  .ft-lead .ft-says {
     max-width: 34rem;
   }
 }
-@media (max-width: 38rem) {
-  .ft-cols {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 40rem) {
+  .ft-right {
+    grid-template-columns: minmax(0, 1fr);
   }
   .ft-legal {
     flex-direction: column;
+    gap: 0.35rem;
+  }
+  .ft-cta {
+    justify-self: stretch;
+    justify-content: center;
   }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .ft-cta,
-  .ft-arrow,
-  .ft-out,
-  .ft-cols li > a::after {
+  .ft-sign {
+    scale: 1;
+    opacity: 1;
+  }
+  .ft-sign .wm-b {
+    rotate: none;
+  }
+  .ix-name,
+  .ix-sq,
+  .ix-go,
+  .ix-out,
+  .ft-cta .ix-go {
     transition: none;
+  }
+  .ix-row:hover .ix-name,
+  .ix-row:hover .ix-sq,
+  .ix-row:hover .ix-go,
+  .ix-row:hover .ix-out,
+  .ix-row:focus-visible .ix-name,
+  .ix-row:focus-visible .ix-sq,
+  .ix-row:focus-visible .ix-go,
+  .ix-row:focus-visible .ix-out,
+  .ft-cta:hover .ix-go {
+    transform: none;
   }
 }

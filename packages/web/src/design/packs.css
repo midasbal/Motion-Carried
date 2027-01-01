@@ -54,26 +54,12 @@
 .pk-check {
   display: inline-flex;
   align-items: center;
-  margin: 0;
   padding: 0.7rem 1.2rem;
-  border: 0;
   border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
   font-size: var(--t-small);
   font-weight: 650;
   line-height: 1.25;
   text-decoration: none;
-  transition: transform 0.16s ease;
-}
-.pk-check:where(:hover):not(:disabled) {
-  background: var(--accent);
-  text-decoration: none;
-  transform: translateY(-2px);
-}
-.pk-check:active {
-  transform: translateY(1px) scale(0.985);
-  transition-duration: 0.04s;
 }
 .pk-download {
   position: relative;
@@ -84,7 +70,6 @@
   text-underline-offset: 0.25em;
   text-decoration-thickness: 1px;
 }
-.pk-check:focus-visible,
 .pk-download:focus-visible {
   outline: 3px solid var(--tone, var(--accent));
   outline-offset: 3px;
@@ -166,7 +151,6 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pk-check,
   .pk-download::after {
     transition: none;
   }

@@ -137,7 +137,14 @@ function PasskeysCard() {
 export function Features() {
   const guide = useGuide();
   return (
-    <Sheet n="02" name="What you get" tone="amber" className="sheet-ft" labelledBy="ft-title">
+    <Sheet
+      n="02"
+      name="What you get"
+      tone="amber"
+      className="sheet-ft"
+      labelledBy="ft-title"
+      id="what-you-get"
+    >
       <SectionHead
         lead={9}
         title={

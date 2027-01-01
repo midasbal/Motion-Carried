@@ -104,6 +104,7 @@ function TreasuryBox({ onGo }: { readonly onGo?: () => void }) {
       </label>{" "}
       <button
         type="button"
+        data-press="line"
         data-testid="header-address-open"
         onClick={(e) => e.currentTarget.form?.requestSubmit()}
       >
@@ -128,7 +129,13 @@ function MakeButton({
 }) {
   const guide = useGuide();
   return (
-    <Link className="hd-cta" href="/create" data-testid={testId} onClick={() => guide.start("own")}>
+    <Link
+      className="hd-cta"
+      data-press="solid"
+      href="/create"
+      data-testid={testId}
+      onClick={() => guide.start("own")}
+    >
       {children}
       <svg className="hd-chev" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
         <path d="M4 1.8 8.2 6 4 10.2" />
@@ -149,6 +156,7 @@ function MenuButton({ open, onToggle, buttonRef, testId }: MenuButtonProps) {
     <button
       type="button"
       className="hd-menu"
+      data-press="line"
       ref={buttonRef}
       aria-expanded={open}
       aria-controls="hd-panel"
@@ -339,7 +347,12 @@ export function Header() {
         >
           <div className="hd-panel-top">
             <span className="hd-panel-label">Menu</span>
-            <button type="button" className="hd-close" onClick={() => close(true)}>
+            <button
+              type="button"
+              className="hd-close"
+              data-press="line"
+              onClick={() => close(true)}
+            >
               Close
             </button>
           </div>

@@ -120,11 +120,9 @@ test("in the Paper palette every text colour reads at WCAG AA on the backgrounds
   check("line-strong", "bg-2", 3);
   check("on-accent", "accent", 4.5);
   for (const s of ["critical", "warning", "success"]) check(s, `${s}-bg`, 4.5);
-  // The foot's gold plane: every text on it reads at AA (ink, its second step, and the button's gold on ink),
-  // and it is the amber's own hue, tones adjusted within it only.
-  check("ink", "gold", 4.5);
-  check("gold-quiet", "gold", 4.5);
-  check("gold", "ink", 4.5);
+  // The foot's ink version is the slip grown wide. The four section colours as they read on the slip's ground
+  // are each of their own hue (within 4 degrees), lightened only for AA on it, and the button's ink reads on the slip's paper.
+  check("ink", "slip-text", 4.5);
   const hue = (hex: string): number => {
     const [r, g, b] = hexToRgb(hex).map((x) => x / 255) as [number, number, number];
     const max = Math.max(r, g, b);
@@ -132,11 +130,19 @@ test("in the Paper palette every text colour reads at WCAG AA on the backgrounds
     if (max === r) return (60 * (((g - b) / d) % 6) + 360) % 360;
     return max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
   };
-  for (const k of ["gold", "gold-quiet", "gold-line"])
+  for (const name of ["blue", "green", "amber", "red"]) {
+    check(`slip-tone-${name}`, "slip-bg", 4.5);
+    const was = hue(get(`tone-${name}`));
+    const now = hue(get(`slip-tone-${name}`));
     assert.ok(
-      Math.abs(hue(get(k)) - hue(get("tone-amber"))) <= 6,
-      `${k} keeps the amber's hue (${hue(get(k)).toFixed(1)} against ${hue(get("tone-amber")).toFixed(1)})`,
+      Math.abs(now - was) <= 4,
+      `slip-tone-${name} keeps its hue (${now.toFixed(1)} against ${was.toFixed(1)})`,
     );
+  }
+  assert.ok(!v.has("gold") && !css.includes("--gold"), "the gold plane is gone");
+  // The paper version's ink labels and quiet text read on the paper and on a card.
+  check("ink-quiet", "bg", 4.5);
+  check("ink-quiet", "card", 4.5);
   // The slip is dark: every text colour on it passes AA on its own ground, and its hairline is lighter than the card.
   for (const fg of [
     "slip-text",
@@ -425,7 +431,7 @@ test("the close is the field alone, with the way in written once, and nothing of
     assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
 });
 
-test("the header has two states that move by transform and opacity alone, and the foot is one gold plane, the same on every page", () => {
+test("the header has two states that move by transform and opacity alone, and the foot is one component, the same on every page", () => {
   const read = (file: string): string => readFileSync(here(`src/${file}`), "utf8");
   const header = read("design/header.tsx");
   const headerCss = read("design/header.css");
@@ -464,15 +470,155 @@ test("the header has two states that move by transform and opacity alone, and th
   // No shadow, glow, blur or gradient anywhere in the header or the foot.
   for (const css of [headerCss, footerCss])
     assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
-  // The foot: the gold plane, the copyright exactly as the licence has it, and the name in the wordmark's style.
-  assert.ok(/\.ft\s*\{[^}]*background:\s*var\(--gold\)/.test(footerCss));
+  // The foot: the copyright exactly as the licence has it, and the name in the wordmark's style, pressed in by scroll.
   const licence = readFileSync(here("../../LICENSE"), "utf8");
   const holders = /Copyright \(c\) 2026 (.+)/.exec(licence)?.[1];
   assert.ok(holders && footer.includes(`Copyright (c) 2026 ${holders}`));
-  assert.ok(footer.includes("<Wordmark") && footerCss.includes("var(--fr, 1)"));
+  assert.ok(footer.includes("<Wordmark"));
+  assert.ok(/--fs:\s*1;/.test(footerCss) && footerCss.includes("prefers-reduced-motion"));
   assert.ok(footer.includes('data-testid="more-pages"'));
   for (const text of [header, headerCss, footer, footerCss])
     assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
+});
+
+test("the foot is the index of the ledger, in two versions behind one temporary switch, made only of the page's own tokens", () => {
+  const read = (file: string): string => readFileSync(here(`src/${file}`), "utf8");
+  const footer = read("design/footer.tsx");
+  const css = read("design/footer.css");
+  const tokens = read("design/tokens.css");
+  // The switch is read once, in the foot itself, and nothing else reads it: ink is the address as it is, paper is `?footer=paper`.
+  assert.equal(footer.match(/get\("footer"\)/g)?.length, 1);
+  assert.ok(footer.includes('"paper"') && footer.includes('"ink"'));
+  for (const file of readdirSync(here("src/design"), { recursive: true, encoding: "utf8" })) {
+    if (!/\.(tsx?|css)$/.test(file) || file.endsWith("footer.tsx") || file.endsWith(".test.ts"))
+      continue;
+    assert.ok(
+      !read(`design/${file}`).includes('get("footer")'),
+      `${file} does not read the switch`,
+    );
+  }
+  // Every colour is a token the page already has (or one of the four slip tones); none comes from anywhere else.
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(css), "no colour of its own");
+  assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow/.test(css));
+  assert.ok(!/gold/.test(css + footer + tokens), "the gold plane is gone");
+  const declared = new Set<string>();
+  for (const file of ["design/tokens.css", "design/footer.css", "design/cards.css", "styles.css"])
+    for (const m of read(file).matchAll(/(--[\w-]+)\s*:/g)) declared.add(m[1] ?? "");
+  for (const m of css.matchAll(/var\((--[\w-]+)/g))
+    assert.ok(
+      declared.has(m[1] ?? ""),
+      `${m[1]} is declared by the page's tokens or the foot itself`,
+    );
+  // The ink version is the slip's own: its ground, text, muted, value and line tokens, and its plate colour.
+  const ink = /\.ft\[data-version="ink"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  for (const token of ["slip-bg", "slip-text", "slip-muted", "slip-value", "slip-line", "accent"])
+    assert.ok(ink.includes(`var(--${token})`), `the ink version uses --${token}`);
+  const paper = /\.ft\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  for (const token of ["bg", "ink", "ink-quiet", "detail", "line-quiet"])
+    assert.ok(paper.includes(`var(--${token})`), `the paper version uses --${token}`);
+  // The index: one row for every sheet, from the one list the sheets are held equal to, with its own test id, and the pages in the same style.
+  assert.ok(footer.includes("LEDGER") && /ledger-\$\{s\.id\}/.test(footer));
+  assert.ok(footer.includes('data-testid="ledger-index"') && /page-\$\{id\}/.test(footer));
+  const ledger = read("design/ledger.ts");
+  const files: Record<string, string> = {
+    "How it works": "how",
+    "What you get": "features",
+    "The standing order": "standing",
+    "The checks": "checks",
+    "The books": "books",
+    "Who it is for": "currents",
+    "Try it": "doors",
+    Verify: "verify",
+    Questions: "faq",
+    "Make your own": "closing",
+  };
+  assert.equal(Object.keys(files).length, 10);
+  for (const [name, file] of Object.entries(files)) {
+    const entry = new RegExp(
+      `\\{ n: "(\\d\\d)", name: "${name}", id: "([\\w-]+)", tone: "(\\w+)" \\}`,
+    ).exec(ledger);
+    assert.ok(entry, `${name} is in the ledger`);
+    const tag = /<Sheet([\s\S]*?)>/.exec(read(`design/sections/${file}.tsx`))?.[1] ?? "";
+    assert.ok(tag.includes(`n="${entry[1]}"`), `${name}: number`);
+    assert.ok(tag.includes(`name="${name}"`), `${name}: name`);
+    assert.ok(tag.includes(`id="${entry[2]}"`), `${name}: id`);
+    assert.ok(tag.includes(`tone="${entry[3]}"`), `${name}: tone`);
+  }
+  // Plain names for the app's pages, each to the page it was, and the tests' links kept.
+  const pages: Array<[string, string]> = [
+    ["/verify", "Verify a file"],
+    ["/tokens", "Open a private treasury"],
+    ["/passkey", "Add a passkey"],
+    ["/inspect", "Look up a real account"],
+    ["/create/resume", "Finish a treasury you started"],
+  ];
+  for (const [href, label] of pages)
+    assert.ok(
+      new RegExp(`href="${href}" id="[\\w-]+"[^>]*>\\s*${label}\\s*<`).test(footer),
+      `${label} goes to ${href}`,
+    );
+  // The name at the foot is whole (never cropped by the page's edge) and stays inside its container.
+  assert.ok(/\.ft-sign\s*\{[^}]*font-size:\s*min\(/.test(css));
+  assert.ok(!/overflow:\s*hidden/.test(css), "nothing is cut off");
+});
+
+test("every main and secondary button is one stamp on its plate: lifted on a hover or a focus, leaning toward the pointer, pressed down onto the plate", () => {
+  const read = (file: string): string => readFileSync(here(`src/${file}`), "utf8");
+  const css = read("design/press.css");
+  const engine = read("design/press.ts");
+  // The look: a hard plate and a face behind the label, moved only by translate and transform; no shadow, glow, blur or gradient.
+  assert.ok(css.includes("[data-press]::before") && css.includes("[data-press]::after"));
+  assert.ok(/translate:\s*var\(--pt, 0px\) var\(--pt, 0px\)/.test(css));
+  assert.ok(/rotateX\(var\(--prx, 0deg\)\) rotateY\(var\(--pry, 0deg\)\)/.test(css));
+  assert.ok(!/gradient|blur\(|drop-shadow|box-shadow|text-shadow|transition/.test(css));
+  assert.ok(css.includes("prefers-reduced-motion") && css.includes(":focus-visible"));
+  // The engine: a small lean, a press that is quicker than the lift, no lean on touch or with reduced motion, and a frame loop that stops when every button has settled.
+  const lean = Number(/const LEAN = ([\d.]+)/.exec(engine)?.[1]);
+  assert.ok(lean >= 3 && lean <= 4, "the lean is 3 to 4 degrees");
+  const tau = /const TAU = \{ lift: (\d+), press: (\d+), lean: (\d+) \}/.exec(engine);
+  assert.ok(tau && Number(tau[2]) < Number(tau[1]), "the press is crisper than the lift");
+  assert.ok(engine.includes('e.pointerType !== "touch"') && engine.includes("REDUCED_QUERY"));
+  assert.ok(engine.includes("moving.size > 0 ? requestAnimationFrame(tick) : 0"));
+  for (const key of ['"Enter"', '" "', "focus-visible"])
+    assert.ok(engine.includes(key), `the keyboard: ${key}`);
+  // Every button of the page uses it, and none of them keeps a hover, press or ground of its own.
+  const marked: Array<[string, RegExp]> = [
+    ["design/sections/closing-parts.tsx", /className="pill"\s+data-press="solid"/],
+    ["design/sections/currents.tsx", /className="pill"\s+data-press="solid"/],
+    ["design/sections/doors.tsx", /className="pill"\s+data-press="solid"/],
+    ["design/sections/verify.tsx", /className="pill" data-press="solid"/],
+    ["pages/landing.tsx", /className="hero-cta" data-press="solid"/],
+    ["pages/verify.tsx", /className="vf-go" data-press="solid"/],
+    ["pages/verify.tsx", /className="vf-choose" data-press="line"/],
+    ["pages/verify-packs.tsx", /className="pk-check"\s+data-press="solid"/],
+    ["design/header.tsx", /className="hd-cta"\s+data-press="solid"/],
+    ["design/header.tsx", /className="hd-menu"\s+data-press="line"/],
+    ["design/header.tsx", /className="hd-close"\s+data-press="line"/],
+    ["design/footer.tsx", /className="ft-cta"\s+data-press="solid"/],
+  ];
+  for (const [file, pattern] of marked) assert.ok(pattern.test(read(file)), `${file}: ${pattern}`);
+  const ground: Array<[string, string]> = [
+    ["design/sections/base.css", ".pill"],
+    ["design/hero/hero.css", ".hero-cta"],
+    ["design/verify-form.css", ".vf-go"],
+    ["design/verify-form.css", ".vf-choose"],
+    ["design/packs.css", ".pk-check"],
+    ["design/header.css", ".hd-cta"],
+    ["design/header.css", ".hd-menu"],
+  ];
+  for (const [file, selector] of ground) {
+    const block = new RegExp(`${selector.replace(".", "\\.")}\\s*\\{([^}]*)\\}`).exec(
+      read(file),
+    )?.[1];
+    assert.ok(block, `${file} has ${selector}`);
+    assert.ok(
+      !/background|transition|transform|border:|cursor/.test(block),
+      `${selector} leaves the ground and the motion to the shared button`,
+    );
+  }
+  // The shared engine is installed once, for the whole page.
+  assert.equal(read("app.tsx").match(/installPress\(\)/g)?.length, 1);
+  for (const text of [css, engine]) assert.ok(!/[\u2013\u2014]/.test(text), "no long dashes");
 });
 
 const RECORD: CardRecord = {

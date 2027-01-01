@@ -938,7 +938,7 @@ try {
         `!!document.querySelector('${section("finish-creation")}')`,
       );
       const finishing = await t.evaluate<string>(
-        `[...document.querySelectorAll('${section("more-pages")} a')].find((a) => a.textContent === 'Finish a creation')?.getAttribute('href') ?? ''`,
+        `[...document.querySelectorAll('${section("more-pages")} a')].find((a) => a.textContent === 'Finish a treasury you started')?.getAttribute('href') ?? ''`,
       );
       // The header at the top of the page is the full bar: the name, three plain links and the one main button (the address box's own button is "Open"). The harness window is narrow, so this is read at a wide one.
       await t.send("Emulation.setDeviceMetricsOverride", {

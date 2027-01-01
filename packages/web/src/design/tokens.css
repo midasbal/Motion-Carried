@@ -109,12 +109,13 @@
   /* Quiet text and hairlines inside a section, a step firmer than the film's own muted ink and line. */
   --ink-quiet: #4f4a3c;
   --line-quiet: #b9b09a;
-  /* The foot's plane, the only full-width colour on the page: a warm gold in the hue of `--tone-amber`
-     (about 38 to 40 degrees), light enough for ink on it. `--gold-quiet` is its second text step and
-     `--gold-line` its hairline, both of the same hue. Every text on it is checked at AA (design.test.ts). */
-  --gold: #e6ad4a;
-  --gold-quiet: #3d2c08;
-  --gold-line: #9a6f1f;
+  /* The four section colours as they read on the dark slip: each its own hue (within a few degrees)
+     lightened only as far as the ink ground needs, so a mark in a section's colour stays the same
+     colour on the foot's slip. Each reads at AA on `--slip-bg` (design.test.ts). */
+  --slip-tone-blue: #8fa6f5;
+  --slip-tone-green: #5fbf7f;
+  --slip-tone-amber: #e0a23c;
+  --slip-tone-red: #ee8676;
   --tab-h: 1.9rem;
   --sheet-top: calc(var(--header-h) + var(--tab-h));
 }

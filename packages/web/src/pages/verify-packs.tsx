@@ -118,6 +118,7 @@ function PackList(props: { keys: readonly ReferencePack[]; testid: string; check
             <button
               type="button"
               className="pk-check"
+              data-press="solid"
               data-testid={`check-pack-${which}`}
               aria-busy={busy && status?.which === which}
               disabled={busy}

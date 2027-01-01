@@ -61,7 +61,7 @@ function MainAction() {
     <>
       {watch && (
         <p className="hero-primary">
-          <a href={watch.href} className="hero-cta" data-testid="watch-refusal">
+          <a href={watch.href} className="hero-cta" data-press="solid" data-testid="watch-refusal">
             <strong>{watch.label}</strong>
           </a>
           <span className="hand-note">

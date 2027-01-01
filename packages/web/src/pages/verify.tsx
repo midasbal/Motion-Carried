@@ -231,13 +231,13 @@ export function VerifyPage({
                 void choose(e.target.files?.[0]);
               }}
             />
-            <label htmlFor={`${fieldId}-file`} className="vf-choose">
+            <label htmlFor={`${fieldId}-file`} className="vf-choose" data-press="line">
               Choose a file
             </label>
             <span className="vf-chosen">{chosen === "" ? "No file chosen" : chosen}</span>
           </div>
         </div>
-        <button type="submit" className="vf-go">
+        <button type="submit" className="vf-go" data-press="solid">
           Verify
         </button>
       </form>

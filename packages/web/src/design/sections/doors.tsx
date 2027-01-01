@@ -256,7 +256,7 @@ function Figure({ kind }: { kind: Kind }) {
 export function Doors() {
   const watch = watchRefusalLink(window.location.origin);
   return (
-    <Sheet n="07" name="Try it" tone="amber" className="sheet-dr" labelledBy="dr-title">
+    <Sheet n="07" name="Try it" tone="amber" className="sheet-dr" labelledBy="dr-title" id="try-it">
       <div className="dr-in">
         <SectionHead
           lead={7}
@@ -279,7 +279,7 @@ export function Doors() {
             </p>
             {watch && (
               <p className="dr-action">
-                <a className="pill" href={watch.href}>
+                <a className="pill" data-press="solid" href={watch.href}>
                   {watch.label} <span className="pill-arrow">&rarr;</span>
                 </a>
                 {watch.explain && <span className="dr-explain">{watch.explain}</span>}
@@ -299,7 +299,7 @@ export function Doors() {
               against Stellar.
             </p>
             <p className="dr-action">
-              <Link className="pill" href="/verify" data-testid="try-check-file">
+              <Link className="pill" data-press="solid" href="/verify" data-testid="try-check-file">
                 Check a file <span className="pill-arrow">&rarr;</span>
               </Link>
             </p>

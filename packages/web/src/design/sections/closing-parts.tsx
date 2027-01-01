@@ -12,7 +12,7 @@ export const CLOSING_LEAD =
 export function StartButton() {
   const guide = useGuide();
   return (
-    <Link className="pill" href="/create" onClick={() => guide.start("own")}>
+    <Link className="pill" data-press="solid" href="/create" onClick={() => guide.start("own")}>
       Make your own <span className="pill-arrow">&rarr;</span>
     </Link>
   );

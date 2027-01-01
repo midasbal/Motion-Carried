@@ -20,7 +20,14 @@ export function Standing() {
   const paid = useRef<HTMLDivElement>(null);
   useTickProgress(paid);
   return (
-    <Sheet n="03" name="The standing order" tone="green" className="sheet-so" labelledBy="so-title">
+    <Sheet
+      n="03"
+      name="The standing order"
+      tone="green"
+      className="sheet-so"
+      labelledBy="so-title"
+      id="the-standing-order"
+    >
       <SectionHead
         lead={7}
         title={

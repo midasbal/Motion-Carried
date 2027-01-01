@@ -1,7 +1,9 @@
-import { type ComponentType, lazy, Suspense } from "react";
+import { type ComponentType, lazy, Suspense, useEffect } from "react";
 import { app } from "./data/app.js";
 import { Footer } from "./design/footer.js";
 import { Header } from "./design/header.js";
+import { installPress } from "./design/press.js";
+import "./design/press.css";
 import { LAB_ENABLED } from "./lab/enabled.js";
 import { CreatePage } from "./pages/create.js";
 import { CreateResumePage } from "./pages/create-resume.js";
@@ -74,6 +76,8 @@ function NotFound() {
 
 export function App() {
   const path = usePath();
+  // The buttons' lift, lean and press, for every button marked `data-press` (design/press.ts).
+  useEffect(() => installPress(), []);
   const found = findRoute(routes, path);
   let page = <NotFound />;
   if (found?.route.standalone) {

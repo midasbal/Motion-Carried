@@ -29,7 +29,14 @@ export function Closing() {
     return () => field.destroy();
   }, []);
   return (
-    <Sheet n="10" name="Make your own" tone="blue" className="sheet-cl" labelledBy="cl-title">
+    <Sheet
+      n="10"
+      name="Make your own"
+      tone="blue"
+      className="sheet-cl"
+      labelledBy="cl-title"
+      id="make-your-own"
+    >
       <div className="cl" ref={stage}>
         <canvas className="cl-field" ref={canvas} />
         <div className="cl-in">
